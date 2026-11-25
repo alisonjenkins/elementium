@@ -1,0 +1,294 @@
+//! The seam between call logic (`MatrixRTC`, keys, participants) and the media transport.
+
+use std::fmt;
+
+use crate::codec::CodecImpl;
+use crate::share_audio::AudioScope;
+use crate::{BoxError, BoxFuture, MaybeSend, MaybeSync};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CallMediaCaps {
+    /// Frames are end-to-end encrypted with keys from the key ring.
+    pub frame_e2ee: bool,
+    pub screen_share: bool,
+}
+
+/// Where and how to join an SFU. The token is a credential: `Debug` hides it, and `url` must
+/// not carry one.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SfuGrant {
+    pub url: String,
+    pub token: String,
+}
+
+impl fmt::Debug for SfuGrant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SfuGrant")
+            .field("url", &self.url)
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
+/// User id and device id. Neither is secret.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ParticipantId {
+    pub user_id: String,
+    pub device_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TrackKind {
+    Camera,
+    Screen,
+    Microphone,
+    ScreenAudio,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TrackId(pub String);
+
+/// A frame-encryption key. `Debug` hides the bytes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FrameKey(Vec<u8>);
+
+impl FrameKey {
+    #[must_use]
+    pub const fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
+    #[must_use]
+    pub fn expose(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for FrameKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "FrameKey(<{} bytes>)", self.0.len())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConnectError {
+    #[error("the SFU rejected the grant")]
+    Unauthorized,
+    #[error("could not reach the SFU at {url}")]
+    Unreachable {
+        url: String,
+        #[source]
+        source: BoxError,
+    },
+    #[error("timed out connecting to the SFU at {url}")]
+    TimedOut { url: String },
+    #[error("the SFU signalling failed")]
+    Signalling {
+        #[source]
+        source: BoxError,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    #[error("the session is closed")]
+    Closed,
+    #[error("no track {track_id:?} in this session")]
+    TrackNotFound { track_id: TrackId },
+    #[error("no participant {participant:?} in this session")]
+    ParticipantNotFound { participant: ParticipantId },
+    #[error("this transport cannot carry {track:?}")]
+    Unsupported { track: TrackKind },
+    #[error("the transport rejected frame key {index}")]
+    KeyRejected { index: u8 },
+    #[error("the transport failed")]
+    Transport {
+        #[source]
+        source: BoxError,
+    },
+}
+
+/// Which outbound video track the counters describe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoTrackSource {
+    Camera,
+    Screen,
+}
+
+/// Where outbound audio comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioTrackSource {
+    Microphone,
+    ScreenAudio,
+}
+
+/// Counters per outbound video track (contracts/call-diagnostics.md, field for field).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutboundVideoStats {
+    pub track: VideoTrackSource,
+    pub frames_captured: u64,
+    pub frames_encoded: u64,
+    pub frames_dropped_pacer: u64,
+    pub keyframes_encoded: u64,
+    pub keyframe_requests_received: u64,
+    /// Requests that produced a keyframe within one second.
+    pub keyframe_requests_answered: u64,
+    pub bitrate_target_kbps: u32,
+    pub bitrate_actual_kbps: u32,
+    pub encrypt_failures: u64,
+    pub write_failures: u64,
+    pub encoder_kind: CodecImpl,
+    pub fps_sent: f32,
+    /// `None` until the SFU has sent a receiver report.
+    pub packet_loss_pct: Option<f32>,
+    /// `None` until the SFU has sent a receiver report.
+    pub rtt_ms: Option<f32>,
+}
+
+/// Counters per outbound audio track.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboundAudioStats {
+    pub frames_captured: u64,
+    pub frames_encoded: u64,
+    pub encrypt_failures: u64,
+    pub write_failures: u64,
+    pub source: AudioTrackSource,
+    /// Set for screen audio only.
+    pub audio_scope: Option<AudioScope>,
+    /// Capture buffer was full and samples were lost.
+    pub capture_overruns: u64,
+}
+
+/// Counters per inbound track. The three frame counts let a reader see which stage lost a
+/// frame; missing and wrong keys are separate faults.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InboundTrackStats {
+    pub participant: ParticipantId,
+    pub frames_received: u64,
+    pub frames_decrypted: u64,
+    pub frames_decoded: u64,
+    pub decrypt_failures_no_key: u64,
+    pub decrypt_failures_bad_key: u64,
+    pub keyframe_requests_sent: u64,
+    /// Video only.
+    pub fps_shown: Option<f32>,
+    pub jitter_ms: Option<f32>,
+    pub packet_loss_pct: Option<f32>,
+    /// Audio only: playback ran dry.
+    pub playout_underruns: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CallState {
+    #[default]
+    Connecting,
+    Connected,
+    Reconnecting,
+    Ended,
+}
+
+/// Counters per call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CallStats {
+    pub state: CallState,
+    pub participants: u32,
+    pub own_key_index: u8,
+    pub key_rotations: u64,
+    pub keys_sent: u64,
+    pub keys_received: u64,
+    pub reconnects: u64,
+}
+
+/// Everything one structured diagnostics line reports for a call.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TransportStats {
+    pub outbound_video: Vec<OutboundVideoStats>,
+    pub outbound_audio: Vec<OutboundAudioStats>,
+    pub inbound: Vec<InboundTrackStats>,
+    pub call: CallStats,
+}
+
+/// A joined call's media transport.
+pub trait MediaSession: MaybeSend + MaybeSync {
+    /// Start sending `track`.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Unsupported`] when the transport cannot carry it.
+    fn publish(&self, track: TrackKind) -> BoxFuture<'_, Result<TrackId, SessionError>>;
+
+    /// Stop sending a published track.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::TrackNotFound`] when `track_id` is not published.
+    fn unpublish(&self, track_id: TrackId) -> BoxFuture<'_, Result<(), SessionError>>;
+
+    /// Start receiving `track` from `participant`.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::ParticipantNotFound`] when they are not in the session.
+    fn subscribe(
+        &self,
+        participant: ParticipantId,
+        track: TrackKind,
+    ) -> BoxFuture<'_, Result<TrackId, SessionError>>;
+
+    /// Install the frame key `participant` uses at `index`, from the key ring.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::KeyRejected`] when the transport refuses the key.
+    fn set_frame_key(
+        &self,
+        participant: ParticipantId,
+        index: u8,
+        key: FrameKey,
+    ) -> Result<(), SessionError>;
+
+    /// A snapshot of the counters.
+    fn stats(&self) -> TransportStats;
+}
+
+impl<T: MediaSession + ?Sized> MediaSession for Box<T> {
+    fn publish(&self, track: TrackKind) -> BoxFuture<'_, Result<TrackId, SessionError>> {
+        (**self).publish(track)
+    }
+
+    fn unpublish(&self, track_id: TrackId) -> BoxFuture<'_, Result<(), SessionError>> {
+        (**self).unpublish(track_id)
+    }
+
+    fn subscribe(
+        &self,
+        participant: ParticipantId,
+        track: TrackKind,
+    ) -> BoxFuture<'_, Result<TrackId, SessionError>> {
+        (**self).subscribe(participant, track)
+    }
+
+    fn set_frame_key(
+        &self,
+        participant: ParticipantId,
+        index: u8,
+        key: FrameKey,
+    ) -> Result<(), SessionError> {
+        (**self).set_frame_key(participant, index, key)
+    }
+
+    fn stats(&self) -> TransportStats {
+        (**self).stats()
+    }
+}
+
+pub trait CallMediaBackend: MaybeSend + MaybeSync {
+    fn capabilities(&self) -> CallMediaCaps;
+
+    /// Join the SFU described by `sfu`.
+    ///
+    /// # Errors
+    ///
+    /// [`ConnectError`]; `Unauthorized` when the SFU rejects the grant.
+    fn connect(&self, sfu: SfuGrant) -> BoxFuture<'_, Result<Box<dyn MediaSession>, ConnectError>>;
+}
