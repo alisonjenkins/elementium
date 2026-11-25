@@ -26,9 +26,9 @@ Facts:
 - Its release notes do not confirm WebGPU as the browser default. They say only that mesh
   shaders are not supported on the web. WebGL2 was the default in older releases.
   [unverified: https://bevy.org/news/bevy-webgpu/]
-- `bevy_mod_openxr` 0.6.0 was published on 2026-06-20. Which Bevy release it targets has not
-  been checked. No OpenXR crate has been confirmed for Bevy 0.20.
-  [confirmed for the version; https://crates.io/api/v1/crates/bevy_mod_openxr]
+- `bevy_mod_openxr` 0.6.0 was published on 2026-06-20 and depends on Bevy `^0.19`. It is the
+  latest release; no crates.io OpenXR crate supports Bevy 0.20. [confirmed 2026-11-25:
+  https://crates.io/api/v1/crates/bevy_mod_openxr/0.6.0/dependencies]
 - The 0.20 notes do not mention world-space or 3D text. They cover 2D UI text only.
   [confirmed absence in the release notes]
 
@@ -50,6 +50,111 @@ Facts:
    `needless_pass_by_value`) is listed, with a reason, for Complexity Tracking.
 6. **Video texture**: a decoded I420 frame from `elementium-codec` uploads to a texture at
    30 fps without blocking the render thread. US2 needs this for video tiles.
+
+**Spike results** (2026-11-25, phase 0a, Bevy 0.20.1 pinned as `=0.20.1`, branch
+`009-0a-fast-compiles-spike`). The code is in crates/elementium-app/examples/.
+
+| # | Criterion | Result |
+|---|---|---|
+| 1 | Desktop, 500 items, 60 fps, legible | **Automated part passes; legibility needs Alison** |
+| 2 | Text input: IME, cut and paste, selection | **Needs Alison** (automated part passes) |
+| 3 | Browser, WebGPU, no WebGL2 fallback | **Pass**, with a size caveat |
+| 4 | OpenXR on Monado | **Blocked: no plugin for Bevy 0.20** (stop rule) |
+| 5 | Workspace deny-level clippy | **Pass**, one forced allow |
+| 6 | Video texture, 30 fps, no render stall | **Pass** |
+
+**1. Desktop.** Bevy 0.20 has no world-space text for a 3D camera: `Text2d` draws in the 2D
+phase only. The example takes the texture-backed panel approach instead. Each item is a
+`Text2d` on its own render layer, a `Camera2d` renders that layer into a 1280x720 image, and
+a tilted 3D quad shows the image; scrolling moves the offscreen camera. 500 items scroll
+at about three lines a second.
+- Release build, no vsync, Wayland, RADV (AMD RDNA 4), load average about 6: 507 to 770 fps
+  over 19 one-second samples, median about 560. The dev build gave 217 to 717. Under heavy
+  load (average 33, other tracks building) release samples dipped to 28 to 65 fps for
+  a second or two, so the margin is large but not unlimited.
+- A screenshot shows the panel crisp at 26 px on a 1280 px texture, with CJK and accented
+  Latin rendering through the system sans-serif. The panel is a texture, so text is
+  resampled when the quad is tilted or far away: it is as sharp as the texture resolution
+  allows, not resolution-independent. A per-message-height panel and mip-mapping are the
+  next things to try.
+- Needs Alison: legibility at the planned reading distance in a headset or on screen.
+  `cargo run -p elementium-app --example spike_timeline --release -- --screenshot /tmp/t.png`
+  (add `--seconds 20` for a timed run).
+- Finding: with the default font, `ü` and CJK draw as boxes. The system sans-serif fixes it
+  through the `system_font_discovery` feature (native only; needs fontconfig at run time,
+  now in the devshell). The browser has no system fonts, so the web build must ship font
+  files. ICU4X logs "No segmentation model for complex script: Chinese/Japanese" while
+  laying out CJK; text still draws, but CJK line breaking is not data-backed.
+
+**2. Text input.** Bevy 0.20 ships `EditableText` (bevy_text, bevy_ui_widgets `TextInput`) with
+IME (`Window::ime_enabled`, `Ime` events, IME position follows the cursor), selection, and
+cut/copy/paste through `bevy_clipboard`. The example uses the stock widget. Automated part:
+the window opens, the field takes focus, the app exits cleanly (`--seconds 5`).
+- Needs Alison, under Wayland: `cargo run -p elementium-app --example spike_text_input
+  --release`. Check (a) IME composition and commit with fcitx5 or ibus, which prints
+  `ime preedit` and `ime commit` lines; (b) selection by shift+arrows, double click and drag;
+  (c) ctrl+x, ctrl+c, ctrl+v within the field and to and from another application;
+  (d) Enter prints `submitted`.
+- This is a 2D UI widget. Using it inside a 3D world panel (US1 composer) is not tested.
+
+**3. Browser.** `cargo build --release --target wasm32-unknown-unknown --example
+spike_timeline`, then `wasm-bindgen --target web`, then `wasm-opt -Os`, plus a 4-line
+`index.html`. Bevy's `webgpu` feature is enabled on wasm only; WebGL2 is not enabled, so a
+browser without WebGPU panics with "Unable to find a GPU" instead of falling back.
+- Verified in Chromium 1228 under Playwright with `--enable-unsafe-webgpu
+  --enable-features=Vulkan --use-angle=vulkan --disable-gpu-sandbox`: the page logs
+  `backend: BrowserWebGpu`, the canvas is 1280x720, the scene renders (screenshot) at 60 fps
+  (vsync-capped).
+- Tool: plain `cargo` + `wasm-bindgen-cli` + `wasm-opt`. No Trunk or Bevy CLI, so no tool
+  downloads its own binaries. `wasm-bindgen-cli` must equal the `wasm-bindgen` crate
+  version, which is 0.2.130 in this lockfile; the locked nixpkgs only has up to 0.2.126, so
+  the CLI was built with `cargo install wasm-bindgen-cli --version 0.2.130 --locked`. T152
+  must pick one: bump nixpkgs, or build the CLI in the flake.
+- Binary size (default Bevy features, so it carries 3D, UI, audio and glTF): 122 MB from
+  cargo in `release`; with `opt-level = "s"`, `strip = "debuginfo"`, thin LTO, one codegen
+  unit: 81 MB; after `wasm-bindgen`: 95 MB; after `wasm-opt -Os`: **35.9 MB, 9.9 MB gzip**.
+  This is large for a web app. Trimming Bevy features is the next step and is not done.
+
+**4. Headset.** No OpenXR plugin supports Bevy 0.20, so the spike stopped here and
+`spike_xr` was not written (T014).
+- `bevy_mod_openxr` 0.6.0 and `bevy_mod_xr` 0.6.0 (2026-06-20) pin Bevy `^0.19`. Nothing
+  newer is on crates.io.
+- The upstream repo (awtterpip/bevy_oxr) has an open PR #212, "Update to bevy 0.20 + openxrs
+  0.22" (opened 2026-10-09, mergeable, not a draft, 4 commits, not merged or released).
+  Its branch is `MaximilianHausen/bevy_oxr@bevy_0.20`. Using it means a git dependency on
+  an unreviewed fork branch.
+- Monado is available (nixpkgs `monado` 25.1.0), so the runtime side is not the blocker.
+- Decision for Alison, not taken here. Options: (a) test PR #212 as a git dependency in a
+  follow-up spike (small, keeps Bevy 0.20); (b) wait for a 0.20-compatible release and
+  keep US5 last; (c) pin Bevy 0.19.1 (rejected by the brief: do not downgrade). US5 is
+  the last story, so this does not block US1 to US4.
+
+**5. Lints.** `cargo clippy -p elementium-app --all-targets` (and with `--features dev`)
+passes under the workspace deny set with no crate-level allow. The one forced allow is
+`clippy::needless_pass_by_value`, on every Bevy system function that takes `Res`, `Single`
+or `Local` by value (the scheduler fixes that signature). It is scoped per function with a
+reason comment, 11 in all. Everything else was fixable in code (checked division and
+`saturating_add` for `arithmetic_side_effects`). See plan.md, Complexity Tracking.
+
+**6. Video texture.** A worker thread builds a 1280x720 synthetic picture, encodes VP8 and
+decodes it with `elementium-codec` (`Vp8Encoder`, `Vp8Decoder`), converts with
+`i420_to_rgba`, and sends frames over a bounded channel (a full channel drops the frame).
+The Bevy side swaps the newest frame into an image asset.
+- Release, no vsync, load about 6: exactly 30 uploads a second every second, worker cost
+  about 9 to 12 ms per frame (encode, decode, convert), render 500 to 935 fps, and the
+  longest main-loop frame 1.9 to 7.2 ms after the first second (60 ms during start-up).
+  Uploads do not stall rendering.
+- The dev build is too slow for this: the example's own pixel loop at `opt-level = 0`
+  produces 12 to 19 uploads a second. That is the example's cost, not the pipeline's.
+- CPU colour conversion; a GPU conversion from the three planes would save the 3.7 MB
+  RGBA copy per frame and is a later optimisation. Camera and screen sources, and H.264,
+  are not exercised.
+
+**Go or no-go.** Bevy 0.20.1 is **go** for US1 to US4 on criteria 3, 5 and 6 and on the
+automated parts of 1 and 2. Two hand checks remain (legibility, IME and clipboard under
+Wayland); the gate stays closed on those until Alison reports. Criterion 4 fails on the
+letter of the criterion (no released plugin for Bevy 0.20) and is raised above as a
+decision; it does not change the US1 to US4 plan.
 
 **Rationale**: Bevy is the one Rust engine that targets all three surfaces on a single
 renderer (wgpu), and it has a maintained OpenXR path. The spec's Notes rule out Pharos's
