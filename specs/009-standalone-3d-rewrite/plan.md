@@ -116,7 +116,7 @@ workspace.
 | III. Tests come first and must be shown to fail | Every task list section puts tests first, run red. Tests go through the platform fakes. M2 starts with a failing SC-005 test (R5). Each MatrixRTC wire shape becomes a fixture test written before the code. Trait fakes can refuse, as the real implementations can. Every story checkpoint runs cargo-mutants on the crates it touched; survivors are killed or justified in `.cargo/mutants.toml`, and the caught percentage is recorded (R14). | Pass |
 | IV. Secrets never reach the log | JWT, OpenID token, access tokens, recovery keys, call keys, SDP and message content are never logged, nor written to the diagnostics export. Indices, counts and redacted hosts only. Secrets stay behind `SecretStore`. | Pass |
 | V. Diagnosis precedes the fix | M2 cause chosen only after counters and the failing test exist (R5). MatrixRTC send shapes fixed only after the Element Call wire capture (R3, R15, task 0.3). | Pass |
-| VI. Code stays easy to change | Platform, media, codecs, secrets and XR sit behind `elementium-platform` traits, each with a fake (contracts/platform-traits.md). Platform `cfg` lives only in the `PlatformBackends` builder. matrix-sdk is reached only through `elementium-client`, and only `elementium-app` depends on Bevy. Scripts run by `just check` enforce the `cfg` and crate-boundary rules (T054). Hard-to-reverse choices are recorded in research.md. | Pass |
+| VI. Code stays easy to change | Platform, media, codecs, secrets and XR sit behind `elementium-platform` traits, each with a fake (contracts/platform-traits.md). Platform `cfg` lives only in the `PlatformBackends` builder. matrix-sdk is reached only through `elementium-client`, and only `elementium-app` depends on Bevy. Scripts run by `just check` enforce the `cfg` and crate-boundary rules (T055). Hard-to-reverse choices are recorded in research.md. | Pass |
 | VII. Speak the current protocol; extend it only on purpose | Targets Matrix v1.19 and the MSC4143, MSC4195, MSC4354 and MSC4140 revisions pinned in R15, with their unstable prefixes. Element Call v0.29.0 is the interop yardstick: the 0c capture (T025–T027) confirms each shape, and each becomes a conformance test (contracts/matrixrtc-wire.md). Legacy `m.call.member` and MSC3401 shapes are read only, and sent only if the capture shows a current client needs them. No extensions planned. R15 is re-checked after the 0c capture, at the US2 and US4 checkpoints (the stories that speak the protocol), in Polish, and when upstream releases. | Pass |
 | Rust Standards (deny set, `#[allow]` rule) | Spike exit criterion 5 lists every `#[allow]` Bevy forces. Those are scoped per item, with a reason, and recorded below. | **Pending spike**: see Complexity Tracking |
 | Release builds stay static | The `dev` feature (dynamic linking) is never in release, wasm or aarch64 builds. A CI check fails the release build if it links `libbevy_dylib` (R12). | Pass |
@@ -221,3 +221,10 @@ that picks between them. The browser build is the same `elementium-app` compiled
    smaller crates.
 7. **Browser share audio is limited.** Firefox has none. Chrome on Linux is unverified. This
    is accepted under FR-019 and FR-020, with the UI saying so.
+8. **The project is likely to be renamed.** The product name lives in one module
+   (crates/elementium-types/src/product.rs) and the protocol namespace in one const
+   (`EXTENSION_NAMESPACE`, R15), so the rename is a small change; crate names stay. Two
+   things outlast a rename: an extension already sent in real rooms (needs a window that
+   reads both names and sends the new one), and data stored under the old app id, such as
+   the data directory and keyring entries (needs a one-time move on first start). Renaming
+   before any extension ships and before the first release avoids both.
