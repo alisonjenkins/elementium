@@ -534,18 +534,30 @@ fn capture_window(target_id: u32) -> Option<I420Frame> {
 }
 
 /// Screen capture through `xcap`, as a platform backend.
+///
+/// X11 has no picker, so [`ScreenCaptureBackend::pick`](elementium_platform::ScreenCaptureBackend::pick)
+/// is `Unsupported`: the caller lists sources with [`X11Capturer::sources`] and hands one to
+/// `start`. X11 carries no per-application audio, so `app_audio` is `false`.
 #[derive(Default)]
 pub struct X11ScreenBackend;
 
 /// What the X11 backend can capture, given whether the session is Wayland.
+///
+/// On a Wayland session xcap answers a monitor capture from the whole Wayland desktop through
+/// the portal (see [`refuse_monitor_capture_on_wayland`]), which `start` refuses, so monitors
+/// are reported as unavailable there. Windows of Xwayland clients still capture.
 #[must_use]
-pub fn caps_for_session(_wayland_session: bool) -> elementium_platform::ScreenCaptureCaps {
-    elementium_platform::ScreenCaptureCaps::default()
+pub const fn caps_for_session(wayland_session: bool) -> elementium_platform::ScreenCaptureCaps {
+    elementium_platform::ScreenCaptureCaps {
+        monitors: !wayland_session,
+        windows: true,
+        app_audio: false,
+    }
 }
 
 impl elementium_platform::ScreenCaptureBackend for X11ScreenBackend {
     fn capabilities(&self) -> elementium_platform::ScreenCaptureCaps {
-        caps_for_session(false)
+        caps_for_session(xcap_captures_monitors_through_the_wayland_portal())
     }
 
     fn pick(
@@ -553,30 +565,29 @@ impl elementium_platform::ScreenCaptureBackend for X11ScreenBackend {
         _request: elementium_platform::PickRequest,
     ) -> elementium_platform::BoxFuture<
         '_,
-        Result<elementium_platform::ShareSource, elementium_platform::PickError>,
+        Result<elementium_platform::ShareSource, PickError>,
     > {
-        Box::pin(async {
-            Err(elementium_platform::PickError::Picker {
-                source: "stub".into(),
-            })
-        })
+        Box::pin(async { Err(PickError::Unsupported) })
     }
 
     fn start(
         &self,
-        _source: elementium_platform::ShareSource,
-        _sink: elementium_platform::VideoFrameSink,
+        source: elementium_platform::ShareSource,
+        sink: elementium_platform::VideoFrameSink,
     ) -> elementium_platform::BoxFuture<
         '_,
-        Result<elementium_platform::CaptureHandle, elementium_platform::CaptureStartError>,
+        Result<elementium_platform::CaptureHandle, CaptureStartError>,
     > {
-        Box::pin(async {
-            Err(elementium_platform::CaptureStartError::Backend {
-                source: "stub".into(),
-            })
+        Box::pin(async move {
+            let (elementium_platform::ShareSource::Monitor { id, .. }
+            | elementium_platform::ShareSource::Window { id, .. }) = &source;
+            let mut capturer = X11Capturer::new();
+            capturer.start(id, crate::traits::video_callback(sink))?;
+            Ok(elementium_platform::CaptureHandle::new(move || capturer.stop()))
         })
     }
 }
+
 
 #[cfg(test)]
 mod tests {

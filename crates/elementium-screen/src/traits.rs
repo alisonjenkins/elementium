@@ -29,3 +29,10 @@ pub trait ScreenCapturer: Send {
     /// [`CaptureStopError`] if the capture session fails to stop cleanly.
     fn stop(&mut self) -> Result<(), CaptureStopError>;
 }
+
+/// Hand each captured frame to a platform sink as RGBA, the layout `VideoFrame` carries.
+pub(crate) fn video_callback(
+    sink: elementium_platform::VideoFrameSink,
+) -> Box<dyn Fn(I420Frame) + Send> {
+    Box::new(move |frame| sink(elementium_codec::i420_to_rgba(&frame)))
+}
