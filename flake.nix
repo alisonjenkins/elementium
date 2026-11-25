@@ -106,6 +106,13 @@
           libxinerama
           libxcursor
           libxi
+
+          # Bevy (crates/elementium-app): gamepad input (udev), the window system
+          # (Wayland, xkbcommon), and the Vulkan loader wgpu opens at run time.
+          udev
+          wayland
+          libxkbcommon
+          vulkan-loader
         ];
 
         # Libraries needed on LD_LIBRARY_PATH at runtime during dev
@@ -130,6 +137,14 @@
           gst_all_1.gst-plugins-good
           gst_all_1.gst-plugins-bad
           gst_all_1.gst-libav
+          # Bevy opens these with dlopen, so they must be on the search path at run time.
+          wayland
+          libxkbcommon
+          vulkan-loader
+          libx11
+          libxcursor
+          libxi
+          libxrandr
         ];
 
       in {
