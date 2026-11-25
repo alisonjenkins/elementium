@@ -81,6 +81,7 @@ meets the six exit criteria (R1).
 - [ ] T022 Write frontend/tests/matrixrtc/keyframe-rate.spec.ts, which fails when the far end requests a keyframe more than once per 30 s after the first 10 s, or its decoded-frame count stalls (SC-005), and run it red against the current tree
 - [ ] T023 Choose the cause from the counters, and write it up with the evidence in specs/009-standalone-3d-rewrite/research.md (R5)
 - [ ] T024 Fix the cause in the carried-over crate that T023 names, then run frontend/tests/matrixrtc/keyframe-rate.spec.ts green and mark M2 resolved in specs/BACKLOG-2026-08-09-media.md
+- [ ] T173 Stalled source: a frozen viewer must recover. In R5's 600 s run on a feed that stalled (ffmpeg at 0.2x), Elementium answered 14 of 116 keyframe requests, so viewers stayed frozen. Tests first: a unit test in the crate that owns the video send path, where a source that stops delivering frames still answers each keyframe request (by re-encoding the last frame as a keyframe, or whatever R5 settles), and an extension of frontend/tests/matrixrtc/keyframe-rate.spec.ts with a source that stalls and resumes, which fails while the far end's decoded-frame count stays stalled after the source resumes; run both red on the current tree before any fix (constitution III, V). Then fix, run both green, and record in R5 whether this explains M2 (a hypothesis until a stalled OBSBOT feed is shown)
 
 **Checkpoint**: M2 cause written up. The fix is in the kept crates, so the rewrite inherits it.
 
