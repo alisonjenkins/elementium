@@ -1030,6 +1030,13 @@ impl ForwardStats {
     }
 }
 
+fn video_pipeline_for(handle: &peer_connection::PeerConnectionHandle) -> VideoPipeline {
+    handle.lock().map_or_else(
+        |_| VideoPipeline::new(),
+        |pc| VideoPipeline::new().with_diagnostics(Arc::clone(&pc.diagnostics)),
+    )
+}
+
 async fn forward_events(state: &WebRtcState, app: &AppHandle, pc_id: &str) {
     // Taken before anything else, so every return path below is counted -- including the four
     // that give up before the loop starts.
@@ -1091,10 +1098,7 @@ async fn forward_events(state: &WebRtcState, app: &AppHandle, pc_id: &str) {
     }
 
     // Start video playback pipeline (receives VP8 → decodes → frame buffer)
-    let mut video_pipeline = match handle.lock() {
-        Ok(pc) => VideoPipeline::new().with_diagnostics(std::sync::Arc::clone(&pc.diagnostics)),
-        Err(_) => VideoPipeline::new(),
-    };
+    let mut video_pipeline = video_pipeline_for(&handle);
     // Infallible, for the same reason as the audio pipeline above.
     video_pipeline.start_playback(video_rx, video_frames, pc_id.to_string());
 
