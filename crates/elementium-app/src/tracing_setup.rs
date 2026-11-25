@@ -92,7 +92,7 @@ impl Tracing {
 /// # Errors
 /// Returns an error if the filter does not parse or the log file cannot be created or
 /// made private.
-pub fn build(config: TracingConfig) -> Result<Tracing, SetupError> {
+pub fn build(config: &TracingConfig) -> Result<Tracing, SetupError> {
     let filter = EnvFilter::try_new(&config.filter).map_err(|source| SetupError::Filter {
         filter: config.filter.clone(),
         source,
@@ -128,7 +128,7 @@ pub fn build(config: TracingConfig) -> Result<Tracing, SetupError> {
 ///
 /// # Errors
 /// As [`build`], and if another global subscriber is already installed.
-pub fn init(config: TracingConfig) -> Result<Tracing, SetupError> {
+pub fn init(config: &TracingConfig) -> Result<Tracing, SetupError> {
     let tracing = build(config)?;
     tracing::dispatcher::set_global_default(tracing.dispatch.clone())?;
     Ok(tracing)

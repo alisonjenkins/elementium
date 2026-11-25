@@ -25,7 +25,7 @@ fn secrets_reach_neither_the_file_nor_the_buffer() {
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg = config(&dir);
     let path = cfg.log_path.clone();
-    let tracing = build(cfg).expect("build");
+    let tracing = build(&cfg).expect("build");
     log_inside_app_span(&tracing, || {
         tracing::info!(access_token = TOKEN, "login finished");
     });
@@ -54,7 +54,7 @@ fn log_file_is_created_private() {
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg = config(&dir);
     let path = cfg.log_path.clone();
-    let tracing = build(cfg).expect("build");
+    let tracing = build(&cfg).expect("build");
     drop(tracing);
 
     let mode = std::fs::metadata(&path)
@@ -72,11 +72,11 @@ fn an_existing_world_readable_log_is_tightened() {
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg = config(&dir);
     let path = cfg.log_path.clone();
-    std::fs::create_dir_all(path.parent().unwrap_or(dir.path())).expect("test setup");
+    std::fs::create_dir_all(path.parent().unwrap_or_else(|| dir.path())).expect("test setup");
     std::fs::write(&path, "old line\n").expect("test setup");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("test setup");
 
-    drop(build(cfg).expect("build"));
+    drop(build(&cfg).expect("build"));
 
     let mode = std::fs::metadata(&path)
         .expect("test setup")
@@ -95,7 +95,7 @@ fn startup_opens_an_app_instance_span_with_a_correlation_id() {
     let dir = tempfile::tempdir().expect("tempdir");
     let cfg = config(&dir);
     let path = cfg.log_path.clone();
-    let tracing = build(cfg).expect("build");
+    let tracing = build(&cfg).expect("build");
     let id = tracing.correlation_id().to_string();
     log_inside_app_span(&tracing, || tracing::info!("inside the app"));
     let buffer = tracing.diagnostics().clone();
@@ -121,5 +121,5 @@ fn an_unparseable_filter_is_an_error_not_a_silent_default() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut cfg = config(&dir);
     cfg.filter = "info,=[not a directive".to_owned();
-    assert!(build(cfg).is_err());
+    assert!(build(&cfg).is_err());
 }
