@@ -12,6 +12,7 @@ use std::fmt::{Debug, Display};
 use elementium_types::{CorrelationId, MediaDevice, VideoFrame};
 use tracing::{Instrument, Span};
 
+use crate::BoxFuture;
 use crate::call_media::{
     CallMediaBackend, CallMediaCaps, ConnectError, FrameKey, MediaSession, ParticipantId,
     SessionError, SfuGrant, TrackId, TrackKind, TransportStats,
@@ -32,11 +33,8 @@ use crate::secret::{
     SecretDeleteError, SecretGetError, SecretSetError, SecretStore, SecretStoreCaps,
     SecretStoreKind, SecretValue,
 };
-use crate::share_audio::{
-    AudioScope, ShareAudioBackend, ShareAudioCaps, ShareAudioError,
-};
+use crate::share_audio::{AudioScope, ShareAudioBackend, ShareAudioCaps, ShareAudioError};
 use crate::xr::{XrCaps, XrError, XrEventSink, XrRuntime};
-use crate::BoxFuture;
 
 /// A backend wrapped so each call is traced.
 #[derive(Debug)]
@@ -57,10 +55,9 @@ impl<B> Traced<B> {
 }
 
 macro_rules! op_span {
-    ($self:expr, $name:literal) => {{
-        let _ = &$self.correlation;
-        Span::none()
-    }};
+    ($self:expr, $name:literal) => {
+        tracing::info_span!($name, correlation_id = %$self.correlation)
+    };
 }
 
 /// The leading identifier of an error's `Debug` output: its variant name.
@@ -73,7 +70,9 @@ fn variant_of(error: &dyn Debug) -> String {
 
 fn record_failure<T, E: Debug + Display>(span: &Span, result: Result<T, E>) -> Result<T, E> {
     if let Err(error) = &result {
-        let _ = (span, variant_of(error));
+        span.in_scope(|| {
+            tracing::warn!(variant = %variant_of(error), error = %error, "platform call failed");
+        });
     }
     result
 }
@@ -285,9 +284,7 @@ impl<B: MediaSession> MediaSession for Traced<B> {
         key: FrameKey,
     ) -> Result<(), SessionError> {
         let span = op_span!(self, "media_session.set_frame_key");
-        traced_call(&span, || {
-            self.inner.set_frame_key(participant, index, key)
-        })
+        traced_call(&span, || self.inner.set_frame_key(participant, index, key))
     }
 
     fn stats(&self) -> TransportStats {
@@ -301,7 +298,10 @@ impl<B: CallMediaBackend> CallMediaBackend for Traced<B> {
     }
 
     fn connect(&self, sfu: SfuGrant) -> BoxFuture<'_, Result<Box<dyn MediaSession>, ConnectError>> {
-        let connecting = traced_future(op_span!(self, "call_media.connect"), self.inner.connect(sfu));
+        let connecting = traced_future(
+            op_span!(self, "call_media.connect"),
+            self.inner.connect(sfu),
+        );
         let correlation = self.correlation.clone();
         Box::pin(async move {
             let session = connecting.await?;
@@ -343,7 +343,10 @@ impl<B: XrRuntime> XrRuntime for Traced<B> {
     }
 
     fn begin_session(&self) -> BoxFuture<'_, Result<(), XrError>> {
-        traced_future(op_span!(self, "xr.begin_session"), self.inner.begin_session())
+        traced_future(
+            op_span!(self, "xr.begin_session"),
+            self.inner.begin_session(),
+        )
     }
 
     fn end_session(&self) -> BoxFuture<'_, Result<(), XrError>> {

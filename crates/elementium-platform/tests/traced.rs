@@ -67,7 +67,10 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Recorder {
         let mut fields = Fields::new();
         event.record(&mut Collect(&mut fields));
         let span = ctx.event_span(event).map(|span| span.name());
-        self.events.lock().unwrap().push(EventRecord { span, fields });
+        self.events
+            .lock()
+            .unwrap()
+            .push(EventRecord { span, fields });
     }
 }
 
@@ -122,7 +125,9 @@ impl Captured {
 
     fn assert_no_failure(&self) {
         assert!(
-            self.events.iter().all(|event| !event.fields.contains_key("variant")),
+            self.events
+                .iter()
+                .all(|event| !event.fields.contains_key("variant")),
             "a call that succeeded recorded a failure: {:?}",
             self.events
         );
@@ -206,7 +211,11 @@ fn share_audio_spans_and_failures() {
     });
 
     seen.assert_spans(
-        &["share_audio.capabilities", "share_audio.scope_for", "share_audio.start"],
+        &[
+            "share_audio.capabilities",
+            "share_audio.scope_for",
+            "share_audio.start",
+        ],
         &id,
     );
     seen.assert_failure("share_audio.start", "PermissionDenied");
@@ -220,7 +229,9 @@ fn audio_devices_spans_and_failures() {
     fake.capture.set(AudioDeviceError::Busy {
         device_id: "d".to_owned(),
     });
-    fake.playback.set(AudioDeviceError::Unsupported { direction: "output" });
+    fake.playback.set(AudioDeviceError::Unsupported {
+        direction: "output",
+    });
     let traced = Traced::new(fake, id.clone());
 
     let seen = capture(|| {
@@ -443,7 +454,12 @@ fn xr_spans_and_failures() {
     });
 
     seen.assert_spans(
-        &["xr.capabilities", "xr.subscribe", "xr.begin_session", "xr.end_session"],
+        &[
+            "xr.capabilities",
+            "xr.subscribe",
+            "xr.begin_session",
+            "xr.end_session",
+        ],
         &id,
     );
     seen.assert_failure("xr.begin_session", "Declined");
@@ -473,7 +489,12 @@ fn spans_carry_each_wrappers_own_correlation_id() {
         .spans
         .iter()
         .filter(|span| span.name == "camera.list")
-        .map(|span| span.fields.get("correlation_id").cloned().unwrap_or_default())
+        .map(|span| {
+            span.fields
+                .get("correlation_id")
+                .cloned()
+                .unwrap_or_default()
+        })
         .collect();
     assert_eq!(ids, [first.to_string(), second.to_string()]);
 }

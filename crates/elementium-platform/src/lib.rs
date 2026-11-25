@@ -45,5 +45,5 @@ pub use secret::{
     SecretStoreKind, SecretValue,
 };
 pub use share_audio::{AudioScope, ShareAudioBackend, ShareAudioCaps, ShareAudioError};
-pub use xr::{XrCaps, XrError, XrEvent, XrEventSink, XrRuntime};
 pub use traced::Traced;
+pub use xr::{XrCaps, XrError, XrEvent, XrEventSink, XrRuntime};
