@@ -235,7 +235,7 @@ fn audio_input_index(device_id: &str) -> Option<usize> {
 }
 
 /// Ask a thread to stop and wait for it. A thread that panicked is reported, not ignored.
-fn stop_thread(
+pub(crate) fn stop_thread(
     stop: &AtomicBool,
     thread: JoinHandle<()>,
 ) -> Result<(), elementium_platform::CaptureStopError> {
