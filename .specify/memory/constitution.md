@@ -3,6 +3,8 @@ Sync Impact Report
 - Version: 1.3.0 -> 1.4.0 (MINOR: new principle VI added; no principle removed or redefined)
 - Added: VI. Code Stays Easy To Change
 - Modified: Governance (notes VI was adopted ahead of a failure, not after one)
+- 1.4.0 follow-up, same day, unreleased: VI states its rationale (the platform and
+  back-end set is not final) and gains the "adding, dropping or swapping is local" rule
 - Templates: plan-template.md OK (Constitution Check is filled per plan from this file);
   spec-template.md OK (no new mandatory section); tasks-template.md OK (boundary checks are
   ordinary foundation tasks)
@@ -130,14 +132,21 @@ Changing code because a symptom moved is not debugging.
 
 ### VI. Code Stays Easy To Change
 
+We do not yet know which platforms, back-ends or interface tweaks we will want. So no part
+of the code may assume today's set is final: the renderer, the Matrix SDK, the media and
+codec back-ends, the platforms and the UI are all expected to change, and are kept loosely
+coupled so that each can.
+
 The test for any change: is what it leaves behind easier to change than what it found? Ask
 two questions. If the requirement behind this code changed tomorrow, how many files would
 change? Can this module's job be said in one sentence without "and"?
 
 - **Boundaries are traits.** Platform, media, codecs, secret storage, the Matrix SDK and
   XR are reached through a trait or a wrapper crate the project owns, never through the
-  concrete type from elsewhere. Swapping one implementation touches its own crate and the
-  one place that picks it.
+  concrete type from elsewhere.
+- **Adding, dropping or swapping is local.** Adding or dropping a platform, or swapping a
+  back-end, changes only that implementation and the single wiring point that picks it.
+  If it needs an edit anywhere else, the boundary is wrong; fix the boundary first.
 - **Nothing leaks past its boundary crate.** A platform `cfg` appears only where backends
   are chosen. A third-party crate is a dependency of the one crate that wraps it: no crate
   outside the UI depends on the renderer, and the UI does not depend on the Matrix SDK
