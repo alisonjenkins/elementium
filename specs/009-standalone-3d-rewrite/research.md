@@ -347,6 +347,34 @@ netem drop counters (`tc -s` was not captured, so the effect on the wire is infe
 qdisc being present, not from dropped-packet counts), loss on Elementium's uplink (needs ifb),
 and the real camera.
 
+### Verdict (T023, 2026-11-25): M2 not reproduced, no cause chosen
+
+**Decision (2026-11-25)**: close phase 0b with M2 recorded as not reproduced. No fix is made
+under T024, because the method above (step 4) needs evidence of a cause, and none of the
+counters point to one.
+
+Evidence, all runs above, VP8, Element Call far ends on a local SFU:
+
+| Condition | str0m | Receivers | Result |
+|---|---|---|---|
+| test pattern, 120 s and 600 s | 0.16 | 1 | green, 0 PLIs, ~30 fps decoded |
+| test pattern, 120 s | 0.26 | 1 | green, unchanged |
+| motion + noise, 120 s and 600 s | 0.26 | 3 | green, 0 PLIs on every receiver |
+| motion + noise, 3% loss, 20 ms +/- 10 ms on the SFU downlink, 120 s and 600 s | 0.26 | 3 | green, 0 PLIs, NACK covered the loss |
+
+Neither backlog hypothesis holds on these runs: bitrate stays at about 60% of target, and the
+far end sends one keyframe request, which is answered.
+
+The one red run (the stalled mandelbrot source) shows the spec can fail, and points to a
+hypothesis that fits M2's signature: when the source stalls, Elementium answers 14 of 116
+keyframe requests, so a far end that loses its picture stays frozen. Whether the OBSBOT feed
+that showed M2 stalled like this is not known. T173 takes this on, tests first, and replaces
+T024's fix.
+
+Still untested, each logged as a task: loss on Elementium's uplink (T174, needs ifb in the
+SFU's namespace) and a real camera (T175, only with Alison's OK to open it). `write_failures`
+(~240, flat after the first report) stays unexplained; it did not change any run's result.
+
 ## R6. Browser call media: a separate `CallMediaBackend`
 
 **Decision**: in the browser, use `RTCPeerConnection` via `web-sys`, with LiveKit signalling
