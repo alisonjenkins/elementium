@@ -43,6 +43,7 @@
           llvmPackages.clang
           llvmPackages.libclang
           mold
+          lld
         ];
         nativeBuildInputs = nativeBuildInputsFor rustToolchain;
 
