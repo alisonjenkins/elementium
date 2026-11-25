@@ -697,14 +697,29 @@ on 2026-11-25:
 - Whether any current client still needs MSC3401 or `m.call.member` shapes from us.
   **Settled: yes.** Element Call 0.29.0 sends the MSC3401 event name itself.
 
-**Open decision for the owner.** Constitution VII asks the native client to speak the
+**Grant path decision.** Constitution VII asks the native client to speak the
 current protocol. Upstream now has a delegated path (MSC4533 widget actions, MSC4515
 transport discovery, MSC4195 grant through the homeserver), and the capture has only the
 legacy path. Should the native client speak the delegated path, the legacy path, or both?
 The facts that bear on it: the legacy path is what Element Call 0.29.0 and Synapse 1.166.0
 used end to end; the delegated path is merged in the widget API, Element Web develop and
 Element Call but its MSCs are still open, and no server we can test against implements it.
-Decision (pending): not yet taken.
+
+Decision (2026-11-25): **both, preferring delegated.**
+
+- Both paths sit behind one trait in crates/elementium-matrixrtc, so callers do not know
+  which one ran (constitution VI).
+- The delegated path (MSC4533 token via the homeserver, MSC4515/MSC4519 transport
+  discovery, MSC4195 delayed leave) is used when the homeserver advertises it.
+- Otherwise the client falls back to the legacy path: OpenID `request_token`, then
+  lk-jwt-service `/sfu/get`. This is the path the 0c capture holds.
+- The choice and its reason (advertised or not, and any error from the delegated attempt)
+  are logged, so a fallback is never silent (constitution II).
+- Tests: the legacy path is tested against the 0c fixtures; the delegated path against a
+  fake homeserver until a released server implements it, then against a capture.
+- The exact advertisement the selection reads is pinned when a released server ships it;
+  until then the fake defines it, and the selection test is re-checked at each R15
+  review.
 
 **Rationale**: constitution VII. MatrixRTC moved in October 2026: MSC4143 was rewritten
 around slots and sticky membership, and the standalone JWT endpoints became legacy. A

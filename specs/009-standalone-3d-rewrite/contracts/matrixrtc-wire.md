@@ -104,6 +104,20 @@ under that prefix is
 which Synapse answered with 404 (`A[126]`, `B[93]`). The request path and body for the
 grant are not in the fixtures.
 
+**Path selection.** Decision (2026-11-25, research R15): both paths, preferring delegated.
+
+- Both implement one trait in crates/elementium-matrixrtc/src/sfu_grant.rs. Callers get a
+  LiveKit URL and JWT and do not know which path ran.
+- Delegated (MSC4533 token via the homeserver, MSC4515/MSC4519 discovery, MSC4195 delayed
+  leave) runs when the homeserver advertises it.
+- Otherwise, or when the homeserver does not advertise it, the legacy path above runs:
+  OpenID `request_token`, then `/sfu/get`.
+- The log records which path ran and why, with the HTTP status of any failed delegated
+  step (constitution II). It never records a token.
+- The legacy path is tested against the 0c fixtures. The delegated path is tested against
+  a fake homeserver until a released server implements it; its shapes stay
+  **[capture] left open** until then.
+
 The JWT and OpenID token are secrets. Logs carry neither, only the service host and the
 HTTP status (constitution IV).
 

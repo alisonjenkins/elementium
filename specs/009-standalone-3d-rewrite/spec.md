@@ -68,6 +68,12 @@ Worth stating so planning does not re-derive it:
 - Q: Which protocol versions does it follow? → A: The latest stable Matrix specification
   and the current group-call and SFU proposal revisions, extended only on purpose
   (constitution 1.6.0, principle VII; FR-027).
+- Q: Which MatrixRTC grant path does the native client speak: the delegated path, the
+  legacy path, or both? → A: Both, preferring delegated. Both sit behind one trait. The
+  delegated path (MSC4533 token via the homeserver, MSC4515/MSC4519 discovery, MSC4195
+  delayed leave) is used when the homeserver advertises it; otherwise the client falls
+  back to the legacy OpenID then lk-jwt-service `/sfu/get` path (research R15,
+  contracts/matrixrtc-wire.md §2).
 
 ## User Scenarios & Testing *(mandatory)*
 

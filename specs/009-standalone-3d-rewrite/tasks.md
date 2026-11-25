@@ -225,7 +225,9 @@ with continuous far-end video.
 ### Tests for User Story 2 (write first against the 0c fixtures, run red)
 
 - [ ] T091 [P] [US2] Test transport discovery order (`rtc/transports`, then `.well-known`, then `NoneAdvertised`) and skipping non-LiveKit types in crates/elementium-matrixrtc/tests/transports.rs
-- [ ] T092 [P] [US2] Test the OpenID-to-SFU-grant request and response shapes as captured (the MSC4195 homeserver path; `/sfu/get` only as legacy), and that neither token reaches the log, in crates/elementium-matrixrtc/tests/sfu_grant.rs
+- [ ] T092 [P] [US2] Test the legacy SFU grant (OpenID `request_token`, then `/sfu/get`) against the 0c fixtures, field for field, and that neither token reaches the log, in crates/elementium-matrixrtc/tests/sfu_grant_legacy.rs (research R15, contracts/matrixrtc-wire.md §2)
+- [ ] T176 [P] [US2] Test the delegated SFU grant (MSC4533 token via the homeserver, MSC4515/MSC4519 discovery, MSC4195 delayed leave) against a fake homeserver in crates/elementium-matrixrtc/tests/sfu_grant_delegated.rs, and that no token reaches the log. Replace the fake's shapes with a capture once a released server implements the path (research R15)
+- [ ] T177 [P] [US2] Test grant path selection in crates/elementium-matrixrtc/tests/sfu_grant_select.rs: delegated when the homeserver advertises it; legacy when it does not, or when the delegated attempt fails in a way R15 names as fallback-worthy; and the log line names the path and the reason each time
 - [ ] T093 [P] [US2] Test membership parse for every read type, emit for the captured send types, expiry and leave, in crates/elementium-matrixrtc/tests/membership.rs
 - [ ] T094 [P] [US2] Test that every event type and field Elementium sends is defined by the spec version or MSC revision pinned in research R15, or uses a namespace recorded there as an extension, in crates/elementium-matrixrtc/tests/conformance.rs (FR-027)
 - [ ] T095 [P] [US2] Test that each legacy shape (MSC3401, `m.call.member`) is read, and is never sent unless research R15 names a current client that needs it, in crates/elementium-matrixrtc/tests/legacy.rs
@@ -239,7 +241,10 @@ with continuous far-end video.
 
 - [ ] T101 [US2] Define `EXTENSION_NAMESPACE` (provisionally `io.elementium`, to follow the Photon domain once chosen: spec.md Open questions) in crates/elementium-matrixrtc/src/namespace.rs, with a helper that builds extension event and field names from it, and a test that no other source file spells the namespace (research R15)
 - [ ] T102 [P] [US2] Implement transport discovery in crates/elementium-matrixrtc/src/transports.rs
-- [ ] T103 [P] [US2] Implement the SFU grant in crates/elementium-matrixrtc/src/sfu_grant.rs
+- [ ] T103 [US2] Define the SFU grant trait in crates/elementium-matrixrtc/src/sfu_grant.rs: it returns a LiveKit URL and JWT, and callers do not know which path ran (research R15)
+- [ ] T178 [P] [US2] Implement the legacy grant path (OpenID `request_token`, then `/sfu/get`) behind the T103 trait in crates/elementium-matrixrtc/src/sfu_grant/legacy.rs
+- [ ] T179 [P] [US2] Implement the delegated grant path (MSC4533 token via the homeserver, MSC4515/MSC4519 discovery, MSC4195 delayed leave) behind the T103 trait in crates/elementium-matrixrtc/src/sfu_grant/delegated.rs
+- [ ] T180 [US2] Implement path selection in crates/elementium-matrixrtc/src/sfu_grant/select.rs: prefer delegated when the homeserver advertises it, fall back to legacy otherwise, and log the path and the reason (constitution II)
 - [ ] T104 [US2] Implement membership read, send, leave and (where supported) delayed leave in crates/elementium-matrixrtc/src/membership.rs
 - [ ] T105 [US2] Implement `CallKeyRing` and encrypted to-device key send and receive in crates/elementium-matrixrtc/src/keys.rs
 - [ ] T106 [US2] Implement the call state machine, including reconnect, in crates/elementium-app/src/call/state.rs
