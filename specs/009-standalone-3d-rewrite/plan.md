@@ -96,7 +96,7 @@ workspace.
 
 ## Constitution Check
 
-*Gate before Phase 0, re-checked after Phase 1 design. Constitution v1.3.0.*
+*Gate before Phase 0, re-checked after Phase 1 design. Constitution v1.4.0.*
 
 | Principle | How the plan complies | Status |
 |---|---|---|
@@ -105,6 +105,7 @@ workspace.
 | III. Tests must be shown to fail | M2 starts with a failing SC-005 test (R5). Each MatrixRTC wire shape becomes a fixture test written before the code. Trait fakes can refuse, as the real implementations can. | Pass |
 | IV. Secrets never reach the log | JWT, OpenID token, access tokens, call keys and SDP are never logged. Indices, counts and redacted hosts only. Secrets stay behind `SecretStore`. | Pass |
 | V. Diagnosis precedes the fix | M2 cause chosen only after counters and the failing test exist (R5). MatrixRTC send shapes fixed only after the Element Call wire capture (R3, task 0.3). | Pass |
+| VI. Code stays easy to change | Platform, media, codecs, secrets and XR sit behind `elementium-platform` traits, each with a fake (contracts/platform-traits.md). Platform `cfg` lives only in the `PlatformBackends` builder. matrix-sdk is reached only through `elementium-client`, and only `elementium-app` depends on Bevy. Scripts run by `just check` enforce the `cfg` and crate-boundary rules (T046). Hard-to-reverse choices are recorded in research.md. | Pass |
 | Rust Standards (deny set, `#[allow]` rule) | Spike exit criterion 5 lists every `#[allow]` Bevy forces. Those are scoped per item, with a reason, and recorded below. | **Pending spike**: see Complexity Tracking |
 | Release builds stay static | The `dev` feature (dynamic linking) is never in release, wasm or aarch64 builds. A CI check fails the release build if it links `libbevy_dylib` (R12). | Pass |
 | Workflow (atomic, never squash) | Retirement is one commit per piece, after parity (R11). | Pass |

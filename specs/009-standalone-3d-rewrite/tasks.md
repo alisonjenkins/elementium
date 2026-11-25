@@ -132,7 +132,7 @@ passed its gate.
 ### Client crate and app skeleton
 
 - [ ] T045 Add a per-surface error enum in crates/elementium-client/src/error.rs, and a session type that stores its credentials through `SecretStore` in crates/elementium-client/src/session.rs
-- [ ] T046 Add the `PlatformBackends` builder in crates/elementium-app/src/platform.rs, the only place a platform `cfg` may appear, and scripts/check-no-platform-cfg.sh, which fails on `cfg(target_os` or `cfg(target_arch` anywhere else under crates/elementium-app/src/, run from `just check`
+- [ ] T046 Add the `PlatformBackends` builder in crates/elementium-app/src/platform.rs, the only place a platform `cfg` may appear, and scripts/check-no-platform-cfg.sh, which fails on `cfg(target_os` or `cfg(target_arch` anywhere else under crates/elementium-app/src/, run from `just check`; and scripts/check-crate-boundaries.sh, which fails if any crate other than `elementium-app` depends on `bevy`, or if `elementium-app` depends on `matrix-sdk` directly (constitution VI), also run from `just check`
 - [ ] T047 Add the app skeleton: plugin modules crates/elementium-app/src/call/mod.rs, crates/elementium-app/src/share/mod.rs and crates/elementium-app/src/xr/mod.rs, and the async bridge between the tokio runtime and Bevy in crates/elementium-app/src/runtime.rs
 - [ ] T048 Write crates/elementium-app/tests/log_redaction.rs, which feeds an access token, a JWT, a call key and an SDP blob through the app's logging and fails if any appears in the output; run it red, then add the redacting tracing layer in crates/elementium-app/src/logging.rs (constitution IV)
 - [ ] T049 Confirm `just build` (Tauri app) and `cargo build -p elementium-app` both pass, and that `just check` runs the release-static and platform-cfg checks
