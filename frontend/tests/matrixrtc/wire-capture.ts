@@ -51,7 +51,8 @@ const MATRIX_TOKEN = /\b(?:syt|syr|mct|mat|mar)_[A-Za-z0-9_-]{10,}/g;
 const EVENT_ID = /\$[A-Za-z0-9+/_-]{20,}/g;
 const TEST_PASSWORD = /test-password-\d+/g;
 const BASE64_STD = /[A-Za-z0-9+/]{20,}={0,2}/g;
-const BASE64_URL = /[A-Za-z0-9_-]{20,}/g;
+// 32, not 20: device-id-laden state keys such as `_@user:host_DEVICE_m.call` form 20+ char runs.
+const BASE64_URL = /[A-Za-z0-9_-]{32,}/g;
 const QUERY_SECRET = /([?&](?:access_token|token|password)=)[^&#\s]*/g;
 
 /** A long run that looks like random base64: mixed case and a digit, so prose and paths pass. */
@@ -122,7 +123,19 @@ export function createRedactor(): Redactor {
     return v;
   };
 
-  return { value, text, url: text };
+  // Percent-decoded first: encoded `%40`/`%3A` glue ids into long runs that the base64 rule
+  // then mistakes for a secret, turning a readable state key into `<blob>`.
+  const url = (u: string): string => {
+    let decoded = u;
+    try {
+      decoded = decodeURIComponent(u);
+    } catch {
+      /* malformed escape: redact the raw text instead */
+    }
+    return text(decoded);
+  };
+
+  return { value, text, url };
 }
 
 export interface WireEntry {

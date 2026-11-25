@@ -73,6 +73,14 @@ describe("createRedactor", () => {
     expect(o).toContain("m.room.encrypted");
   });
 
+  test("a state-event url stays readable once percent-decoded", () => {
+    const u = createRedactor().url(
+      "http://localhost:8008/_matrix/client/v3/rooms/!EodM8Bpw1Zzust%3Alocalhost/state/org.matrix.msc3401.call.member/_%40tester1%3Alocalhost_DEVICEID01_m.call",
+    );
+    expect(u).toContain("/state/org.matrix.msc3401.call.member/_@tester1:localhost_DEVICEID01_m.call");
+    expect(u).toContain("!EodM8Bpw1Zzust:localhost");
+  });
+
   test("urls lose token query parameters", () => {
     const u = createRedactor().url(`http://localhost:8008/x?access_token=${FAKE_TOKEN}&a=b`);
     expect(u).not.toContain(FAKE_TOKEN);
