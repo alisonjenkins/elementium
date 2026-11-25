@@ -6,26 +6,38 @@ use tracing::{debug, warn};
 use crate::error::{Result, SecretStoreError};
 use crate::{SENSITIVE_KEYS, SERVICE_NAME, SecretStore};
 
-pub struct KeyringBackend;
+pub struct KeyringBackend {
+    /// Keyring service name every entry is filed under.
+    service: &'static str,
+}
 
-/// Build an OS-keyring `Entry` for `key`, mapping the (rare, environment-level)
-/// construction failure into our own error type.
-fn entry(key: &str) -> Result<Entry> {
-    Entry::new(SERVICE_NAME, key).map_err(SecretStoreError::Keyring)
+/// Build an OS-keyring `Entry` for `key` under `service`, mapping the (rare,
+/// environment-level) construction failure into our own error type.
+fn entry(service: &str, key: &str) -> Result<Entry> {
+    Entry::new(service, key).map_err(SecretStoreError::Keyring)
 }
 
 impl KeyringBackend {
-    /// Attempt to create a keyring backend by testing read/write/delete of a probe entry.
-    /// Returns `Err` if the OS keyring is unavailable.
+    /// Attempt to create a keyring backend under [`SERVICE_NAME`].
     ///
     /// # Errors
     /// Returns an error if the OS keyring cannot be reached, or the probe entry
     /// cannot be written, read back correctly, or deleted.
     pub fn try_new() -> Result<Self> {
+        Self::try_new_with_service(SERVICE_NAME)
+    }
+
+    /// Attempt to create a keyring backend filed under `service` by testing
+    /// read/write/delete of a probe entry. Returns `Err` if the OS keyring is unavailable.
+    ///
+    /// # Errors
+    /// Returns an error if the OS keyring cannot be reached, or the probe entry
+    /// cannot be written, read back correctly, or deleted.
+    pub fn try_new_with_service(service: &'static str) -> Result<Self> {
         let test_key = "__elementium_test";
         let test_value = "probe";
 
-        let entry = entry(test_key)?;
+        let entry = entry(service, test_key)?;
 
         entry
             .set_password(test_value)
@@ -42,13 +54,13 @@ impl KeyringBackend {
             .map_err(SecretStoreError::Keyring)?;
 
         debug!("OS keyring backend available");
-        Ok(Self)
+        Ok(Self { service })
     }
 }
 
 impl SecretStore for KeyringBackend {
     fn get(&self, key: &str) -> Result<Option<String>> {
-        let entry = entry(key)?;
+        let entry = entry(self.service, key)?;
 
         match entry.get_password() {
             Ok(val) => Ok(Some(val)),
@@ -61,13 +73,13 @@ impl SecretStore for KeyringBackend {
     }
 
     fn set(&self, key: &str, value: &str) -> Result<()> {
-        let entry = entry(key)?;
+        let entry = entry(self.service, key)?;
 
         entry.set_password(value).map_err(SecretStoreError::Keyring)
     }
 
     fn delete(&self, key: &str) -> Result<()> {
-        let entry = entry(key)?;
+        let entry = entry(self.service, key)?;
 
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()), // already gone

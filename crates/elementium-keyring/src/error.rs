@@ -50,6 +50,14 @@ pub enum SecretStoreError {
     #[error("secrets file output size overflowed")]
     OutputTooLarge,
 
+    /// The secrets path exists but is not a regular file owned by the current user: a symlink,
+    /// a directory, or another user's file. Refused rather than followed or overwritten.
+    #[error("secrets path {} is refused: {reason}", path.display())]
+    UnsafePath {
+        path: std::path::PathBuf,
+        reason: &'static str,
+    },
+
     #[error("serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
 
