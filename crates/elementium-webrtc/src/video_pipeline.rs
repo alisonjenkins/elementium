@@ -347,11 +347,15 @@ pub enum DecryptFailure {
 
 /// What one inbound video track has been through, cumulative. Three counts of the same
 /// stream so the stage that loses frames can be named.
+///
+/// `frames_decoded` is `None` until a decoder that reports to these counters has run: the
+/// LiveKit subscriber path decodes in `room.rs` and does not, and a zero there would read
+/// as "decoded nothing".
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InboundVideoSnapshot {
     pub frames_received: u64,
     pub frames_decrypted: u64,
-    pub frames_decoded: u64,
+    pub frames_decoded: Option<u64>,
     pub decrypt_failures_no_key: u64,
     pub decrypt_failures_bad_key: u64,
     pub keyframe_requests_sent: u64,
@@ -379,7 +383,7 @@ impl InboundVideoCounters {
     }
 
     pub fn record_decoded(&self) {
-        self.with(|s| s.frames_decoded = s.frames_decoded.saturating_add(1));
+        self.with(|s| bump_optional(&mut s.frames_decoded));
     }
 
     pub fn record_decrypt_failure(&self, why: DecryptFailure) {
@@ -583,8 +587,8 @@ mod tests {
             }
             handle.join().expect("clean exit");
 
-            assert_eq!(diagnostics.inbound("7").snapshot().frames_decoded, 1);
-            assert_eq!(diagnostics.inbound("8").snapshot().frames_decoded, 0);
+            assert_eq!(diagnostics.inbound("7").snapshot().frames_decoded, Some(1));
+            assert_eq!(diagnostics.inbound("8").snapshot().frames_decoded, None);
         }
     }
 
@@ -789,7 +793,7 @@ mod tests {
             let s = track.snapshot();
             assert_eq!(s.frames_received, 5);
             assert_eq!(s.frames_decrypted, 3);
-            assert_eq!(s.frames_decoded, 2);
+            assert_eq!(s.frames_decoded, Some(2));
             assert_eq!(s.decrypt_failures_no_key, 1);
             assert_eq!(s.decrypt_failures_bad_key, 2);
             assert_eq!(s.keyframe_requests_sent, 1);
