@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use elementium_types::{AudioFrame, MediaDevice, MediaDeviceKind, VideoFrame};
 
+use crate::BoxFuture;
 use crate::call_media::{
     CallMediaBackend, CallMediaCaps, CallState, CallStats, ConnectError, FrameKey, MediaSession,
     ParticipantId, SessionError, SfuGrant, TrackId, TrackKind, TransportStats,
@@ -32,11 +33,8 @@ use crate::secret::{
     SecretDeleteError, SecretGetError, SecretSetError, SecretStore, SecretStoreCaps,
     SecretStoreKind, SecretValue,
 };
-use crate::share_audio::{
-    AudioScope, ShareAudioBackend, ShareAudioCaps, ShareAudioError,
-};
+use crate::share_audio::{AudioScope, ShareAudioBackend, ShareAudioCaps, ShareAudioError};
 use crate::xr::{XrCaps, XrError, XrEvent, XrEventSink, XrRuntime};
-use crate::BoxFuture;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -60,7 +58,7 @@ impl<E> Script<E> {
 
     /// Consume the scripted refusal, if any.
     fn take(&self) -> Option<E> {
-        None
+        lock(&self.0).take()
     }
 }
 
@@ -246,7 +244,13 @@ impl AudioDevices for FakeAudioDevices {
         let refusal = self.list.take();
         Box::pin(async move {
             refusal.map_or_else(
-                || Ok(vec![device("fake-mic", "Fake microphone", MediaDeviceKind::AudioInput)]),
+                || {
+                    Ok(vec![device(
+                        "fake-mic",
+                        "Fake microphone",
+                        MediaDeviceKind::AudioInput,
+                    )])
+                },
                 Err,
             )
         })
@@ -256,7 +260,13 @@ impl AudioDevices for FakeAudioDevices {
         let refusal = self.list.take();
         Box::pin(async move {
             refusal.map_or_else(
-                || Ok(vec![device("fake-out", "Fake speaker", MediaDeviceKind::AudioOutput)]),
+                || {
+                    Ok(vec![device(
+                        "fake-out",
+                        "Fake speaker",
+                        MediaDeviceKind::AudioOutput,
+                    )])
+                },
                 Err,
             )
         })
@@ -323,7 +333,13 @@ impl CameraBackend for FakeCamera {
         let refusal = self.list.take();
         Box::pin(async move {
             refusal.map_or_else(
-                || Ok(vec![device("fake-cam", "Fake camera", MediaDeviceKind::VideoInput)]),
+                || {
+                    Ok(vec![device(
+                        "fake-cam",
+                        "Fake camera",
+                        MediaDeviceKind::VideoInput,
+                    )])
+                },
                 Err,
             )
         })
@@ -377,7 +393,9 @@ impl VideoEncoderFactory for FakeVideoEncoderFactory {
             return Err(error);
         }
         if !FAKE_CODECS.contains(&config.codec) {
-            return Err(EncoderError::UnsupportedCodec { codec: config.codec });
+            return Err(EncoderError::UnsupportedCodec {
+                codec: config.codec,
+            });
         }
         Ok(Box::new(FakeVideoEncoder {
             fail: Arc::clone(&self.encode),
@@ -432,7 +450,9 @@ impl VideoDecoderFactory for FakeVideoDecoderFactory {
             return Err(error);
         }
         if !FAKE_CODECS.contains(&config.codec) {
-            return Err(DecoderError::UnsupportedCodec { codec: config.codec });
+            return Err(DecoderError::UnsupportedCodec {
+                codec: config.codec,
+            });
         }
         Ok(Box::new(FakeVideoDecoder {
             fail: Arc::clone(&self.decode),
@@ -477,7 +497,10 @@ impl CallMediaBackend for FakeCallMedia {
         }
     }
 
-    fn connect(&self, _sfu: SfuGrant) -> BoxFuture<'_, Result<Box<dyn MediaSession>, ConnectError>> {
+    fn connect(
+        &self,
+        _sfu: SfuGrant,
+    ) -> BoxFuture<'_, Result<Box<dyn MediaSession>, ConnectError>> {
         let refusal = self.connect.take();
         let fail = Arc::clone(&self.session);
         Box::pin(async move {
@@ -505,7 +528,10 @@ struct FakeMediaSession {
 
 impl FakeMediaSession {
     fn new_track_id(&self) -> TrackId {
-        TrackId(format!("fake-track-{}", self.next_id.fetch_add(1, Ordering::Relaxed)))
+        TrackId(format!(
+            "fake-track-{}",
+            self.next_id.fetch_add(1, Ordering::Relaxed)
+        ))
     }
 }
 
@@ -529,13 +555,14 @@ impl MediaSession for FakeMediaSession {
                 return Err(error);
             }
             let mut published = lock(&self.published);
-            match published.iter().position(|id| *id == track_id) {
-                Some(position) => {
-                    published.remove(position);
-                    Ok(())
-                }
-                None => Err(SessionError::TrackNotFound { track_id }),
-            }
+            let removed = published
+                .iter()
+                .position(|id| *id == track_id)
+                .map(|position| published.remove(position));
+            drop(published);
+            removed
+                .map(|_| ())
+                .ok_or(SessionError::TrackNotFound { track_id })
         })
     }
 
@@ -613,7 +640,9 @@ impl SecretStore for FakeSecretStore {
             lock(&self.entries)
                 .get(key)
                 .cloned()
-                .ok_or_else(|| SecretGetError::NotFound { key: key.to_owned() })
+                .ok_or_else(|| SecretGetError::NotFound {
+                    key: key.to_owned(),
+                })
         })
     }
 
@@ -641,7 +670,9 @@ impl SecretStore for FakeSecretStore {
             lock(&self.entries)
                 .remove(key)
                 .map(|_| ())
-                .ok_or_else(|| SecretDeleteError::NotFound { key: key.to_owned() })
+                .ok_or_else(|| SecretDeleteError::NotFound {
+                    key: key.to_owned(),
+                })
         })
     }
 }
