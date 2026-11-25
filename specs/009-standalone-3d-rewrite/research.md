@@ -57,7 +57,7 @@ Facts:
 | # | Criterion | Result |
 |---|---|---|
 | 1 | Desktop, 500 items, 60 fps, legible | **Pass** (legibility hand-checked 2026-11-25) |
-| 2 | Text input: IME, cut and paste, selection | **Needs Alison** (automated part passes) |
+| 2 | Text input: IME, cut and paste, selection | **Pass** (hand-checked 2026-11-25) |
 | 3 | Browser, WebGPU, no WebGL2 fallback | **Pass**, with a size caveat |
 | 4 | OpenXR on Monado | **Blocked: no plugin for Bevy 0.20** (stop rule) |
 | 5 | Workspace deny-level clippy | **Pass**, one forced allow |
@@ -92,7 +92,8 @@ at about three lines a second.
 IME (`Window::ime_enabled`, `Ime` events, IME position follows the cursor), selection, and
 cut/copy/paste through `bevy_clipboard`. The example uses the stock widget. Automated part:
 the window opens, the field takes focus, the app exits cleanly (`--seconds 5`).
-- Needs Alison, under Wayland: `cargo run -p elementium-app --example spike_text_input
+- Hand check: passed 2026-11-25 under Wayland. Alison ran the example below and reported
+  "input works fine too". The steps were: `cargo run -p elementium-app --example spike_text_input
   --release`. Check (a) IME composition and commit with fcitx5 or ibus, which prints
   `ime preedit` and `ime commit` lines; (b) selection by shift+arrows, double click and drag;
   (c) ctrl+x, ctrl+c, ctrl+v within the field and to and from another application;
@@ -152,10 +153,9 @@ The Bevy side swaps the newest frame into an image asset.
   RGBA copy per frame and is a later optimisation. Camera and screen sources, and H.264,
   are not exercised.
 
-**Go or no-go.** Bevy 0.20.1 is **go** for US1 to US4 on criteria 3, 5 and 6 and on the
-automated parts of 1 and 2. Criterion 1's legibility hand check passed on 2026-11-25. One
-hand check remains (IME and clipboard under Wayland); the gate stays closed on it until
-Alison reports. Criterion 4 fails on the
+**Go or no-go.** Bevy 0.20.1 is **go** for US1 to US4 on criteria 1, 2, 3, 5 and 6.
+Both hand checks (legibility, and IME, selection and clipboard under Wayland) passed on
+2026-11-25, so the gate is open. Criterion 4 fails on the
 letter of the criterion (no released plugin for Bevy 0.20) and is raised above as a
 decision; it does not change the US1 to US4 plan.
 
