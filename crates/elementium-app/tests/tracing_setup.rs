@@ -4,7 +4,7 @@
 // A test that cannot set itself up should stop loudly.
 #![allow(clippy::expect_used)]
 
-use elementium_app::tracing_setup::{Tracing, TracingConfig, build};
+use elementium_app::tracing_setup::{Tracing, TracingConfig, bridge_log_records, build};
 
 const TOKEN: &str = "syt_YWxpY2U_AbCdEfGhIjKlMnOp_0aBcDe";
 
@@ -114,6 +114,22 @@ fn startup_opens_an_app_instance_span_with_a_correlation_id() {
             "{sink} lacks the correlation id {id}: {text}"
         );
     }
+}
+
+#[test]
+fn log_crate_records_reach_the_subscriber() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tracing = build(&config(&dir)).expect("build");
+    // wgpu and other dependencies log through the `log` crate. A second call must not panic.
+    bridge_log_records();
+    bridge_log_records();
+    log_inside_app_span(&tracing, || log::warn!("adapter lost from a log line"));
+
+    let buffered = tracing.diagnostics().lines().join("\n");
+    assert!(
+        buffered.contains("adapter lost from a log line"),
+        "the log record never reached the buffer: {buffered}"
+    );
 }
 
 #[test]

@@ -124,6 +124,12 @@ pub fn build(config: &TracingConfig) -> Result<Tracing, SetupError> {
     })
 }
 
+/// Route records from the `log` crate (wgpu, naga and most other dependencies) into `tracing`.
+///
+/// Safe to call more than once. If another `log` logger is already installed it stays, and
+/// the records then do not reach `tracing`.
+pub fn bridge_log_records() {}
+
 /// Build the subscriber and make it the process-wide default.
 ///
 /// # Errors

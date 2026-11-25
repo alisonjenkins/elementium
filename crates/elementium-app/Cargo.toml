@@ -17,6 +17,7 @@ tracing-subscriber = { workspace = true }
 # exist for wasm; the wasm build of spike_timeline must not pull them in.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tempfile = "3"
+log = "0.4"
 elementium-codec = { workspace = true }
 # R1 criterion 4: the headset spike. The released bevy_mod_openxr 0.6.0 requires Bevy 0.19, so
 # this is PR #212 (Bevy 0.20, openxr 0.22) at its head commit, unreviewed and unreleased.
