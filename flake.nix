@@ -149,6 +149,7 @@
           wayland
           libxkbcommon
           vulkan-loader
+          udev
           libx11
           libxcursor
           libxi
