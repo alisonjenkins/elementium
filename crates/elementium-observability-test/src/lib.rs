@@ -48,6 +48,27 @@ impl CapturedEvent {
     }
 }
 
+/// One captured `tracing` span: its metadata name, its fields (including any
+/// recorded after creation via `Span::record`), and the name of its parent span
+/// (`None` for a root span).
+#[derive(Debug, Clone)]
+pub struct CapturedSpan {
+    /// The `tracing` metadata name for this span (e.g. `"join_room"`).
+    pub name: String,
+    /// All recorded fields, keyed by field name, values stringified.
+    pub fields: HashMap<String, String>,
+    /// The name of the parent span, or `None` if this span is a root.
+    pub parent_name: Option<String>,
+}
+
+impl CapturedSpan {
+    /// Look up a field's stringified value by name.
+    #[must_use]
+    pub fn field(&self, key: &str) -> Option<&str> {
+        self.fields.get(key).map(String::as_str)
+    }
+}
+
 /// Collects an event's fields into a `HashMap<String, String>`.
 struct FieldVisitor<'a> {
     fields: &'a mut HashMap<String, String>,
@@ -160,6 +181,19 @@ impl LogCapture {
             .lock()
             .map(|guard| guard.clone())
             .unwrap_or_default()
+    }
+
+    /// All spans captured so far, in creation order.
+    // STUB (red phase): always empty until span capture is implemented.
+    #[must_use]
+    pub fn spans(&self) -> Vec<CapturedSpan> {
+        Vec::new()
+    }
+
+    /// Find the first captured span whose metadata name equals `name` exactly.
+    #[must_use]
+    pub fn find_span(&self, name: &str) -> Option<CapturedSpan> {
+        self.spans().into_iter().find(|s| s.name == name)
     }
 
     /// Find the first captured event whose message or metadata name contains
