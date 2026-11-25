@@ -269,6 +269,28 @@ before the transport was ready, but that is not verified.
 Not covered: the same run with `just test-app-call-video` (more participants, plus a share).
 Next evidence to get: the same spec with motion in the source, and with 3+ far participants.
 
+### M2 on str0m 0.26 (2026-11-25)
+
+Same setup as the 120 s baseline above (MJPEG test pattern on `/dev/video12`, one far
+participant, tree merged with the str0m 0.26 upgrade at f10f24f). Verdict: **unchanged, M2
+still does not reproduce.** T022 green. str0m 0.25/0.26 changed NACK recovery and
+incomplete-frame expiry, which is the receiving and retransmission side this run exercises
+only lightly (no loss), so this says nothing yet about behaviour under loss.
+
+| Measure | 0.16, 120 s | 0.26, 120 s |
+|---|---|---|
+| `encoder_kind` / codec | `software:vp8` / VP8 | `software:vp8` / VP8 |
+| far end `pliCount` | 0 -> 0 | 0 -> 0 |
+| far end `framesDecoded` | 50 -> 3626 | 60 -> 3637 |
+| far end `keyFramesDecoded` | 41 | 41 |
+| `keyframes_written` | 41 | 41 |
+| `keyframe_requests_received` / `_answered` | 1 / 1 | 1 / 1 |
+| `bitrate_actual_kbps` | ~1700 | ~1698 |
+| `fps_sent` | ~30 | ~30 |
+| `write_failures` | 241 | 242 |
+
+`write_failures` still appears, flat after the first report, as before.
+
 ## R6. Browser call media: a separate `CallMediaBackend`
 
 **Decision**: in the browser, use `RTCPeerConnection` via `web-sys`, with LiveKit signalling
