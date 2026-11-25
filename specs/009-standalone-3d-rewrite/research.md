@@ -1,0 +1,350 @@
+# Research: Standalone 3D Elementium
+
+**Feature**: [spec.md](./spec.md) · **Plan**: [plan.md](./plan.md) · **Date**: 2026-11-25
+
+Each item gives a Decision, its Rationale and the Alternatives rejected. Facts are tagged:
+
+- **[confirmed]**: a primary source fetched on 2026-11-25 says it (URL given).
+- **[unverified]**: from search snippets, press, or inference. It must be checked before a
+  task depends on it.
+
+Version numbers are the ones current on 2026-11-25. Every pin is re-checked at the start of
+the spike that uses it.
+
+---
+
+## R1. Rendering and 3D interface: Bevy, gated by a spike
+
+**Decision**: Bevy is the provisional engine. Native Linux uses wgpu's Vulkan back end. The
+browser uses WebGPU through wgpu. The headset uses OpenXR through a Bevy XR plugin. It stays
+provisional until a time-boxed spike (plan Phase 0, ~5 days) meets every exit criterion
+below. If any criterion fails, the plan returns here before any US1 task starts.
+
+Facts:
+
+- Bevy 0.20 was released on 2026-10-08. [confirmed: https://bevy.org/news/bevy-0-20/]
+- Its release notes do not confirm WebGPU as the browser default. They say only that mesh
+  shaders are not supported on the web. WebGL2 was the default in older releases.
+  [unverified: https://bevy.org/news/bevy-webgpu/]
+- `bevy_mod_openxr` 0.6.0 was published on 2026-06-20. Which Bevy release it targets has not
+  been checked. No OpenXR crate has been confirmed for Bevy 0.20.
+  [confirmed for the version; https://crates.io/api/v1/crates/bevy_mod_openxr]
+- The 0.20 notes do not mention world-space or 3D text. They cover 2D UI text only.
+  [confirmed absence in the release notes]
+
+**Spike exit criteria** (all must pass):
+
+1. **Desktop**: a 3D scene shows a scrolling list of 500 text items in world space at 60 fps
+   on the development machine (SC-007). Text must be legible at the planned reading distance.
+   That needs either a working world-space text path or a texture-backed panel approach
+   that has been measured.
+2. **Text input**: a text field takes IME input, cut and paste, and selection. Chat needs
+   this, and the 3D crates are weakest here.
+3. **Browser**: the same scene builds for `wasm32-unknown-unknown` and renders through WebGPU
+   in current Chromium, with no fallback to WebGL2. The binary size is recorded.
+4. **Headset**: an OpenXR plugin compatible with the chosen Bevy release renders the scene
+   on Monado (R8). If no compatible plugin exists, the spike records which Bevy release to
+   pin to get one.
+5. **Lints**: a crate that uses Bevy builds under the workspace's deny-level clippy set.
+   Every `#[allow]` Bevy's patterns force (for example, system functions with
+   `needless_pass_by_value`) is listed, with a reason, for Complexity Tracking.
+6. **Video texture**: a decoded I420 frame from `elementium-codec` uploads to a texture at
+   30 fps without blocking the render thread. US2 needs this for video tiles.
+
+**Rationale**: Bevy is the one Rust engine that targets all three surfaces on a single
+renderer (wgpu), and it has a maintained OpenXR path. The spec's Notes rule out Pharos's
+stack, so Bevy is the leading candidate. The spike makes sure its weak points (text, input,
+XR plugin lag) fail fast and cheaply.
+
+**Alternatives**:
+
+- **Raw wgpu with a custom scene graph**: full control, but text, input and layout all have
+  to be written from scratch. Kept as the fallback if Bevy fails criteria 1 or 2 but wgpu
+  passes 3.
+- **Fyrox**: has no browser or XR path that matches ours.
+- **egui rendered to textures in a wgpu scene**: good text and input, but not 3D-native. It
+  stays a candidate for criterion 1's panel approach: egui inside Bevy panels.
+
+## R2. Matrix client layer: matrix-rust-sdk
+
+**Decision**: Use `matrix-sdk` 0.19.1 with its sliding-sync room list, timeline, OAuth
+(next-gen auth) and end-to-end encryption, including recovery and key backup. Native builds
+use the SQLite store. The browser uses the `indexeddb` and `js` features.
+
+Facts:
+
+- Next-gen auth is available through `matrix_sdk::authentication::oauth` / `Client::oauth()`
+  (MSC3861). QR login is not available on wasm.
+  [confirmed: https://docs.rs/matrix-sdk/latest/matrix_sdk/authentication/oauth/index.html]
+- The `indexeddb` and `js` features exist. [confirmed: https://docs.rs/crate/matrix-sdk/latest/features]
+- **A `wasm32-unknown-unknown` build with IndexedDB has not been tested.** [unverified] Plan
+  task 0.4 builds a minimal client for wasm in week 1.
+- There is no native MatrixRTC module. See R3. [confirmed]
+
+**Rationale**: This is the SDK Element X uses. It covers FR-004 to FR-009 (sign-in,
+verification, recovery, the timeline and decryption) without us writing any crypto. It is
+the only mature Rust option.
+
+**Alternatives**: raw ruma with our own sync and vodozemac. Rejected as months of work that
+would duplicate the SDK and its security review.
+
+**Secret storage**: SDK tokens and the store passphrase go through `SecretStore`
+(contracts/platform-traits.md). In the browser, that is IndexedDB data encrypted with a key
+derived from a user passphrase. A browser cannot hold a secret without the user present;
+this is a stated limitation of FR-019, not a gap in the design.
+
+## R3. MatrixRTC signalling: written natively in Rust (the largest new piece)
+
+**Decision**: Write a new crate, `elementium-matrixrtc`. It covers membership events,
+transport discovery, the LiveKit JWT exchange and per-participant key distribution, all on
+top of `matrix-sdk`. It replaces what Element Call does inside the widget today. The wire
+shapes are in [contracts/matrixrtc-wire.md](./contracts/matrixrtc-wire.md).
+
+Facts:
+
+- `matrix-sdk` 0.19.1 has no MatrixRTC membership sending, no MSC4143 transport lookup, no
+  JWT exchange and no call-key code. [confirmed:
+  https://docs.rs/matrix-sdk/latest/matrix_sdk/]
+- `matrix-sdk-base` has read-side helpers for active calls (`room/call.rs`).
+  [unverified: search snippet]
+- `ruma-events` has a `call::member` module. [confirmed:
+  https://docs.rs/crate/ruma-events/0.34.0/source/src/call/member.rs]
+- Element Call v0.29.0 was released on 2026-11-24.
+  [confirmed: https://github.com/element-hq/element-call/releases]
+- matrix-js-sdk defines `org.matrix.msc3401.call.member` (legacy),
+  `org.matrix.msc4143.rtc.member` (new) and `io.element.call.encryption_keys`.
+  [confirmed: matrix-js-sdk `src/@types/event.ts`]
+- **Which membership type Element Call v0.29.0 sends by default is unknown.** [unverified]
+  Today's shims also watch `m.call.member` and `m.rtc.member`.
+- MSC4143 defines `m.rtc.member` as a sticky event and keys as encrypted to-device
+  `m.rtc.encryption_key`, with the unstable name `io.element.call.encryption_keys`.
+  The MSC's status is unknown.
+  [confirmed text: https://github.com/matrix-org/matrix-spec-proposals/blob/main/proposals/4143-matrix-rtc.md]
+
+**Method (constitution V, diagnosis before code)**: plan task 0.3 records what Element
+Call v0.29.0 actually puts on the wire, using the existing test-env and the Playwright
+harness. It captures the state events, to-device types and JWT request body, all redacted.
+That capture is checked in as test fixtures. The contract is then fixed to whatever the
+capture shows.
+
+**Interop rule**: read every membership type in the contract. Send the type the capture
+shows Element Call sending. Keep sending the legacy type in parallel for as long as Element
+Call still reads it.
+
+**Rationale**: FR-001 forbids the widget path, and the SDK has nothing native, so we must
+write it. Doing it as its own crate keeps it testable against the fixtures, with no media
+in the loop.
+
+**Alternatives**:
+
+- The SDK's `experimental-widgets` feature, with Element Call embedded. Rejected: it is
+  exactly the Element dependency FR-001 removes.
+- Waiting for upstream native support. Rejected: no timeline. If it lands, our crate's
+  public API stays the same and its internals can switch over.
+
+## R4. Call media on native targets: keep `elementium-webrtc`
+
+**Decision**: `CallMediaBackend` on native targets is `elementium-webrtc` (str0m 0.16 +
+`livekit-protocol` 0.7) with `elementium-e2ee` frame encryption, carried over unchanged
+behind the trait. Only its error type moves to per-surface enums.
+
+**Rationale**: it already joins LiveKit, publishes and subscribes, and encrypts frames in the
+format Element Call decrypts (spec "What is already true"). Rewriting working, tested media
+code would add risk and do nothing for any FR.
+
+**Alternatives**: the `livekit` Rust SDK (libwebrtc). Rejected: it adds a large C++ build
+and is a poor fit for aarch64 cross-builds. It also overlaps with code we already own.
+
+## R5. M2 (far-end keyframe-only video): diagnose on the current tree, now
+
+**Decision**: start the M2 diagnosis in Phase 0, in parallel with the spike, on the current
+Tauri tree. The fix lands in the carried-over crates, so the rewrite inherits it.
+
+**Method**:
+
+1. Reproduce with the existing harness (`just test-app-call*` with Element Call as far end).
+2. Add the counters in [contracts/call-diagnostics.md](./contracts/call-diagnostics.md) to
+   `elementium-webrtc` and `elementium-codec`.
+3. Write a failing test for SC-005's threshold (constitution III).
+4. Only then pick a cause.
+
+The backlog points to bitrate overshoot (about 5x the target) and keyframe-request handling.
+These are hypotheses, not findings (principle V).
+
+**Rationale**: M2 is in code that the rewrite keeps. Waiting for the 3D client would delay
+the fix by months, and the current tree already has the harness.
+
+## R6. Browser call media: a separate `CallMediaBackend`
+
+**Decision**: in the browser, use `RTCPeerConnection` via `web-sys`, with LiveKit signalling
+over a browser WebSocket and the shared `livekit-protocol` types. Frame E2EE uses
+`RTCRtpScriptTransform` where available, falling back to `createEncodedStreams`.
+
+Facts:
+
+- livekit-client's support check is `isInsertableStreamSupported() ||
+  isScriptTransformSupported()`. [confirmed: livekit-client `src/e2ee/utils.ts`]
+- Firefox shipped `RTCRtpScriptTransform` in 117. [unverified]
+- Firefox's `getDisplayMedia()` captures no audio. [confirmed:
+  https://caniuse.com/mdn-api_mediadevices_getdisplaymedia_audio_capture_support]
+- Chrome's audio support on Linux is [unverified].
+
+**Target compatibility map** [inferred, unverified until each target builds in Phase 0 or
+the phase concerned]:
+
+| Crate | Linux x86_64 | aarch64 (Steam Frame) | wasm32 (browser) |
+|---|---|---|---|
+| elementium-types | yes | yes | yes, expected |
+| elementium-e2ee | yes | yes | framing and crypto only; transport hook differs |
+| elementium-webrtc (str0m, tokio full, tungstenite, if-addrs) | yes | yes | **no**: needs sockets |
+| elementium-codec (libvpx, opus, openh264, VAAPI) | yes | software codecs expected; **no VAAPI** | **no** |
+| elementium-screen (PipeWire, portal, X11) | yes | not used (no share in US5) | **no** |
+| elementium-media (PipeWire, cpal) | yes | yes, if SteamOS ships PipeWire [unverified] | **no** |
+| elementium-keyring (Secret Service, file) | yes | file backend; Secret Service [unverified] | **no** |
+
+**Rationale**: the browser already has WebRTC and its own encoders. Shipping str0m to wasm is
+not possible, since it needs raw UDP. Only the transport is duplicated; signalling and frame
+formats are shared.
+
+**Limitation (FR-020)**: share audio in the browser depends on the browser. Where none is
+supplied, the UI says so (data-model PlatformBuild).
+
+## R7. Steam Frame: native aarch64 SteamOS, software codec first
+
+**Decision**: build a native `aarch64-unknown-linux-gnu` binary. Call media uses software
+codecs (libvpx and opus) first. A hardware encoder is only investigated once US5 runs.
+
+Facts:
+
+- The Steam Frame uses a Snapdragon 8 Gen 3 with Arm64 SteamOS. Valve says native Arm
+  software runs directly. [confirmed:
+  https://partner.steamgames.com/doc/steamhardware/steamframe/compatibility]
+- It has 16 GB of RAM. [unverified: press]
+- The OpenXR runtime's identity is [unverified]. No hardware video encode API (V4L2, Vulkan
+  Video or VA-API) has been found documented. [unverified]
+
+**Rationale**: software VP8 at headset call resolutions is expected to fit within a
+Snapdragon 8 Gen 3's CPU budget [unverified; measured in US5]. Picking a hardware API now
+would mean guessing.
+
+**Alternatives**: running the x86_64 build through translation. Rejected because Valve
+recommends native Arm, and translation would cost frame time on the headset.
+
+## R8. Headset stand-in before hardware: aarch64 build + Monado
+
+**Decision**: until a Steam Frame is available:
+
+- Test the XR path on the development machine with Monado.
+- Cross-build and run the aarch64 binary in CI or under emulation for non-XR checks.
+
+Facts:
+
+- Monado's `qwerty` driver (`QWERTY_ENABLE=1`) needs the debug GUI (`XRT_DEBUG_GUI=1`), so
+  it is not headless. [confirmed: https://monado.freedesktop.org/developing-with-monado.html]
+- An `XR_MND_headless` extension is mentioned. [unverified]
+- Monado on aarch64 is [unverified].
+
+**Consequence**: XR checks run locally with a display, not in headless CI, until a headless
+path is proven. US5's acceptance on real hardware stays a manual step (quickstart.md).
+
+## R9. Test harness: keep the far-end rig, retire the in-app JS
+
+**Decision**: keep `test-env/` (Synapse, nginx rtc-transports shim, livekit-server,
+lk-jwt-service) and `frontend/tests/matrixrtc/` (Playwright driving real Element Call in
+Chromium). That makes Element Call the interop far end for SC-005 and SC-006, and the
+source of the R3 wire captures. Retire `frontend/src/shim`, the renderer, autojoin, the
+Element Web scripts and the bundled Element Call (FR-002).
+
+**Rationale**: the far end must be the real Element Call (FR-012). That rig already exists
+and measures received video (`video-accounting.ts`). Only the Elementium side of each test
+changes: the Tauri app is replaced by the new binary, driven by a test control interface.
+
+**Note**: `test-env/README.md` records that Synapse has no MSC4143 `rtc/transports`
+endpoint. The nginx shim serves it. The native client must try that endpoint first and then
+fall back to `.well-known` `org.matrix.msc4143.rtc_foci` (contracts/matrixrtc-wire.md).
+
+## R10. Platform seams: one traits crate, implementations per platform
+
+**Decision**: one crate, `elementium-platform`, holds the traits in
+[contracts/platform-traits.md](./contracts/platform-traits.md). The existing crates provide
+the Linux implementations. The app crate picks implementations once at startup (Alison,
+2026-11-25).
+
+**Rationale**: FR-018a. Callers see only capabilities, so Windows and macOS are added
+without changes elsewhere.
+
+**Alternatives**: `cfg` at each call site. Rejected: it spreads platform knowledge into call
+and UI code, which is the coupling Alison asked to avoid.
+
+## R11. Repository and retirement order
+
+**Decision**: the rewrite stays in this repository (FR-024):
+
+1. New crates join the workspace alongside `src-tauri`.
+2. The Tauri app stays buildable until the new app reaches call and share parity (US2 + US3).
+   Until then, the Tauri app is the only working call client.
+3. Retirement then follows, one piece per commit: `src-tauri`, `frontend/src`,
+   `element-web-*`, `elementium.config.sh`, and the matching justfile recipes and flake
+   outputs.
+
+**Rationale**: retiring Tauri after US1 alone would leave no working call client for weeks.
+Removing pieces in separate commits keeps each one revertable (user git mandate).
+
+## R12. Fast edit-run loop: Bevy "fast compiles" from day one
+
+**Decision**: the fast-compile setup lands in phase 0a, as the first commit of the
+rendering spike, before any scene code. It is not deferred. It is measured against a
+budget: **an incremental rebuild after a one-line change to a UI system takes 3 s or
+less on ali-desktop**. The check is in quickstart.md §2. Alison asked for this on
+2026-11-25.
+
+Pieces:
+
+1. **Dynamic linking, dev only.** `elementium-app` gets a `dev` cargo feature that
+   enables `bevy/dynamic_linking`. `just dev` and `just run` pass `--features dev`.
+   - Release, wasm and aarch64 (Steam Frame) builds never enable it.
+   - A CI check builds the release binary and fails if it links `libbevy_dylib`.
+   - Bevy's setup page advises against shipping with dynamic linking. It also needs the
+     toolchain's `target-libdir` on `PATH` for `cargo test --doc`.
+     [confirmed: https://bevy.org/learn/quick-start/getting-started/setup/]
+2. **Linker.** The repo already links with mold, through `clang -fuse-ld=mold` in
+   `.cargo/config.toml` for `x86_64-unknown-linux-gnu`, and the flake devshell supplies
+   `mold`. Keep both.
+   - The alternative is lld (`-fuse-ld=lld`), or rust-lld where the toolchain defaults
+     to it.
+   - Bevy's page calls mold "up to 5×" faster than LLD, with caveats. It also says that
+     turning off dynamic linking *may* help mold ("[citation needed]" on the page). So
+     the 3 s budget is measured both ways, and the faster one is kept.
+   - An `aarch64-unknown-linux-gnu` linker entry is added in phase 7, not now.
+3. **Profiles.** Bevy recommends `[profile.dev] opt-level = 1` with
+   `[profile.dev.package."*"] opt-level = 3` [confirmed, same page].
+   - The workspace already has `package."*" = 3`, and the media crates are already at 3
+     (their comment in `Cargo.toml` explains why).
+   - Workspace `opt-level = 1` is adopted only if it stays within the 3 s budget.
+     `opt-level = 1` on app code costs compile time, and its benefit is mostly Bevy's
+     own code, which `package."*"` already covers.
+   - The spike measures both settings and records the result.
+4. **Nightly extras, opt-in only.** These go in a separate `devShells.nightly` in
+   `flake.nix`, using the nightly toolchain from the existing `rust-overlay` input with
+   `rustc-codegen-cranelift-preview`, plus a `.cargo/config.toml` variant that only
+   that shell selects. The default shell and CI stay on stable and must keep working.
+   - **Cranelift** for workspace crates; dependencies stay on LLVM. Bevy's page says
+     it is about 30% faster than LLVM, best on Linux, and does not yet work for wasm.
+   - **`-Zshare-generics=y`**, from Bevy's page.
+   - **`-Zthreads=N`**, the parallel front end. Bevy's page does not mention it; it is
+     included because Alison asked, and its effect is measured, not assumed.
+5. **Nix.** The default devshell already provides clang and mold. The `dev` feature
+   needs no Nix change. With dynamic linking, the dylib must be found at run time:
+   `cargo run` sets this up, but a binary started directly needs the toolchain
+   `target-libdir` on `LD_LIBRARY_PATH`. The devshell's `shellHook` exports that.
+
+**Fact gap**: Bevy's setup page gives no incremental rebuild figures. The 0.8–3.0 s
+range in Alison's request is not on the page that was fetched. The 3 s budget is
+therefore ours, and the spike records the numbers it actually measures.
+
+**Rationale**: a 3D UI is tuned by eye, many times an hour. A slow loop slows every later
+phase, so it is set up first and measured.
+
+**Alternatives**: hot reloading of systems (for example `bevy_simple_subsecond_system`
+or `dexterous_developer`). Not adopted now: they need nightly or extra tooling, and their
+support for Bevy 0.20 is [unverified]. They can be revisited if the 3 s budget fails.
