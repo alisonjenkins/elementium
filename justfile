@@ -270,9 +270,13 @@ test:
 test-crate crate:
     cargo test -p {{crate}}
 
-# Check all code compiles
-check:
+# Check all code compiles, and that a release build of the app stays statically linked
+check: check-release-static
     cargo check --workspace
+
+# Fail if the release app links the Bevy dylib (the `dev` feature must never ship)
+check-release-static:
+    ./scripts/check-release-static.sh
 
 # Run clippy lints
 lint:
