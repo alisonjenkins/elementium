@@ -7,6 +7,8 @@ description = "Audio/video capture and playback (cpal, nokhwa)"
 
 [dependencies]
 elementium-types = { workspace = true }
+# The backend traits this crate implements (`AudioDevices`, `CameraBackend`).
+elementium-platform = { workspace = true }
 # Pixel-layout conversion for the raw-capture paths. Capture's output contract is planar
 # YUV, so a source handing over RGB has to be converted somewhere, and doing it here keeps
 # every consumer of a captured frame dealing with one format.

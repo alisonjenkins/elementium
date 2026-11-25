@@ -4338,8 +4338,16 @@ dependencies = [
  "bevy",
  "bevy_mod_openxr",
  "bevy_mod_xr",
+ "dirs 6.0.0",
  "elementium-codec",
+ "elementium-types",
  "openxr",
+ "regex",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -4415,6 +4423,7 @@ dependencies = [
  "cpal 0.15.3",
  "elementium-codec",
  "elementium-observability-test",
+ "elementium-platform",
  "elementium-types",
  "jpeg-encoder",
  "libc",
