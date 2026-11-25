@@ -11,11 +11,13 @@
 pub mod capture;
 pub mod maybe_send;
 pub mod screen;
+pub mod share_audio;
 
 /// The source carried by an error variant. `Send + Sync` so errors cross threads natively.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 pub use capture::{AudioFrameSink, CaptureHandle, CaptureStopError, VideoFrameSink};
+pub use share_audio::{AudioScope, ShareAudioBackend, ShareAudioCaps, ShareAudioError};
 pub use maybe_send::{BoxFnOnce, BoxFuture, MaybeSend, MaybeSync, Sink};
 pub use screen::{
     CaptureStartError, PickError, PickRequest, ScreenCaptureBackend, ScreenCaptureCaps, ShareSource,
