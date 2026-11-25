@@ -1,5 +1,18 @@
 <!--
 Sync Impact Report
+- Version: 1.5.0 -> 1.6.0 (MINOR: new principle VII added; no principle removed or redefined)
+- Added: VII. Speak The Current Protocol; Extend It Only On Purpose (latest stable Matrix
+  spec and MatrixRTC/LiveKit MSC revisions, interop as the yardstick, namespaced optional
+  extensions, legacy forms only for interop and marked for removal, a pinned
+  protocol-versions record)
+- Modified: Governance (VII, like VI, adopted ahead of a failure)
+- Templates: plan-template.md OK (Constitution Check is filled per plan from this file);
+  spec-template.md OK; tasks-template.md OK (conformance tests are ordinary test tasks)
+- Propagated: spec 009 spec.md (FR-027), research.md (R15, protocol versions),
+  plan.md (Constitution Check), contracts/matrixrtc-wire.md, tasks.md
+- Deferred: none
+
+Previous report (1.4.0 -> 1.5.0)
 - Version: 1.4.0 -> 1.5.0 (MINOR: II, III and IV materially expanded; nothing removed)
 - Modified: II gains "Observability is designed in" (spans per boundary, correlation ids,
   media-health metrics, user-exportable diagnostics, signals asserted in tests);
@@ -223,6 +236,32 @@ change? Can this module's job be said in one sentence without "and"?
   review or commit message, and record a refactor task so the next change of that kind
   touches one.
 
+### VII. Speak The Current Protocol; Extend It Only On Purpose
+
+Elementium is one client among many in the same rooms and calls. It is only as useful as
+its interop with them, and every private variation of the protocol is a way for another
+client to fail to see us.
+
+- **Target the latest stable Matrix specification**, and the latest revisions of the
+  MatrixRTC and LiveKit SFU proposals (MSC4143, MSC4195 and the MSCs they depend on, such
+  as MSC4140 delayed events and MSC4354 sticky events). Where a proposal is not yet in a
+  stable spec release, use its unstable prefixes exactly as the proposal names them.
+- **Interop is the yardstick.** Current Element Call and the other current MatrixRTC
+  clients must see us, hear us and decrypt us, and we them. A wire shape is confirmed by
+  capturing what they send, then pinned by a fixture test, not by reading alone.
+- **An extension is deliberate, namespaced and optional.** Anything we add to the
+  protocol uses an unstable prefix or our own reversed-domain namespace, never a bare
+  `m.` name. It is recorded, with its reason, in an ADR or the feature's spec. Clients
+  that lack it must keep working with us: it degrades gracefully, never breaks a call.
+- **Legacy forms are kept only for interop, and are marked for removal.** A deprecated
+  shape (for example the old `m.call.member` and MSC3401 forms) is sent or read only
+  while a current client needs it. Its code says which client needs it, and a removal
+  task is recorded.
+- **The targeted versions are written down.** A pinned protocol-versions record (spec
+  version, MSC numbers and revisions, the Element Call and lk-jwt-service releases
+  tested against) lives with the feature and is reviewed when upstream releases or
+  merges a proposal. Moving to a new revision is a deliberate change with its own tests.
+
 ## Rust Standards
 
 The workspace denies `pedantic`, `nursery`, `unwrap_used`, `expect_used`, `indexing_slicing`,
@@ -250,7 +289,8 @@ This constitution supersedes convenience. A change that violates a principle is 
 rewritten or the principle is amended deliberately — not waived in passing.
 
 Amendments are made when a failure teaches something general. Each principle here was
-written after it was paid for, except VI, which was adopted ahead of the standalone rewrite
-(spec 009) at the maintainer's request, so the rewrite does not have to pay for it first.
+written after it was paid for, except VI and VII, which were adopted ahead of the standalone
+rewrite (spec 009) at the maintainer's request, so the rewrite does not have to pay for them
+first.
 
-**Version**: 1.5.0 | **Ratified**: 2026-08-09 | **Last Amended**: 2026-11-25
+**Version**: 1.6.0 | **Ratified**: 2026-08-09 | **Last Amended**: 2026-11-25
