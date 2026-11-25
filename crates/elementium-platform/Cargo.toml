@@ -10,6 +10,9 @@ description = "Platform back-end traits (screen, audio, codec, call media, secre
 fake = []
 
 [dependencies]
+elementium-types = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
 
 [lints]
 workspace = true

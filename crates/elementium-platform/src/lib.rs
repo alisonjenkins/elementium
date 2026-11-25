@@ -4,6 +4,19 @@
 //! implementations and the rest of the app depends only on the traits. This crate must not
 //! depend on anything platform-specific. See `specs/009-standalone-3d-rewrite/contracts/platform-traits.md`.
 
-pub mod maybe_send;
+// Item names repeat their module (`screen::ScreenCaptureBackend`) because they are re-exported
+// flat and read better there.
+#![allow(clippy::module_name_repetitions)]
 
+pub mod capture;
+pub mod maybe_send;
+pub mod screen;
+
+/// The source carried by an error variant. `Send + Sync` so errors cross threads natively.
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+pub use capture::{AudioFrameSink, CaptureHandle, CaptureStopError, VideoFrameSink};
 pub use maybe_send::{BoxFnOnce, BoxFuture, MaybeSend, MaybeSync, Sink};
+pub use screen::{
+    CaptureStartError, PickError, PickRequest, ScreenCaptureBackend, ScreenCaptureCaps, ShareSource,
+};
