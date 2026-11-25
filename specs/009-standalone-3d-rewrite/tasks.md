@@ -131,13 +131,13 @@ passed its gate.
 
 ### Linux implementations over the kept crates
 
-- [ ] T042 [P] Write tests for the screen backends' caps and error mapping (portal cancel becomes `Cancelled`, portal denial becomes `PermissionDenied`) in crates/elementium-screen/tests/backend.rs, and run them red
+- [x] T042 [P] Write tests for the screen backends' caps and error mapping (portal cancel becomes `Cancelled`, portal denial becomes `PermissionDenied`) in crates/elementium-screen/tests/backend.rs, and run them red
 - [ ] T043 [P] Write tests for device enumeration and camera errors in crates/elementium-media/tests/backend.rs, and run them red
 - [x] T044 [P] Write tests that the codec factories report hardware or software in caps and fall back to software when VAAPI is absent, in crates/elementium-codec/tests/factory.rs, and run them red
 - [x] T045 [P] Write tests that the keyring `SecretStore` falls back to the 0600 file, reports which store it used, and refuses to follow an existing path, in crates/elementium-keyring/tests/secret_store.rs, and run them red
 - [x] T046 [P] Write tests that `CallMediaBackend::connect` maps each signalling and transport failure to its own `ConnectError` variant, in crates/elementium-webrtc/tests/call_media.rs, and run them red
-- [ ] T047 Migrate `ScreenCapturer` from `ElementiumError` to the `ScreenCaptureBackend` error enum, and implement the trait for the Wayland and X11 capturers in crates/elementium-screen/src/traits.rs, crates/elementium-screen/src/wayland.rs and crates/elementium-screen/src/x11.rs
-- [ ] T048 [P] Implement `ShareAudioBackend` over the spec 008 per-application capture in crates/elementium-screen/src/share.rs
+- [x] T047 Migrate `ScreenCapturer` from `ElementiumError` to the `ScreenCaptureBackend` error enum, and implement the trait for the Wayland and X11 capturers in crates/elementium-screen/src/traits.rs, crates/elementium-screen/src/wayland.rs and crates/elementium-screen/src/x11.rs
+- [x] T048 [P] Implement `ShareAudioBackend` over the spec 008 per-application capture in crates/elementium-screen/src/share.rs
 - [ ] T049 [P] Implement `AudioDevices` and `CameraBackend` in crates/elementium-media/src/device_enumeration.rs and crates/elementium-media/src/camera.rs
 - [x] T050 [P] Implement `VideoEncoderFactory` and `VideoDecoderFactory` (VAAPI first, then software) in crates/elementium-codec/src/hardware.rs
 - [x] T051 [P] Implement `SecretStore` (Secret Service, then the encrypted 0600 file) in crates/elementium-keyring/src/lib.rs
