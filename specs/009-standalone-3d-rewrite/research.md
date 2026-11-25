@@ -331,8 +331,9 @@ Pieces:
    - **Cranelift** for workspace crates; dependencies stay on LLVM. Bevy's page says
      it is about 30% faster than LLVM, best on Linux, and does not yet work for wasm.
    - **`-Zshare-generics=y`**, from Bevy's page.
-   - **`-Zthreads=N`**, the parallel front end. Bevy's page does not mention it; it is
-     included because Alison asked, and its effect is measured, not assumed.
+   - **`-Zthreads=N`**, the parallel front end. It is on neither Bevy's page nor
+     Alison's request; this plan adds it as a candidate, and its effect is measured,
+     not assumed.
 5. **Nix.** The default devshell already provides clang and mold. The `dev` feature
    needs no Nix change. With dynamic linking, the dylib must be found at run time:
    `cargo run` sets this up, but a binary started directly needs the toolchain
