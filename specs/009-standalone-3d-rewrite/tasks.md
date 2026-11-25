@@ -42,27 +42,27 @@ meets the six exit criteria (R1).
 
 ### Fast compiles (first commit of the spike)
 
-- [ ] T001 Re-check Bevy 0.20's setup page against the guidance in R12, which came from the 0.19 page, and record what changed in specs/009-standalone-3d-rewrite/research.md (R12, "Source version")
-- [ ] T002 Create crates/elementium-app/Cargo.toml with `bevy = "0.20"` and `[features] dev = ["bevy/dynamic_linking"]`, plus crates/elementium-app/src/main.rs and crates/elementium-app/src/ui/mod.rs, and add the crate to `members` in Cargo.toml
-- [ ] T003 [P] Add the `app-dev` recipe (`cargo run -p elementium-app --features dev`) to justfile, leaving the Tauri `dev` recipe untouched
-- [ ] T004 [P] Export the toolchain `target-libdir` on `LD_LIBRARY_PATH` in the default devshell's `shellHook` in flake.nix, so a dynamically linked binary started outside `cargo run` finds the Bevy dylib
-- [ ] T005 [P] Add scripts/check-release-static.sh, which builds `elementium-app` in release and fails if `ldd` shows `libbevy_dylib`, and a `check-release-static` recipe in justfile that `just check` runs
-- [ ] T006 Measure the quickstart §2 rebuild on ali-desktop with mold, then with lld (`-fuse-ld=lld` in .cargo/config.toml), each at `[profile.dev] opt-level` 0 and 1 in Cargo.toml; keep the fastest combination and record all four times in specs/009-standalone-3d-rewrite/research.md (R12)
-- [ ] T007 Add `devShells.nightly` to flake.nix using the nightly toolchain from the `rust-overlay` input with `rustc-codegen-cranelift-preview`, and .cargo/nightly.toml with Cranelift for workspace crates, `-Zshare-generics=y` and `-Zthreads`, selected only by that shell
-- [ ] T008 Measure the quickstart §2 rebuild in the nightly shell with each extra on its own and all together, and record the times in specs/009-standalone-3d-rewrite/research.md (R12)
-- [ ] T009 If no setup reaches 3.0 s, apply the fallbacks in plan Open Risk 6, in order, re-measuring after each; record the outcome and, if the budget still fails, raise it with Alison in specs/009-standalone-3d-rewrite/research.md (R12)
+- [x] T001 Re-check Bevy 0.20's setup page against the guidance in R12, which came from the 0.19 page, and record what changed in specs/009-standalone-3d-rewrite/research.md (R12, "Source version")
+- [x] T002 Create crates/elementium-app/Cargo.toml with `bevy = "0.20"` and `[features] dev = ["bevy/dynamic_linking"]`, plus crates/elementium-app/src/main.rs and crates/elementium-app/src/ui/mod.rs, and add the crate to `members` in Cargo.toml
+- [x] T003 [P] Add the `app-dev` recipe (`cargo run -p elementium-app --features dev`) to justfile, leaving the Tauri `dev` recipe untouched
+- [x] T004 [P] Export the toolchain `target-libdir` on `LD_LIBRARY_PATH` in the default devshell's `shellHook` in flake.nix, so a dynamically linked binary started outside `cargo run` finds the Bevy dylib
+- [x] T005 [P] Add scripts/check-release-static.sh, which builds `elementium-app` in release and fails if `ldd` shows `libbevy_dylib`, and a `check-release-static` recipe in justfile that `just check` runs
+- [x] T006 Measure the quickstart §2 rebuild on ali-desktop with mold, then with lld (`-fuse-ld=lld` in .cargo/config.toml), each at `[profile.dev] opt-level` 0 and 1 in Cargo.toml; keep the fastest combination and record all four times in specs/009-standalone-3d-rewrite/research.md (R12)
+- [x] T007 Add `devShells.nightly` to flake.nix using the nightly toolchain from the `rust-overlay` input with `rustc-codegen-cranelift-preview`, and .cargo/nightly.toml with Cranelift for workspace crates, `-Zshare-generics=y` and `-Zthreads`, selected only by that shell
+- [x] T008 Measure the quickstart §2 rebuild in the nightly shell with each extra on its own and all together, and record the times in specs/009-standalone-3d-rewrite/research.md (R12)
+- [x] T009 If no setup reaches 3.0 s, apply the fallbacks in plan Open Risk 6, in order, re-measuring after each; record the outcome and, if the budget still fails, raise it with Alison in specs/009-standalone-3d-rewrite/research.md (R12)
 
 **Checkpoint**: rebuild time recorded (SC-010). `just check-release-static` passes.
 
 ### Rendering spike (R1 exit criteria 1–6)
 
-- [ ] T010 [P] Criterion 1: write crates/elementium-app/examples/spike_timeline.rs, a 3D scene with a scrolling list of 500 world-space text items and an on-screen fps counter; measure fps and legibility at reading distance
-- [ ] T011 [P] Criterion 2: write crates/elementium-app/examples/spike_text_input.rs, a text field with IME input, cut and paste, and selection; check each one by hand under Wayland
-- [ ] T012 [P] Criterion 6: write crates/elementium-app/examples/spike_video_texture.rs, which uploads decoded I420 frames from `elementium-codec` to a texture at 30 fps off the render thread
-- [ ] T013 Criterion 3: build `spike_timeline` for `wasm32-unknown-unknown`, pick the web build tool, render through WebGPU in Chromium with no WebGL2 fallback, and record the tool and binary size in specs/009-standalone-3d-rewrite/research.md (R1)
-- [ ] T014 Criterion 4: write crates/elementium-app/examples/spike_xr.rs on an OpenXR plugin compatible with the chosen Bevy release, and render it on Monado (`QWERTY_ENABLE=1 XRT_DEBUG_GUI=1`); if no plugin supports 0.20, record which Bevy release to pin
-- [ ] T015 Criterion 5: run `cargo clippy -p elementium-app --all-targets` under the workspace deny set, and list every `#[allow]` Bevy forces, with a reason, in specs/009-standalone-3d-rewrite/plan.md (Complexity Tracking)
-- [ ] T016 Record go or no-go per criterion in specs/009-standalone-3d-rewrite/research.md (R1), and pin the Bevy and OpenXR plugin versions in crates/elementium-app/Cargo.toml
+- [x] T010 [P] Criterion 1: write crates/elementium-app/examples/spike_timeline.rs, a 3D scene with a scrolling list of 500 world-space text items and an on-screen fps counter; measure fps and legibility at reading distance
+- [x] T011 [P] Criterion 2: write crates/elementium-app/examples/spike_text_input.rs, a text field with IME input, cut and paste, and selection; check each one by hand under Wayland
+- [x] T012 [P] Criterion 6: write crates/elementium-app/examples/spike_video_texture.rs, which uploads decoded I420 frames from `elementium-codec` to a texture at 30 fps off the render thread
+- [x] T013 Criterion 3: build `spike_timeline` for `wasm32-unknown-unknown`, pick the web build tool, render through WebGPU in Chromium with no WebGL2 fallback, and record the tool and binary size in specs/009-standalone-3d-rewrite/research.md (R1)
+- [x] T014 Criterion 4: write crates/elementium-app/examples/spike_xr.rs on an OpenXR plugin compatible with the chosen Bevy release, and render it on Monado (`QWERTY_ENABLE=1 XRT_DEBUG_GUI=1`); if no plugin supports 0.20, record which Bevy release to pin
+- [x] T015 Criterion 5: run `cargo clippy -p elementium-app --all-targets` under the workspace deny set, and list every `#[allow]` Bevy forces, with a reason, in specs/009-standalone-3d-rewrite/plan.md (Complexity Tracking)
+- [x] T016 Record go or no-go per criterion in specs/009-standalone-3d-rewrite/research.md (R1), and pin the Bevy and OpenXR plugin versions in crates/elementium-app/Cargo.toml
 
 **Checkpoint**: R1 go/no-go recorded. Versions pinned.
 
