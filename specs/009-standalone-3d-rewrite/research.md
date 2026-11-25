@@ -301,7 +301,8 @@ less on ali-desktop**. The check is in quickstart.md §2. Alison asked for this 
 Pieces:
 
 1. **Dynamic linking, dev only.** `elementium-app` gets a `dev` cargo feature that
-   enables `bevy/dynamic_linking`. `just dev` and `just run` pass `--features dev`.
+   enables `bevy/dynamic_linking`. `just app-dev` *(new)* passes `--features dev`.
+   It takes over the name `just dev` in phase 5, when the Tauri recipe is retired.
    - Release, wasm and aarch64 (Steam Frame) builds never enable it.
    - A CI check builds the release binary and fails if it links `libbevy_dylib`.
    - Bevy's setup page advises against shipping with dynamic linking. It also needs the

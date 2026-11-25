@@ -26,8 +26,8 @@ cd test-env && ./configure-synapse.sh && docker compose up -d && ./provision.sh
 
 ## 2. Fast edit-run loop (phase 0a, first commit; SC-010)
 
-`just dev` *(new meaning)* runs the new app with the `dev` feature, which turns on
-`bevy/dynamic_linking`:
+`just app-dev` *(new)* runs the new app with the `dev` feature, which turns on
+`bevy/dynamic_linking`. It becomes `just dev` in phase 5, when the Tauri recipe goes:
 
 ```bash
 cargo run -p elementium-app --features dev
