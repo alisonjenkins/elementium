@@ -8,6 +8,20 @@ description = "Standalone 3D Matrix client on Bevy (spec 009)"
 [dependencies]
 bevy = "0.20"
 
+# The examples that decode video use the codec crate, which links C libraries that do not
+# exist for wasm; the wasm build of spike_timeline must not pull them in.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+elementium-codec = { workspace = true }
+
+# The browser build renders through WebGPU only, with no WebGL2 fallback (R1 criterion 3).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Named fonts such as "sans-serif" resolve through the system. Chat needs the system's CJK
+# and emoji fallbacks, which Bevy's one bundled font lacks.
+bevy = { version = "0.20", features = ["system_font_discovery"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+bevy = { version = "0.20", features = ["webgpu"] }
+
 [features]
 # Dev loop only (R12): links Bevy as a dylib so a rebuild does not relink it. Never in
 # release, wasm or aarch64 builds; `just check-release-static` enforces that.
