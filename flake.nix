@@ -145,11 +145,17 @@
           gst_all_1.gst-plugins-good
           gst_all_1.gst-plugins-bad
           gst_all_1.gst-libav
-          # Bevy opens these with dlopen, so they must be on the search path at run time.
+          # Run-time libraries for crates/elementium-app and the codec it links in its
+          # examples. winit and wgpu open several of these with dlopen.
           wayland
           libxkbcommon
           vulkan-loader
           udev
+          libva
+          # libstdc++ for openh264, which the codec crate builds from C++.
+          stdenv.cc.cc.lib
+          # System font discovery (named fonts, CJK fallback).
+          fontconfig
           libx11
           libxcursor
           libxi
