@@ -96,6 +96,7 @@ Examples of foundational tasks (adjust based on your project):
 - [ ] T015 [US1] Implement [endpoint/feature] in src/[location]/[file].py
 - [ ] T016 [US1] Add validation and error handling
 - [ ] T017 [US1] Add logging for user story 1 operations
+- [ ] TXXX [US1] Run mutation testing on the crates this story touched; kill or justify every surviving mutant and record the caught percentage (constitution III)
 
 **Checkpoint**: At this point, User Story 1 should be fully functional and testable independently
 
@@ -118,6 +119,7 @@ Examples of foundational tasks (adjust based on your project):
 - [ ] T021 [US2] Implement [Service] in src/services/[service].py
 - [ ] T022 [US2] Implement [endpoint/feature] in src/[location]/[file].py
 - [ ] T023 [US2] Integrate with User Story 1 components (if needed)
+- [ ] TXXX [US2] Run mutation testing on the crates this story touched; kill or justify every surviving mutant and record the caught percentage (constitution III)
 
 **Checkpoint**: At this point, User Stories 1 AND 2 should both work independently
 
@@ -139,6 +141,7 @@ Examples of foundational tasks (adjust based on your project):
 - [ ] T026 [P] [US3] Create [Entity] model in src/models/[entity].py
 - [ ] T027 [US3] Implement [Service] in src/services/[service].py
 - [ ] T028 [US3] Implement [endpoint/feature] in src/[location]/[file].py
+- [ ] TXXX [US3] Run mutation testing on the crates this story touched; kill or justify every surviving mutant and record the caught percentage (constitution III)
 
 **Checkpoint**: All user stories should now be independently functional
 
