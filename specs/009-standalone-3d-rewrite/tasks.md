@@ -118,16 +118,16 @@ passed its gate.
 ### Platform traits (contracts/platform-traits.md)
 
 - [ ] T031 Set up mutation testing for the new crates: run `just mutants-diff` on a branch that touches crates/elementium-platform, set timeouts and any per-crate test options in .cargo/mutants.toml, and decide how wasm-only code in crates/elementium-web is mutation-tested (cargo-mutants runs host tests); record the decision in research R14
-- [ ] T032 Create crates/elementium-platform/Cargo.toml and crates/elementium-platform/src/lib.rs with the `MaybeSend` alias in crates/elementium-platform/src/maybe_send.rs (`Send` on native, not on wasm), and add the crate to `members` in Cargo.toml
-- [ ] T033 [P] Define the product name once in crates/elementium-types/src/product.rs: display name (`Photon`), reverse-DNS app id (`com.alisonjenkins.photon`), data-directory name and keyring service name (both the app id), each a `const`. Window titles, the OpenXR application name, the desktop file, the user agent and storage paths read these; nothing else spells the name (constitution VI, plan risk 8). Crate names stay as they are
-- [ ] T034 [P] Define `ScreenCaptureBackend`, `ScreenCaptureCaps` and its error enum (with `Cancelled` and `PermissionDenied`) in crates/elementium-platform/src/screen.rs
-- [ ] T035 [P] Define `ShareAudioBackend`, its caps and error enum in crates/elementium-platform/src/share_audio.rs
-- [ ] T036 [P] Define `AudioDevices` and `CameraBackend` with their caps and error enums in crates/elementium-platform/src/devices.rs
-- [ ] T037 [P] Define `VideoEncoderFactory` and `VideoDecoderFactory` with caps (hardware or software, codecs) and error enums in crates/elementium-platform/src/codec.rs
-- [ ] T038 [P] Define `CallMediaBackend`, `MediaSession`, `SfuGrant`, `TransportStats` and `ConnectError` in crates/elementium-platform/src/call_media.rs, with `TransportStats` matching contracts/call-diagnostics.md field for field
-- [ ] T039 [P] Define `SecretStore`, `SecretStoreKind` and its error enum in crates/elementium-platform/src/secret.rs
-- [ ] T040 [P] Define `XrRuntime` with session lifecycle and tracking-lost and restored events in crates/elementium-platform/src/xr.rs
-- [ ] T041 Write tests in crates/elementium-platform/tests/fakes.rs that a fake told to refuse returns the refusal variant, never an empty `Ok`; run them red, then add the fakes behind a `fake` feature in crates/elementium-platform/src/fake/mod.rs
+- [x] T032 Create crates/elementium-platform/Cargo.toml and crates/elementium-platform/src/lib.rs with the `MaybeSend` alias in crates/elementium-platform/src/maybe_send.rs (`Send` on native, not on wasm), and add the crate to `members` in Cargo.toml
+- [x] T033 [P] Define the product name once in crates/elementium-types/src/product.rs: display name (`Photon`), reverse-DNS app id (`com.alisonjenkins.photon`), data-directory name and keyring service name (both the app id), each a `const`. Window titles, the OpenXR application name, the desktop file, the user agent and storage paths read these; nothing else spells the name (constitution VI, plan risk 8). Crate names stay as they are
+- [x] T034 [P] Define `ScreenCaptureBackend`, `ScreenCaptureCaps` and its error enum (with `Cancelled` and `PermissionDenied`) in crates/elementium-platform/src/screen.rs
+- [x] T035 [P] Define `ShareAudioBackend`, its caps and error enum in crates/elementium-platform/src/share_audio.rs
+- [x] T036 [P] Define `AudioDevices` and `CameraBackend` with their caps and error enums in crates/elementium-platform/src/devices.rs
+- [x] T037 [P] Define `VideoEncoderFactory` and `VideoDecoderFactory` with caps (hardware or software, codecs) and error enums in crates/elementium-platform/src/codec.rs
+- [x] T038 [P] Define `CallMediaBackend`, `MediaSession`, `SfuGrant`, `TransportStats` and `ConnectError` in crates/elementium-platform/src/call_media.rs, with `TransportStats` matching contracts/call-diagnostics.md field for field
+- [x] T039 [P] Define `SecretStore`, `SecretStoreKind` and its error enum in crates/elementium-platform/src/secret.rs
+- [x] T040 [P] Define `XrRuntime` with session lifecycle and tracking-lost and restored events in crates/elementium-platform/src/xr.rs
+- [x] T041 Write tests in crates/elementium-platform/tests/fakes.rs that a fake told to refuse returns the refusal variant, never an empty `Ok`; run them red, then add the fakes behind a `fake` feature in crates/elementium-platform/src/fake/mod.rs
 
 ### Linux implementations over the kept crates
 
@@ -145,7 +145,7 @@ passed its gate.
 
 ### Client crate and app skeleton
 
-- [ ] T053 Write crates/elementium-platform/tests/traced.rs, which wraps each fake backend and asserts every trait call opens a span named for the operation, with the caller's correlation id, and records failures by variant; run it red, then add the `Traced<B>` wrapper in crates/elementium-platform/src/traced.rs (constitution II, VI)
+- [x] T053 Write crates/elementium-platform/tests/traced.rs, which wraps each fake backend and asserts every trait call opens a span named for the operation, with the caller's correlation id, and records failures by variant; run it red, then add the `Traced<B>` wrapper in crates/elementium-platform/src/traced.rs (constitution II, VI)
 - [ ] T054 Add a per-surface error enum in crates/elementium-client/src/error.rs, and a session type that stores its credentials through `SecretStore` in crates/elementium-client/src/session.rs
 - [ ] T055 Add the `PlatformBackends` builder in crates/elementium-app/src/platform.rs, which wraps every backend in `Traced` and is the only place a platform `cfg` may appear, and scripts/check-no-platform-cfg.sh, which fails on `cfg(target_os` or `cfg(target_arch` anywhere else under crates/elementium-app/src/, run from `just check`; and scripts/check-crate-boundaries.sh, which fails if any crate other than `elementium-app` depends on `bevy`, or if `elementium-app` depends on `matrix-sdk` directly (constitution VI), also run from `just check`
 - [ ] T056 Add the app skeleton: plugin modules crates/elementium-app/src/call/mod.rs, crates/elementium-app/src/share/mod.rs and crates/elementium-app/src/xr/mod.rs, and the async bridge between the tokio runtime and Bevy in crates/elementium-app/src/runtime.rs
