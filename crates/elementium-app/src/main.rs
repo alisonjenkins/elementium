@@ -18,9 +18,8 @@ const DIAGNOSTICS_LINES: usize = 2_000;
 fn init_tracing() -> Option<elementium_app::tracing_setup::Tracing> {
     use elementium_app::tracing_setup::{TracingConfig, init};
 
-    // Same location as the Tauri build, so a user finds both generations' logs together.
     let log_path = dirs::data_dir()?
-        .join("io.github.elementium")
+        .join(elementium_types::product::DATA_DIR_NAME)
         .join("logs")
         .join("elementium.log");
     // `RUST_LOG` overrides the default without a rebuild. Bevy's renderer is chatty below warn.
