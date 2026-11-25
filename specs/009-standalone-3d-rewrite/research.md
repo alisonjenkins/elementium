@@ -345,9 +345,22 @@ Pieces:
 range in Alison's request is not on the page that was fetched. The 3 s budget is
 therefore ours, and the spike records the numbers it actually measures.
 
-**Source version**: the setup page fetched is written for Bevy 0.19 (its snippets show
-`bevy = "0.19"`). The feature name, profile and linker guidance above is therefore
-[unverified] for 0.20. The spike's first commit re-checks it against the 0.20 page.
+**Source version**: re-checked on 2026-11-25 against
+https://bevy.org/learn/quick-start/getting-started/setup/ and
+https://bevy.org/news/bevy-0-20/. [confirmed]
+
+- The setup page still shows `bevy = "0.19"` in its snippets, 17 days after 0.20.0
+  (2026-10-08; 0.20.1 followed on 2026-10-28). It has not been rewritten for 0.20.
+- Its guidance is the same as the 0.19 text this record was written from: `dynamic_linking`
+  feature, mold or lld through `clang -fuse-ld=`, `[profile.dev] opt-level = 1` with
+  `package."*" = 3`, Cranelift via `[unstable] codegen-backend`, `-Zshare-generics=y`.
+  Nothing in R12 changes on its account.
+- The 0.20 release notes say nothing about compile times, `dynamic_linking`, linkers, or
+  the web back end. Their only web mention is that mesh shaders are unsupported there.
+- Page detail not in the earlier record: the mold line is
+  `-fuse-ld=/usr/bin/mold` (the repo uses `-fuse-ld=mold`, which is equivalent under Nix),
+  and `cargo test --doc` needs `rustc --print target-libdir` on `PATH` (R12 piece 1).
+  The 0.20 feature guidance itself is still unverified by a 0.20 build until T002.
 
 **Rationale**: a 3D UI is tuned by eye, many times an hour. A slow loop slows every later
 phase, so it is set up first and measured.
