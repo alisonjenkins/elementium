@@ -1,0 +1,4381 @@
+{
+  "meta": {
+    "element_call_version": "0.29.0",
+    "captured_at": "2026-11-25T12:35:44.919Z",
+    "room": "<room>"
+  },
+  "entries": [
+    {
+      "at": 1187,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "supported_api_versions",
+      "data": {}
+    },
+    {
+      "at": 1189,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "supported_api_versions",
+      "data": {}
+    },
+    {
+      "at": 1190,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "supported_api_versions",
+      "data": {},
+      "response": {
+        "supported_versions": [
+          "0.0.1",
+          "0.0.2",
+          "org.matrix.msc2762",
+          "org.matrix.msc2762_update_state",
+          "org.matrix.msc2871",
+          "org.matrix.msc2873",
+          "org.matrix.msc2931",
+          "org.matrix.msc2974",
+          "org.matrix.msc2876",
+          "org.matrix.msc3819",
+          "town.robin.msc3846",
+          "org.matrix.msc3869",
+          "org.matrix.msc3973",
+          "org.matrix.msc4039"
+        ]
+      }
+    },
+    {
+      "at": 1198,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "supported_api_versions",
+      "data": {},
+      "response": {
+        "supported_versions": [
+          "0.0.1",
+          "0.0.2",
+          "org.matrix.msc2762",
+          "org.matrix.msc2762_update_state",
+          "org.matrix.msc2871",
+          "org.matrix.msc2873",
+          "org.matrix.msc2931",
+          "org.matrix.msc2974",
+          "org.matrix.msc2876",
+          "org.matrix.msc3819",
+          "town.robin.msc3846",
+          "org.matrix.msc3869",
+          "org.matrix.msc3973",
+          "org.matrix.msc4039"
+        ]
+      }
+    },
+    {
+      "at": 1207,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "content_loaded",
+      "data": {}
+    },
+    {
+      "at": 1208,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "content_loaded",
+      "data": {}
+    },
+    {
+      "at": 1208,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "content_loaded",
+      "data": {},
+      "response": {}
+    },
+    {
+      "at": 1208,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "capabilities",
+      "data": {}
+    },
+    {
+      "at": 1209,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "content_loaded",
+      "data": {},
+      "response": {}
+    },
+    {
+      "at": 1210,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "capabilities",
+      "data": {}
+    },
+    {
+      "at": 1210,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "capabilities",
+      "data": {},
+      "response": {
+        "capabilities": [
+          "m.always_on_screen",
+          "org.matrix.msc4039.download_file",
+          "org.matrix.msc2762.timeline:!<blob>",
+          "org.matrix.msc2762.send.event:org.matrix.msc4075.call.notify",
+          "org.matrix.msc2762.send.event:org.matrix.msc4075.rtc.notification",
+          "org.matrix.msc2762.send.event:org.matrix.rageshake_request",
+          "org.matrix.msc2762.send.event:io.element.call.encryption_keys",
+          "org.matrix.msc2762.send.event:m.reaction",
+          "org.matrix.msc2762.send.event:m.room.redaction",
+          "org.matrix.msc2762.send.event:io.element.call.reaction",
+          "org.matrix.msc2762.send.event:org.matrix.msc4310.rtc.decline",
+          "org.matrix.msc2762.send.event:org.matrix.msc4143.rtc.member",
+          "org.matrix.msc2762.receive.event:org.matrix.rageshake_request",
+          "org.matrix.msc2762.receive.event:io.element.call.encryption_keys",
+          "org.matrix.msc2762.receive.event:m.reaction",
+          "org.matrix.msc2762.receive.event:m.room.redaction",
+          "org.matrix.msc2762.receive.event:io.element.call.reaction",
+          "org.matrix.msc2762.receive.event:org.matrix.msc4310.rtc.decline",
+          "org.matrix.msc2762.receive.event:org.matrix.msc4143.rtc.member",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@tester1:localhost",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#_@tester1:localhost_RNSPSRXKRQ_m.call",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@tester1:localhost_RNSPSRXKRQ_m.call",
+          "org.matrix.msc2762.receive.state_event:m.room.create",
+          "org.matrix.msc2762.receive.state_event:m.room.name",
+          "org.matrix.msc2762.receive.state_event:m.room.member",
+          "org.matrix.msc2762.receive.state_event:m.room.encryption",
+          "org.matrix.msc2762.receive.state_event:org.matrix.msc3401.call.member",
+          "org.matrix.msc3819.send.to_device:m.call.invite",
+          "org.matrix.msc3819.send.to_device:m.call.candidates",
+          "org.matrix.msc3819.send.to_device:m.call.answer",
+          "org.matrix.msc3819.send.to_device:m.call.hangup",
+          "org.matrix.msc3819.send.to_device:m.call.reject",
+          "org.matrix.msc3819.send.to_device:m.call.select_answer",
+          "org.matrix.msc3819.send.to_device:m.call.negotiate",
+          "org.matrix.msc3819.send.to_device:m.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.send.to_device:org.matrix.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.send.to_device:m.call.replaces",
+          "org.matrix.msc3819.send.to_device:io.element.call.encryption_keys",
+          "org.matrix.msc3819.receive.to_device:m.call.invite",
+          "org.matrix.msc3819.receive.to_device:m.call.candidates",
+          "org.matrix.msc3819.receive.to_device:m.call.answer",
+          "org.matrix.msc3819.receive.to_device:m.call.hangup",
+          "org.matrix.msc3819.receive.to_device:m.call.reject",
+          "org.matrix.msc3819.receive.to_device:m.call.select_answer",
+          "org.matrix.msc3819.receive.to_device:m.call.negotiate",
+          "org.matrix.msc3819.receive.to_device:m.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.receive.to_device:org.matrix.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.receive.to_device:m.call.replaces",
+          "org.matrix.msc3819.receive.to_device:io.element.call.encryption_keys",
+          "org.matrix.msc4157.send.delayed_event",
+          "org.matrix.msc4157.update_delayed_event",
+          "org.matrix.msc4407.send.sticky_event",
+          "org.matrix.msc4407.receive.sticky_event",
+          "org.matrix.msc4515.rtc_transports",
+          "org.matrix.msc4533.rtc_livekit_get_token",
+          "org.matrix.msc4533.rtc_livekit_delegate_delayed_leave"
+        ]
+      }
+    },
+    {
+      "at": 1212,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "capabilities",
+      "data": {},
+      "response": {
+        "capabilities": [
+          "m.always_on_screen",
+          "org.matrix.msc4039.download_file",
+          "org.matrix.msc2762.timeline:!<blob>",
+          "org.matrix.msc2762.send.event:org.matrix.msc4075.call.notify",
+          "org.matrix.msc2762.send.event:org.matrix.msc4075.rtc.notification",
+          "org.matrix.msc2762.send.event:org.matrix.rageshake_request",
+          "org.matrix.msc2762.send.event:io.element.call.encryption_keys",
+          "org.matrix.msc2762.send.event:m.reaction",
+          "org.matrix.msc2762.send.event:m.room.redaction",
+          "org.matrix.msc2762.send.event:io.element.call.reaction",
+          "org.matrix.msc2762.send.event:org.matrix.msc4310.rtc.decline",
+          "org.matrix.msc2762.send.event:org.matrix.msc4143.rtc.member",
+          "org.matrix.msc2762.receive.event:org.matrix.rageshake_request",
+          "org.matrix.msc2762.receive.event:io.element.call.encryption_keys",
+          "org.matrix.msc2762.receive.event:m.reaction",
+          "org.matrix.msc2762.receive.event:m.room.redaction",
+          "org.matrix.msc2762.receive.event:io.element.call.reaction",
+          "org.matrix.msc2762.receive.event:org.matrix.msc4310.rtc.decline",
+          "org.matrix.msc2762.receive.event:org.matrix.msc4143.rtc.member",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@tester1:localhost",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#_@tester1:localhost_RNSPSRXKRQ_m.call",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@tester1:localhost_RNSPSRXKRQ_m.call",
+          "org.matrix.msc2762.receive.state_event:m.room.create",
+          "org.matrix.msc2762.receive.state_event:m.room.name",
+          "org.matrix.msc2762.receive.state_event:m.room.member",
+          "org.matrix.msc2762.receive.state_event:m.room.encryption",
+          "org.matrix.msc2762.receive.state_event:org.matrix.msc3401.call.member",
+          "org.matrix.msc3819.send.to_device:m.call.invite",
+          "org.matrix.msc3819.send.to_device:m.call.candidates",
+          "org.matrix.msc3819.send.to_device:m.call.answer",
+          "org.matrix.msc3819.send.to_device:m.call.hangup",
+          "org.matrix.msc3819.send.to_device:m.call.reject",
+          "org.matrix.msc3819.send.to_device:m.call.select_answer",
+          "org.matrix.msc3819.send.to_device:m.call.negotiate",
+          "org.matrix.msc3819.send.to_device:m.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.send.to_device:org.matrix.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.send.to_device:m.call.replaces",
+          "org.matrix.msc3819.send.to_device:io.element.call.encryption_keys",
+          "org.matrix.msc3819.receive.to_device:m.call.invite",
+          "org.matrix.msc3819.receive.to_device:m.call.candidates",
+          "org.matrix.msc3819.receive.to_device:m.call.answer",
+          "org.matrix.msc3819.receive.to_device:m.call.hangup",
+          "org.matrix.msc3819.receive.to_device:m.call.reject",
+          "org.matrix.msc3819.receive.to_device:m.call.select_answer",
+          "org.matrix.msc3819.receive.to_device:m.call.negotiate",
+          "org.matrix.msc3819.receive.to_device:m.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.receive.to_device:org.matrix.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.receive.to_device:m.call.replaces",
+          "org.matrix.msc3819.receive.to_device:io.element.call.encryption_keys",
+          "org.matrix.msc4157.send.delayed_event",
+          "org.matrix.msc4157.update_delayed_event",
+          "org.matrix.msc4407.send.sticky_event",
+          "org.matrix.msc4407.receive.sticky_event",
+          "org.matrix.msc4515.rtc_transports",
+          "org.matrix.msc4533.rtc_livekit_get_token",
+          "org.matrix.msc4533.rtc_livekit_delegate_delayed_leave"
+        ]
+      }
+    },
+    {
+      "at": 1285,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "notify_capabilities",
+      "data": {
+        "requested": [
+          "m.always_on_screen",
+          "org.matrix.msc4039.download_file",
+          "org.matrix.msc2762.timeline:!<blob>",
+          "org.matrix.msc2762.send.event:org.matrix.msc4075.call.notify",
+          "org.matrix.msc2762.send.event:org.matrix.msc4075.rtc.notification",
+          "org.matrix.msc2762.send.event:org.matrix.rageshake_request",
+          "org.matrix.msc2762.send.event:io.element.call.encryption_keys",
+          "org.matrix.msc2762.send.event:m.reaction",
+          "org.matrix.msc2762.send.event:m.room.redaction",
+          "org.matrix.msc2762.send.event:io.element.call.reaction",
+          "org.matrix.msc2762.send.event:org.matrix.msc4310.rtc.decline",
+          "org.matrix.msc2762.send.event:org.matrix.msc4143.rtc.member",
+          "org.matrix.msc2762.receive.event:org.matrix.rageshake_request",
+          "org.matrix.msc2762.receive.event:io.element.call.encryption_keys",
+          "org.matrix.msc2762.receive.event:m.reaction",
+          "org.matrix.msc2762.receive.event:m.room.redaction",
+          "org.matrix.msc2762.receive.event:io.element.call.reaction",
+          "org.matrix.msc2762.receive.event:org.matrix.msc4310.rtc.decline",
+          "org.matrix.msc2762.receive.event:org.matrix.msc4143.rtc.member",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@tester1:localhost",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#_@tester1:localhost_RNSPSRXKRQ_m.call",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@tester1:localhost_RNSPSRXKRQ_m.call",
+          "org.matrix.msc2762.receive.state_event:m.room.create",
+          "org.matrix.msc2762.receive.state_event:m.room.name",
+          "org.matrix.msc2762.receive.state_event:m.room.member",
+          "org.matrix.msc2762.receive.state_event:m.room.encryption",
+          "org.matrix.msc2762.receive.state_event:org.matrix.msc3401.call.member",
+          "org.matrix.msc3819.send.to_device:m.call.invite",
+          "org.matrix.msc3819.send.to_device:m.call.candidates",
+          "org.matrix.msc3819.send.to_device:m.call.answer",
+          "org.matrix.msc3819.send.to_device:m.call.hangup",
+          "org.matrix.msc3819.send.to_device:m.call.reject",
+          "org.matrix.msc3819.send.to_device:m.call.select_answer",
+          "org.matrix.msc3819.send.to_device:m.call.negotiate",
+          "org.matrix.msc3819.send.to_device:m.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.send.to_device:org.matrix.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.send.to_device:m.call.replaces",
+          "org.matrix.msc3819.send.to_device:io.element.call.encryption_keys",
+          "org.matrix.msc3819.receive.to_device:m.call.invite",
+          "org.matrix.msc3819.receive.to_device:m.call.candidates",
+          "org.matrix.msc3819.receive.to_device:m.call.answer",
+          "org.matrix.msc3819.receive.to_device:m.call.hangup",
+          "org.matrix.msc3819.receive.to_device:m.call.reject",
+          "org.matrix.msc3819.receive.to_device:m.call.select_answer",
+          "org.matrix.msc3819.receive.to_device:m.call.negotiate",
+          "org.matrix.msc3819.receive.to_device:m.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.receive.to_device:org.matrix.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.receive.to_device:m.call.replaces",
+          "org.matrix.msc3819.receive.to_device:io.element.call.encryption_keys",
+          "org.matrix.msc4157.send.delayed_event",
+          "org.matrix.msc4157.update_delayed_event",
+          "org.matrix.msc4407.send.sticky_event",
+          "org.matrix.msc4407.receive.sticky_event",
+          "org.matrix.msc4515.rtc_transports",
+          "org.matrix.msc4533.rtc_livekit_get_token",
+          "org.matrix.msc4533.rtc_livekit_delegate_delayed_leave"
+        ],
+        "approved": [
+          "m.always_on_screen",
+          "org.matrix.msc2762.timeline:!<blob>",
+          "org.matrix.msc4157.send.delayed_event",
+          "org.matrix.msc4157.update_delayed_event",
+          "org.matrix.msc4407.send.sticky_event",
+          "org.matrix.msc4407.receive.sticky_event",
+          "org.matrix.msc4039.download_file",
+          "org.matrix.msc2762.receive.state_event:m.room.name",
+          "org.matrix.msc2762.receive.state_event:m.room.member",
+          "org.matrix.msc2762.receive.state_event:m.room.encryption",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@tester1:localhost",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#_@tester1:localhost_RNSPSRXKRQ_m.call",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@tester1:localhost_RNSPSRXKRQ_m.call",
+          "org.matrix.msc2762.receive.state_event:org.matrix.msc3401.call.member",
+          "org.matrix.msc2762.receive.state_event:m.room.create",
+          "org.matrix.msc2762.send.event:org.matrix.msc4075.call.notify",
+          "org.matrix.msc2762.send.event:org.matrix.msc4075.rtc.notification",
+          "org.matrix.msc2762.send.event:io.element.call.encryption_keys",
+          "org.matrix.msc2762.send.event:org.matrix.rageshake_request",
+          "org.matrix.msc2762.send.event:m.reaction",
+          "org.matrix.msc2762.send.event:m.room.redaction",
+          "org.matrix.msc2762.send.event:io.element.call.reaction",
+          "org.matrix.msc2762.send.event:org.matrix.msc4310.rtc.decline",
+          "org.matrix.msc2762.send.event:org.matrix.msc4143.rtc.member",
+          "org.matrix.msc2762.receive.event:io.element.call.encryption_keys",
+          "org.matrix.msc2762.receive.event:org.matrix.rageshake_request",
+          "org.matrix.msc2762.receive.event:m.reaction",
+          "org.matrix.msc2762.receive.event:m.room.redaction",
+          "org.matrix.msc2762.receive.event:io.element.call.reaction",
+          "org.matrix.msc2762.receive.event:org.matrix.msc4310.rtc.decline",
+          "org.matrix.msc2762.receive.event:org.matrix.msc4143.rtc.member",
+          "org.matrix.msc3819.send.to_device:m.call.invite",
+          "org.matrix.msc3819.receive.to_device:m.call.invite",
+          "org.matrix.msc3819.send.to_device:m.call.candidates",
+          "org.matrix.msc3819.receive.to_device:m.call.candidates",
+          "org.matrix.msc3819.send.to_device:m.call.answer",
+          "org.matrix.msc3819.receive.to_device:m.call.answer",
+          "org.matrix.msc3819.send.to_device:m.call.hangup",
+          "org.matrix.msc3819.receive.to_device:m.call.hangup",
+          "org.matrix.msc3819.send.to_device:m.call.reject",
+          "org.matrix.msc3819.receive.to_device:m.call.reject",
+          "org.matrix.msc3819.send.to_device:m.call.select_answer",
+          "org.matrix.msc3819.receive.to_device:m.call.select_answer",
+          "org.matrix.msc3819.send.to_device:m.call.negotiate",
+          "org.matrix.msc3819.receive.to_device:m.call.negotiate",
+          "org.matrix.msc3819.send.to_device:m.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.receive.to_device:m.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.send.to_device:org.matrix.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.receive.to_device:org.matrix.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.send.to_device:m.call.replaces",
+          "org.matrix.msc3819.receive.to_device:m.call.replaces",
+          "org.matrix.msc3819.send.to_device:io.element.call.encryption_keys",
+          "org.matrix.msc3819.receive.to_device:io.element.call.encryption_keys",
+          "org.matrix.msc4515.rtc_transports",
+          "org.matrix.msc4533.rtc_livekit_get_token",
+          "org.matrix.msc4533.rtc_livekit_delegate_delayed_leave"
+        ]
+      }
+    },
+    {
+      "at": 1286,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "theme_change",
+      "data": {
+        "name": "light"
+      }
+    },
+    {
+      "at": 1289,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "supported_api_versions",
+      "data": {}
+    },
+    {
+      "at": 1302,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "notify_capabilities",
+      "data": {
+        "requested": [
+          "m.always_on_screen",
+          "org.matrix.msc4039.download_file",
+          "org.matrix.msc2762.timeline:!<blob>",
+          "org.matrix.msc2762.send.event:org.matrix.msc4075.call.notify",
+          "org.matrix.msc2762.send.event:org.matrix.msc4075.rtc.notification",
+          "org.matrix.msc2762.send.event:org.matrix.rageshake_request",
+          "org.matrix.msc2762.send.event:io.element.call.encryption_keys",
+          "org.matrix.msc2762.send.event:m.reaction",
+          "org.matrix.msc2762.send.event:m.room.redaction",
+          "org.matrix.msc2762.send.event:io.element.call.reaction",
+          "org.matrix.msc2762.send.event:org.matrix.msc4310.rtc.decline",
+          "org.matrix.msc2762.send.event:org.matrix.msc4143.rtc.member",
+          "org.matrix.msc2762.receive.event:org.matrix.rageshake_request",
+          "org.matrix.msc2762.receive.event:io.element.call.encryption_keys",
+          "org.matrix.msc2762.receive.event:m.reaction",
+          "org.matrix.msc2762.receive.event:m.room.redaction",
+          "org.matrix.msc2762.receive.event:io.element.call.reaction",
+          "org.matrix.msc2762.receive.event:org.matrix.msc4310.rtc.decline",
+          "org.matrix.msc2762.receive.event:org.matrix.msc4143.rtc.member",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@tester1:localhost",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#_@tester1:localhost_RNSPSRXKRQ_m.call",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@tester1:localhost_RNSPSRXKRQ_m.call",
+          "org.matrix.msc2762.receive.state_event:m.room.create",
+          "org.matrix.msc2762.receive.state_event:m.room.name",
+          "org.matrix.msc2762.receive.state_event:m.room.member",
+          "org.matrix.msc2762.receive.state_event:m.room.encryption",
+          "org.matrix.msc2762.receive.state_event:org.matrix.msc3401.call.member",
+          "org.matrix.msc3819.send.to_device:m.call.invite",
+          "org.matrix.msc3819.send.to_device:m.call.candidates",
+          "org.matrix.msc3819.send.to_device:m.call.answer",
+          "org.matrix.msc3819.send.to_device:m.call.hangup",
+          "org.matrix.msc3819.send.to_device:m.call.reject",
+          "org.matrix.msc3819.send.to_device:m.call.select_answer",
+          "org.matrix.msc3819.send.to_device:m.call.negotiate",
+          "org.matrix.msc3819.send.to_device:m.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.send.to_device:org.matrix.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.send.to_device:m.call.replaces",
+          "org.matrix.msc3819.send.to_device:io.element.call.encryption_keys",
+          "org.matrix.msc3819.receive.to_device:m.call.invite",
+          "org.matrix.msc3819.receive.to_device:m.call.candidates",
+          "org.matrix.msc3819.receive.to_device:m.call.answer",
+          "org.matrix.msc3819.receive.to_device:m.call.hangup",
+          "org.matrix.msc3819.receive.to_device:m.call.reject",
+          "org.matrix.msc3819.receive.to_device:m.call.select_answer",
+          "org.matrix.msc3819.receive.to_device:m.call.negotiate",
+          "org.matrix.msc3819.receive.to_device:m.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.receive.to_device:org.matrix.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.receive.to_device:m.call.replaces",
+          "org.matrix.msc3819.receive.to_device:io.element.call.encryption_keys",
+          "org.matrix.msc4157.send.delayed_event",
+          "org.matrix.msc4157.update_delayed_event",
+          "org.matrix.msc4407.send.sticky_event",
+          "org.matrix.msc4407.receive.sticky_event",
+          "org.matrix.msc4515.rtc_transports",
+          "org.matrix.msc4533.rtc_livekit_get_token",
+          "org.matrix.msc4533.rtc_livekit_delegate_delayed_leave"
+        ],
+        "approved": [
+          "m.always_on_screen",
+          "org.matrix.msc2762.timeline:!<blob>",
+          "org.matrix.msc4157.send.delayed_event",
+          "org.matrix.msc4157.update_delayed_event",
+          "org.matrix.msc4407.send.sticky_event",
+          "org.matrix.msc4407.receive.sticky_event",
+          "org.matrix.msc4039.download_file",
+          "org.matrix.msc2762.receive.state_event:m.room.name",
+          "org.matrix.msc2762.receive.state_event:m.room.member",
+          "org.matrix.msc2762.receive.state_event:m.room.encryption",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@tester1:localhost",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#_@tester1:localhost_RNSPSRXKRQ_m.call",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@tester1:localhost_RNSPSRXKRQ_m.call",
+          "org.matrix.msc2762.receive.state_event:org.matrix.msc3401.call.member",
+          "org.matrix.msc2762.receive.state_event:m.room.create",
+          "org.matrix.msc2762.send.event:org.matrix.msc4075.call.notify",
+          "org.matrix.msc2762.send.event:org.matrix.msc4075.rtc.notification",
+          "org.matrix.msc2762.send.event:io.element.call.encryption_keys",
+          "org.matrix.msc2762.send.event:org.matrix.rageshake_request",
+          "org.matrix.msc2762.send.event:m.reaction",
+          "org.matrix.msc2762.send.event:m.room.redaction",
+          "org.matrix.msc2762.send.event:io.element.call.reaction",
+          "org.matrix.msc2762.send.event:org.matrix.msc4310.rtc.decline",
+          "org.matrix.msc2762.send.event:org.matrix.msc4143.rtc.member",
+          "org.matrix.msc2762.receive.event:io.element.call.encryption_keys",
+          "org.matrix.msc2762.receive.event:org.matrix.rageshake_request",
+          "org.matrix.msc2762.receive.event:m.reaction",
+          "org.matrix.msc2762.receive.event:m.room.redaction",
+          "org.matrix.msc2762.receive.event:io.element.call.reaction",
+          "org.matrix.msc2762.receive.event:org.matrix.msc4310.rtc.decline",
+          "org.matrix.msc2762.receive.event:org.matrix.msc4143.rtc.member",
+          "org.matrix.msc3819.send.to_device:m.call.invite",
+          "org.matrix.msc3819.receive.to_device:m.call.invite",
+          "org.matrix.msc3819.send.to_device:m.call.candidates",
+          "org.matrix.msc3819.receive.to_device:m.call.candidates",
+          "org.matrix.msc3819.send.to_device:m.call.answer",
+          "org.matrix.msc3819.receive.to_device:m.call.answer",
+          "org.matrix.msc3819.send.to_device:m.call.hangup",
+          "org.matrix.msc3819.receive.to_device:m.call.hangup",
+          "org.matrix.msc3819.send.to_device:m.call.reject",
+          "org.matrix.msc3819.receive.to_device:m.call.reject",
+          "org.matrix.msc3819.send.to_device:m.call.select_answer",
+          "org.matrix.msc3819.receive.to_device:m.call.select_answer",
+          "org.matrix.msc3819.send.to_device:m.call.negotiate",
+          "org.matrix.msc3819.receive.to_device:m.call.negotiate",
+          "org.matrix.msc3819.send.to_device:m.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.receive.to_device:m.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.send.to_device:org.matrix.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.receive.to_device:org.matrix.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.send.to_device:m.call.replaces",
+          "org.matrix.msc3819.receive.to_device:m.call.replaces",
+          "org.matrix.msc3819.send.to_device:io.element.call.encryption_keys",
+          "org.matrix.msc3819.receive.to_device:io.element.call.encryption_keys",
+          "org.matrix.msc4515.rtc_transports",
+          "org.matrix.msc4533.rtc_livekit_get_token",
+          "org.matrix.msc4533.rtc_livekit_delegate_delayed_leave"
+        ]
+      }
+    },
+    {
+      "at": 1303,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "notify_capabilities",
+      "data": {
+        "requested": [
+          "m.always_on_screen",
+          "org.matrix.msc4039.download_file",
+          "org.matrix.msc2762.timeline:!<blob>",
+          "org.matrix.msc2762.send.event:org.matrix.msc4075.call.notify",
+          "org.matrix.msc2762.send.event:org.matrix.msc4075.rtc.notification",
+          "org.matrix.msc2762.send.event:org.matrix.rageshake_request",
+          "org.matrix.msc2762.send.event:io.element.call.encryption_keys",
+          "org.matrix.msc2762.send.event:m.reaction",
+          "org.matrix.msc2762.send.event:m.room.redaction",
+          "org.matrix.msc2762.send.event:io.element.call.reaction",
+          "org.matrix.msc2762.send.event:org.matrix.msc4310.rtc.decline",
+          "org.matrix.msc2762.send.event:org.matrix.msc4143.rtc.member",
+          "org.matrix.msc2762.receive.event:org.matrix.rageshake_request",
+          "org.matrix.msc2762.receive.event:io.element.call.encryption_keys",
+          "org.matrix.msc2762.receive.event:m.reaction",
+          "org.matrix.msc2762.receive.event:m.room.redaction",
+          "org.matrix.msc2762.receive.event:io.element.call.reaction",
+          "org.matrix.msc2762.receive.event:org.matrix.msc4310.rtc.decline",
+          "org.matrix.msc2762.receive.event:org.matrix.msc4143.rtc.member",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@tester1:localhost",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#_@tester1:localhost_RNSPSRXKRQ_m.call",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@tester1:localhost_RNSPSRXKRQ_m.call",
+          "org.matrix.msc2762.receive.state_event:m.room.create",
+          "org.matrix.msc2762.receive.state_event:m.room.name",
+          "org.matrix.msc2762.receive.state_event:m.room.member",
+          "org.matrix.msc2762.receive.state_event:m.room.encryption",
+          "org.matrix.msc2762.receive.state_event:org.matrix.msc3401.call.member",
+          "org.matrix.msc3819.send.to_device:m.call.invite",
+          "org.matrix.msc3819.send.to_device:m.call.candidates",
+          "org.matrix.msc3819.send.to_device:m.call.answer",
+          "org.matrix.msc3819.send.to_device:m.call.hangup",
+          "org.matrix.msc3819.send.to_device:m.call.reject",
+          "org.matrix.msc3819.send.to_device:m.call.select_answer",
+          "org.matrix.msc3819.send.to_device:m.call.negotiate",
+          "org.matrix.msc3819.send.to_device:m.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.send.to_device:org.matrix.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.send.to_device:m.call.replaces",
+          "org.matrix.msc3819.send.to_device:io.element.call.encryption_keys",
+          "org.matrix.msc3819.receive.to_device:m.call.invite",
+          "org.matrix.msc3819.receive.to_device:m.call.candidates",
+          "org.matrix.msc3819.receive.to_device:m.call.answer",
+          "org.matrix.msc3819.receive.to_device:m.call.hangup",
+          "org.matrix.msc3819.receive.to_device:m.call.reject",
+          "org.matrix.msc3819.receive.to_device:m.call.select_answer",
+          "org.matrix.msc3819.receive.to_device:m.call.negotiate",
+          "org.matrix.msc3819.receive.to_device:m.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.receive.to_device:org.matrix.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.receive.to_device:m.call.replaces",
+          "org.matrix.msc3819.receive.to_device:io.element.call.encryption_keys",
+          "org.matrix.msc4157.send.delayed_event",
+          "org.matrix.msc4157.update_delayed_event",
+          "org.matrix.msc4407.send.sticky_event",
+          "org.matrix.msc4407.receive.sticky_event",
+          "org.matrix.msc4515.rtc_transports",
+          "org.matrix.msc4533.rtc_livekit_get_token",
+          "org.matrix.msc4533.rtc_livekit_delegate_delayed_leave"
+        ],
+        "approved": [
+          "m.always_on_screen",
+          "org.matrix.msc2762.timeline:!<blob>",
+          "org.matrix.msc4157.send.delayed_event",
+          "org.matrix.msc4157.update_delayed_event",
+          "org.matrix.msc4407.send.sticky_event",
+          "org.matrix.msc4407.receive.sticky_event",
+          "org.matrix.msc4039.download_file",
+          "org.matrix.msc2762.receive.state_event:m.room.name",
+          "org.matrix.msc2762.receive.state_event:m.room.member",
+          "org.matrix.msc2762.receive.state_event:m.room.encryption",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@tester1:localhost",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#_@tester1:localhost_RNSPSRXKRQ_m.call",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@tester1:localhost_RNSPSRXKRQ_m.call",
+          "org.matrix.msc2762.receive.state_event:org.matrix.msc3401.call.member",
+          "org.matrix.msc2762.receive.state_event:m.room.create",
+          "org.matrix.msc2762.send.event:org.matrix.msc4075.call.notify",
+          "org.matrix.msc2762.send.event:org.matrix.msc4075.rtc.notification",
+          "org.matrix.msc2762.send.event:io.element.call.encryption_keys",
+          "org.matrix.msc2762.send.event:org.matrix.rageshake_request",
+          "org.matrix.msc2762.send.event:m.reaction",
+          "org.matrix.msc2762.send.event:m.room.redaction",
+          "org.matrix.msc2762.send.event:io.element.call.reaction",
+          "org.matrix.msc2762.send.event:org.matrix.msc4310.rtc.decline",
+          "org.matrix.msc2762.send.event:org.matrix.msc4143.rtc.member",
+          "org.matrix.msc2762.receive.event:io.element.call.encryption_keys",
+          "org.matrix.msc2762.receive.event:org.matrix.rageshake_request",
+          "org.matrix.msc2762.receive.event:m.reaction",
+          "org.matrix.msc2762.receive.event:m.room.redaction",
+          "org.matrix.msc2762.receive.event:io.element.call.reaction",
+          "org.matrix.msc2762.receive.event:org.matrix.msc4310.rtc.decline",
+          "org.matrix.msc2762.receive.event:org.matrix.msc4143.rtc.member",
+          "org.matrix.msc3819.send.to_device:m.call.invite",
+          "org.matrix.msc3819.receive.to_device:m.call.invite",
+          "org.matrix.msc3819.send.to_device:m.call.candidates",
+          "org.matrix.msc3819.receive.to_device:m.call.candidates",
+          "org.matrix.msc3819.send.to_device:m.call.answer",
+          "org.matrix.msc3819.receive.to_device:m.call.answer",
+          "org.matrix.msc3819.send.to_device:m.call.hangup",
+          "org.matrix.msc3819.receive.to_device:m.call.hangup",
+          "org.matrix.msc3819.send.to_device:m.call.reject",
+          "org.matrix.msc3819.receive.to_device:m.call.reject",
+          "org.matrix.msc3819.send.to_device:m.call.select_answer",
+          "org.matrix.msc3819.receive.to_device:m.call.select_answer",
+          "org.matrix.msc3819.send.to_device:m.call.negotiate",
+          "org.matrix.msc3819.receive.to_device:m.call.negotiate",
+          "org.matrix.msc3819.send.to_device:m.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.receive.to_device:m.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.send.to_device:org.matrix.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.receive.to_device:org.matrix.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.send.to_device:m.call.replaces",
+          "org.matrix.msc3819.receive.to_device:m.call.replaces",
+          "org.matrix.msc3819.send.to_device:io.element.call.encryption_keys",
+          "org.matrix.msc3819.receive.to_device:io.element.call.encryption_keys",
+          "org.matrix.msc4515.rtc_transports",
+          "org.matrix.msc4533.rtc_livekit_get_token",
+          "org.matrix.msc4533.rtc_livekit_delegate_delayed_leave"
+        ]
+      },
+      "response": {}
+    },
+    {
+      "at": 1303,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "theme_change",
+      "data": {
+        "name": "light"
+      }
+    },
+    {
+      "at": 1304,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "theme_change",
+      "data": {
+        "name": "light"
+      },
+      "response": {}
+    },
+    {
+      "at": 1304,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "supported_api_versions",
+      "data": {}
+    },
+    {
+      "at": 1304,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "supported_api_versions",
+      "data": {},
+      "response": {
+        "supported_versions": [
+          "0.0.1",
+          "0.0.2",
+          "org.matrix.msc2762",
+          "org.matrix.msc2762_update_state",
+          "org.matrix.msc2871",
+          "org.matrix.msc2873",
+          "org.matrix.msc2931",
+          "org.matrix.msc2974",
+          "org.matrix.msc2876",
+          "org.matrix.msc3819",
+          "town.robin.msc3846",
+          "org.matrix.msc3869",
+          "org.matrix.msc3973",
+          "org.matrix.msc4039",
+          "org.matrix.msc4515",
+          "org.matrix.msc4533"
+        ]
+      }
+    },
+    {
+      "at": 1308,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "notify_capabilities",
+      "data": {
+        "requested": [
+          "m.always_on_screen",
+          "org.matrix.msc4039.download_file",
+          "org.matrix.msc2762.timeline:!<blob>",
+          "org.matrix.msc2762.send.event:org.matrix.msc4075.call.notify",
+          "org.matrix.msc2762.send.event:org.matrix.msc4075.rtc.notification",
+          "org.matrix.msc2762.send.event:org.matrix.rageshake_request",
+          "org.matrix.msc2762.send.event:io.element.call.encryption_keys",
+          "org.matrix.msc2762.send.event:m.reaction",
+          "org.matrix.msc2762.send.event:m.room.redaction",
+          "org.matrix.msc2762.send.event:io.element.call.reaction",
+          "org.matrix.msc2762.send.event:org.matrix.msc4310.rtc.decline",
+          "org.matrix.msc2762.send.event:org.matrix.msc4143.rtc.member",
+          "org.matrix.msc2762.receive.event:org.matrix.rageshake_request",
+          "org.matrix.msc2762.receive.event:io.element.call.encryption_keys",
+          "org.matrix.msc2762.receive.event:m.reaction",
+          "org.matrix.msc2762.receive.event:m.room.redaction",
+          "org.matrix.msc2762.receive.event:io.element.call.reaction",
+          "org.matrix.msc2762.receive.event:org.matrix.msc4310.rtc.decline",
+          "org.matrix.msc2762.receive.event:org.matrix.msc4143.rtc.member",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@tester1:localhost",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#_@tester1:localhost_RNSPSRXKRQ_m.call",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@tester1:localhost_RNSPSRXKRQ_m.call",
+          "org.matrix.msc2762.receive.state_event:m.room.create",
+          "org.matrix.msc2762.receive.state_event:m.room.name",
+          "org.matrix.msc2762.receive.state_event:m.room.member",
+          "org.matrix.msc2762.receive.state_event:m.room.encryption",
+          "org.matrix.msc2762.receive.state_event:org.matrix.msc3401.call.member",
+          "org.matrix.msc3819.send.to_device:m.call.invite",
+          "org.matrix.msc3819.send.to_device:m.call.candidates",
+          "org.matrix.msc3819.send.to_device:m.call.answer",
+          "org.matrix.msc3819.send.to_device:m.call.hangup",
+          "org.matrix.msc3819.send.to_device:m.call.reject",
+          "org.matrix.msc3819.send.to_device:m.call.select_answer",
+          "org.matrix.msc3819.send.to_device:m.call.negotiate",
+          "org.matrix.msc3819.send.to_device:m.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.send.to_device:org.matrix.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.send.to_device:m.call.replaces",
+          "org.matrix.msc3819.send.to_device:io.element.call.encryption_keys",
+          "org.matrix.msc3819.receive.to_device:m.call.invite",
+          "org.matrix.msc3819.receive.to_device:m.call.candidates",
+          "org.matrix.msc3819.receive.to_device:m.call.answer",
+          "org.matrix.msc3819.receive.to_device:m.call.hangup",
+          "org.matrix.msc3819.receive.to_device:m.call.reject",
+          "org.matrix.msc3819.receive.to_device:m.call.select_answer",
+          "org.matrix.msc3819.receive.to_device:m.call.negotiate",
+          "org.matrix.msc3819.receive.to_device:m.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.receive.to_device:org.matrix.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.receive.to_device:m.call.replaces",
+          "org.matrix.msc3819.receive.to_device:io.element.call.encryption_keys",
+          "org.matrix.msc4157.send.delayed_event",
+          "org.matrix.msc4157.update_delayed_event",
+          "org.matrix.msc4407.send.sticky_event",
+          "org.matrix.msc4407.receive.sticky_event",
+          "org.matrix.msc4515.rtc_transports",
+          "org.matrix.msc4533.rtc_livekit_get_token",
+          "org.matrix.msc4533.rtc_livekit_delegate_delayed_leave"
+        ],
+        "approved": [
+          "m.always_on_screen",
+          "org.matrix.msc2762.timeline:!<blob>",
+          "org.matrix.msc4157.send.delayed_event",
+          "org.matrix.msc4157.update_delayed_event",
+          "org.matrix.msc4407.send.sticky_event",
+          "org.matrix.msc4407.receive.sticky_event",
+          "org.matrix.msc4039.download_file",
+          "org.matrix.msc2762.receive.state_event:m.room.name",
+          "org.matrix.msc2762.receive.state_event:m.room.member",
+          "org.matrix.msc2762.receive.state_event:m.room.encryption",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@tester1:localhost",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#_@tester1:localhost_RNSPSRXKRQ_m.call",
+          "org.matrix.msc2762.send.state_event:org.matrix.msc3401.call.member#@tester1:localhost_RNSPSRXKRQ_m.call",
+          "org.matrix.msc2762.receive.state_event:org.matrix.msc3401.call.member",
+          "org.matrix.msc2762.receive.state_event:m.room.create",
+          "org.matrix.msc2762.send.event:org.matrix.msc4075.call.notify",
+          "org.matrix.msc2762.send.event:org.matrix.msc4075.rtc.notification",
+          "org.matrix.msc2762.send.event:io.element.call.encryption_keys",
+          "org.matrix.msc2762.send.event:org.matrix.rageshake_request",
+          "org.matrix.msc2762.send.event:m.reaction",
+          "org.matrix.msc2762.send.event:m.room.redaction",
+          "org.matrix.msc2762.send.event:io.element.call.reaction",
+          "org.matrix.msc2762.send.event:org.matrix.msc4310.rtc.decline",
+          "org.matrix.msc2762.send.event:org.matrix.msc4143.rtc.member",
+          "org.matrix.msc2762.receive.event:io.element.call.encryption_keys",
+          "org.matrix.msc2762.receive.event:org.matrix.rageshake_request",
+          "org.matrix.msc2762.receive.event:m.reaction",
+          "org.matrix.msc2762.receive.event:m.room.redaction",
+          "org.matrix.msc2762.receive.event:io.element.call.reaction",
+          "org.matrix.msc2762.receive.event:org.matrix.msc4310.rtc.decline",
+          "org.matrix.msc2762.receive.event:org.matrix.msc4143.rtc.member",
+          "org.matrix.msc3819.send.to_device:m.call.invite",
+          "org.matrix.msc3819.receive.to_device:m.call.invite",
+          "org.matrix.msc3819.send.to_device:m.call.candidates",
+          "org.matrix.msc3819.receive.to_device:m.call.candidates",
+          "org.matrix.msc3819.send.to_device:m.call.answer",
+          "org.matrix.msc3819.receive.to_device:m.call.answer",
+          "org.matrix.msc3819.send.to_device:m.call.hangup",
+          "org.matrix.msc3819.receive.to_device:m.call.hangup",
+          "org.matrix.msc3819.send.to_device:m.call.reject",
+          "org.matrix.msc3819.receive.to_device:m.call.reject",
+          "org.matrix.msc3819.send.to_device:m.call.select_answer",
+          "org.matrix.msc3819.receive.to_device:m.call.select_answer",
+          "org.matrix.msc3819.send.to_device:m.call.negotiate",
+          "org.matrix.msc3819.receive.to_device:m.call.negotiate",
+          "org.matrix.msc3819.send.to_device:m.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.receive.to_device:m.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.send.to_device:org.matrix.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.receive.to_device:org.matrix.call.sdp_stream_metadata_changed",
+          "org.matrix.msc3819.send.to_device:m.call.replaces",
+          "org.matrix.msc3819.receive.to_device:m.call.replaces",
+          "org.matrix.msc3819.send.to_device:io.element.call.encryption_keys",
+          "org.matrix.msc3819.receive.to_device:io.element.call.encryption_keys",
+          "org.matrix.msc4515.rtc_transports",
+          "org.matrix.msc4533.rtc_livekit_get_token",
+          "org.matrix.msc4533.rtc_livekit_delegate_delayed_leave"
+        ]
+      },
+      "response": {}
+    },
+    {
+      "at": 1308,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "theme_change",
+      "data": {
+        "name": "light"
+      },
+      "response": {}
+    },
+    {
+      "at": 1309,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "supported_api_versions",
+      "data": {},
+      "response": {
+        "supported_versions": [
+          "0.0.1",
+          "0.0.2",
+          "org.matrix.msc2762",
+          "org.matrix.msc2762_update_state",
+          "org.matrix.msc2871",
+          "org.matrix.msc2873",
+          "org.matrix.msc2931",
+          "org.matrix.msc2974",
+          "org.matrix.msc2876",
+          "org.matrix.msc3819",
+          "town.robin.msc3846",
+          "org.matrix.msc3869",
+          "org.matrix.msc3973",
+          "org.matrix.msc4039",
+          "org.matrix.msc4515",
+          "org.matrix.msc4533"
+        ]
+      }
+    },
+    {
+      "at": 1309,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {
+              "name": "wire capture"
+            },
+            "event_id": "$EVENT_1",
+            "origin_server_ts": 1795610056001,
+            "sender": "@tester1:localhost",
+            "state_key": "",
+            "type": "m.room.name",
+            "unsigned": {
+              "age": 792
+            },
+            "room_id": "!<blob>"
+          },
+          {
+            "content": {
+              "displayname": "tester1",
+              "membership": "join"
+            },
+            "event_id": "$EVENT_2",
+            "origin_server_ts": 1795610055983,
+            "sender": "@tester1:localhost",
+            "state_key": "@tester1:localhost",
+            "type": "m.room.member",
+            "unsigned": {
+              "age": 810
+            },
+            "room_id": "!<blob>"
+          },
+          {
+            "content": {
+              "displayname": "tester2",
+              "membership": "join"
+            },
+            "event_id": "$EVENT_3",
+            "origin_server_ts": 1795610056025,
+            "sender": "@tester2:localhost",
+            "state_key": "@tester2:localhost",
+            "type": "m.room.member",
+            "unsigned": {
+              "age": 768
+            },
+            "room_id": "!<blob>"
+          },
+          {
+            "content": {
+              "algorithm": "m.megolm.v1.aes-sha2"
+            },
+            "event_id": "$EVENT_4",
+            "origin_server_ts": 1795610056000,
+            "sender": "@tester1:localhost",
+            "state_key": "",
+            "type": "m.room.encryption",
+            "unsigned": {
+              "age": 793
+            },
+            "room_id": "!<blob>"
+          },
+          {
+            "content": {
+              "room_version": "12"
+            },
+            "event_id": "$EVENT_5",
+            "origin_server_ts": 1795610055966,
+            "room_id": "!<blob>",
+            "sender": "@tester1:localhost",
+            "state_key": "",
+            "type": "m.room.create",
+            "unsigned": {
+              "age": 827
+            }
+          }
+        ]
+      }
+    },
+    {
+      "at": 1310,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {
+              "name": "wire capture"
+            },
+            "event_id": "$EVENT_1",
+            "origin_server_ts": 1795610056001,
+            "sender": "@tester1:localhost",
+            "state_key": "",
+            "type": "m.room.name",
+            "unsigned": {
+              "age": 792
+            },
+            "room_id": "!<blob>"
+          },
+          {
+            "content": {
+              "displayname": "tester1",
+              "membership": "join"
+            },
+            "event_id": "$EVENT_2",
+            "origin_server_ts": 1795610055983,
+            "sender": "@tester1:localhost",
+            "state_key": "@tester1:localhost",
+            "type": "m.room.member",
+            "unsigned": {
+              "age": 810
+            },
+            "room_id": "!<blob>"
+          },
+          {
+            "content": {
+              "displayname": "tester2",
+              "membership": "join"
+            },
+            "event_id": "$EVENT_3",
+            "origin_server_ts": 1795610056025,
+            "sender": "@tester2:localhost",
+            "state_key": "@tester2:localhost",
+            "type": "m.room.member",
+            "unsigned": {
+              "age": 768
+            },
+            "room_id": "!<blob>"
+          },
+          {
+            "content": {
+              "algorithm": "m.megolm.v1.aes-sha2"
+            },
+            "event_id": "$EVENT_4",
+            "origin_server_ts": 1795610056000,
+            "sender": "@tester1:localhost",
+            "state_key": "",
+            "type": "m.room.encryption",
+            "unsigned": {
+              "age": 793
+            },
+            "room_id": "!<blob>"
+          },
+          {
+            "content": {
+              "room_version": "12"
+            },
+            "event_id": "$EVENT_5",
+            "origin_server_ts": 1795610055966,
+            "room_id": "!<blob>",
+            "sender": "@tester1:localhost",
+            "state_key": "",
+            "type": "m.room.create",
+            "unsigned": {
+              "age": 827
+            }
+          }
+        ]
+      }
+    },
+    {
+      "at": 1311,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {
+              "name": "wire capture"
+            },
+            "event_id": "$EVENT_1",
+            "origin_server_ts": 1795610056001,
+            "sender": "@tester1:localhost",
+            "state_key": "",
+            "type": "m.room.name",
+            "unsigned": {
+              "age": 792
+            },
+            "room_id": "!<blob>"
+          },
+          {
+            "content": {
+              "displayname": "tester1",
+              "membership": "join"
+            },
+            "event_id": "$EVENT_2",
+            "origin_server_ts": 1795610055983,
+            "sender": "@tester1:localhost",
+            "state_key": "@tester1:localhost",
+            "type": "m.room.member",
+            "unsigned": {
+              "age": 810
+            },
+            "room_id": "!<blob>"
+          },
+          {
+            "content": {
+              "displayname": "tester2",
+              "membership": "join"
+            },
+            "event_id": "$EVENT_3",
+            "origin_server_ts": 1795610056025,
+            "sender": "@tester2:localhost",
+            "state_key": "@tester2:localhost",
+            "type": "m.room.member",
+            "unsigned": {
+              "age": 768
+            },
+            "room_id": "!<blob>"
+          },
+          {
+            "content": {
+              "algorithm": "m.megolm.v1.aes-sha2"
+            },
+            "event_id": "$EVENT_4",
+            "origin_server_ts": 1795610056000,
+            "sender": "@tester1:localhost",
+            "state_key": "",
+            "type": "m.room.encryption",
+            "unsigned": {
+              "age": 793
+            },
+            "room_id": "!<blob>"
+          },
+          {
+            "content": {
+              "room_version": "12"
+            },
+            "event_id": "$EVENT_5",
+            "origin_server_ts": 1795610055966,
+            "room_id": "!<blob>",
+            "sender": "@tester1:localhost",
+            "state_key": "",
+            "type": "m.room.create",
+            "unsigned": {
+              "age": 827
+            }
+          }
+        ]
+      },
+      "response": {}
+    },
+    {
+      "at": 1360,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {
+              "name": "wire capture"
+            },
+            "event_id": "$EVENT_1",
+            "origin_server_ts": 1795610056001,
+            "sender": "@tester1:localhost",
+            "state_key": "",
+            "type": "m.room.name",
+            "unsigned": {
+              "age": 792
+            },
+            "room_id": "!<blob>"
+          },
+          {
+            "content": {
+              "displayname": "tester1",
+              "membership": "join"
+            },
+            "event_id": "$EVENT_2",
+            "origin_server_ts": 1795610055983,
+            "sender": "@tester1:localhost",
+            "state_key": "@tester1:localhost",
+            "type": "m.room.member",
+            "unsigned": {
+              "age": 810
+            },
+            "room_id": "!<blob>"
+          },
+          {
+            "content": {
+              "displayname": "tester2",
+              "membership": "join"
+            },
+            "event_id": "$EVENT_3",
+            "origin_server_ts": 1795610056025,
+            "sender": "@tester2:localhost",
+            "state_key": "@tester2:localhost",
+            "type": "m.room.member",
+            "unsigned": {
+              "age": 768
+            },
+            "room_id": "!<blob>"
+          },
+          {
+            "content": {
+              "algorithm": "m.megolm.v1.aes-sha2"
+            },
+            "event_id": "$EVENT_4",
+            "origin_server_ts": 1795610056000,
+            "sender": "@tester1:localhost",
+            "state_key": "",
+            "type": "m.room.encryption",
+            "unsigned": {
+              "age": 793
+            },
+            "room_id": "!<blob>"
+          },
+          {
+            "content": {
+              "room_version": "12"
+            },
+            "event_id": "$EVENT_5",
+            "origin_server_ts": 1795610055966,
+            "room_id": "!<blob>",
+            "sender": "@tester1:localhost",
+            "state_key": "",
+            "type": "m.room.create",
+            "unsigned": {
+              "age": 827
+            }
+          }
+        ]
+      },
+      "response": {}
+    },
+    {
+      "at": 1364,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "io.element.device_mute",
+      "data": {
+        "audio_enabled": true,
+        "video_enabled": true
+      }
+    },
+    {
+      "at": 1365,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "io.element.device_mute",
+      "data": {
+        "audio_enabled": true,
+        "video_enabled": true
+      }
+    },
+    {
+      "at": 1365,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "io.element.device_mute",
+      "data": {
+        "audio_enabled": true,
+        "video_enabled": true
+      },
+      "response": {}
+    },
+    {
+      "at": 1426,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "io.element.device_mute",
+      "data": {
+        "audio_enabled": true,
+        "video_enabled": true
+      },
+      "response": {}
+    },
+    {
+      "at": 1550,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "io.element.join",
+      "data": {}
+    },
+    {
+      "at": 1551,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "set_always_on_screen",
+      "data": {
+        "value": true
+      }
+    },
+    {
+      "at": 1579,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "io.element.join",
+      "data": {}
+    },
+    {
+      "at": 1580,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "io.element.join",
+      "data": {},
+      "response": {}
+    },
+    {
+      "at": 1589,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "set_always_on_screen",
+      "data": {
+        "value": true
+      }
+    },
+    {
+      "at": 1590,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "set_always_on_screen",
+      "data": {
+        "value": true
+      },
+      "response": {}
+    },
+    {
+      "at": 1592,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "io.element.join",
+      "data": {},
+      "response": {}
+    },
+    {
+      "at": 1595,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "set_always_on_screen",
+      "data": {
+        "value": true
+      },
+      "response": {}
+    },
+    {
+      "at": 31559,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "get_openid",
+      "data": {}
+    },
+    {
+      "at": 31560,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "get_openid",
+      "data": {}
+    },
+    {
+      "at": 31568,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "get_openid",
+      "data": {},
+      "response": {
+        "state": "allowed",
+        "access_token": "<token>",
+        "token_type": "Bearer",
+        "matrix_server_name": "localhost",
+        "expires_in": 3600
+      }
+    },
+    {
+      "at": 31568,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "get_openid",
+      "data": {},
+      "response": {
+        "state": "allowed",
+        "access_token": "<token>",
+        "token_type": "Bearer",
+        "matrix_server_name": "localhost",
+        "expires_in": 3600
+      }
+    },
+    {
+      "at": 31569,
+      "kind": "http",
+      "frame": "top",
+      "method": "POST",
+      "url": "http://localhost:8008/_matrix/client/v3/user/@tester1:localhost/openid/request_token",
+      "status": 200,
+      "requestBody": {},
+      "responseBody": {
+        "access_token": "<token>",
+        "token_type": "Bearer",
+        "matrix_server_name": "localhost",
+        "expires_in": 3600
+      }
+    },
+    {
+      "at": 31591,
+      "kind": "http",
+      "frame": "widget",
+      "method": "POST",
+      "url": "http://localhost:8090/sfu/get",
+      "status": 200,
+      "requestBody": {
+        "room": "!<blob>",
+        "openid_token": {
+          "access_token": "<token>",
+          "expires_in": 3600,
+          "matrix_server_name": "localhost",
+          "token_type": "Bearer"
+        },
+        "device_id": "RNSPSRXKRQ"
+      },
+      "responseBody": {
+        "url": "ws://localhost:7880",
+        "jwt": "<jwt>"
+      }
+    },
+    {
+      "at": 31597,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "send_event",
+      "data": {
+        "type": "org.matrix.msc3401.call.member",
+        "content": {
+          "application": "m.call",
+          "call_id": "",
+          "scope": "m.room",
+          "device_id": "RNSPSRXKRQ",
+          "membershipID": "@tester1:localhost:RNSPSRXKRQ",
+          "expires": 14400000,
+          "m.call.intent": "video",
+          "focus_active": {
+            "type": "livekit",
+            "focus_selection": "multi_sfu"
+          },
+          "foci_preferred": [
+            {
+              "livekit_alias": "!<blob>",
+              "type": "livekit",
+              "livekit_service_url": "http://localhost:8090"
+            }
+          ]
+        },
+        "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+        "room_id": "!<blob>"
+      }
+    },
+    {
+      "at": 31598,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "send_event",
+      "data": {
+        "type": "org.matrix.msc3401.call.member",
+        "content": {
+          "application": "m.call",
+          "call_id": "",
+          "scope": "m.room",
+          "device_id": "RNSPSRXKRQ",
+          "membershipID": "@tester1:localhost:RNSPSRXKRQ",
+          "expires": 14400000,
+          "m.call.intent": "video",
+          "focus_active": {
+            "type": "livekit",
+            "focus_selection": "multi_sfu"
+          },
+          "foci_preferred": [
+            {
+              "livekit_alias": "!<blob>",
+              "type": "livekit",
+              "livekit_service_url": "http://localhost:8090"
+            }
+          ]
+        },
+        "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+        "room_id": "!<blob>"
+      }
+    },
+    {
+      "at": 31629,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "send_event",
+      "data": {
+        "type": "org.matrix.msc3401.call.member",
+        "content": {
+          "application": "m.call",
+          "call_id": "",
+          "scope": "m.room",
+          "device_id": "RNSPSRXKRQ",
+          "membershipID": "@tester1:localhost:RNSPSRXKRQ",
+          "expires": 14400000,
+          "m.call.intent": "video",
+          "focus_active": {
+            "type": "livekit",
+            "focus_selection": "multi_sfu"
+          },
+          "foci_preferred": [
+            {
+              "livekit_alias": "!<blob>",
+              "type": "livekit",
+              "livekit_service_url": "http://localhost:8090"
+            }
+          ]
+        },
+        "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+        "room_id": "!<blob>"
+      },
+      "response": {
+        "room_id": "!<blob>",
+        "event_id": "$EVENT_6"
+      }
+    },
+    {
+      "at": 31629,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "send_event",
+      "data": {
+        "type": "org.matrix.msc3401.call.member",
+        "content": {
+          "application": "m.call",
+          "call_id": "",
+          "scope": "m.room",
+          "device_id": "RNSPSRXKRQ",
+          "membershipID": "@tester1:localhost:RNSPSRXKRQ",
+          "expires": 14400000,
+          "m.call.intent": "video",
+          "focus_active": {
+            "type": "livekit",
+            "focus_selection": "multi_sfu"
+          },
+          "foci_preferred": [
+            {
+              "livekit_alias": "!<blob>",
+              "type": "livekit",
+              "livekit_service_url": "http://localhost:8090"
+            }
+          ]
+        },
+        "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+        "room_id": "!<blob>"
+      },
+      "response": {
+        "room_id": "!<blob>",
+        "event_id": "$EVENT_6"
+      }
+    },
+    {
+      "at": 31631,
+      "kind": "http",
+      "frame": "top",
+      "method": "PUT",
+      "url": "http://localhost:8008/_matrix/client/v3/rooms/!<blob>/state/org.matrix.msc3401.call.member/_@tester1:localhost_RNSPSRXKRQ_m.call",
+      "status": 200,
+      "requestBody": {
+        "application": "m.call",
+        "call_id": "",
+        "scope": "m.room",
+        "device_id": "RNSPSRXKRQ",
+        "membershipID": "@tester1:localhost:RNSPSRXKRQ",
+        "expires": 14400000,
+        "m.call.intent": "video",
+        "focus_active": {
+          "type": "livekit",
+          "focus_selection": "multi_sfu"
+        },
+        "foci_preferred": [
+          {
+            "livekit_alias": "!<blob>",
+            "type": "livekit",
+            "livekit_service_url": "http://localhost:8090"
+          }
+        ]
+      },
+      "responseBody": {
+        "event_id": "$EVENT_6"
+      }
+    },
+    {
+      "at": 31638,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {
+              "displayname": "tester1",
+              "membership": "join"
+            },
+            "event_id": "$EVENT_2",
+            "origin_server_ts": 1795610055983,
+            "sender": "@tester1:localhost",
+            "state_key": "@tester1:localhost",
+            "type": "m.room.member",
+            "unsigned": {
+              "age": 32685
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      }
+    },
+    {
+      "at": 31645,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {
+              "application": "m.call",
+              "call_id": "",
+              "device_id": "RNSPSRXKRQ",
+              "expires": 14400000,
+              "foci_preferred": [
+                {
+                  "livekit_alias": "!<blob>",
+                  "livekit_service_url": "http://localhost:8090",
+                  "type": "livekit"
+                }
+              ],
+              "focus_active": {
+                "focus_selection": "multi_sfu",
+                "type": "livekit"
+              },
+              "m.call.intent": "video",
+              "membershipID": "@tester1:localhost:RNSPSRXKRQ",
+              "scope": "m.room"
+            },
+            "event_id": "$EVENT_6",
+            "origin_server_ts": 1795610088637,
+            "sender": "@tester1:localhost",
+            "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+            "type": "org.matrix.msc3401.call.member",
+            "unsigned": {
+              "age": 31
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      }
+    },
+    {
+      "at": 31646,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "send_event",
+      "data": {
+        "content": {
+          "application": "m.call",
+          "call_id": "",
+          "device_id": "RNSPSRXKRQ",
+          "expires": 14400000,
+          "foci_preferred": [
+            {
+              "livekit_alias": "!<blob>",
+              "livekit_service_url": "http://localhost:8090",
+              "type": "livekit"
+            }
+          ],
+          "focus_active": {
+            "focus_selection": "multi_sfu",
+            "type": "livekit"
+          },
+          "m.call.intent": "video",
+          "membershipID": "@tester1:localhost:RNSPSRXKRQ",
+          "scope": "m.room"
+        },
+        "event_id": "$EVENT_6",
+        "origin_server_ts": 1795610088637,
+        "sender": "@tester1:localhost",
+        "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+        "type": "org.matrix.msc3401.call.member",
+        "unsigned": {
+          "age": 31,
+          "membership": "join"
+        },
+        "room_id": "!<blob>"
+      }
+    },
+    {
+      "at": 31646,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {
+              "displayname": "tester1",
+              "membership": "join"
+            },
+            "event_id": "$EVENT_2",
+            "origin_server_ts": 1795610055983,
+            "sender": "@tester1:localhost",
+            "state_key": "@tester1:localhost",
+            "type": "m.room.member",
+            "unsigned": {
+              "age": 32685
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      }
+    },
+    {
+      "at": 31646,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {
+              "displayname": "tester1",
+              "membership": "join"
+            },
+            "event_id": "$EVENT_2",
+            "origin_server_ts": 1795610055983,
+            "sender": "@tester1:localhost",
+            "state_key": "@tester1:localhost",
+            "type": "m.room.member",
+            "unsigned": {
+              "age": 32685
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      },
+      "response": {}
+    },
+    {
+      "at": 31647,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {
+              "application": "m.call",
+              "call_id": "",
+              "device_id": "RNSPSRXKRQ",
+              "expires": 14400000,
+              "foci_preferred": [
+                {
+                  "livekit_alias": "!<blob>",
+                  "livekit_service_url": "http://localhost:8090",
+                  "type": "livekit"
+                }
+              ],
+              "focus_active": {
+                "focus_selection": "multi_sfu",
+                "type": "livekit"
+              },
+              "m.call.intent": "video",
+              "membershipID": "@tester1:localhost:RNSPSRXKRQ",
+              "scope": "m.room"
+            },
+            "event_id": "$EVENT_6",
+            "origin_server_ts": 1795610088637,
+            "sender": "@tester1:localhost",
+            "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+            "type": "org.matrix.msc3401.call.member",
+            "unsigned": {
+              "age": 31
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      }
+    },
+    {
+      "at": 31648,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {
+              "application": "m.call",
+              "call_id": "",
+              "device_id": "RNSPSRXKRQ",
+              "expires": 14400000,
+              "foci_preferred": [
+                {
+                  "livekit_alias": "!<blob>",
+                  "livekit_service_url": "http://localhost:8090",
+                  "type": "livekit"
+                }
+              ],
+              "focus_active": {
+                "focus_selection": "multi_sfu",
+                "type": "livekit"
+              },
+              "m.call.intent": "video",
+              "membershipID": "@tester1:localhost:RNSPSRXKRQ",
+              "scope": "m.room"
+            },
+            "event_id": "$EVENT_6",
+            "origin_server_ts": 1795610088637,
+            "sender": "@tester1:localhost",
+            "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+            "type": "org.matrix.msc3401.call.member",
+            "unsigned": {
+              "age": 31
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      },
+      "response": {}
+    },
+    {
+      "at": 31649,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "send_event",
+      "data": {
+        "type": "org.matrix.msc4075.rtc.notification",
+        "content": {
+          "slot_id": "m.call#ROOM",
+          "m.mentions": {
+            "user_ids": [],
+            "room": true
+          },
+          "notification_type": "notification",
+          "m.relates_to": {
+            "event_id": "$EVENT_6",
+            "rel_type": "m.reference"
+          },
+          "sender_ts": 1795610088683,
+          "lifetime": 90000,
+          "msc4354_sticky_key": "m.call#ROOM",
+          "m.call.intent": "video"
+        },
+        "room_id": "!<blob>",
+        "sticky_duration_ms": 110000
+      }
+    },
+    {
+      "at": 31657,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "send_event",
+      "data": {
+        "content": {
+          "application": "m.call",
+          "call_id": "",
+          "device_id": "RNSPSRXKRQ",
+          "expires": 14400000,
+          "foci_preferred": [
+            {
+              "livekit_alias": "!<blob>",
+              "livekit_service_url": "http://localhost:8090",
+              "type": "livekit"
+            }
+          ],
+          "focus_active": {
+            "focus_selection": "multi_sfu",
+            "type": "livekit"
+          },
+          "m.call.intent": "video",
+          "membershipID": "@tester1:localhost:RNSPSRXKRQ",
+          "scope": "m.room"
+        },
+        "event_id": "$EVENT_6",
+        "origin_server_ts": 1795610088637,
+        "sender": "@tester1:localhost",
+        "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+        "type": "org.matrix.msc3401.call.member",
+        "unsigned": {
+          "age": 31,
+          "membership": "join"
+        },
+        "room_id": "!<blob>"
+      }
+    },
+    {
+      "at": 31658,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "send_event",
+      "data": {
+        "content": {
+          "application": "m.call",
+          "call_id": "",
+          "device_id": "RNSPSRXKRQ",
+          "expires": 14400000,
+          "foci_preferred": [
+            {
+              "livekit_alias": "!<blob>",
+              "livekit_service_url": "http://localhost:8090",
+              "type": "livekit"
+            }
+          ],
+          "focus_active": {
+            "focus_selection": "multi_sfu",
+            "type": "livekit"
+          },
+          "m.call.intent": "video",
+          "membershipID": "@tester1:localhost:RNSPSRXKRQ",
+          "scope": "m.room"
+        },
+        "event_id": "$EVENT_6",
+        "origin_server_ts": 1795610088637,
+        "sender": "@tester1:localhost",
+        "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+        "type": "org.matrix.msc3401.call.member",
+        "unsigned": {
+          "age": 31,
+          "membership": "join"
+        },
+        "room_id": "!<blob>"
+      },
+      "response": {}
+    },
+    {
+      "at": 31659,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {
+              "displayname": "tester1",
+              "membership": "join"
+            },
+            "event_id": "$EVENT_2",
+            "origin_server_ts": 1795610055983,
+            "sender": "@tester1:localhost",
+            "state_key": "@tester1:localhost",
+            "type": "m.room.member",
+            "unsigned": {
+              "age": 32685
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      },
+      "response": {}
+    },
+    {
+      "at": 31660,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {
+              "application": "m.call",
+              "call_id": "",
+              "device_id": "RNSPSRXKRQ",
+              "expires": 14400000,
+              "foci_preferred": [
+                {
+                  "livekit_alias": "!<blob>",
+                  "livekit_service_url": "http://localhost:8090",
+                  "type": "livekit"
+                }
+              ],
+              "focus_active": {
+                "focus_selection": "multi_sfu",
+                "type": "livekit"
+              },
+              "m.call.intent": "video",
+              "membershipID": "@tester1:localhost:RNSPSRXKRQ",
+              "scope": "m.room"
+            },
+            "event_id": "$EVENT_6",
+            "origin_server_ts": 1795610088637,
+            "sender": "@tester1:localhost",
+            "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+            "type": "org.matrix.msc3401.call.member",
+            "unsigned": {
+              "age": 31
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      },
+      "response": {}
+    },
+    {
+      "at": 31662,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "send_event",
+      "data": {
+        "type": "org.matrix.msc4075.rtc.notification",
+        "content": {
+          "slot_id": "m.call#ROOM",
+          "m.mentions": {
+            "user_ids": [],
+            "room": true
+          },
+          "notification_type": "notification",
+          "m.relates_to": {
+            "event_id": "$EVENT_6",
+            "rel_type": "m.reference"
+          },
+          "sender_ts": 1795610088683,
+          "lifetime": 90000,
+          "msc4354_sticky_key": "m.call#ROOM",
+          "m.call.intent": "video"
+        },
+        "room_id": "!<blob>",
+        "sticky_duration_ms": 110000
+      }
+    },
+    {
+      "at": 31662,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "send_event",
+      "data": {
+        "type": "org.matrix.msc4075.rtc.notification",
+        "content": {
+          "slot_id": "m.call#ROOM",
+          "m.mentions": {
+            "user_ids": [],
+            "room": true
+          },
+          "notification_type": "notification",
+          "m.relates_to": {
+            "event_id": "$EVENT_6",
+            "rel_type": "m.reference"
+          },
+          "sender_ts": 1795610088683,
+          "lifetime": 90000,
+          "msc4354_sticky_key": "m.call#ROOM",
+          "m.call.intent": "video"
+        },
+        "room_id": "!<blob>",
+        "sticky_duration_ms": 110000
+      },
+      "response": {
+        "error": {
+          "message": "Error sending event"
+        }
+      }
+    },
+    {
+      "at": 31663,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "send_event",
+      "data": {
+        "content": {
+          "application": "m.call",
+          "call_id": "",
+          "device_id": "RNSPSRXKRQ",
+          "expires": 14400000,
+          "foci_preferred": [
+            {
+              "livekit_alias": "!<blob>",
+              "livekit_service_url": "http://localhost:8090",
+              "type": "livekit"
+            }
+          ],
+          "focus_active": {
+            "focus_selection": "multi_sfu",
+            "type": "livekit"
+          },
+          "m.call.intent": "video",
+          "membershipID": "@tester1:localhost:RNSPSRXKRQ",
+          "scope": "m.room"
+        },
+        "event_id": "$EVENT_6",
+        "origin_server_ts": 1795610088637,
+        "sender": "@tester1:localhost",
+        "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+        "type": "org.matrix.msc3401.call.member",
+        "unsigned": {
+          "age": 31,
+          "membership": "join"
+        },
+        "room_id": "!<blob>"
+      },
+      "response": {}
+    },
+    {
+      "at": 31669,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "send_event",
+      "data": {
+        "type": "org.matrix.msc4075.rtc.notification",
+        "content": {
+          "slot_id": "m.call#ROOM",
+          "m.mentions": {
+            "user_ids": [],
+            "room": true
+          },
+          "notification_type": "notification",
+          "m.relates_to": {
+            "event_id": "$EVENT_6",
+            "rel_type": "m.reference"
+          },
+          "sender_ts": 1795610088683,
+          "lifetime": 90000,
+          "msc4354_sticky_key": "m.call#ROOM",
+          "m.call.intent": "video"
+        },
+        "room_id": "!<blob>",
+        "sticky_duration_ms": 110000
+      },
+      "response": {
+        "error": {
+          "message": "Error sending event"
+        }
+      }
+    },
+    {
+      "at": 31670,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "send_event",
+      "data": {
+        "type": "org.matrix.msc4075.rtc.notification",
+        "content": {
+          "slot_id": "m.call#ROOM",
+          "m.mentions": {
+            "user_ids": [],
+            "room": true
+          },
+          "notification_type": "notification",
+          "m.relates_to": {
+            "event_id": "$EVENT_6",
+            "rel_type": "m.reference"
+          },
+          "sender_ts": 1795610088683,
+          "lifetime": 90000,
+          "msc4354_sticky_key": "m.call#ROOM",
+          "m.call.intent": "video"
+        },
+        "room_id": "!<blob>"
+      }
+    },
+    {
+      "at": 31676,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "send_event",
+      "data": {
+        "type": "org.matrix.msc4075.rtc.notification",
+        "content": {
+          "slot_id": "m.call#ROOM",
+          "m.mentions": {
+            "user_ids": [],
+            "room": true
+          },
+          "notification_type": "notification",
+          "m.relates_to": {
+            "event_id": "$EVENT_6",
+            "rel_type": "m.reference"
+          },
+          "sender_ts": 1795610088683,
+          "lifetime": 90000,
+          "msc4354_sticky_key": "m.call#ROOM",
+          "m.call.intent": "video"
+        },
+        "room_id": "!<blob>"
+      }
+    },
+    {
+      "at": 31802,
+      "kind": "http",
+      "frame": "top",
+      "method": "PUT",
+      "url": "http://localhost:8008/_matrix/client/v3/sendToDevice/m.room.encrypted/93ca5b19d4384f72a6fa69a3aa8f84c9",
+      "status": 200,
+      "requestBody": {
+        "messages": {
+          "@tester1:localhost": {
+            "AMSSDPVBOV": {
+              "algorithm": "m.olm.v1.curve25519-aes-sha2",
+              "ciphertext": "<blob>",
+              "org.matrix.msgid": "616392a140d24969b7ad4a55cbcddf69",
+              "sender_key": "<token>"
+            },
+            "EAJCIAIKWI": {
+              "algorithm": "m.olm.v1.curve25519-aes-sha2",
+              "ciphertext": "<blob>",
+              "org.matrix.msgid": "61fa041f079b42ee9f7a50746b8eff7c",
+              "sender_key": "<token>"
+            },
+            "FSRICQAORW": {
+              "algorithm": "m.olm.v1.curve25519-aes-sha2",
+              "ciphertext": "<blob>",
+              "org.matrix.msgid": "19005ef4d15d4032809cf99cf8a9db92",
+              "sender_key": "<token>"
+            },
+            "ODYMBWPXQJ": {
+              "algorithm": "m.olm.v1.curve25519-aes-sha2",
+              "ciphertext": "<blob>",
+              "org.matrix.msgid": "9bece0bfcfba4e458c4e407a91fc257c",
+              "sender_key": "<token>"
+            },
+            "OWXPZPKNMP": {
+              "algorithm": "m.olm.v1.curve25519-aes-sha2",
+              "ciphertext": "<blob>",
+              "org.matrix.msgid": "950d8f75b1c541bf93e022019e850384",
+              "sender_key": "<token>"
+            },
+            "SMUXHXZABJ": {
+              "algorithm": "m.olm.v1.curve25519-aes-sha2",
+              "ciphertext": "<blob>",
+              "org.matrix.msgid": "4c265cd3368e443981ec69cdf086b470",
+              "sender_key": "<token>"
+            },
+            "TRXVLHZIOV": {
+              "algorithm": "m.olm.v1.curve25519-aes-sha2",
+              "ciphertext": "<blob>",
+              "org.matrix.msgid": "060e8548844d4a0884323de97f4b3b6d",
+              "sender_key": "<token>"
+            },
+            "UETFHUBXHP": {
+              "algorithm": "m.olm.v1.curve25519-aes-sha2",
+              "ciphertext": "<blob>",
+              "org.matrix.msgid": "3a63229f8ce245a68c875dec5e1132de",
+              "sender_key": "<token>"
+            },
+            "ULPYZTTKSO": {
+              "algorithm": "m.olm.v1.curve25519-aes-sha2",
+              "ciphertext": "<blob>",
+              "org.matrix.msgid": "987df7ef37fd4275a3eef181a264e356",
+              "sender_key": "<token>"
+            }
+          },
+          "@tester2:localhost": {
+            "ABPEGSMYQE": {
+              "algorithm": "m.olm.v1.curve25519-aes-sha2",
+              "ciphertext": "<blob>",
+              "org.matrix.msgid": "2c7bc308b4504e1c982584761bb25737",
+              "sender_key": "<token>"
+            },
+            "CDFSLIQRYS": {
+              "algorithm": "m.olm.v1.curve25519-aes-sha2",
+              "ciphertext": "<blob>",
+              "org.matrix.msgid": "127fc8cf92134970a8b8ae14a91ed7da",
+              "sender_key": "<token>"
+            },
+            "CYAAIZZZOX": {
+              "algorithm": "m.olm.v1.curve25519-aes-sha2",
+              "ciphertext": "<blob>",
+              "org.matrix.msgid": "7ce59bcf8a724f609f88769f5d464b37",
+              "sender_key": "<token>"
+            },
+            "EUMKNKETTM": {
+              "algorithm": "m.olm.v1.curve25519-aes-sha2",
+              "ciphertext": "<blob>",
+              "org.matrix.msgid": "33e5541c927d404fb241af29e6d33f26",
+              "sender_key": "<token>"
+            },
+            "GKCCHIWCHZ": {
+              "algorithm": "m.olm.v1.curve25519-aes-sha2",
+              "ciphertext": "<blob>",
+              "org.matrix.msgid": "140225ec03b6452d846b0a9ea282fb90",
+              "sender_key": "<token>"
+            },
+            "KDZSUQUCSX": {
+              "algorithm": "m.olm.v1.curve25519-aes-sha2",
+              "ciphertext": "<blob>",
+              "org.matrix.msgid": "d242327f2f0d4134a9145724e662db83",
+              "sender_key": "<token>"
+            },
+            "VIEXNHDYAF": {
+              "algorithm": "m.olm.v1.curve25519-aes-sha2",
+              "ciphertext": "<blob>",
+              "org.matrix.msgid": "485fe8f68bc74c2abee767dcfc29a137",
+              "sender_key": "<token>"
+            },
+            "XGULZIHANK": {
+              "algorithm": "m.olm.v1.curve25519-aes-sha2",
+              "ciphertext": "<blob>",
+              "org.matrix.msgid": "0ca0381313cb466784b18dcddf7ee641",
+              "sender_key": "<token>"
+            },
+            "XNDEYEJHLH": {
+              "algorithm": "m.olm.v1.curve25519-aes-sha2",
+              "ciphertext": "<blob>",
+              "org.matrix.msgid": "c2b82882a2024760b66b62c44d5d0c82",
+              "sender_key": "<token>"
+            },
+            "ZDNIIQBOWT": {
+              "algorithm": "m.olm.v1.curve25519-aes-sha2",
+              "ciphertext": "<blob>",
+              "org.matrix.msgid": "211e416c5cc84bd294959825791c85d5",
+              "sender_key": "<token>"
+            }
+          }
+        }
+      },
+      "responseBody": {}
+    },
+    {
+      "at": 31841,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "send_event",
+      "data": {
+        "type": "org.matrix.msc4075.rtc.notification",
+        "content": {
+          "slot_id": "m.call#ROOM",
+          "m.mentions": {
+            "user_ids": [],
+            "room": true
+          },
+          "notification_type": "notification",
+          "m.relates_to": {
+            "event_id": "$EVENT_6",
+            "rel_type": "m.reference"
+          },
+          "sender_ts": 1795610088683,
+          "lifetime": 90000,
+          "msc4354_sticky_key": "m.call#ROOM",
+          "m.call.intent": "video"
+        },
+        "room_id": "!<blob>"
+      },
+      "response": {
+        "room_id": "!<blob>",
+        "event_id": "$EVENT_7"
+      }
+    },
+    {
+      "at": 31841,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "send_event",
+      "data": {
+        "type": "org.matrix.msc4075.rtc.notification",
+        "content": {
+          "slot_id": "m.call#ROOM",
+          "m.mentions": {
+            "user_ids": [],
+            "room": true
+          },
+          "notification_type": "notification",
+          "m.relates_to": {
+            "event_id": "$EVENT_6",
+            "rel_type": "m.reference"
+          },
+          "sender_ts": 1795610088683,
+          "lifetime": 90000,
+          "msc4354_sticky_key": "m.call#ROOM",
+          "m.call.intent": "video"
+        },
+        "room_id": "!<blob>"
+      },
+      "response": {
+        "room_id": "!<blob>",
+        "event_id": "$EVENT_7"
+      }
+    },
+    {
+      "at": 31842,
+      "kind": "http",
+      "frame": "top",
+      "method": "PUT",
+      "url": "http://localhost:8008/_matrix/client/v3/rooms/!<blob>/send/m.room.encrypted/m1795610088711.0",
+      "status": 200,
+      "requestBody": {
+        "algorithm": "m.megolm.v1.aes-sha2",
+        "ciphertext": "<token>",
+        "device_id": "RNSPSRXKRQ",
+        "sender_key": "<token>",
+        "session_id": "<blob>",
+        "m.relates_to": {
+          "event_id": "$EVENT_6",
+          "rel_type": "m.reference"
+        }
+      },
+      "responseBody": {
+        "event_id": "$EVENT_7"
+      }
+    },
+    {
+      "at": 67486,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {
+              "displayname": "tester2",
+              "membership": "join"
+            },
+            "event_id": "$EVENT_3",
+            "origin_server_ts": 1795610056025,
+            "sender": "@tester2:localhost",
+            "state_key": "@tester2:localhost",
+            "type": "m.room.member",
+            "unsigned": {
+              "age": 68491
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      }
+    },
+    {
+      "at": 67487,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {
+              "application": "m.call",
+              "call_id": "",
+              "device_id": "EUMKNKETTM",
+              "expires": 14400000,
+              "foci_preferred": [
+                {
+                  "livekit_alias": "!<blob>",
+                  "livekit_service_url": "http://localhost:8090",
+                  "type": "livekit"
+                }
+              ],
+              "focus_active": {
+                "focus_selection": "multi_sfu",
+                "type": "livekit"
+              },
+              "m.call.intent": "video",
+              "membershipID": "@tester2:localhost:EUMKNKETTM",
+              "scope": "m.room"
+            },
+            "event_id": "$EVENT_8",
+            "origin_server_ts": 1795610124393,
+            "sender": "@tester2:localhost",
+            "state_key": "_@tester2:localhost_EUMKNKETTM_m.call",
+            "type": "org.matrix.msc3401.call.member",
+            "unsigned": {
+              "age": 123
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      }
+    },
+    {
+      "at": 67488,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "send_event",
+      "data": {
+        "content": {
+          "application": "m.call",
+          "call_id": "",
+          "device_id": "EUMKNKETTM",
+          "expires": 14400000,
+          "foci_preferred": [
+            {
+              "livekit_alias": "!<blob>",
+              "livekit_service_url": "http://localhost:8090",
+              "type": "livekit"
+            }
+          ],
+          "focus_active": {
+            "focus_selection": "multi_sfu",
+            "type": "livekit"
+          },
+          "m.call.intent": "video",
+          "membershipID": "@tester2:localhost:EUMKNKETTM",
+          "scope": "m.room"
+        },
+        "event_id": "$EVENT_8",
+        "origin_server_ts": 1795610124393,
+        "sender": "@tester2:localhost",
+        "state_key": "_@tester2:localhost_EUMKNKETTM_m.call",
+        "type": "org.matrix.msc3401.call.member",
+        "unsigned": {
+          "age": 123,
+          "membership": "join"
+        },
+        "room_id": "!<blob>"
+      }
+    },
+    {
+      "at": 67490,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {
+              "displayname": "tester2",
+              "membership": "join"
+            },
+            "event_id": "$EVENT_3",
+            "origin_server_ts": 1795610056025,
+            "sender": "@tester2:localhost",
+            "state_key": "@tester2:localhost",
+            "type": "m.room.member",
+            "unsigned": {
+              "age": 68491
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      }
+    },
+    {
+      "at": 67491,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {
+              "displayname": "tester2",
+              "membership": "join"
+            },
+            "event_id": "$EVENT_3",
+            "origin_server_ts": 1795610056025,
+            "sender": "@tester2:localhost",
+            "state_key": "@tester2:localhost",
+            "type": "m.room.member",
+            "unsigned": {
+              "age": 68491
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      },
+      "response": {}
+    },
+    {
+      "at": 67492,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {
+              "application": "m.call",
+              "call_id": "",
+              "device_id": "EUMKNKETTM",
+              "expires": 14400000,
+              "foci_preferred": [
+                {
+                  "livekit_alias": "!<blob>",
+                  "livekit_service_url": "http://localhost:8090",
+                  "type": "livekit"
+                }
+              ],
+              "focus_active": {
+                "focus_selection": "multi_sfu",
+                "type": "livekit"
+              },
+              "m.call.intent": "video",
+              "membershipID": "@tester2:localhost:EUMKNKETTM",
+              "scope": "m.room"
+            },
+            "event_id": "$EVENT_8",
+            "origin_server_ts": 1795610124393,
+            "sender": "@tester2:localhost",
+            "state_key": "_@tester2:localhost_EUMKNKETTM_m.call",
+            "type": "org.matrix.msc3401.call.member",
+            "unsigned": {
+              "age": 123
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      }
+    },
+    {
+      "at": 67492,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {
+              "application": "m.call",
+              "call_id": "",
+              "device_id": "EUMKNKETTM",
+              "expires": 14400000,
+              "foci_preferred": [
+                {
+                  "livekit_alias": "!<blob>",
+                  "livekit_service_url": "http://localhost:8090",
+                  "type": "livekit"
+                }
+              ],
+              "focus_active": {
+                "focus_selection": "multi_sfu",
+                "type": "livekit"
+              },
+              "m.call.intent": "video",
+              "membershipID": "@tester2:localhost:EUMKNKETTM",
+              "scope": "m.room"
+            },
+            "event_id": "$EVENT_8",
+            "origin_server_ts": 1795610124393,
+            "sender": "@tester2:localhost",
+            "state_key": "_@tester2:localhost_EUMKNKETTM_m.call",
+            "type": "org.matrix.msc3401.call.member",
+            "unsigned": {
+              "age": 123
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      },
+      "response": {}
+    },
+    {
+      "at": 67495,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "send_to_device",
+      "data": {
+        "type": "io.element.call.encryption_keys",
+        "encrypted": true,
+        "messages": {
+          "@tester2:localhost": {
+            "EUMKNKETTM": {
+              "room_id": "!<blob>",
+              "member_id": "@tester1:localhost:RNSPSRXKRQ",
+              "media_key": {
+                "index": 1,
+                "key": "<key>"
+              },
+              "keys": {
+                "index": 1,
+                "key": "<key>"
+              },
+              "member": {
+                "claimed_device_id": "RNSPSRXKRQ",
+                "id": "@tester1:localhost:RNSPSRXKRQ"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "at": 67500,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "send_event",
+      "data": {
+        "content": {
+          "application": "m.call",
+          "call_id": "",
+          "device_id": "EUMKNKETTM",
+          "expires": 14400000,
+          "foci_preferred": [
+            {
+              "livekit_alias": "!<blob>",
+              "livekit_service_url": "http://localhost:8090",
+              "type": "livekit"
+            }
+          ],
+          "focus_active": {
+            "focus_selection": "multi_sfu",
+            "type": "livekit"
+          },
+          "m.call.intent": "video",
+          "membershipID": "@tester2:localhost:EUMKNKETTM",
+          "scope": "m.room"
+        },
+        "event_id": "$EVENT_8",
+        "origin_server_ts": 1795610124393,
+        "sender": "@tester2:localhost",
+        "state_key": "_@tester2:localhost_EUMKNKETTM_m.call",
+        "type": "org.matrix.msc3401.call.member",
+        "unsigned": {
+          "age": 123,
+          "membership": "join"
+        },
+        "room_id": "!<blob>"
+      }
+    },
+    {
+      "at": 67501,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "send_event",
+      "data": {
+        "content": {
+          "application": "m.call",
+          "call_id": "",
+          "device_id": "EUMKNKETTM",
+          "expires": 14400000,
+          "foci_preferred": [
+            {
+              "livekit_alias": "!<blob>",
+              "livekit_service_url": "http://localhost:8090",
+              "type": "livekit"
+            }
+          ],
+          "focus_active": {
+            "focus_selection": "multi_sfu",
+            "type": "livekit"
+          },
+          "m.call.intent": "video",
+          "membershipID": "@tester2:localhost:EUMKNKETTM",
+          "scope": "m.room"
+        },
+        "event_id": "$EVENT_8",
+        "origin_server_ts": 1795610124393,
+        "sender": "@tester2:localhost",
+        "state_key": "_@tester2:localhost_EUMKNKETTM_m.call",
+        "type": "org.matrix.msc3401.call.member",
+        "unsigned": {
+          "age": 123,
+          "membership": "join"
+        },
+        "room_id": "!<blob>"
+      },
+      "response": {}
+    },
+    {
+      "at": 67502,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {
+              "displayname": "tester2",
+              "membership": "join"
+            },
+            "event_id": "$EVENT_3",
+            "origin_server_ts": 1795610056025,
+            "sender": "@tester2:localhost",
+            "state_key": "@tester2:localhost",
+            "type": "m.room.member",
+            "unsigned": {
+              "age": 68491
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      },
+      "response": {}
+    },
+    {
+      "at": 67503,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {
+              "application": "m.call",
+              "call_id": "",
+              "device_id": "EUMKNKETTM",
+              "expires": 14400000,
+              "foci_preferred": [
+                {
+                  "livekit_alias": "!<blob>",
+                  "livekit_service_url": "http://localhost:8090",
+                  "type": "livekit"
+                }
+              ],
+              "focus_active": {
+                "focus_selection": "multi_sfu",
+                "type": "livekit"
+              },
+              "m.call.intent": "video",
+              "membershipID": "@tester2:localhost:EUMKNKETTM",
+              "scope": "m.room"
+            },
+            "event_id": "$EVENT_8",
+            "origin_server_ts": 1795610124393,
+            "sender": "@tester2:localhost",
+            "state_key": "_@tester2:localhost_EUMKNKETTM_m.call",
+            "type": "org.matrix.msc3401.call.member",
+            "unsigned": {
+              "age": 123
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      },
+      "response": {}
+    },
+    {
+      "at": 67503,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "send_to_device",
+      "data": {
+        "type": "io.element.call.encryption_keys",
+        "encrypted": true,
+        "messages": {
+          "@tester2:localhost": {
+            "EUMKNKETTM": {
+              "room_id": "!<blob>",
+              "member_id": "@tester1:localhost:RNSPSRXKRQ",
+              "media_key": {
+                "index": 1,
+                "key": "<key>"
+              },
+              "keys": {
+                "index": 1,
+                "key": "<key>"
+              },
+              "member": {
+                "claimed_device_id": "RNSPSRXKRQ",
+                "id": "@tester1:localhost:RNSPSRXKRQ"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "at": 67504,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "send_event",
+      "data": {
+        "content": {
+          "application": "m.call",
+          "call_id": "",
+          "device_id": "EUMKNKETTM",
+          "expires": 14400000,
+          "foci_preferred": [
+            {
+              "livekit_alias": "!<blob>",
+              "livekit_service_url": "http://localhost:8090",
+              "type": "livekit"
+            }
+          ],
+          "focus_active": {
+            "focus_selection": "multi_sfu",
+            "type": "livekit"
+          },
+          "m.call.intent": "video",
+          "membershipID": "@tester2:localhost:EUMKNKETTM",
+          "scope": "m.room"
+        },
+        "event_id": "$EVENT_8",
+        "origin_server_ts": 1795610124393,
+        "sender": "@tester2:localhost",
+        "state_key": "_@tester2:localhost_EUMKNKETTM_m.call",
+        "type": "org.matrix.msc3401.call.member",
+        "unsigned": {
+          "age": 123,
+          "membership": "join"
+        },
+        "room_id": "!<blob>"
+      },
+      "response": {}
+    },
+    {
+      "at": 67511,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "send_to_device",
+      "data": {
+        "type": "io.element.call.encryption_keys",
+        "encrypted": true,
+        "messages": {
+          "@tester2:localhost": {
+            "EUMKNKETTM": {
+              "room_id": "!<blob>",
+              "member_id": "@tester1:localhost:RNSPSRXKRQ",
+              "media_key": {
+                "index": 1,
+                "key": "<key>"
+              },
+              "keys": {
+                "index": 1,
+                "key": "<key>"
+              },
+              "member": {
+                "claimed_device_id": "RNSPSRXKRQ",
+                "id": "@tester1:localhost:RNSPSRXKRQ"
+              }
+            }
+          }
+        }
+      },
+      "response": {}
+    },
+    {
+      "at": 67513,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "send_to_device",
+      "data": {
+        "type": "io.element.call.encryption_keys",
+        "encrypted": true,
+        "messages": {
+          "@tester2:localhost": {
+            "EUMKNKETTM": {
+              "room_id": "!<blob>",
+              "member_id": "@tester1:localhost:RNSPSRXKRQ",
+              "media_key": {
+                "index": 1,
+                "key": "<key>"
+              },
+              "keys": {
+                "index": 1,
+                "key": "<key>"
+              },
+              "member": {
+                "claimed_device_id": "RNSPSRXKRQ",
+                "id": "@tester1:localhost:RNSPSRXKRQ"
+              }
+            }
+          }
+        }
+      },
+      "response": {}
+    },
+    {
+      "at": 67527,
+      "kind": "http",
+      "frame": "top",
+      "method": "PUT",
+      "url": "http://localhost:8008/_matrix/client/v3/sendToDevice/m.room.encrypted/m1795610124545.1",
+      "status": 200,
+      "requestBody": {
+        "messages": {
+          "@tester2:localhost": {
+            "EUMKNKETTM": {
+              "algorithm": "m.olm.v1.curve25519-aes-sha2",
+              "ciphertext": "<blob>",
+              "org.matrix.msgid": "a2efaf809f7d4916879fed39e613ae24",
+              "sender_key": "<token>"
+            }
+          }
+        }
+      },
+      "responseBody": {}
+    },
+    {
+      "at": 67600,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "send_to_device",
+      "data": {
+        "sender": "@tester2:localhost",
+        "content": {
+          "keys": {
+            "index": 0,
+            "key": "<key>"
+          },
+          "media_key": {
+            "index": 0,
+            "key": "<key>"
+          },
+          "member": {
+            "claimed_device_id": "EUMKNKETTM",
+            "id": "@tester2:localhost:EUMKNKETTM"
+          },
+          "member_id": "@tester2:localhost:EUMKNKETTM",
+          "room_id": "!<blob>"
+        },
+        "type": "io.element.call.encryption_keys",
+        "keys": {
+          "ed25519": "<blob>"
+        },
+        "recipient": "@tester1:localhost",
+        "recipient_keys": {
+          "ed25519": "<blob>"
+        },
+        "sender_device_keys": {
+          "algorithms": [
+            "m.olm.v1.curve25519-aes-sha2",
+            "m.megolm.v1.aes-sha2"
+          ],
+          "device_id": "EUMKNKETTM",
+          "keys": {
+            "curve25519:EUMKNKETTM": "<blob>",
+            "ed25519:EUMKNKETTM": "<blob>"
+          },
+          "signatures": {
+            "@tester2:localhost": {
+              "ed25519:EUMKNKETTM": "<blob>"
+            }
+          },
+          "user_id": "@tester2:localhost"
+        },
+        "encrypted": true
+      }
+    },
+    {
+      "at": 67601,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "send_to_device",
+      "data": {
+        "sender": "@tester2:localhost",
+        "content": {
+          "keys": {
+            "index": 0,
+            "key": "<key>"
+          },
+          "media_key": {
+            "index": 0,
+            "key": "<key>"
+          },
+          "member": {
+            "claimed_device_id": "EUMKNKETTM",
+            "id": "@tester2:localhost:EUMKNKETTM"
+          },
+          "member_id": "@tester2:localhost:EUMKNKETTM",
+          "room_id": "!<blob>"
+        },
+        "type": "io.element.call.encryption_keys",
+        "keys": {
+          "ed25519": "<blob>"
+        },
+        "recipient": "@tester1:localhost",
+        "recipient_keys": {
+          "ed25519": "<blob>"
+        },
+        "sender_device_keys": {
+          "algorithms": [
+            "m.olm.v1.curve25519-aes-sha2",
+            "m.megolm.v1.aes-sha2"
+          ],
+          "device_id": "EUMKNKETTM",
+          "keys": {
+            "curve25519:EUMKNKETTM": "<blob>",
+            "ed25519:EUMKNKETTM": "<blob>"
+          },
+          "signatures": {
+            "@tester2:localhost": {
+              "ed25519:EUMKNKETTM": "<blob>"
+            }
+          },
+          "user_id": "@tester2:localhost"
+        },
+        "encrypted": true
+      }
+    },
+    {
+      "at": 67602,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "send_to_device",
+      "data": {
+        "sender": "@tester2:localhost",
+        "content": {
+          "keys": {
+            "index": 0,
+            "key": "<key>"
+          },
+          "media_key": {
+            "index": 0,
+            "key": "<key>"
+          },
+          "member": {
+            "claimed_device_id": "EUMKNKETTM",
+            "id": "@tester2:localhost:EUMKNKETTM"
+          },
+          "member_id": "@tester2:localhost:EUMKNKETTM",
+          "room_id": "!<blob>"
+        },
+        "type": "io.element.call.encryption_keys",
+        "keys": {
+          "ed25519": "<blob>"
+        },
+        "recipient": "@tester1:localhost",
+        "recipient_keys": {
+          "ed25519": "<blob>"
+        },
+        "sender_device_keys": {
+          "algorithms": [
+            "m.olm.v1.curve25519-aes-sha2",
+            "m.megolm.v1.aes-sha2"
+          ],
+          "device_id": "EUMKNKETTM",
+          "keys": {
+            "curve25519:EUMKNKETTM": "<blob>",
+            "ed25519:EUMKNKETTM": "<blob>"
+          },
+          "signatures": {
+            "@tester2:localhost": {
+              "ed25519:EUMKNKETTM": "<blob>"
+            }
+          },
+          "user_id": "@tester2:localhost"
+        },
+        "encrypted": true
+      },
+      "response": {}
+    },
+    {
+      "at": 67603,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "send_to_device",
+      "data": {
+        "sender": "@tester2:localhost",
+        "content": {
+          "keys": {
+            "index": 0,
+            "key": "<key>"
+          },
+          "media_key": {
+            "index": 0,
+            "key": "<key>"
+          },
+          "member": {
+            "claimed_device_id": "EUMKNKETTM",
+            "id": "@tester2:localhost:EUMKNKETTM"
+          },
+          "member_id": "@tester2:localhost:EUMKNKETTM",
+          "room_id": "!<blob>"
+        },
+        "type": "io.element.call.encryption_keys",
+        "keys": {
+          "ed25519": "<blob>"
+        },
+        "recipient": "@tester1:localhost",
+        "recipient_keys": {
+          "ed25519": "<blob>"
+        },
+        "sender_device_keys": {
+          "algorithms": [
+            "m.olm.v1.curve25519-aes-sha2",
+            "m.megolm.v1.aes-sha2"
+          ],
+          "device_id": "EUMKNKETTM",
+          "keys": {
+            "curve25519:EUMKNKETTM": "<blob>",
+            "ed25519:EUMKNKETTM": "<blob>"
+          },
+          "signatures": {
+            "@tester2:localhost": {
+              "ed25519:EUMKNKETTM": "<blob>"
+            }
+          },
+          "user_id": "@tester2:localhost"
+        },
+        "encrypted": true
+      },
+      "response": {}
+    },
+    {
+      "at": 77909,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {},
+            "event_id": "$EVENT_9",
+            "origin_server_ts": 1795610134837,
+            "sender": "@tester2:localhost",
+            "state_key": "_@tester2:localhost_EUMKNKETTM_m.call",
+            "type": "org.matrix.msc3401.call.member",
+            "unsigned": {
+              "age": 102,
+              "prev_content": {
+                "application": "m.call",
+                "call_id": "",
+                "device_id": "EUMKNKETTM",
+                "expires": 14400000,
+                "foci_preferred": [
+                  {
+                    "livekit_alias": "!<blob>",
+                    "livekit_service_url": "http://localhost:8090",
+                    "type": "livekit"
+                  }
+                ],
+                "focus_active": {
+                  "focus_selection": "multi_sfu",
+                  "type": "livekit"
+                },
+                "m.call.intent": "video",
+                "membershipID": "@tester2:localhost:EUMKNKETTM",
+                "scope": "m.room"
+              },
+              "prev_sender": "@tester2:localhost",
+              "replaces_state": "$EVENT_8"
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      }
+    },
+    {
+      "at": 77910,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "send_event",
+      "data": {
+        "content": {},
+        "event_id": "$EVENT_9",
+        "origin_server_ts": 1795610134837,
+        "sender": "@tester2:localhost",
+        "state_key": "_@tester2:localhost_EUMKNKETTM_m.call",
+        "type": "org.matrix.msc3401.call.member",
+        "unsigned": {
+          "age": 102,
+          "membership": "join",
+          "prev_content": {
+            "application": "m.call",
+            "call_id": "",
+            "device_id": "EUMKNKETTM",
+            "expires": 14400000,
+            "foci_preferred": [
+              {
+                "livekit_alias": "!<blob>",
+                "livekit_service_url": "http://localhost:8090",
+                "type": "livekit"
+              }
+            ],
+            "focus_active": {
+              "focus_selection": "multi_sfu",
+              "type": "livekit"
+            },
+            "m.call.intent": "video",
+            "membershipID": "@tester2:localhost:EUMKNKETTM",
+            "scope": "m.room"
+          },
+          "prev_sender": "@tester2:localhost",
+          "replaces_state": "$EVENT_8"
+        },
+        "room_id": "!<blob>"
+      }
+    },
+    {
+      "at": 77912,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {},
+            "event_id": "$EVENT_9",
+            "origin_server_ts": 1795610134837,
+            "sender": "@tester2:localhost",
+            "state_key": "_@tester2:localhost_EUMKNKETTM_m.call",
+            "type": "org.matrix.msc3401.call.member",
+            "unsigned": {
+              "age": 102,
+              "prev_content": {
+                "application": "m.call",
+                "call_id": "",
+                "device_id": "EUMKNKETTM",
+                "expires": 14400000,
+                "foci_preferred": [
+                  {
+                    "livekit_alias": "!<blob>",
+                    "livekit_service_url": "http://localhost:8090",
+                    "type": "livekit"
+                  }
+                ],
+                "focus_active": {
+                  "focus_selection": "multi_sfu",
+                  "type": "livekit"
+                },
+                "m.call.intent": "video",
+                "membershipID": "@tester2:localhost:EUMKNKETTM",
+                "scope": "m.room"
+              },
+              "prev_sender": "@tester2:localhost",
+              "replaces_state": "$EVENT_8"
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      }
+    },
+    {
+      "at": 77913,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {},
+            "event_id": "$EVENT_9",
+            "origin_server_ts": 1795610134837,
+            "sender": "@tester2:localhost",
+            "state_key": "_@tester2:localhost_EUMKNKETTM_m.call",
+            "type": "org.matrix.msc3401.call.member",
+            "unsigned": {
+              "age": 102,
+              "prev_content": {
+                "application": "m.call",
+                "call_id": "",
+                "device_id": "EUMKNKETTM",
+                "expires": 14400000,
+                "foci_preferred": [
+                  {
+                    "livekit_alias": "!<blob>",
+                    "livekit_service_url": "http://localhost:8090",
+                    "type": "livekit"
+                  }
+                ],
+                "focus_active": {
+                  "focus_selection": "multi_sfu",
+                  "type": "livekit"
+                },
+                "m.call.intent": "video",
+                "membershipID": "@tester2:localhost:EUMKNKETTM",
+                "scope": "m.room"
+              },
+              "prev_sender": "@tester2:localhost",
+              "replaces_state": "$EVENT_8"
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      },
+      "response": {}
+    },
+    {
+      "at": 77922,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "send_event",
+      "data": {
+        "content": {},
+        "event_id": "$EVENT_9",
+        "origin_server_ts": 1795610134837,
+        "sender": "@tester2:localhost",
+        "state_key": "_@tester2:localhost_EUMKNKETTM_m.call",
+        "type": "org.matrix.msc3401.call.member",
+        "unsigned": {
+          "age": 102,
+          "membership": "join",
+          "prev_content": {
+            "application": "m.call",
+            "call_id": "",
+            "device_id": "EUMKNKETTM",
+            "expires": 14400000,
+            "foci_preferred": [
+              {
+                "livekit_alias": "!<blob>",
+                "livekit_service_url": "http://localhost:8090",
+                "type": "livekit"
+              }
+            ],
+            "focus_active": {
+              "focus_selection": "multi_sfu",
+              "type": "livekit"
+            },
+            "m.call.intent": "video",
+            "membershipID": "@tester2:localhost:EUMKNKETTM",
+            "scope": "m.room"
+          },
+          "prev_sender": "@tester2:localhost",
+          "replaces_state": "$EVENT_8"
+        },
+        "room_id": "!<blob>"
+      }
+    },
+    {
+      "at": 77922,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "send_event",
+      "data": {
+        "content": {},
+        "event_id": "$EVENT_9",
+        "origin_server_ts": 1795610134837,
+        "sender": "@tester2:localhost",
+        "state_key": "_@tester2:localhost_EUMKNKETTM_m.call",
+        "type": "org.matrix.msc3401.call.member",
+        "unsigned": {
+          "age": 102,
+          "membership": "join",
+          "prev_content": {
+            "application": "m.call",
+            "call_id": "",
+            "device_id": "EUMKNKETTM",
+            "expires": 14400000,
+            "foci_preferred": [
+              {
+                "livekit_alias": "!<blob>",
+                "livekit_service_url": "http://localhost:8090",
+                "type": "livekit"
+              }
+            ],
+            "focus_active": {
+              "focus_selection": "multi_sfu",
+              "type": "livekit"
+            },
+            "m.call.intent": "video",
+            "membershipID": "@tester2:localhost:EUMKNKETTM",
+            "scope": "m.room"
+          },
+          "prev_sender": "@tester2:localhost",
+          "replaces_state": "$EVENT_8"
+        },
+        "room_id": "!<blob>"
+      },
+      "response": {}
+    },
+    {
+      "at": 77923,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {},
+            "event_id": "$EVENT_9",
+            "origin_server_ts": 1795610134837,
+            "sender": "@tester2:localhost",
+            "state_key": "_@tester2:localhost_EUMKNKETTM_m.call",
+            "type": "org.matrix.msc3401.call.member",
+            "unsigned": {
+              "age": 102,
+              "prev_content": {
+                "application": "m.call",
+                "call_id": "",
+                "device_id": "EUMKNKETTM",
+                "expires": 14400000,
+                "foci_preferred": [
+                  {
+                    "livekit_alias": "!<blob>",
+                    "livekit_service_url": "http://localhost:8090",
+                    "type": "livekit"
+                  }
+                ],
+                "focus_active": {
+                  "focus_selection": "multi_sfu",
+                  "type": "livekit"
+                },
+                "m.call.intent": "video",
+                "membershipID": "@tester2:localhost:EUMKNKETTM",
+                "scope": "m.room"
+              },
+              "prev_sender": "@tester2:localhost",
+              "replaces_state": "$EVENT_8"
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      },
+      "response": {}
+    },
+    {
+      "at": 77923,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "send_event",
+      "data": {
+        "content": {},
+        "event_id": "$EVENT_9",
+        "origin_server_ts": 1795610134837,
+        "sender": "@tester2:localhost",
+        "state_key": "_@tester2:localhost_EUMKNKETTM_m.call",
+        "type": "org.matrix.msc3401.call.member",
+        "unsigned": {
+          "age": 102,
+          "membership": "join",
+          "prev_content": {
+            "application": "m.call",
+            "call_id": "",
+            "device_id": "EUMKNKETTM",
+            "expires": 14400000,
+            "foci_preferred": [
+              {
+                "livekit_alias": "!<blob>",
+                "livekit_service_url": "http://localhost:8090",
+                "type": "livekit"
+              }
+            ],
+            "focus_active": {
+              "focus_selection": "multi_sfu",
+              "type": "livekit"
+            },
+            "m.call.intent": "video",
+            "membershipID": "@tester2:localhost:EUMKNKETTM",
+            "scope": "m.room"
+          },
+          "prev_sender": "@tester2:localhost",
+          "replaces_state": "$EVENT_8"
+        },
+        "room_id": "!<blob>"
+      },
+      "response": {}
+    },
+    {
+      "at": 77937,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "send_to_device",
+      "data": {
+        "sender": "@tester2:localhost",
+        "content": {
+          "keys": {
+            "index": 1,
+            "key": "<key>"
+          },
+          "media_key": {
+            "index": 1,
+            "key": "<key>"
+          },
+          "member": {
+            "claimed_device_id": "EUMKNKETTM",
+            "id": "@tester2:localhost:EUMKNKETTM"
+          },
+          "member_id": "@tester2:localhost:EUMKNKETTM",
+          "room_id": "!<blob>"
+        },
+        "type": "io.element.call.encryption_keys",
+        "keys": {
+          "ed25519": "<blob>"
+        },
+        "recipient": "@tester1:localhost",
+        "recipient_keys": {
+          "ed25519": "<blob>"
+        },
+        "sender_device_keys": {
+          "algorithms": [
+            "m.olm.v1.curve25519-aes-sha2",
+            "m.megolm.v1.aes-sha2"
+          ],
+          "device_id": "EUMKNKETTM",
+          "keys": {
+            "curve25519:EUMKNKETTM": "<blob>",
+            "ed25519:EUMKNKETTM": "<blob>"
+          },
+          "signatures": {
+            "@tester2:localhost": {
+              "ed25519:EUMKNKETTM": "<blob>"
+            }
+          },
+          "user_id": "@tester2:localhost"
+        },
+        "encrypted": true
+      }
+    },
+    {
+      "at": 77938,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "send_to_device",
+      "data": {
+        "sender": "@tester2:localhost",
+        "content": {
+          "keys": {
+            "index": 1,
+            "key": "<key>"
+          },
+          "media_key": {
+            "index": 1,
+            "key": "<key>"
+          },
+          "member": {
+            "claimed_device_id": "EUMKNKETTM",
+            "id": "@tester2:localhost:EUMKNKETTM"
+          },
+          "member_id": "@tester2:localhost:EUMKNKETTM",
+          "room_id": "!<blob>"
+        },
+        "type": "io.element.call.encryption_keys",
+        "keys": {
+          "ed25519": "<blob>"
+        },
+        "recipient": "@tester1:localhost",
+        "recipient_keys": {
+          "ed25519": "<blob>"
+        },
+        "sender_device_keys": {
+          "algorithms": [
+            "m.olm.v1.curve25519-aes-sha2",
+            "m.megolm.v1.aes-sha2"
+          ],
+          "device_id": "EUMKNKETTM",
+          "keys": {
+            "curve25519:EUMKNKETTM": "<blob>",
+            "ed25519:EUMKNKETTM": "<blob>"
+          },
+          "signatures": {
+            "@tester2:localhost": {
+              "ed25519:EUMKNKETTM": "<blob>"
+            }
+          },
+          "user_id": "@tester2:localhost"
+        },
+        "encrypted": true
+      }
+    },
+    {
+      "at": 77938,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "send_to_device",
+      "data": {
+        "sender": "@tester2:localhost",
+        "content": {
+          "keys": {
+            "index": 1,
+            "key": "<key>"
+          },
+          "media_key": {
+            "index": 1,
+            "key": "<key>"
+          },
+          "member": {
+            "claimed_device_id": "EUMKNKETTM",
+            "id": "@tester2:localhost:EUMKNKETTM"
+          },
+          "member_id": "@tester2:localhost:EUMKNKETTM",
+          "room_id": "!<blob>"
+        },
+        "type": "io.element.call.encryption_keys",
+        "keys": {
+          "ed25519": "<blob>"
+        },
+        "recipient": "@tester1:localhost",
+        "recipient_keys": {
+          "ed25519": "<blob>"
+        },
+        "sender_device_keys": {
+          "algorithms": [
+            "m.olm.v1.curve25519-aes-sha2",
+            "m.megolm.v1.aes-sha2"
+          ],
+          "device_id": "EUMKNKETTM",
+          "keys": {
+            "curve25519:EUMKNKETTM": "<blob>",
+            "ed25519:EUMKNKETTM": "<blob>"
+          },
+          "signatures": {
+            "@tester2:localhost": {
+              "ed25519:EUMKNKETTM": "<blob>"
+            }
+          },
+          "user_id": "@tester2:localhost"
+        },
+        "encrypted": true
+      },
+      "response": {}
+    },
+    {
+      "at": 77939,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "send_to_device",
+      "data": {
+        "sender": "@tester2:localhost",
+        "content": {
+          "keys": {
+            "index": 1,
+            "key": "<key>"
+          },
+          "media_key": {
+            "index": 1,
+            "key": "<key>"
+          },
+          "member": {
+            "claimed_device_id": "EUMKNKETTM",
+            "id": "@tester2:localhost:EUMKNKETTM"
+          },
+          "member_id": "@tester2:localhost:EUMKNKETTM",
+          "room_id": "!<blob>"
+        },
+        "type": "io.element.call.encryption_keys",
+        "keys": {
+          "ed25519": "<blob>"
+        },
+        "recipient": "@tester1:localhost",
+        "recipient_keys": {
+          "ed25519": "<blob>"
+        },
+        "sender_device_keys": {
+          "algorithms": [
+            "m.olm.v1.curve25519-aes-sha2",
+            "m.megolm.v1.aes-sha2"
+          ],
+          "device_id": "EUMKNKETTM",
+          "keys": {
+            "curve25519:EUMKNKETTM": "<blob>",
+            "ed25519:EUMKNKETTM": "<blob>"
+          },
+          "signatures": {
+            "@tester2:localhost": {
+              "ed25519:EUMKNKETTM": "<blob>"
+            }
+          },
+          "user_id": "@tester2:localhost"
+        },
+        "encrypted": true
+      },
+      "response": {}
+    },
+    {
+      "at": 85871,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "send_event",
+      "data": {
+        "type": "org.matrix.msc3401.call.member",
+        "content": {},
+        "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+        "room_id": "!<blob>"
+      }
+    },
+    {
+      "at": 85879,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "send_event",
+      "data": {
+        "type": "org.matrix.msc3401.call.member",
+        "content": {},
+        "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+        "room_id": "!<blob>"
+      }
+    },
+    {
+      "at": 85906,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "send_event",
+      "data": {
+        "type": "org.matrix.msc3401.call.member",
+        "content": {},
+        "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+        "room_id": "!<blob>"
+      },
+      "response": {
+        "room_id": "!<blob>",
+        "event_id": "$EVENT_10"
+      }
+    },
+    {
+      "at": 85906,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "send_event",
+      "data": {
+        "type": "org.matrix.msc3401.call.member",
+        "content": {},
+        "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+        "room_id": "!<blob>"
+      },
+      "response": {
+        "room_id": "!<blob>",
+        "event_id": "$EVENT_10"
+      }
+    },
+    {
+      "at": 85906,
+      "kind": "http",
+      "frame": "top",
+      "method": "PUT",
+      "url": "http://localhost:8008/_matrix/client/v3/rooms/!<blob>/state/org.matrix.msc3401.call.member/_@tester1:localhost_RNSPSRXKRQ_m.call",
+      "status": 200,
+      "requestBody": {},
+      "responseBody": {
+        "event_id": "$EVENT_10"
+      }
+    },
+    {
+      "at": 85911,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {},
+            "event_id": "$EVENT_10",
+            "origin_server_ts": 1795610142919,
+            "sender": "@tester1:localhost",
+            "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+            "type": "org.matrix.msc3401.call.member",
+            "unsigned": {
+              "age": 24,
+              "prev_content": {
+                "application": "m.call",
+                "call_id": "",
+                "device_id": "RNSPSRXKRQ",
+                "expires": 14400000,
+                "foci_preferred": [
+                  {
+                    "livekit_alias": "!<blob>",
+                    "livekit_service_url": "http://localhost:8090",
+                    "type": "livekit"
+                  }
+                ],
+                "focus_active": {
+                  "focus_selection": "multi_sfu",
+                  "type": "livekit"
+                },
+                "m.call.intent": "video",
+                "membershipID": "@tester1:localhost:RNSPSRXKRQ",
+                "scope": "m.room"
+              },
+              "prev_sender": "@tester1:localhost",
+              "replaces_state": "$EVENT_6"
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      }
+    },
+    {
+      "at": 85912,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "send_event",
+      "data": {
+        "content": {},
+        "event_id": "$EVENT_10",
+        "origin_server_ts": 1795610142919,
+        "sender": "@tester1:localhost",
+        "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+        "type": "org.matrix.msc3401.call.member",
+        "unsigned": {
+          "age": 24,
+          "membership": "join",
+          "prev_content": {
+            "application": "m.call",
+            "call_id": "",
+            "device_id": "RNSPSRXKRQ",
+            "expires": 14400000,
+            "foci_preferred": [
+              {
+                "livekit_alias": "!<blob>",
+                "livekit_service_url": "http://localhost:8090",
+                "type": "livekit"
+              }
+            ],
+            "focus_active": {
+              "focus_selection": "multi_sfu",
+              "type": "livekit"
+            },
+            "m.call.intent": "video",
+            "membershipID": "@tester1:localhost:RNSPSRXKRQ",
+            "scope": "m.room"
+          },
+          "prev_sender": "@tester1:localhost",
+          "replaces_state": "$EVENT_6"
+        },
+        "room_id": "!<blob>"
+      }
+    },
+    {
+      "at": 85915,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {},
+            "event_id": "$EVENT_10",
+            "origin_server_ts": 1795610142919,
+            "sender": "@tester1:localhost",
+            "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+            "type": "org.matrix.msc3401.call.member",
+            "unsigned": {
+              "age": 24,
+              "prev_content": {
+                "application": "m.call",
+                "call_id": "",
+                "device_id": "RNSPSRXKRQ",
+                "expires": 14400000,
+                "foci_preferred": [
+                  {
+                    "livekit_alias": "!<blob>",
+                    "livekit_service_url": "http://localhost:8090",
+                    "type": "livekit"
+                  }
+                ],
+                "focus_active": {
+                  "focus_selection": "multi_sfu",
+                  "type": "livekit"
+                },
+                "m.call.intent": "video",
+                "membershipID": "@tester1:localhost:RNSPSRXKRQ",
+                "scope": "m.room"
+              },
+              "prev_sender": "@tester1:localhost",
+              "replaces_state": "$EVENT_6"
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      }
+    },
+    {
+      "at": 85915,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {},
+            "event_id": "$EVENT_10",
+            "origin_server_ts": 1795610142919,
+            "sender": "@tester1:localhost",
+            "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+            "type": "org.matrix.msc3401.call.member",
+            "unsigned": {
+              "age": 24,
+              "prev_content": {
+                "application": "m.call",
+                "call_id": "",
+                "device_id": "RNSPSRXKRQ",
+                "expires": 14400000,
+                "foci_preferred": [
+                  {
+                    "livekit_alias": "!<blob>",
+                    "livekit_service_url": "http://localhost:8090",
+                    "type": "livekit"
+                  }
+                ],
+                "focus_active": {
+                  "focus_selection": "multi_sfu",
+                  "type": "livekit"
+                },
+                "m.call.intent": "video",
+                "membershipID": "@tester1:localhost:RNSPSRXKRQ",
+                "scope": "m.room"
+              },
+              "prev_sender": "@tester1:localhost",
+              "replaces_state": "$EVENT_6"
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      },
+      "response": {}
+    },
+    {
+      "at": 85916,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "send_event",
+      "data": {
+        "content": {},
+        "event_id": "$EVENT_10",
+        "origin_server_ts": 1795610142919,
+        "sender": "@tester1:localhost",
+        "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+        "type": "org.matrix.msc3401.call.member",
+        "unsigned": {
+          "age": 24,
+          "membership": "join",
+          "prev_content": {
+            "application": "m.call",
+            "call_id": "",
+            "device_id": "RNSPSRXKRQ",
+            "expires": 14400000,
+            "foci_preferred": [
+              {
+                "livekit_alias": "!<blob>",
+                "livekit_service_url": "http://localhost:8090",
+                "type": "livekit"
+              }
+            ],
+            "focus_active": {
+              "focus_selection": "multi_sfu",
+              "type": "livekit"
+            },
+            "m.call.intent": "video",
+            "membershipID": "@tester1:localhost:RNSPSRXKRQ",
+            "scope": "m.room"
+          },
+          "prev_sender": "@tester1:localhost",
+          "replaces_state": "$EVENT_6"
+        },
+        "room_id": "!<blob>"
+      }
+    },
+    {
+      "at": 85916,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "toWidget",
+      "action": "send_event",
+      "data": {
+        "content": {},
+        "event_id": "$EVENT_10",
+        "origin_server_ts": 1795610142919,
+        "sender": "@tester1:localhost",
+        "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+        "type": "org.matrix.msc3401.call.member",
+        "unsigned": {
+          "age": 24,
+          "membership": "join",
+          "prev_content": {
+            "application": "m.call",
+            "call_id": "",
+            "device_id": "RNSPSRXKRQ",
+            "expires": 14400000,
+            "foci_preferred": [
+              {
+                "livekit_alias": "!<blob>",
+                "livekit_service_url": "http://localhost:8090",
+                "type": "livekit"
+              }
+            ],
+            "focus_active": {
+              "focus_selection": "multi_sfu",
+              "type": "livekit"
+            },
+            "m.call.intent": "video",
+            "membershipID": "@tester1:localhost:RNSPSRXKRQ",
+            "scope": "m.room"
+          },
+          "prev_sender": "@tester1:localhost",
+          "replaces_state": "$EVENT_6"
+        },
+        "room_id": "!<blob>"
+      },
+      "response": {}
+    },
+    {
+      "at": 85916,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "update_state",
+      "data": {
+        "state": [
+          {
+            "content": {},
+            "event_id": "$EVENT_10",
+            "origin_server_ts": 1795610142919,
+            "sender": "@tester1:localhost",
+            "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+            "type": "org.matrix.msc3401.call.member",
+            "unsigned": {
+              "age": 24,
+              "prev_content": {
+                "application": "m.call",
+                "call_id": "",
+                "device_id": "RNSPSRXKRQ",
+                "expires": 14400000,
+                "foci_preferred": [
+                  {
+                    "livekit_alias": "!<blob>",
+                    "livekit_service_url": "http://localhost:8090",
+                    "type": "livekit"
+                  }
+                ],
+                "focus_active": {
+                  "focus_selection": "multi_sfu",
+                  "type": "livekit"
+                },
+                "m.call.intent": "video",
+                "membershipID": "@tester1:localhost:RNSPSRXKRQ",
+                "scope": "m.room"
+              },
+              "prev_sender": "@tester1:localhost",
+              "replaces_state": "$EVENT_6"
+            },
+            "room_id": "!<blob>"
+          }
+        ]
+      },
+      "response": {}
+    },
+    {
+      "at": 85917,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "toWidget",
+      "action": "send_event",
+      "data": {
+        "content": {},
+        "event_id": "$EVENT_10",
+        "origin_server_ts": 1795610142919,
+        "sender": "@tester1:localhost",
+        "state_key": "_@tester1:localhost_RNSPSRXKRQ_m.call",
+        "type": "org.matrix.msc3401.call.member",
+        "unsigned": {
+          "age": 24,
+          "membership": "join",
+          "prev_content": {
+            "application": "m.call",
+            "call_id": "",
+            "device_id": "RNSPSRXKRQ",
+            "expires": 14400000,
+            "foci_preferred": [
+              {
+                "livekit_alias": "!<blob>",
+                "livekit_service_url": "http://localhost:8090",
+                "type": "livekit"
+              }
+            ],
+            "focus_active": {
+              "focus_selection": "multi_sfu",
+              "type": "livekit"
+            },
+            "m.call.intent": "video",
+            "membershipID": "@tester1:localhost:RNSPSRXKRQ",
+            "scope": "m.room"
+          },
+          "prev_sender": "@tester1:localhost",
+          "replaces_state": "$EVENT_6"
+        },
+        "room_id": "!<blob>"
+      },
+      "response": {}
+    },
+    {
+      "at": 86789,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "set_always_on_screen",
+      "data": {
+        "value": false
+      }
+    },
+    {
+      "at": 86790,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "set_always_on_screen",
+      "data": {
+        "value": false
+      }
+    },
+    {
+      "at": 86790,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "set_always_on_screen",
+      "data": {
+        "value": false
+      },
+      "response": {}
+    },
+    {
+      "at": 86791,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "set_always_on_screen",
+      "data": {
+        "value": false
+      },
+      "response": {}
+    },
+    {
+      "at": 86792,
+      "kind": "widget",
+      "frame": "top",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "io.element.close",
+      "data": {}
+    },
+    {
+      "at": 86792,
+      "kind": "widget",
+      "frame": "top",
+      "via": "recv",
+      "direction": "fromWidget",
+      "action": "io.element.close",
+      "data": {}
+    },
+    {
+      "at": 86792,
+      "kind": "widget",
+      "frame": "widget",
+      "via": "send",
+      "direction": "fromWidget",
+      "action": "io.element.close",
+      "data": {},
+      "response": {}
+    },
+    {
+      "at": 86828,
+      "kind": "http",
+      "frame": "widget",
+      "method": "POST",
+      "url": "http://localhost:8008/_matrix/client/unstable/io.element.msc4195/rtc/livekit/delegate_delayed_leave",
+      "status": 404
+    }
+  ]
+}
