@@ -18,6 +18,8 @@
 
         rustToolchain = pkgs.rust-bin.stable.latest.default.override {
           extensions = [ "rust-src" "rust-analyzer" "clippy" ];
+          # The browser build of crates/elementium-app (R1 criterion 3).
+          targets = [ "wasm32-unknown-unknown" ];
         };
 
         # Nightly toolchain for the opt-in fast-compile shell (R12). Cranelift builds the
@@ -44,6 +46,7 @@
           llvmPackages.libclang
           mold
           lld
+          binaryen
         ];
         nativeBuildInputs = nativeBuildInputsFor rustToolchain;
 
