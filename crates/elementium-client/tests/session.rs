@@ -1,5 +1,8 @@
 //! Sessions keep their secrets in a `SecretStore`, never anywhere else.
 
+// The workspace's `expect_used` ban is aimed at the shipping paths, not at assertions.
+#![allow(clippy::expect_used)]
+
 use elementium_client::{
     AccountSession, AuthKind, SessionMeta, SessionRestoreError, SessionSaveError, SessionSecrets,
 };
