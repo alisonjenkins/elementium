@@ -1,0 +1,15 @@
+[package]
+name = "elementium-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Platform back-end traits (screen, audio, codec, call media, secrets, XR) with no platform-specific dependencies"
+
+[features]
+# Test doubles for every trait. Off by default so no fake ships in a release build.
+fake = []
+
+[dependencies]
+
+[lints]
+workspace = true
