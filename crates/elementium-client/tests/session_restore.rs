@@ -35,6 +35,7 @@ fn session(homeserver: &str) -> AccountSession {
 #[tokio::test]
 async fn saved_session_restores_into_a_client_that_authenticates_without_a_password() {
     let server = MatrixMockServer::new().await;
+    server.mock_versions().ok().mount().await;
     Mock::given(method("GET"))
         .and(path("/_matrix/client/v3/account/whoami"))
         .and(header("authorization", format!("Bearer {ACCESS_TOKEN}")))

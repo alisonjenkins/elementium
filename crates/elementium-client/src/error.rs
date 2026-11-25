@@ -29,6 +29,14 @@ pub enum SessionRestoreError {
         #[source]
         source: SecretGetError,
     },
+    #[error("the stored user id {user_id} is not a Matrix user id")]
+    InvalidId {
+        user_id: String,
+        #[source]
+        source: matrix_sdk::IdParseError,
+    },
+    #[error("the OIDC session of {user_id} has no OAuth client id")]
+    MissingOAuthClientId { user_id: String },
     #[error("opening the client for the session of {user_id}")]
     Client {
         user_id: String,
