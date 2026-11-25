@@ -51,6 +51,15 @@ Worth stating so planning does not re-derive it:
 - The ScreenCast portal provides no audio on Linux; share audio is captured separately
   (spec 008). This constrains every desktop platform's share-audio promise, not only Linux.
 
+## Clarifications
+
+### Session 2026-11-25
+
+- Q: Does desktop screen sharing with audio need Windows and macOS in the first release,
+  or Linux only? → A: Linux only for the first release; Windows and macOS follow later.
+  All platform-specific capture and media code sits behind a common interface so those
+  platforms are added as new implementations, not by reworking callers (FR-018, FR-018a).
+
 ## User Scenarios & Testing *(mandatory)*
 
 The stories are a phased delivery. Each one is releasable on its own and builds on the
@@ -277,9 +286,10 @@ room using the headset's input, and join a call with a desktop participant.
   for an application share only that application's audio.
 - **FR-018**: Desktop screen sharing with audio MUST be available on Linux in the first
   release. Windows and macOS follow in later releases.
-- **FR-018a**: Platform-specific screen, window and audio capture MUST sit behind one
-  common capture interface, so that adding Windows or macOS means adding a new
-  implementation of that interface without changing call or share behaviour elsewhere.
+- **FR-018a**: Platform-specific capture and media back-ends (screen and window capture,
+  application and system audio capture, hardware encode, and other OS-specific media
+  services) MUST be isolated behind a common interface, so that additional operating
+  systems can be added without changing their callers.
 - **FR-019**: In the browser build, screen sharing MUST work to the extent the browser
   allows, and the user MUST be told when audio or a source type is not available.
 - **FR-020**: The user MUST always be told what is being shared, video and audio, while a
@@ -386,11 +396,12 @@ Recorded here, not as requirements, so planning starts from what is already know
   E2EE, the codecs including VAAPI, PipeWire screen and application-audio capture, and the
   keyring move across. The browser build cannot use the native media path and needs the
   browser's own WebRTC and capture; planning decides where that seam sits.
-- **Platform seams as traits** (Alison, 2026-11-25): screen/window capture, application
-  and system audio capture, and other platform-specific code (secret storage, hardware
-  encode) are defined as Rust traits, with the Linux (PipeWire/portal, VAAPI) code as the
-  first implementation. Windows and macOS are then new implementations of the same traits.
-  The browser build's capture should fit the same traits where the browser allows.
+- **Rust traits per platform** (Alison, 2026-11-25): screen and window capture,
+  application and system audio capture, hardware encode and other OS-specific media
+  (and secret storage) are each defined as Rust traits, with the Linux code (PipeWire and
+  the portal, VAAPI) as the first implementation. Windows and macOS are then new trait
+  implementations; callers do not change. The browser build's capture should implement
+  the same traits where the browser allows.
 - **Retired**: `src-tauri/`, `frontend/` (including the shims), the `scripts/*element-web*`
   scripts, `element-web-config/`, `element-web-dist/`, `element-web-patches.md` and the
   bundled Element Call. Specs 007 (Element Web upgrade) and the shim-related parts of 008

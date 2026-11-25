@@ -36,8 +36,11 @@ One `[NEEDS CLARIFICATION]` marker remains, deliberately, for Alison to answer:
 - **FR-024**: does the rewrite live in this repository, replacing the current tree, or in a
   new repository with this one archived?
 
-Resolved 2026-11-25: **FR-018** — Linux first, Windows and macOS later, with platform code
-behind a common capture interface (FR-018a; traits noted for planning).
+Resolved 2026-11-25 (see the spec's Clarifications section): **FR-018** — Linux first,
+Windows and macOS later. **FR-018a** adds the technology-neutral requirement that
+platform-specific capture and media back-ends sit behind a common interface; the explicit
+"Rust traits per platform" direction is in the Notes for `/speckit.plan`, not in the
+requirements.
 
 Tick the item above once FR-024 is answered.
 
