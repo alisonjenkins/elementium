@@ -1,11 +1,27 @@
 # Contract: MatrixRTC wire (native, no widget)
 
-**Satisfies**: FR-001, FR-012, FR-013 · **Date**: 2026-11-25 · **Owner crate**: `elementium-matrixrtc`
+**Satisfies**: FR-001, FR-012, FR-013, FR-027 · **Date**: 2026-11-25 · **Owner crate**: `elementium-matrixrtc`
 
 This is what Elementium sends and reads to join a call that Element Call participants also
 use. Shapes marked **[capture]** are fixed only after tasks T025–T027 record what Element
 Call v0.29.0 actually sends (research R3). Until then they are the best current
 understanding, taken from today's shims and matrix-js-sdk.
+
+## Protocol versions (constitution VII)
+
+The targeted spec version and MSC revisions are pinned in research R15. In short: Matrix
+v1.19, MSC4143 (slots and sticky `rtc.member`), MSC4195 (LiveKit transport), MSC4354
+(sticky events) and MSC4140 (delayed events), at the revisions listed there, tested
+against Element Call v0.29.0 and lk-jwt-service v0.10.0. Every unstable name below is used
+exactly as its MSC spells it, and moves to the stable name only when a spec release has it.
+
+Each shape here is one of three kinds:
+
+| Kind | Rule |
+|---|---|
+| Current | What the targeted MSC revision and current Element Call use. Sent and read. |
+| Legacy | Deprecated, kept only while a current client needs it. Read only, unless the capture shows a current client cannot see us without it. Its code names the client that needs it, and a removal task is recorded. |
+| Extension | Ours. Namespaced, recorded in research R15 with its reason, optional for other clients. None today. |
 
 ## 1. Transport discovery
 
@@ -25,6 +41,9 @@ any other type.
 The test-env serves (1) through the nginx shim, because Synapse has no such endpoint
 (`test-env/rtc-transports.conf`).
 
+The endpoint path and the well-known key are checked against MSC4143 revision
+`773fe468f` in the capture **[capture]**.
+
 ## 2. SFU grant (LiveKit JWT)
 
 1. `POST /_matrix/client/v3/user/{userId}/openid/request_token` returns an OpenID token.
@@ -33,7 +52,11 @@ The test-env serves (1) through the nginx shim, because Synapse has no such endp
    returns `{"url": "<livekit ws url>", "jwt": "<token>"}`.
 
 This is the shape exercised by `frontend/tests/matrixrtc/membership.spec.ts` and
-`test-env/README.md`. The newer lk-jwt-service request body is **[capture]**.
+`test-env/README.md`. lk-jwt-service v0.10.0 calls `/sfu/get` and `/get_token` its
+standalone, legacy endpoints. The current grant goes through the homeserver, under an
+`io.element.msc4195` unstable prefix (MSC4195). That path and its request body are
+**[capture]**. `/sfu/get` is kept as legacy only if the capture shows a deployment still
+needs it.
 
 The JWT and OpenID token are secrets. Logs carry neither, only the service host and the
 HTTP status (constitution IV).
@@ -42,10 +65,11 @@ HTTP status (constitution IV).
 
 | Direction | Event types |
 |---|---|
-| Read | `org.matrix.msc3401.call.member`, `m.call.member`, `org.matrix.msc4143.rtc.member`, `m.rtc.member` |
-| Send | **[capture]**: whichever of these Element Call v0.29.0 sends, plus the legacy `org.matrix.msc3401.call.member` while Element Call still reads it |
+| Read, current | `org.matrix.msc4143.rtc.member` (sticky, MSC4354), `m.rtc.member` once a spec release has it, and `org.matrix.msc4143.rtc.slot` state |
+| Read, legacy | `org.matrix.msc3401.call.member`, `m.call.member` |
+| Send | **[capture]**: the current form Element Call v0.29.0 sends. A legacy form only if the capture shows a current client needs it to see us |
 
-Legacy state event, one per device. Shape as today's shims parse it:
+Legacy state event, one per device (read only, see above). Shape as today's shims parse it:
 
 ```json
 {
@@ -95,6 +119,17 @@ After the grant, `CallMediaBackend::connect` joins the LiveKit room at `url` wit
 (contracts/platform-traits.md). Each participant's frame key comes from §4, through
 `set_frame_key`. The frame-encryption format is the one `elementium-e2ee` already
 interoperates with.
+
+## Conformance tests
+
+- Each current shape has a fixture test that parses the captured event and emits one
+  that matches it, field for field.
+- Each legacy shape has a read test, and the test's comment names the client that still
+  needs it.
+- A test fails if anything we send uses a bare `m.` name that the targeted spec version
+  or MSC revision does not define (FR-027).
+- When R15 moves to a new revision, the fixtures are re-captured and these tests show
+  what changed.
 
 ## Test fixtures
 
