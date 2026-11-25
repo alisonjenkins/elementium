@@ -349,7 +349,7 @@ pub enum DecryptFailure {
 /// stream so the stage that loses frames can be named.
 ///
 /// `frames_decoded` is `None` until a decoder that reports to these counters has run: the
-/// LiveKit subscriber path decodes in `room.rs` and does not, and a zero there would read
+/// `LiveKit` subscriber path decodes in `room.rs` and does not, and a zero there would read
 /// as "decoded nothing".
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InboundVideoSnapshot {
