@@ -1,0 +1,23 @@
+# Fast-compile settings for the opt-in nightly shell (`nix develop .#nightly`, R12).
+#
+# Cargo does not read this file on its own. The shell's `cargo` wrapper passes it with
+# `--config`, so the default shell, CI and release builds never see it.
+
+[unstable]
+codegen-backend = true
+
+# Workspace crates go through Cranelift; dependencies stay on LLVM, because Cranelift
+# output is slower and Bevy's own code is where run-time speed matters.
+[profile.dev]
+codegen-backend = "cranelift"
+
+[profile.dev.package."*"]
+codegen-backend = "llvm"
+
+[target.x86_64-unknown-linux-gnu]
+rustflags = [
+    # Share monomorphised generics between crates instead of re-instantiating them.
+    "-Zshare-generics=y",
+    # Parallel front end. The thread count is a measured candidate (T008), not a given.
+    "-Zthreads=8",
+]

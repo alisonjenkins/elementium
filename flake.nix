@@ -20,9 +20,15 @@
           extensions = [ "rust-src" "rust-analyzer" "clippy" ];
         };
 
+        # Nightly toolchain for the opt-in fast-compile shell (R12). Cranelift builds the
+        # workspace crates; dependencies stay on LLVM. Never used by CI or the default shell.
+        nightlyToolchain = pkgs.rust-bin.nightly.latest.default.override {
+          extensions = [ "rust-src" "rust-analyzer" "clippy" "rustc-codegen-cranelift-preview" ];
+        };
+
         # Native libraries needed at build time
-        nativeBuildInputs = with pkgs; [
-          rustToolchain
+        nativeBuildInputsFor = toolchain: with pkgs; [
+          toolchain
           pkg-config
           gobject-introspection
           wrapGAppsHook3
@@ -38,6 +44,7 @@
           llvmPackages.libclang
           mold
         ];
+        nativeBuildInputs = nativeBuildInputsFor rustToolchain;
 
         # Libraries needed for linking
         buildInputs = with pkgs; [
@@ -147,12 +154,12 @@
           libxrandr
         ];
 
-      in {
-        devShells.default = pkgs.mkShell {
-          inherit nativeBuildInputs buildInputs;
+        mkDevShell = { toolchain, extraPackages ? [ ], extraHook ? "" }: pkgs.mkShell {
+          nativeBuildInputs = nativeBuildInputsFor toolchain;
+          inherit buildInputs;
           # Dev-only tools, kept out of the package build's inputs. cargo-mutants checks
           # that the tests can fail (constitution III): `just mutants-diff`.
-          packages = [ pkgs.cargo-mutants ];
+          packages = [ pkgs.cargo-mutants ] ++ extraPackages;
 
           shellHook = ''
             export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath runtimeLibs}:$LD_LIBRARY_PATH"
@@ -175,6 +182,24 @@
               pkgs.gst_all_1.gst-plugins-bad
               pkgs.gst_all_1.gst-libav
             ]}''${GST_PLUGIN_PATH:+:$GST_PLUGIN_PATH}"
+          '' + extraHook;
+        };
+
+      in {
+        devShells.default = mkDevShell { toolchain = rustToolchain; };
+
+        # Opt-in fast-compile shell (R12): `nix develop .#nightly`. The cargo wrapper adds
+        # .cargo/nightly.toml (Cranelift for workspace crates, -Zshare-generics, -Zthreads)
+        # to every cargo call, so nothing outside this shell sees those settings.
+        devShells.nightly = mkDevShell {
+          toolchain = nightlyToolchain;
+          extraPackages = [
+            (pkgs.writeShellScriptBin "cargo" ''
+              exec ${nightlyToolchain}/bin/cargo --config "''${ELEMENTIUM_ROOT:?}/.cargo/nightly.toml" "$@"
+            '')
+          ];
+          extraHook = ''
+            export ELEMENTIUM_ROOT="$PWD"
           '';
         };
 
