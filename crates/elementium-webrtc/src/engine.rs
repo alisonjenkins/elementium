@@ -870,6 +870,43 @@ fn io_loop(
     }
 }
 
+// ---------------------------------------------------------------------------------------
+// elementium_platform::CallMediaBackend over LiveKit signalling and str0m.
+// ---------------------------------------------------------------------------------------
+
+/// Joins an SFU through [`LiveKitRoom`] and hands back a [`elementium_platform::MediaSession`].
+pub struct LiveKitCallMedia {
+    connect_timeout: Duration,
+}
+
+impl LiveKitCallMedia {
+    #[must_use]
+    pub const fn new(connect_timeout: Duration) -> Self {
+        Self { connect_timeout }
+    }
+}
+
+impl elementium_platform::CallMediaBackend for LiveKitCallMedia {
+    fn capabilities(&self) -> elementium_platform::CallMediaCaps {
+        elementium_platform::CallMediaCaps::default()
+    }
+
+    fn connect(
+        &self,
+        _sfu: elementium_platform::SfuGrant,
+    ) -> elementium_platform::BoxFuture<
+        '_,
+        Result<Box<dyn elementium_platform::MediaSession>, elementium_platform::ConnectError>,
+    > {
+        let _ = self.connect_timeout;
+        Box::pin(async {
+            Err(elementium_platform::ConnectError::Signalling {
+                source: "not implemented".into(),
+            })
+        })
+    }
+}
+
 #[cfg(test)]
 mod outbound_video_counting_tests {
     use super::handle_write_video;
