@@ -95,8 +95,14 @@ export async function startElementWeb(
       // capture can target a release other than the one Element Web bundles.
       const ecDist = process.env["ELEMENTIUM_EC_DIST"];
       const ecPrefix = "/widgets/element-call/";
-      const root = ecDist && pathname.startsWith(ecPrefix) ? ecDist : DIST;
+      let root = ecDist && pathname.startsWith(ecPrefix) ? ecDist : DIST;
       if (root === ecDist) pathname = `/${pathname.slice(ecPrefix.length)}`;
+      // The embedded release ships no `config.json`, and without one the widget stays on
+      // "Loading..." forever. The bundled one carries the rotation and delayed-leave timings.
+      if (root === ecDist && pathname === "/config.json") {
+        root = DIST;
+        pathname = `${ecPrefix}config.json`;
+      }
 
       const asFile = path.join(root, pathname);
       const isFile = path.extname(pathname) !== "" && asFile.startsWith(root);
