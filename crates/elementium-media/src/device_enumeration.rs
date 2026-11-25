@@ -1,6 +1,21 @@
 use cpal::traits::{DeviceTrait, HostTrait};
 use elementium_types::{MediaDevice, MediaDeviceKind};
 
+/// Turn the names of one class of audio devices into the ids and labels the picker shows.
+///
+/// `names` is in enumeration order, and each id is the position in it (`audio-input-{i}`,
+/// `audio-output-{i}`), so [`crate::audio_capture::AudioCapturer::start_on_device`] can
+/// resolve an id back to the device it was listed from. A device whose name cannot be read
+/// is still listed, under a label built from its position.
+///
+/// `kind` must be [`MediaDeviceKind::AudioInput`] or [`MediaDeviceKind::AudioOutput`]; any
+/// other kind yields an empty list.
+#[must_use]
+pub fn audio_devices_from_names(kind: MediaDeviceKind, names: &[Option<String>]) -> Vec<MediaDevice> {
+    let _ = (kind, names);
+    Vec::new()
+}
+
 /// Enumerate all available audio input and output devices.
 #[must_use]
 pub fn enumerate_audio_devices() -> Vec<MediaDevice> {

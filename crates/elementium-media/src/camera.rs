@@ -2,7 +2,55 @@
 
 use std::sync::mpsc;
 
-use elementium_types::I420Frame;
+use elementium_types::{I420Frame, MediaDevice};
+
+use crate::device_holders::DeviceHolder;
+use crate::pipewire_nodes::{PipewireError, PipewireVideoSource};
+
+/// The cameras `PipeWire` offers, named so that [`resolve_camera_node`] can find them again.
+///
+/// Ids are `video-input-pw-{node_id}`. That is the scheme the device picker in the app
+/// already uses, so an id chosen there resolves here without translation.
+#[must_use]
+pub fn camera_devices_from_sources(sources: &[PipewireVideoSource]) -> Vec<MediaDevice> {
+    let _ = sources;
+    Vec::new()
+}
+
+/// The `PipeWire` node a camera id names, if that node is one of `sources`.
+///
+/// `None` names the default camera, which is the first source listed. The id of a
+/// `V4L2`-only camera (`video-input-{index}`) names nothing `PipeWire` can open, so it does
+/// not resolve here.
+///
+/// # Errors
+///
+/// [`elementium_platform::CameraError::NotFound`] when the id names no listed source, or when
+/// `device_id` is `None` and `sources` is empty.
+pub fn resolve_camera_node(
+    sources: &[PipewireVideoSource],
+    device_id: Option<&str>,
+) -> Result<u32, elementium_platform::CameraError> {
+    let _ = (sources, device_id);
+    Err(elementium_platform::CameraError::Unsupported)
+}
+
+/// Classify a camera that failed to start from `PipeWire`.
+///
+/// Only a failure while setting up the stream can mean the camera is busy, so only that one
+/// becomes [`elementium_platform::CameraError::Busy`], and only when `holders` names a process
+/// holding the device. Every other failure keeps its source as
+/// [`elementium_platform::CameraError::Backend`]. No `PipeWire` error carries an errno, so
+/// `PermissionDenied` and `NotFound` cannot come from here.
+#[must_use]
+pub fn camera_error_from_pipewire(
+    device_id: &str,
+    err: PipewireError,
+    holders: &[DeviceHolder],
+) -> elementium_platform::CameraError {
+    let _ = (device_id, err, holders);
+    elementium_platform::CameraError::Unsupported
+}
 
 /// Error type for camera operations.
 ///
