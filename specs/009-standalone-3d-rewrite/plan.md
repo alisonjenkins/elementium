@@ -37,7 +37,8 @@ crates (`edition.workspace = true`, as the existing crates use).
   release (not yet confirmed for 0.20).
 - **Matrix**: `matrix-sdk` 0.19.1 (`sqlite` native; `indexeddb` + `js` web).
   `ruma-events` for the `call::member` types.
-- **Media (carried over)**: str0m 0.16, `livekit-protocol` 0.7, tokio, libvpx, opus,
+- **Media (carried over)**: str0m 0.26 (upgraded from 0.16 by T172, so matrix-sdk shares the
+  workspace; R2), `livekit-protocol` 0.7, tokio, libvpx, opus,
   openh264, VAAPI, PipeWire, cpal.
 - **Web**: `web-sys` / `wasm-bindgen` for WebRTC, `getDisplayMedia` and IndexedDB.
 
@@ -211,7 +212,9 @@ that picks between them. The browser build is the same `elementium-app` compiled
 3. **Native MatrixRTC is new code against moving MSCs** (MSC4143, sticky events, key
    delivery). Element Call v0.29.0 is one day old. The wire capture fixes the target;
    later Element Call changes need a re-capture.
-4. **matrix-sdk on wasm with IndexedDB is unverified.** Task 0c builds it in week 1.
+4. **matrix-sdk on wasm with IndexedDB is unverified.** Task 0c builds it in week 1. It
+   builds alone, but needs str0m 0.26 to share the workspace (T172). The upgrade may also
+   change M2, so T172 re-checks it.
 5. **Steam Frame specifics are unverified**: the OpenXR runtime, PipeWire availability and
    hardware encode. A software codec is the baseline, and Monado's qwerty driver needs a
    display, so XR checks cannot run in headless CI yet.
