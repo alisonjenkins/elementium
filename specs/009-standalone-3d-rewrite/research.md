@@ -354,3 +354,37 @@ phase, so it is set up first and measured.
 **Alternatives**: hot reloading of systems (for example `bevy_simple_subsecond_system`
 or `dexterous_developer`). Not adopted now: they need nightly or extra tooling, and their
 support for Bevy 0.20 is [unverified]. They can be revisited if the 3 s budget fails.
+
+---
+
+## R13. Observability: `tracing` throughout, no OpenTelemetry yet
+
+**Decision**:
+
+- `tracing` spans and events everywhere, with `tracing-subscriber` layers. Both are
+  workspace dependencies already, as is `tracing-appender` for the native log file.
+- Every boundary crate opens a span per operation. Spans carry the `CorrelationId` from
+  `elementium-types` for the app instance, session, call and track.
+- Media-health metrics are fields on the throttled `call-diagnostics` event
+  (contracts/call-diagnostics.md), not a separate metrics library. One line every 10 s
+  per call is enough to graph from, and needs no exporter.
+- Three layers in the app's subscriber: the redacting layer (constitution IV) first, then
+  the file writer (native, 0600) or browser console (web), then an in-memory ring buffer
+  that "Save diagnostics" reads (FR-026).
+- Web: a `tracing` layer that writes to the browser console. Candidate crate
+  `tracing-web` **[unverified]** for current `tracing-subscriber`; checked in phase 1.
+- Tests use `elementium-observability-test`, which already captures events in memory.
+  It gains span capture, so a test can assert a span was opened with its correlation id.
+
+**Rationale**: the stack already exists and works in this repo (spec 002). Signals as
+structured events keep one pipeline from code to log to export, so the export cannot
+miss a signal the log has.
+
+**Alternatives**:
+
+- *OpenTelemetry (OTLP export)*: rejected for now. This is a single-user client with no
+  collector to send to, and it adds an exporter and a runtime to every target, including
+  wasm. Because export is just another layer, an OTLP layer can be added later without
+  touching instrumented code (constitution VI).
+- *`metrics` crate with a recorder*: rejected for now. A second pipeline beside
+  `tracing` that the export would also have to read.

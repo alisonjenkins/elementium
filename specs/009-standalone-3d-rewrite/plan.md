@@ -57,9 +57,17 @@ crates (`edition.workspace = true`, as the existing crates use).
 - Cranelift, `-Zshare-generics=y` and `-Zthreads` are opt-in through a nightly
   devshell. Stable stays the default.
 
+**Observability** (R13): `tracing` spans per boundary operation with `CorrelationId`s;
+media-health fields on the `call-diagnostics` event; redacting layer, then file or console,
+then a ring buffer for "Save diagnostics" (FR-026). No OpenTelemetry yet.
+
 **Testing**:
 
+- Test-first throughout (constitution III): each task's test is written and run red
+  before its code.
 - `cargo test` (unit tests and contract-fixture tests).
+- Signal tests through `elementium-observability-test`: each span and diagnostics field is
+  asserted to be emitted.
 - `cargo clippy` under the workspace deny set.
 - Far-end interop through the existing `test-env/` (Synapse, LiveKit, lk-jwt-service) and
   `frontend/tests/matrixrtc` Playwright, which drives real Element Call (R9).
@@ -96,14 +104,14 @@ workspace.
 
 ## Constitution Check
 
-*Gate before Phase 0, re-checked after Phase 1 design. Constitution v1.4.0.*
+*Gate before Phase 0, re-checked after Phase 1 design. Constitution v1.5.0.*
 
 | Principle | How the plan complies | Status |
 |---|---|---|
 | I. Errors name their cause | Every new trait and crate has its own error enum, one variant per failure, with the source kept (contracts/platform-traits.md rule 1). The existing `ScreenCapturer` returns the shared `ElementiumError`; it is migrated, not copied. Discovery, JWT and membership failures are separate variants (contracts/matrixrtc-wire.md). | Pass |
-| II. Instrumentation distinguishes cause from consequence | Per-stage counters for frames, keyframes, decryption and keys (contracts/call-diagnostics.md). Join sub-steps are reported separately (data-model Call). Ignored membership is counted by reason. | Pass |
-| III. Tests must be shown to fail | M2 starts with a failing SC-005 test (R5). Each MatrixRTC wire shape becomes a fixture test written before the code. Trait fakes can refuse, as the real implementations can. | Pass |
-| IV. Secrets never reach the log | JWT, OpenID token, access tokens, call keys and SDP are never logged. Indices, counts and redacted hosts only. Secrets stay behind `SecretStore`. | Pass |
+| II. Instrumentation distinguishes cause from consequence | Per-stage counters for frames, keyframes, decryption and keys (contracts/call-diagnostics.md). Join sub-steps are reported separately (data-model Call). Ignored membership is counted by reason. Every boundary operation is a span with a correlation id; media health (fps, PLI, jitter, loss, RTT, underruns) is reported per track (FR-025); diagnostics can be exported (FR-026); each signal has an emit test (R13). | Pass |
+| III. Tests come first and must be shown to fail | Every task list section puts tests first, run red. Tests go through the platform fakes. M2 starts with a failing SC-005 test (R5). Each MatrixRTC wire shape becomes a fixture test written before the code. Trait fakes can refuse, as the real implementations can. | Pass |
+| IV. Secrets never reach the log | JWT, OpenID token, access tokens, recovery keys, call keys, SDP and message content are never logged, nor written to the diagnostics export. Indices, counts and redacted hosts only. Secrets stay behind `SecretStore`. | Pass |
 | V. Diagnosis precedes the fix | M2 cause chosen only after counters and the failing test exist (R5). MatrixRTC send shapes fixed only after the Element Call wire capture (R3, task 0.3). | Pass |
 | VI. Code stays easy to change | Platform, media, codecs, secrets and XR sit behind `elementium-platform` traits, each with a fake (contracts/platform-traits.md). Platform `cfg` lives only in the `PlatformBackends` builder. matrix-sdk is reached only through `elementium-client`, and only `elementium-app` depends on Bevy. Scripts run by `just check` enforce the `cfg` and crate-boundary rules (T046). Hard-to-reverse choices are recorded in research.md. | Pass |
 | Rust Standards (deny set, `#[allow]` rule) | Spike exit criterion 5 lists every `#[allow]` Bevy forces. Those are scoped per item, with a reason, and recorded below. | **Pending spike**: see Complexity Tracking |
