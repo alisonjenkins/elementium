@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use aes_gcm::aead::{Aead, Nonce};
 use aes_gcm::{Aes256Gcm, KeyInit};
@@ -29,7 +29,20 @@ impl FileBackend {
     /// Returns an error if the config directory cannot be determined, the secrets
     /// file cannot be read or created, or the password fails to decrypt existing data.
     pub fn new(password: &str) -> Result<Self> {
-        let path = secrets_file_path()?;
+        Self::open_at(secrets_file_path()?, password)
+    }
+
+    /// Open (or create) the secrets file at `path` with the given password.
+    ///
+    /// Refuses a `path` that exists but is not a regular file owned by the current user,
+    /// so a symlink or a directory is never followed or overwritten.
+    ///
+    /// # Errors
+    /// Returns [`SecretStoreError::UnsafePath`] for a symlink, non-regular file or a file
+    /// owned by another user. Also returns an error if the file cannot be read or created,
+    /// or the password fails to decrypt existing data.
+    pub fn open_at(path: PathBuf, password: &str) -> Result<Self> {
+        ensure_safe_secrets_path(&path)?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -66,6 +79,7 @@ impl FileBackend {
     }
 
     fn read_map(&self) -> Result<HashMap<String, String>> {
+        ensure_safe_secrets_path(&self.path)?;
         if !self.path.exists() {
             return Ok(HashMap::new());
         }
@@ -99,6 +113,7 @@ impl FileBackend {
     }
 
     fn write_map(&self, map: &HashMap<String, String>) -> Result<()> {
+        ensure_safe_secrets_path(&self.path)?;
         let plaintext = serde_json::to_vec(map)?;
 
         // Read existing salt or generate new one
@@ -147,6 +162,7 @@ impl FileBackend {
 
         let tmp = tempfile::NamedTempFile::new_in(parent)?;
         fs::write(tmp.path(), &output)?;
+        set_owner_only(tmp.path())?;
         tmp.persist(&self.path)
             .map_err(|e| SecretStoreError::Io(e.error))?;
 
@@ -194,6 +210,55 @@ fn random_bytes<const N: usize>() -> [u8; N] {
     let mut buf = [0u8; N];
     rand::thread_rng().fill_bytes(&mut buf);
     buf
+}
+
+/// Refuse a secrets path that exists but is not a regular file owned by the current user.
+/// A path that does not exist yet is fine: it is created. `symlink_metadata` reports a
+/// symlink as itself rather than following it to the target.
+fn ensure_safe_secrets_path(path: &Path) -> Result<()> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(SecretStoreError::Io(e)),
+    };
+    let reason = if meta.file_type().is_symlink() {
+        "it is a symlink"
+    } else if !meta.is_file() {
+        "it is not a regular file"
+    } else if !owned_by_current_user(&meta) {
+        "it belongs to another user"
+    } else {
+        return Ok(());
+    };
+    Err(SecretStoreError::UnsafePath {
+        path: path.to_path_buf(),
+        reason,
+    })
+}
+
+#[cfg(unix)]
+fn owned_by_current_user(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.uid() == rustix::process::geteuid().as_raw()
+}
+
+/// Ownership has no portable meaning off Unix, so only the file-type checks apply there.
+#[cfg(not(unix))]
+const fn owned_by_current_user(_meta: &fs::Metadata) -> bool {
+    true
+}
+
+/// Restrict the secrets file to its owner (mode 0600).
+#[cfg(unix)]
+fn set_owner_only(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+const fn set_owner_only(_path: &Path) -> Result<()> {
+    Ok(())
 }
 
 fn secrets_file_path() -> Result<PathBuf> {

@@ -35,6 +35,10 @@ futures-util = { workspace = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 
+[target.'cfg(unix)'.dependencies]
+# Effective uid for the secrets-file ownership check (safe wrapper, no `unsafe`).
+rustix = { version = "1", features = ["process"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
 
