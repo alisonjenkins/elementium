@@ -1,5 +1,18 @@
 <!--
 Sync Impact Report
+- Version: 1.4.0 -> 1.5.0 (MINOR: II, III and IV materially expanded; nothing removed)
+- Modified: II gains "Observability is designed in" (spans per boundary, correlation ids,
+  media-health metrics, user-exportable diagnostics, signals asserted in tests);
+  III renamed "Tests Come First And Must Be Shown To Fail" and now requires
+  red-green-refactor for all new code, not only bug fixes; IV adds message content and
+  recovery secrets to the never-logged list
+- Templates: tasks-template.md updated (tests are mandatory, not optional);
+  plan-template.md and spec-template.md OK
+- Propagated: spec 009 spec.md (FR-025), contracts/call-diagnostics.md (media-health
+  fields), research.md (R13), plan.md (Technical Context, Constitution Check), tasks.md
+- Deferred: none
+
+Previous report (1.3.0 -> 1.4.0)
 - Version: 1.3.0 -> 1.4.0 (MINOR: new principle VI added; no principle removed or redefined)
 - Added: VI. Code Stays Easy To Change
 - Modified: Governance (notes VI was adopted ahead of a failure, not after one)
@@ -96,12 +109,44 @@ A log line exists to answer a question that could not otherwise be answered.
 - **Throttle, do not flood.** A condition that is normal during startup, reported per frame,
   buries the one that is not.
 
-### III. Tests Must Be Shown To Fail
+**Observability is designed in, not added during an incident.** The bug that needs a signal
+is the one that cannot be reproduced on demand, so the signal has to exist already.
 
-A test that has never failed proves nothing about the bug it claims to pin.
+- **Structured, not interpolated.** Use `tracing` spans and events with named fields.
+  A value inside a formatted message cannot be queried or counted.
+- **Every boundary is a span.** Each call through a Principle VI boundary runs inside a
+  span named for the operation. Every call and media path is covered: join, publish,
+  subscribe, key exchange, capture, encode, decode, render.
+- **Correlation ids join it up.** App instance, session, call and track each carry a
+  `CorrelationId`, so one operation's timeline can be rebuilt across crates from the log
+  alone.
+- **Media health is measured, not inferred.** Each call reports counters and gauges for
+  what users notice: frame rate sent and shown, keyframe and PLI rate, jitter, packet loss,
+  round-trip time, and audio underruns and overruns. Field names are a contract, written
+  before the code.
+- **The user can export it.** Call diagnostics and recent logs can be saved from the app
+  to one file, redacted under Principle IV, so a bug report carries evidence instead of a
+  description.
+- **Signals are tested.** A test asserts that the expected span, event or metric is
+  emitted, using `elementium-observability-test`. A signal nobody tests disappears in the
+  first refactor.
+- **Levels mean something.** `error`: something failed and the user is affected. `warn`:
+  degraded, but working. `info`: lifecycle (sign-in, join, leave). `debug` and `trace`:
+  detail, off by default.
 
-- Write the test, run it against the unfixed code, watch it fail, then fix. Where that is
-  impractical, revert the fix afterwards and confirm the failure.
+### III. Tests Come First And Must Be Shown To Fail
+
+A test that has never failed proves nothing about the code it claims to cover.
+
+- **Red, green, refactor, for all new code.** Write the test for the behaviour, run it, and
+  watch it fail for the reason expected. Then write the least code that passes. Then tidy
+  with the test still green. This applies to features as much as to fixes.
+- **A bug fix starts with a failing regression test** that reproduces the bug. Run it
+  against the unfixed code, watch it fail, then fix. Where that is impractical, revert the
+  fix afterwards and confirm the failure.
+- **Test through the boundary.** Tests drive code through its public API and the
+  Principle VI fakes, not its internals, so a refactor that keeps behaviour keeps the tests
+  green.
 - **A stub may not be more permissive than the thing it stands for.** `MediaStreamTrack` was
   stubbed as constructible; browsers throw. No test could catch the resulting crash, and one
   shipped.
@@ -112,8 +157,9 @@ A test that has never failed proves nothing about the bug it claims to pin.
 
 Logs are written to disk and attached to bug reports.
 
-- Never: key material, access tokens, SDP bodies (they carry ICE credentials and DTLS
-  fingerprints), or the contents of signalling payloads.
+- Never: key material, access tokens, recovery keys and passphrases, SDP bodies (they
+  carry ICE credentials and DTLS fingerprints), the contents of signalling payloads, or
+  message and event content (bodies, attachments, decrypted payloads).
 - Always acceptable: kinds, sizes, counts, indices, non-secret fingerprints, and redacted
   URLs.
 - Anything written to disk is created with mode 0600 and refuses to follow an existing path.
@@ -196,4 +242,4 @@ Amendments are made when a failure teaches something general. Each principle her
 written after it was paid for, except VI, which was adopted ahead of the standalone rewrite
 (spec 009) at the maintainer's request, so the rewrite does not have to pay for it first.
 
-**Version**: 1.4.0 | **Ratified**: 2026-08-09 | **Last Amended**: 2026-11-25
+**Version**: 1.5.0 | **Ratified**: 2026-08-09 | **Last Amended**: 2026-11-25
