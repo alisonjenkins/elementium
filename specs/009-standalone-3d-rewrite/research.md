@@ -716,8 +716,10 @@ failing test when the fixtures are re-captured.
 
 **Extensions**: none planned. Any we add will use the `io.elementium.*` namespace, be
 recorded here with its reason, and degrade to plain MSC behaviour for clients without it.
-The namespace is confirmed (2026-11-25) but provisional: the project is likely to be
-renamed, and the namespace follows the new name.
+The namespace is confirmed (2026-11-25) but provisional. Decision (2026-11-25): the
+product is named Photon, and the namespace follows the reverse-DNS domain chosen for it.
+That domain is still open (spec.md, Open questions), so `io.elementium` stays the
+provisional value until it is chosen.
 
 - The prefix is defined once, as `EXTENSION_NAMESPACE` in
   crates/elementium-matrixrtc/src/namespace.rs. Every extension event type and field name
@@ -725,6 +727,6 @@ renamed, and the namespace follows the new name.
 - A rename is free only until an extension has been sent in real rooms. After that, old
   events stay in room history and older copies of the app keep sending the old name. The
   rename then needs a compatibility window: read both names, send only the new one, and
-  drop the old one in a recorded later release. So the rename should land before any
-  extension ships.
+  drop the old one in a recorded later release. So the domain should be chosen
+  before any extension ships.
 

@@ -119,7 +119,7 @@ passed its gate.
 
 - [ ] T031 Set up mutation testing for the new crates: run `just mutants-diff` on a branch that touches crates/elementium-platform, set timeouts and any per-crate test options in .cargo/mutants.toml, and decide how wasm-only code in crates/elementium-web is mutation-tested (cargo-mutants runs host tests); record the decision in research R14
 - [ ] T032 Create crates/elementium-platform/Cargo.toml and crates/elementium-platform/src/lib.rs with the `MaybeSend` alias in crates/elementium-platform/src/maybe_send.rs (`Send` on native, not on wasm), and add the crate to `members` in Cargo.toml
-- [ ] T033 [P] Define the product name once in crates/elementium-types/src/product.rs: display name, reverse-DNS app id, data-directory name and keyring service name, each a `const`. Window titles, the OpenXR application name, the desktop file, the user agent and storage paths read these; nothing else spells the name (constitution VI, plan risk 8). Crate names stay as they are
+- [ ] T033 [P] Define the product name once in crates/elementium-types/src/product.rs: display name (`Photon`), reverse-DNS app id, data-directory name and keyring service name, each a `const`. The app id, data-directory and keyring names use the domain from spec.md Open questions; until it is chosen they use the provisional `io.elementium` and are marked provisional in a comment. Window titles, the OpenXR application name, the desktop file, the user agent and storage paths read these; nothing else spells the name (constitution VI, plan risk 8). Crate names stay as they are
 - [ ] T034 [P] Define `ScreenCaptureBackend`, `ScreenCaptureCaps` and its error enum (with `Cancelled` and `PermissionDenied`) in crates/elementium-platform/src/screen.rs
 - [ ] T035 [P] Define `ShareAudioBackend`, its caps and error enum in crates/elementium-platform/src/share_audio.rs
 - [ ] T036 [P] Define `AudioDevices` and `CameraBackend` with their caps and error enums in crates/elementium-platform/src/devices.rs
@@ -237,7 +237,7 @@ with continuous far-end video.
 
 ### Implementation for User Story 2
 
-- [ ] T101 [US2] Define `EXTENSION_NAMESPACE` (provisionally `io.elementium`) in crates/elementium-matrixrtc/src/namespace.rs, with a helper that builds extension event and field names from it, and a test that no other source file spells the namespace (research R15)
+- [ ] T101 [US2] Define `EXTENSION_NAMESPACE` (provisionally `io.elementium`, to follow the Photon domain once chosen: spec.md Open questions) in crates/elementium-matrixrtc/src/namespace.rs, with a helper that builds extension event and field names from it, and a test that no other source file spells the namespace (research R15)
 - [ ] T102 [P] [US2] Implement transport discovery in crates/elementium-matrixrtc/src/transports.rs
 - [ ] T103 [P] [US2] Implement the SFU grant in crates/elementium-matrixrtc/src/sfu_grant.rs
 - [ ] T104 [US2] Implement membership read, send, leave and (where supported) delayed leave in crates/elementium-matrixrtc/src/membership.rs

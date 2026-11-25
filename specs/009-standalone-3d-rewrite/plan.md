@@ -224,10 +224,13 @@ that picks between them. The browser build is the same `elementium-app` compiled
    smaller crates.
 7. **Browser share audio is limited.** Firefox has none. Chrome on Linux is unverified. This
    is accepted under FR-019 and FR-020, with the UI saying so.
-8. **The project is likely to be renamed.** The product name lives in one module
-   (crates/elementium-types/src/product.rs) and the protocol namespace in one const
-   (`EXTENSION_NAMESPACE`, R15), so the rename is a small change; crate names stay. Two
-   things outlast a rename: an extension already sent in real rooms (needs a window that
-   reads both names and sends the new one), and data stored under the old app id, such as
-   the data directory and keyring entries (needs a one-time move on first start). Renaming
-   before any extension ships and before the first release avoids both.
+8. **The product name and its domain.** Decision (2026-11-25): the display name is
+   Photon from the start, so the rename this risk used to describe does not happen. The
+   name lives in one module (crates/elementium-types/src/product.rs) and the protocol
+   namespace in one const (`EXTENSION_NAMESPACE`, R15); crate names stay. The remaining
+   risk is the reverse-DNS domain, which is still open (spec.md, Open questions). Two
+   things outlast a change to it: an extension already sent in real rooms (needs a window
+   that reads both names and sends the new one), and data stored under the old app id,
+   such as the data directory and keyring entries (needs a one-time move on first start).
+   Choosing the domain before any extension ships and before the first release avoids
+   both.
