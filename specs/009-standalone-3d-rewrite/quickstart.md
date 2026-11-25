@@ -114,3 +114,32 @@ contracts/matrixrtc-wire.md.
 ```
 
 The only Element code left in the repository is the far-end test harness.
+
+## 8. Mutation testing (constitution III, research R14)
+
+cargo-mutants is in the default devshell. It breaks the code on purpose, one change at a
+time, and checks that a test notices.
+
+During normal work, before a change lands, mutate only what changed since `main`:
+
+```bash
+just mutants-diff
+```
+
+At each story checkpoint, run every crate the story touched:
+
+```bash
+just mutants elementium-matrixrtc
+```
+
+Read the summary line, for example `109 mutants tested: 14 missed, 67 caught, 28 unviable`.
+Caught percentage is caught ÷ (caught + missed); unviable mutants do not count. Missed
+mutants are listed in `mutants.out/missed.txt`.
+
+For each missed mutant in new or changed code:
+
+1. Write a test that fails with the mutant in place, or
+2. Add it to `.cargo/mutants.toml` (`exclude_re`), with a comment saying why it need not
+   be caught.
+
+Record each crate's percentage in research.md R14. Core and boundary crates aim for 80%.
