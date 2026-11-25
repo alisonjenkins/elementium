@@ -8,7 +8,8 @@ use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::prelude::*;
 
 const ACCESS_TOKEN: &str = "syt_YWxpY2U_AbCdEfGhIjKlMnOp_0aBcDe";
-const JWT: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJAYWxpY2U6ZXhhbXBsZS5vcmcifQ.c2lnbmF0dXJlLWJ5dGVz";
+const JWT: &str =
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJAYWxpY2U6ZXhhbXBsZS5vcmcifQ.c2lnbmF0dXJlLWJ5dGVz";
 const CALL_KEY: &str = "DAlNV2nCv56RhJ8PxpQMcw==";
 const SDP_FINGERPRINT: &str = "sha-256 4A:3F:19:C2:DE:AD:BE:EF";
 const SDP_ICE_PWD: &str = "x9Qw3rTzLm0pVb7YkJhG2sDf";
@@ -84,7 +85,10 @@ fn text_layer_removes_every_secret_kind() {
     tracing::subscriber::with_default(subscriber, emit_secrets);
     let output = sink.text();
     assert_clean(&output);
-    assert!(output.contains("<redacted"), "removal must be visible: {output}");
+    assert!(
+        output.contains("<redacted"),
+        "removal must be visible: {output}"
+    );
 }
 
 #[test]
@@ -94,7 +98,10 @@ fn json_layer_removes_every_secret_kind() {
     tracing::subscriber::with_default(subscriber, emit_secrets);
     let output = sink.text();
     assert_clean(&output);
-    assert!(output.contains("<redacted"), "removal must be visible: {output}");
+    assert!(
+        output.contains("<redacted"),
+        "removal must be visible: {output}"
+    );
 }
 
 #[test]

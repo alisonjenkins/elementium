@@ -7,16 +7,69 @@
 
 use std::borrow::Cow;
 use std::io::{self, Write};
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use tracing::Subscriber;
 use tracing_subscriber::Layer;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::registry::LookupSpan;
 
+/// What each pattern removes, in the order they run. SDP goes first because it carries
+/// ICE credentials and DTLS fingerprints that would otherwise be matched piecemeal.
+///
+/// The key-value pattern is deliberately broad on the field name (`key` anywhere), as the
+/// Tauri build's redactor was: a call key that leaks is worse than a harmless field blanked.
+/// It also accepts the `\"` escaping that JSON output and `Debug` formatting put around
+/// nested values.
+const PATTERNS: [(&str, &str); 5] = [
+    (
+        r#"v=0(?:\\r\\n|\\n|\r\n|\n)(?:[a-z]=[^\r\n\\"]*(?:\\r\\n|\\n|\r\n|\n)?)+"#,
+        "<redacted:sdp>",
+    ),
+    (
+        r"eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*",
+        "<redacted:jwt>",
+    ),
+    (
+        r"\b(?:syt|syr|mat|mct|mrt)_[A-Za-z0-9_-]{8,}",
+        "<redacted:token>",
+    ),
+    (
+        r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+",
+        "$1 <redacted:token>",
+    ),
+    (
+        r#"(?i)\b(access_token|refresh_token|id_token|token|password|passwd|secret|api_key|apikey|encryption_key|key)(\\*["']?\s*[:=]\s*\\*["']?)[^\s"'\\,}&<]+"#,
+        "${1}${2}<redacted>",
+    ),
+];
+
+static COMPILED: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+    PATTERNS
+        .iter()
+        .map(|&(pattern, replacement)| {
+            // The patterns are literals above and every one runs in the redaction tests, so
+            // a bad one fails there, never in a user's session.
+            #[allow(clippy::expect_used)]
+            let regex = Regex::new(pattern).expect("redaction pattern is a valid regex");
+            (regex, replacement)
+        })
+        .collect()
+});
+
 /// Remove secrets from one formatted log line.
 #[must_use]
 pub fn redact(line: &str) -> Cow<'_, str> {
-    Cow::Borrowed(line)
+    let mut out = Cow::Borrowed(line);
+    for (regex, replacement) in COMPILED.iter() {
+        let replaced = regex.replace_all(&out, *replacement);
+        if let Cow::Owned(text) = replaced {
+            out = Cow::Owned(text);
+        }
+    }
+    out
 }
 
 /// A [`MakeWriter`] whose writers redact each event's text before it reaches `inner`.
