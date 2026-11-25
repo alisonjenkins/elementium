@@ -656,28 +656,55 @@ spec version, when one of these MSCs changes, and when Element Call or lk-jwt-se
 releases.
 
 Checked 2026-11-25 against spec.matrix.org, the matrix-spec-proposals repository and the
-element-hq releases pages.
+element-hq releases pages. Re-checked on 2026-11-25 after the 0c capture (T029): the same
+sources, plus the element-web, synapse and matrix-spec-proposals pull request pages. The
+GitHub releases pages show day and month only, so the year 2026 is taken from the date of
+the check. Fixture citations such as `A[48]` are explained in
+contracts/matrixrtc-wire.md, Capture provenance.
 
 | Item | Target | State on 2026-11-25 | Used for |
 |---|---|---|---|
 | Matrix spec | v1.19 (2026-07-08) | Latest stable release | Client-server API |
-| MSC4143 MatrixRTC | revision `773fe468f` (2026-10-21) | Merged as a proposal; not yet in a spec release | Slots (`rtc.slot` state) and membership (`rtc.member`), transports per member |
-| MSC4195 LiveKit transport | revision `01df19653` (2026-11-09) | Merged as a proposal; spec PR missing | `livekit` transport, SFU grant through the homeserver-proxied JWT service |
-| MSC4354 sticky events | revision `fd4a696e4` (2026-10-20) | Merged as a proposal | Carries `rtc.member` |
-| MSC4140 delayed events | revision `b7cb09664` (2026-09-29) | Merged as a proposal | Scheduled leave if the client vanishes |
-| MSC4075 call notification | revision `4bdec0f96` (2026-10-16, PR head) | Open | `rtc.notification` ring or notify; optional for us |
-| MSC3401 legacy group VoIP | none | Closed as obsolete | Read-only, and only if the capture shows a current client still sends it |
-| Call encryption keys | `m.rtc.encryption_key` per MSC4143 (R3); `io.element.call.encryption_keys` as sent by matrix-js-sdk | No separate key MSC found; which name Element Call v0.29.0 sends **[unverified]** | Per-participant frame keys, to-device |
-| Element Call | v0.29.0 (2026-11-24) | Latest release | The interop yardstick |
-| lk-jwt-service | v0.10.0 (2026-11-12) | Latest release | SFU grant; `/sfu/get` and `/get_token` are now its legacy endpoints |
+| MSC4143 MatrixRTC | revision `773fe468f` (2026-10-21), unchanged on 2026-11-25 | Merged as a proposal on 2026-10-21; spec PR matrix-spec #2480 linked 2026-11-20; not yet in a spec release | Slots (`rtc.slot` state) and membership (`rtc.member`), transports per member. **Not sent by Element Call 0.29.0 in the capture** (see below) |
+| MSC4195 LiveKit transport | revision `01df19653` (2026-11-09) in R15 as written; the page shows merge on 2026-10-21 and I could not confirm a later head | Merged as a proposal; spec PR missing. Not implemented by Synapse 1.166.0 as far as the capture shows (404, see below) | `livekit` transport, SFU grant through the homeserver-proxied JWT service |
+| MSC4354 sticky events | revision `2df06b0e8` (head on 2026-11-25; R15 had `fd4a696e4`, 2026-10-20) | Merged; the merge comment is dated 2026-11-20 | Carries `rtc.member`. Synapse 1.166.0 has none (capture) |
+| MSC4140 delayed events | revision `02a1abfbd` (head on 2026-11-25; R15 had `b7cb09664`, 2026-09-29) | Merged; the merge comment is dated 2026-11-13 | Scheduled leave if the client vanishes. Not used in the capture ("endpoint is not supported") |
+| MSC4075 call notification | revision `4bdec0f96` (2026-10-16, PR head), unchanged | Open | `rtc.notification` ring or notify. Sent by Element Call 0.29.0 as `org.matrix.msc4075.rtc.notification` (capture); optional for us |
+| MSC3401 legacy group VoIP | none | Closed as obsolete | The `org.matrix.msc3401.call.member` state event **is what Element Call 0.29.0 sends** (capture, `A[48]`), so we read it and, unless the owner decides otherwise, send it |
+| MSC4533 MatrixRTC widget actions for LiveKit endpoints (new row) | revision `d3528bd0f` | Open. Implementation PRs merged: matrix-widget-api #166, element-web #35446 (merged to develop 2026-10-14), matrix-rust-sdk #7279, element-call #4331 (2026-11-04) | `rtc_livekit_get_token` and `rtc_livekit_delegate_delayed_leave` widget actions. Not exercised in the capture |
+| MSC4515 RTC transports discovery for widgets (new row) | revision `55faad8` | Open; last activity 2026-10-26; transport discovery is now defined by MSC4519 | `get_rtc_transports` widget action. Not exercised in the capture |
+| MSC4519 MatrixRTC transports registry (new row) | revision `34f78fb` | Open with `unresolved-concerns`; opened 2026-07-28; FCP cancelled 2026-09-01 | Registry of transport types behind a `/transports` endpoint. Named by MSC4515 |
+| Call encryption keys | `io.element.call.encryption_keys`, to-device, Olm-encrypted. Settled by the capture | No separate key MSC found. Sent as `io.element.call.encryption_keys` by Element Call 0.29.0, never as `m.rtc.encryption_key` (`A[87]`) | Per-participant frame keys, to-device. Content shape in contracts/matrixrtc-wire.md §4 |
+| Element Call | v0.29.0 (2026-11-24) | Latest release on 2026-11-25. The release notes name none of MSC4533, MSC4515 or MSC4195 | The interop yardstick |
+| lk-jwt-service | v0.10.0 (2026-11-12) | Latest release on 2026-11-25. Adds the stable Client-Server endpoints per MSC4195; the standalone endpoints still work. The capture ran an unpinned `:latest`, so its exact version is unknown | SFU grant. The capture used `/sfu/get` |
+| Element Web (new row) | Capture ran v1.12.25 | Latest release is v1.12.36 (2026-11-24). Its release notes name neither MSC4533 nor MSC4515. element-web #35446 (MSC4533 widget actions) was merged to develop on 2026-10-14. I did not find which release first contains it, and found no element-web change for MSC4515 | Host for the embedded Element Call in the capture |
+| Synapse (new row) | Capture ran 1.166.0 | Latest release is v1.166.0 (2026-11-24). The capture got 404 from `.../io.element.msc4195/rtc/livekit/delegate_delayed_leave`. Synapse serves the unstable `/_matrix/client/unstable/org.matrix.msc4143/rtc/transports` behind `msc4143_enabled`; the stable path waits on Synapse #20425 (issue #19652, closed 2026-10-29). I found no sign of MSC4195 delegation | Homeserver |
 
-Open points, each settled by the 0c wire capture (T025–T027) against Element Call v0.29.0:
+Open points from the 0c wire capture (T025–T027) against Element Call v0.29.0, as settled
+on 2026-11-25:
 
 - Whether Element Call sends `org.matrix.msc4143.rtc.member` as a sticky event, the older
-  `m.call.member` state form, or both, by default. **[unverified]**
+  `m.call.member` state form, or both, by default. **Settled.** Only the state form
+  `org.matrix.msc3401.call.member`, on join and leave (`A[48]`, `A[108]`). The widget
+  asked for the `rtc.member` capability and never sent one. This holds for Synapse 1.166.0,
+  which has no sticky events. What Element Call sends against a server that has them is
+  not captured.
 - The current homeserver-proxied path for the SFU grant (MSC4195 names an
-  `io.element.msc4195` unstable prefix) and its request body. **[unverified]**
+  `io.element.msc4195` unstable prefix) and its request body. **Settled for the legacy
+  path:** `POST {livekit_service_url}/sfu/get` (`A[45]`). **Still [unverified] for the
+  delegated path.** It never ran. The only call under the prefix was
+  `delegate_delayed_leave`, which got 404 (`A[126]`).
 - Whether any current client still needs MSC3401 or `m.call.member` shapes from us.
+  **Settled: yes.** Element Call 0.29.0 sends the MSC3401 event name itself.
+
+**Open decision for the owner.** Constitution VII asks the native client to speak the
+current protocol. Upstream now has a delegated path (MSC4533 widget actions, MSC4515
+transport discovery, MSC4195 grant through the homeserver), and the capture has only the
+legacy path. Should the native client speak the delegated path, the legacy path, or both?
+The facts that bear on it: the legacy path is what Element Call 0.29.0 and Synapse 1.166.0
+used end to end; the delegated path is merged in the widget API, Element Web develop and
+Element Call but its MSCs are still open, and no server we can test against implements it.
+Decision (pending): not yet taken.
 
 **Rationale**: constitution VII. MatrixRTC moved in October 2026: MSC4143 was rewritten
 around slots and sticky membership, and the standalone JWT endpoints became legacy. A
