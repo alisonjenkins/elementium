@@ -375,6 +375,8 @@ room using the headset's input, and join a call with a desktop participant.
   Call releases use; older call protocols (legacy one-to-one VoIP) are out of scope.
 - **The old client keeps working** until US1 ships; it is retired as each story replaces
   what it did, not all at once.
+- **Reference development machine** (SC-010) is Alison's desktop: a current x86_64
+  Linux workstation with a high-core-count desktop CPU and fast local SSD storage.
 - **M2's root cause is not yet known.** The bitrate overshoot fix is a candidate. The
   diagnosis must be completed (constitution principle V) as part of US2, and SC-005 is the
   test that the fix worked.

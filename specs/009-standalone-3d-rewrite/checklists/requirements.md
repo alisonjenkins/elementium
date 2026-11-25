@@ -55,3 +55,6 @@ house style of specs 005–008:
   appear only as input to planning.
 - **FR-014 / SC-005** state the M2 outcome and a measurable threshold, not a root cause,
   because the cause is not yet established (constitution principle V).
+- **SC-010** is a developer-facing criterion (edit-rebuild time), not a user outcome. It is
+  kept on purpose, at Alison's request, because the 3D interface is tuned by eye. The
+  reference machine is defined in Assumptions, so it stays measurable.
