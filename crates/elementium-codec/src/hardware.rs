@@ -289,6 +289,418 @@ mod platform {
     }
 }
 
+// ---------------------------------------------------------------------------------------
+// Platform factories
+// ---------------------------------------------------------------------------------------
+
+use std::sync::Arc;
+
+use elementium_platform::codec as plat;
+
+use crate::video::{
+    EncoderConfig as CrateEncoderConfig, NegotiatedDecoder, NegotiatedEncoder,
+    VideoDecoder as CrateDecoder, VideoEncoder as CrateEncoder,
+};
+
+type ProbeFn = Arc<dyn Fn() -> HardwareCapabilities + Send + Sync>;
+
+/// The frame rate the encoders are sized for. The platform [`plat::EncoderConfig`] does not
+/// carry one, and the pipeline captures at up to 30 fps.
+const MAX_FRAMERATE: u32 = 30;
+
+/// Codecs this crate can decode in software: libvpx for VP8, openh264 for H.264.
+const SOFTWARE_DECODE: &[VideoCodec] = &[VideoCodec::Vp8, VideoCodec::H264];
+
+const fn to_crate(codec: plat::VideoCodec) -> Option<VideoCodec> {
+    match codec {
+        plat::VideoCodec::Vp8 => Some(VideoCodec::Vp8),
+        plat::VideoCodec::H264 => Some(VideoCodec::H264),
+        plat::VideoCodec::Av1 => Some(VideoCodec::Av1),
+        // Negotiable on the platform side, but nothing here implements VP9.
+        plat::VideoCodec::Vp9 => None,
+    }
+}
+
+const fn to_platform(codec: VideoCodec) -> plat::VideoCodec {
+    match codec {
+        VideoCodec::Vp8 => plat::VideoCodec::Vp8,
+        VideoCodec::H264 => plat::VideoCodec::H264,
+        VideoCodec::Av1 => plat::VideoCodec::Av1,
+    }
+}
+
+fn software_impl(codec: VideoCodec) -> plat::CodecImpl {
+    plat::CodecImpl::Software {
+        codec: codec.sdp_name().to_ascii_lowercase(),
+    }
+}
+
+/// Why a frame could not be handed to, or taken from, a codec. Boxed into the platform
+/// error's `source`.
+#[derive(Debug, thiserror::Error)]
+enum FrameError {
+    #[error(
+        "the encoder is configured for {expected_width}x{expected_height}, got a {width}x{height} frame"
+    )]
+    SizeMismatch {
+        expected_width: u32,
+        expected_height: u32,
+        width: u32,
+        height: u32,
+    },
+    #[error("an RGBA frame of {width}x{height} needs {expected} bytes, got {got}")]
+    ShortBuffer {
+        width: u32,
+        height: u32,
+        expected: usize,
+        got: usize,
+    },
+    #[error("the decoder produced no frame from this packet")]
+    NoFrame,
+}
+
+/// Creates encoders and decoders, hardware first and software as the fallback.
+///
+/// Implements both platform factory traits. What hardware exists comes from a probe that
+/// can be replaced ([`CodecFactory::with_probe`]) so tests, and a caller that wants to force
+/// software, do not depend on the machine's GPU. The default probe is the cached VAAPI query.
+///
+/// Which implementation was chosen is reported by [`CodecFactory::plan_encoder`] and
+/// [`CodecFactory::plan_decoder`] before creating anything, and by the created
+/// encoder's or decoder's `implementation()` afterwards (the truth, since a hardware
+/// encoder that fails to start falls back to software).
+#[derive(Clone)]
+pub struct CodecFactory {
+    probe: ProbeFn,
+}
+
+impl CodecFactory {
+    /// A factory using this machine's real hardware probe.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_probe(|| capabilities().clone())
+    }
+
+    /// A factory that asks `probe` what hardware exists.
+    #[must_use]
+    pub fn with_probe(probe: impl Fn() -> HardwareCapabilities + Send + Sync + 'static) -> Self {
+        Self {
+            probe: Arc::new(probe),
+        }
+    }
+
+    /// Hardware encoders this build can actually drive, per the probe.
+    fn hardware_encoders(&self) -> Vec<EncoderCapability> {
+        (self.probe)()
+            .encoders
+            .into_iter()
+            .filter(|c| c.backend.is_hardware() && c.backend.has_encoder())
+            .collect()
+    }
+
+    /// Which implementation [`create_encoder`](plat::VideoEncoderFactory::create_encoder)
+    /// would try first for `config`.
+    ///
+    /// # Errors
+    ///
+    /// [`plat::EncoderError::UnsupportedResolution`] when only hardware offers the codec
+    /// and the size exceeds its limit, otherwise [`plat::EncoderError::UnsupportedCodec`]
+    /// when neither implementation does the codec.
+    pub fn plan_encoder(
+        &self,
+        config: plat::EncoderConfig,
+    ) -> Result<plat::CodecImpl, plat::EncoderError> {
+        let unsupported = || plat::EncoderError::UnsupportedCodec {
+            codec: config.codec,
+        };
+        let codec = to_crate(config.codec).ok_or_else(unsupported)?;
+        let hardware = self.hardware_encoders();
+        let for_codec = || hardware.iter().filter(|c| c.codec == codec);
+        if let Some(cap) =
+            for_codec().find(|c| c.max_width >= config.width && c.max_height >= config.height)
+        {
+            return Ok(plat::CodecImpl::Hardware {
+                api: cap.backend.name().to_owned(),
+            });
+        }
+        if VideoCodec::software_supported().contains(&codec) {
+            return Ok(software_impl(codec));
+        }
+        if for_codec().next().is_some() {
+            return Err(plat::EncoderError::UnsupportedResolution {
+                codec: config.codec,
+                width: config.width,
+                height: config.height,
+            });
+        }
+        Err(unsupported())
+    }
+
+    /// Which implementation [`create_decoder`](plat::VideoDecoderFactory::create_decoder)
+    /// would try first for `config`.
+    ///
+    /// # Errors
+    ///
+    /// [`plat::DecoderError::UnsupportedCodec`] when neither implementation does the codec.
+    pub fn plan_decoder(
+        &self,
+        config: plat::DecoderConfig,
+    ) -> Result<plat::CodecImpl, plat::DecoderError> {
+        let unsupported = || plat::DecoderError::UnsupportedCodec {
+            codec: config.codec,
+        };
+        let codec = to_crate(config.codec).ok_or_else(unsupported)?;
+        if let Some(api) = self.hardware_decode_api(codec) {
+            return Ok(plat::CodecImpl::Hardware { api });
+        }
+        if SOFTWARE_DECODE.contains(&codec) {
+            return Ok(software_impl(codec));
+        }
+        Err(unsupported())
+    }
+
+    /// The hardware API that decodes `codec`, if any.
+    ///
+    /// The probe reports encode profiles only. A VAAPI H.264 encoder implies the driver's
+    /// H.264 decode path is worth trying, and it is only a hint: the decoder falls back to
+    /// software if the hardware one fails to open, and `implementation()` reports what
+    /// actually happened.
+    fn hardware_decode_api(&self, codec: VideoCodec) -> Option<String> {
+        if codec != VideoCodec::H264 {
+            return None;
+        }
+        self.hardware_encoders()
+            .iter()
+            .find(|c| c.codec == VideoCodec::H264)
+            .map(|c| c.backend.name().to_owned())
+    }
+
+    fn software_encoder(
+        config: plat::EncoderConfig,
+        codec: VideoCodec,
+    ) -> Result<NegotiatedEncoder, plat::EncoderError> {
+        NegotiatedEncoder::new(codec, crate_config(config)).map_err(|e| plat::EncoderError::Init {
+            source: Box::new(e),
+        })
+    }
+}
+
+impl Default for CodecFactory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+const fn crate_config(config: plat::EncoderConfig) -> CrateEncoderConfig {
+    CrateEncoderConfig {
+        width: config.width,
+        height: config.height,
+        bitrate_kbps: config.bitrate_kbps,
+        max_framerate: MAX_FRAMERATE,
+    }
+}
+
+impl plat::VideoEncoderFactory for CodecFactory {
+    fn capabilities(&self) -> plat::CodecCaps {
+        let mut hardware: Vec<plat::VideoCodec> = Vec::new();
+        for cap in self.hardware_encoders() {
+            let codec = to_platform(cap.codec);
+            if !hardware.contains(&codec) {
+                hardware.push(codec);
+            }
+        }
+        plat::CodecCaps {
+            hardware,
+            software: VideoCodec::software_supported()
+                .iter()
+                .map(|&c| to_platform(c))
+                .collect(),
+        }
+    }
+
+    fn create_encoder(
+        &self,
+        config: plat::EncoderConfig,
+    ) -> Result<Box<dyn plat::VideoEncoder>, plat::EncoderError> {
+        let planned = self.plan_encoder(config)?;
+        // `plan_encoder` succeeded, so the codec maps.
+        let codec = to_crate(config.codec).ok_or(plat::EncoderError::UnsupportedCodec {
+            codec: config.codec,
+        })?;
+        let inner = if matches!(planned, plat::CodecImpl::Hardware { .. }) {
+            match NegotiatedEncoder::new(codec, crate_config(config)) {
+                Ok(encoder) => encoder,
+                Err(error) if VideoCodec::software_supported().contains(&codec) => {
+                    tracing::warn!(%error, ?codec, "hardware encoder failed to start, using software");
+                    Self::software_encoder(config, codec)?
+                }
+                Err(error) => {
+                    return Err(plat::EncoderError::Init {
+                        source: Box::new(error),
+                    });
+                }
+            }
+        } else {
+            Self::software_encoder(config, codec)?
+        };
+        Ok(Box::new(PlatformEncoder { inner }))
+    }
+}
+
+impl plat::VideoDecoderFactory for CodecFactory {
+    fn capabilities(&self) -> plat::CodecCaps {
+        let hardware = self
+            .hardware_decode_api(VideoCodec::H264)
+            .map_or_else(Vec::new, |_| vec![plat::VideoCodec::H264]);
+        plat::CodecCaps {
+            hardware,
+            software: SOFTWARE_DECODE.iter().map(|&c| to_platform(c)).collect(),
+        }
+    }
+
+    fn create_decoder(
+        &self,
+        config: plat::DecoderConfig,
+    ) -> Result<Box<dyn plat::VideoDecoder>, plat::DecoderError> {
+        let planned = self.plan_decoder(config)?;
+        let codec = to_crate(config.codec).ok_or(plat::DecoderError::UnsupportedCodec {
+            codec: config.codec,
+        })?;
+        let init = |source: crate::CodecError| plat::DecoderError::Init {
+            source: Box::new(source),
+        };
+        let inner = if matches!(planned, plat::CodecImpl::Hardware { .. }) {
+            // Tries the GPU and falls back to software itself.
+            NegotiatedDecoder::new(codec).map_err(init)?
+        } else {
+            match codec {
+                VideoCodec::Vp8 => {
+                    NegotiatedDecoder::Vp8(crate::vpx_codec::Vp8Decoder::new().map_err(init)?)
+                }
+                VideoCodec::H264 => {
+                    NegotiatedDecoder::H264(crate::h264_codec::H264Decoder::new().map_err(init)?)
+                }
+                VideoCodec::Av1 => {
+                    return Err(plat::DecoderError::UnsupportedCodec {
+                        codec: config.codec,
+                    });
+                }
+            }
+        };
+        Ok(Box::new(PlatformDecoder { inner }))
+    }
+}
+
+/// A crate encoder behind the platform [`plat::VideoEncoder`] trait: RGBA in, one encoded
+/// frame out.
+struct PlatformEncoder {
+    inner: NegotiatedEncoder,
+}
+
+impl plat::VideoEncoder for PlatformEncoder {
+    fn implementation(&self) -> plat::CodecImpl {
+        match self.inner.kind() {
+            crate::video::EncoderKind::Hardware(api) => plat::CodecImpl::Hardware {
+                api: api.to_owned(),
+            },
+            crate::video::EncoderKind::Software(codec) => plat::CodecImpl::Software {
+                codec: codec.to_owned(),
+            },
+        }
+    }
+
+    /// A frame the encoder drops (rate control) comes back with empty `data`, because the
+    /// platform trait returns exactly one frame per call. Several packets are concatenated.
+    fn encode(
+        &mut self,
+        frame: &elementium_types::VideoFrame,
+        force_keyframe: bool,
+    ) -> Result<plat::EncodedFrame, plat::EncoderError> {
+        let encode_err = |e: FrameError| plat::EncoderError::Encode {
+            source: Box::new(e),
+        };
+        let (width, height) = CrateEncoder::size(&self.inner);
+        if (frame.width, frame.height) != (width, height) {
+            return Err(encode_err(FrameError::SizeMismatch {
+                expected_width: width,
+                expected_height: height,
+                width: frame.width,
+                height: frame.height,
+            }));
+        }
+        let expected = usize::try_from(width)
+            .ok()
+            .zip(usize::try_from(height).ok())
+            .and_then(|(w, h)| w.checked_mul(h)?.checked_mul(4))
+            .unwrap_or(usize::MAX);
+        if frame.data.len() < expected {
+            return Err(encode_err(FrameError::ShortBuffer {
+                width,
+                height,
+                expected,
+                got: frame.data.len(),
+            }));
+        }
+        let i420 = crate::pixel_convert::rgba_to_i420(width, height, &frame.data);
+        if force_keyframe {
+            self.inner.request_keyframe();
+        }
+        let packets = CrateEncoder::encode(&mut self.inner, &i420).map_err(|e| {
+            plat::EncoderError::Encode {
+                source: Box::new(e),
+            }
+        })?;
+        let keyframe = packets.iter().any(|p| p.is_keyframe);
+        let data = packets
+            .into_iter()
+            .flat_map(|p| p.data.into_bytes())
+            .collect();
+        Ok(plat::EncodedFrame {
+            data,
+            keyframe,
+            timestamp_us: frame.timestamp_us,
+        })
+    }
+}
+
+/// A crate decoder behind the platform [`plat::VideoDecoder`] trait: one encoded frame in,
+/// RGBA out.
+struct PlatformDecoder {
+    inner: NegotiatedDecoder,
+}
+
+impl plat::VideoDecoder for PlatformDecoder {
+    fn implementation(&self) -> plat::CodecImpl {
+        match &self.inner {
+            NegotiatedDecoder::Vp8(_) => software_impl(VideoCodec::Vp8),
+            NegotiatedDecoder::H264(_) => software_impl(VideoCodec::H264),
+            #[cfg(all(target_os = "linux", feature = "vaapi"))]
+            NegotiatedDecoder::VaapiH264(_) => plat::CodecImpl::Hardware {
+                api: EncoderBackend::Vaapi.name().to_owned(),
+            },
+        }
+    }
+
+    fn decode(
+        &mut self,
+        frame: &plat::EncodedFrame,
+    ) -> Result<elementium_types::VideoFrame, plat::DecoderError> {
+        // The platform contract hands over bytes that are already decrypted.
+        let media = elementium_types::PlaintextMedia::from_decrypted(frame.data.clone());
+        let decoded = CrateDecoder::decode(&mut self.inner, &media).map_err(|e| {
+            plat::DecoderError::Decode {
+                source: Box::new(e),
+            }
+        })?;
+        let last = decoded.last().ok_or_else(|| plat::DecoderError::Decode {
+            source: Box::new(FrameError::NoFrame),
+        })?;
+        let mut rgba = crate::pixel_convert::i420_to_rgba(last);
+        rgba.timestamp_us = frame.timestamp_us;
+        Ok(rgba)
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {

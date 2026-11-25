@@ -4363,6 +4363,7 @@ name = "elementium-codec"
 version = "0.1.0"
 dependencies = [
  "criterion",
+ "elementium-platform",
  "elementium-types",
  "env-libvpx-sys",
  "jpeg-encoder",
