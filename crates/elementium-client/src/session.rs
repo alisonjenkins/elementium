@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use elementium_platform::SecretStore;
+use elementium_platform::{SecretDeleteError, SecretGetError, SecretStore, SecretValue};
 use serde::{Deserialize, Serialize};
 
 use crate::{SessionRestoreError, SessionSaveError, SessionSignOutError};
@@ -54,12 +54,29 @@ impl AccountSession {
         Self { meta, secrets }
     }
 
+    /// The `SecretStore` key holding this account's secrets.
+    fn secret_key(user_id: &str) -> String {
+        format!("elementium.session.{user_id}")
+    }
+
     /// Write the secrets to `store`.
     ///
     /// # Errors
     /// [`SessionSaveError`].
-    pub async fn save(&self, _store: &dyn SecretStore) -> Result<(), SessionSaveError> {
-        Ok(())
+    pub async fn save(&self, store: &dyn SecretStore) -> Result<(), SessionSaveError> {
+        let user_id = &self.meta.user_id;
+        let bytes =
+            serde_json::to_vec(&self.secrets).map_err(|source| SessionSaveError::Encode {
+                user_id: user_id.clone(),
+                source,
+            })?;
+        store
+            .set(&Self::secret_key(user_id), SecretValue::new(bytes))
+            .await
+            .map_err(|source| SessionSaveError::Store {
+                user_id: user_id.clone(),
+                source,
+            })
     }
 
     /// Read the secrets for `meta` from `store`.
@@ -68,19 +85,39 @@ impl AccountSession {
     /// [`SessionRestoreError::SecretMissing`] when the store has none.
     pub async fn restore(
         meta: SessionMeta,
-        _store: &dyn SecretStore,
+        store: &dyn SecretStore,
     ) -> Result<Self, SessionRestoreError> {
-        Err(SessionRestoreError::Corrupt {
-            user_id: meta.user_id,
-            source: serde::de::Error::custom("stub"),
-        })
+        let user_id = meta.user_id.clone();
+        let value =
+            store
+                .get(&Self::secret_key(&user_id))
+                .await
+                .map_err(|source| match source {
+                    SecretGetError::NotFound { .. } => SessionRestoreError::SecretMissing {
+                        user_id: user_id.clone(),
+                        source,
+                    },
+                    source => SessionRestoreError::Store {
+                        user_id: user_id.clone(),
+                        source,
+                    },
+                })?;
+        let secrets = serde_json::from_slice(value.expose())
+            .map_err(|source| SessionRestoreError::Corrupt { user_id, source })?;
+        Ok(Self { meta, secrets })
     }
 
-    /// Delete the secrets from `store`.
+    /// Delete the secrets from `store`. A secret that is already gone is not an error.
     ///
     /// # Errors
     /// [`SessionSignOutError`].
-    pub async fn sign_out(self, _store: &dyn SecretStore) -> Result<(), SessionSignOutError> {
-        Ok(())
+    pub async fn sign_out(self, store: &dyn SecretStore) -> Result<(), SessionSignOutError> {
+        match store.delete(&Self::secret_key(&self.meta.user_id)).await {
+            Ok(()) | Err(SecretDeleteError::NotFound { .. }) => Ok(()),
+            Err(source) => Err(SessionSignOutError::Store {
+                user_id: self.meta.user_id,
+                source,
+            }),
+        }
     }
 }

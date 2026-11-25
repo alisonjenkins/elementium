@@ -3,8 +3,8 @@
 use elementium_client::{
     AccountSession, AuthKind, SessionMeta, SessionRestoreError, SessionSaveError, SessionSecrets,
 };
-use elementium_platform::fake::FakeSecretStore;
 use elementium_platform::SecretSetError;
+use elementium_platform::fake::FakeSecretStore;
 
 fn session() -> AccountSession {
     AccountSession::new(
