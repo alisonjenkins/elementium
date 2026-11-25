@@ -156,6 +156,10 @@
 
           shellHook = ''
             export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath runtimeLibs}:$LD_LIBRARY_PATH"
+            # A binary built with `--features dev` links Bevy as a dylib, and that dylib
+            # needs the toolchain's own std dylib. `cargo run` sets this up; a binary
+            # started directly does not.
+            export LD_LIBRARY_PATH="$(rustc --print target-libdir):$LD_LIBRARY_PATH"
             export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:$XDG_DATA_DIRS"
             export GIO_EXTRA_MODULES="${pkgs.glib-networking}/lib/gio/modules"
             export LIBCLANG_PATH="${pkgs.llvmPackages.libclang.lib}/lib"
