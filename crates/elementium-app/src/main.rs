@@ -52,6 +52,12 @@ fn main() -> AppExit {
 
     let exit = App::new()
         .add_plugins(plugins)
+        .add_plugins((
+            elementium_app::runtime::RuntimePlugin,
+            elementium_app::call::CallPlugin,
+            elementium_app::share::SharePlugin,
+            elementium_app::xr::XrPlugin,
+        ))
         .add_plugins(ui::plugin)
         .run();
 

@@ -1,6 +1,6 @@
 //! The bridge between async work and Bevy's schedule.
 //!
-//! Bevy systems are synchronous; Matrix, LiveKit and the media pipeline are async. A system
+//! Bevy systems are synchronous; Matrix, `LiveKit` and the media pipeline are async. A system
 //! hands a future to [`AsyncBridge::spawn`] and names a callback; the future runs on the
 //! async executor, and when it finishes its result waits in a channel until
 //! [`apply_completions`] runs the callback on the Bevy side with `&mut World`.
@@ -113,8 +113,8 @@ impl Plugin for RuntimePlugin {
     fn build(&self, app: &mut App) {
         match AsyncBridge::new() {
             Ok(bridge) => {
-                app.insert_resource(bridge);
-                // STUB (red): completions are not applied yet.
+                app.insert_resource(bridge)
+                    .add_systems(First, apply_completions);
             }
             Err(error) => tracing::error!(%error, "async bridge unavailable"),
         }
