@@ -324,6 +324,29 @@ this way is a hypothesis, not a finding.
 Verdict: M2 does not reproduce under motion with three receivers on a healthy source. Still
 untested: packet loss and a real camera.
 
+### M2 under motion, 3 receivers, loss 3% (2026-11-25, str0m 0.26)
+
+The SFU now sits on a compose bridge (`test-env/docker-compose.yml`, 7880, 7881 and 7882/udp
+published on loopback, `--node-ip 127.0.0.1`). `test-env/netem.sh` runs `tc` from a sidecar
+that joins the SFU's network namespace (the SFU image has no `tc`), never the host's.
+Applied about 45 s after the app started: `qdisc netem root limit 1000 delay 20ms 10ms loss 3%`
+on the SFU's `eth0`. It is egress only, so it shapes what the SFU sends to its viewers; traffic
+into the SFU, including Elementium's uplink, is not shaped. A call spec still passes on the
+bridged SFU without loss (120 s, 1 receiver: pliCount 0, framesDecoded 66 -> 3641).
+
+Feed: testsrc2 + noise + hue, ffmpeg held 1.0x (30 fps) throughout. VP8, 3 receivers.
+
+| Run | Result | far `pliCount` (each of 3) | far `framesDecoded` | Elementium counters at end |
+|---|---|---|---|---|
+| 120 s | green | 0 | 51 -> 3627 | requests 1/1, 1674 kbps, 30 fps |
+| 600 s | green | 0 | 53 -> 18027 | requests 1/1, 1715 kbps, 30 fps, `write_failures` 241 |
+
+Verdict: unchanged, M2 does not reproduce with 3% loss and 20 ms +/- 10 ms delay on the SFU's
+downlink. Every receiver decoded 30 fps, so NACK recovery covered the loss. Not measured: the
+netem drop counters (`tc -s` was not captured, so the effect on the wire is inferred from the
+qdisc being present, not from dropped-packet counts), loss on Elementium's uplink (needs ifb),
+and the real camera.
+
 ## R6. Browser call media: a separate `CallMediaBackend`
 
 **Decision**: in the browser, use `RTCPeerConnection` via `web-sys`, with LiveKit signalling
