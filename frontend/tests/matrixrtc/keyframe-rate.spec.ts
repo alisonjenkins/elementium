@@ -1,0 +1,180 @@
+/**
+ * Does the far end keep asking Elementium for keyframes? (SC-005, backlog M2.)
+ *
+ *     ELEMENTIUM_APP_CALL=1 pnpm exec playwright test tests/matrixrtc/keyframe-rate.spec.ts
+ *
+ * The fault: the far end of a call receives one keyframe and then a frozen picture, and its
+ * receiver asks for a new keyframe about once a second. The measurement is the far end's own
+ * `getStats` inbound-rtp report -- `pliCount` and `framesDecoded` -- not anything Elementium
+ * says about itself, so a sender whose counters all read healthy cannot pass this by
+ * reporting well. The verdict is `keyframe-verdict.ts`, calibrated in
+ * `keyframe-verdict.test.ts`.
+ *
+ * One far participant, camera only: the question is about a single stream, and every extra
+ * participant changes what the SFU forwards.
+ *
+ * Elementium's own `call-diagnostics` lines for the same window are printed on failure, so
+ * the two ends' counts can be compared: `keyframe_requests_received` there must agree with
+ * `pliCount` here within the window (contracts/call-diagnostics.md).
+ *
+ * THIS USES THE CAMERA, for the reason `app-call.spec.ts` explains.
+ */
+import { expect, test, type Browser } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { startElementWeb, freshSessions, type Credentials } from "./element-web";
+import { joinCall, type Participant } from "./element-call";
+import { ensureJoined, openRoomClean } from "./far-participants";
+import { startElementium, type ElementiumApp } from "./elementium-app";
+import { silentPlaybackEnv } from "./fake-audio";
+import { judgeFarEnd, type FarEndSample } from "./keyframe-verdict";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO = path.resolve(HERE, "../../..");
+const FIXTURE = path.join(REPO, "target/test-env-fixture.json");
+
+/** How long Elementium may take to be in the call and publishing. A cold checkout compiles. */
+const APP_READY_MS = 12 * 60 * 1000;
+/** How long the far end may take to decode a first frame. */
+const FIRST_FRAME_MS = 150_000;
+/**
+ * How long the stream is watched. SC-005 is a ten-minute call; the default is shorter so a
+ * diagnosis run is affordable, and `ELEMENTIUM_KEYFRAME_WATCH_MS=600000` is the full criterion.
+ */
+const WATCH_MS = Number(process.env["ELEMENTIUM_KEYFRAME_WATCH_MS"] ?? "120000");
+const SAMPLE_EVERY_MS = 1000;
+
+interface Fixture {
+  room_id: string;
+  participants: Credentials[];
+}
+
+interface InboundReading {
+  pliCount: number;
+  framesDecoded: number;
+  keyFramesDecoded: number;
+}
+
+let app: ElementiumApp;
+let far: Participant;
+let server: Awaited<ReturnType<typeof startElementWeb>>;
+let browserRef: Browser;
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** The far end's reading of the one inbound video stream it has, or `undefined` before it exists. */
+async function readInbound(p: Participant): Promise<InboundReading | undefined> {
+  return p.widget().evaluate(async () => {
+    const store = window as unknown as { __pcs?: RTCPeerConnection[] };
+    for (const pc of store.__pcs ?? []) {
+      const report = await pc.getStats();
+      let found: InboundReading | undefined;
+      report.forEach((r: Record<string, unknown>) => {
+        if (r["type"] !== "inbound-rtp" || r["kind"] !== "video") return;
+        found = {
+          pliCount: Number(r["pliCount"] ?? 0),
+          framesDecoded: Number(r["framesDecoded"] ?? 0),
+          keyFramesDecoded: Number(r["keyFramesDecoded"] ?? 0),
+        };
+      });
+      if (found) return found;
+    }
+    return undefined;
+  }) as Promise<InboundReading | undefined>;
+}
+
+test.describe.serial("the far end's keyframe requests", () => {
+  test.skip(
+    process.env["ELEMENTIUM_APP_CALL"] !== "1",
+    "run with ELEMENTIUM_APP_CALL=1: this starts the application and uses the camera",
+  );
+
+  test.beforeAll(async ({ browser }) => {
+    test.setTimeout(APP_READY_MS + 10 * 60 * 1000);
+    browserRef = browser;
+    const env = JSON.parse(await readFile(FIXTURE, "utf8")) as Fixture;
+
+    // tester1 is Elementium's, from `scripts/patch-element-web.sh`; the next is the far end.
+    const who = (await freshSessions(2))[1]!;
+    server = await startElementWeb();
+    await ensureJoined(who, env.room_id);
+    far = await openRoomClean(await browserRef.newContext(), server, who, env.room_id);
+    await joinCall(far);
+
+    app = startElementium({ video: true, env: await silentPlaybackEnv() });
+    await app.waitFor(
+      "a camera capture pipeline",
+      (e) => e.message === "video pipeline started" && e.fields["source"] === "camera",
+      APP_READY_MS,
+      (e) => e.message.startsWith("failed to start video capture"),
+    );
+    await app.waitFor(
+      "sending encoded video",
+      (e) => e.message === "outbound video",
+      APP_READY_MS,
+    );
+
+    const deadline = Date.now() + FIRST_FRAME_MS;
+    for (;;) {
+      const r = await readInbound(far);
+      if (r && r.framesDecoded > 0) break;
+      if (Date.now() > deadline) {
+        throw new Error(`the far end decoded no frame of Elementium's video within ${FIRST_FRAME_MS}ms`);
+      }
+      await wait(2000);
+    }
+  });
+
+  test.afterAll(async () => {
+    await app?.stop();
+    await far?.context.close().catch(() => undefined);
+    await server?.close();
+  });
+
+  test("asks for a keyframe no more than once per 30 s after the first 10 s, and keeps decoding", async () => {
+    test.setTimeout(WATCH_MS + 5 * 60 * 1000);
+
+    const samples: FarEndSample[] = [];
+    const start = Date.now();
+    let last: InboundReading | undefined;
+    while (Date.now() - start < WATCH_MS) {
+      last = (await readInbound(far)) ?? last;
+      if (last) {
+        samples.push({
+          atMs: Date.now() - start,
+          pliCount: last.pliCount,
+          framesDecoded: last.framesDecoded,
+        });
+      }
+      await wait(SAMPLE_EVERY_MS);
+    }
+
+    const first = samples[0];
+    const final = samples[samples.length - 1];
+    const summary =
+      first && final
+        ? `${samples.length} samples over ${((final.atMs - first.atMs) / 1000).toFixed(0)}s: ` +
+          `pliCount ${first.pliCount} -> ${final.pliCount}, ` +
+          `framesDecoded ${first.framesDecoded} -> ${final.framesDecoded}, ` +
+          `keyFramesDecoded ${last?.keyFramesDecoded ?? 0}`
+        : "no samples";
+    console.log(`  far end: ${summary}`);
+
+    const failures = judgeFarEnd(samples);
+    const diagnostics = app.events
+      .filter((e) => e.message === "call-diagnostics" && e.fields["scope"] === "outbound_video")
+      .slice(-4)
+      // Numbers and booleans only, the same redaction `elementium-app.ts` applies to its tails.
+      .map((e) =>
+        Object.entries(e.fields)
+          .filter(([, v]) => typeof v === "number" || typeof v === "boolean")
+          .map(([k, v]) => `${k}=${String(v)}`)
+          .join(" "),
+      );
+    expect(
+      failures,
+      `${summary}\nElementium's last outbound call-diagnostics lines:\n${diagnostics.join("\n")}`,
+    ).toEqual([]);
+  });
+});
