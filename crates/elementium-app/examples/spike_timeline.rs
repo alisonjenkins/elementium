@@ -55,6 +55,16 @@ fn seconds_from_args() -> Option<f32> {
 #[derive(Resource)]
 struct ShotPath(Option<String>);
 
+/// The system sans-serif on desktop, which has CJK fallbacks. A browser has no system font
+/// discovery, so there it is Bevy's bundled font, which lacks CJK.
+fn item_font() -> FontSource {
+    if cfg!(target_arch = "wasm32") {
+        FontSource::default()
+    } else {
+        FontSource::sans_serif()
+    }
+}
+
 fn main() -> AppExit {
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
@@ -107,7 +117,7 @@ fn setup(
                 "{index:03}  @user{index}: message body number {index}, with unicode 日本語 ünï",
             )),
             TextFont {
-                font: FontSource::sans_serif(),
+                font: item_font(),
                 font_size: FontSize::Px(26.0),
                 ..default()
             },
