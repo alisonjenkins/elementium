@@ -4338,8 +4338,16 @@ dependencies = [
  "bevy",
  "bevy_mod_openxr",
  "bevy_mod_xr",
+ "dirs 6.0.0",
  "elementium-codec",
+ "elementium-types",
  "openxr",
+ "regex",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -4482,6 +4490,7 @@ dependencies = [
  "elementium-e2ee",
  "elementium-media",
  "elementium-observability-test",
+ "elementium-platform",
  "elementium-screen",
  "elementium-types",
  "futures-util",
