@@ -15,6 +15,7 @@ pub mod maybe_send;
 pub mod screen;
 pub mod secret;
 pub mod share_audio;
+pub mod xr;
 
 /// The source carried by an error variant. `Send + Sync` so errors cross threads natively.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -36,3 +37,4 @@ pub use secret::{
     SecretStoreKind, SecretValue,
 };
 pub use share_audio::{AudioScope, ShareAudioBackend, ShareAudioCaps, ShareAudioError};
+pub use xr::{XrCaps, XrError, XrEvent, XrEventSink, XrRuntime};
