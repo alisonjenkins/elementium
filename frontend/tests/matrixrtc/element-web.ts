@@ -100,8 +100,10 @@ export async function startElementWeb(
       // The embedded release ships no `config.json`, and without one the widget stays on
       // "Loading..." forever. The bundled one carries the rotation and delayed-leave timings.
       if (root === ecDist && pathname === "/config.json") {
-        root = DIST;
-        pathname = `${ecPrefix}config.json`;
+        const base = JSON.parse(await readFile(path.join(DIST, ecPrefix, "config.json"), "utf8")) as object;
+        res.writeHead(200, { "content-type": MIME[".json"]! });
+        res.end(JSON.stringify({ ...base, livekit: { livekit_service_url: "http://localhost:8090" } }));
+        return;
       }
 
       const asFile = path.join(root, pathname);
