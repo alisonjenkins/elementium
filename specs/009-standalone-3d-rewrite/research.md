@@ -198,14 +198,18 @@ One `call-diagnostics` line per track every 10 s per peer connection, and one mo
 connection ends (`final_report=true`). In a LiveKit call there are two peer connections
 (publisher and subscriber), so outbound lines come from the publisher's `pc_id`.
 
-Baseline (T017): **not measured.** The harness (`just test-app-call-video`) opens the real
-webcam and microphone, and this machine had only v4l2loopback devices at the time, with no
-fake-camera switch in the application. `ELEMENTIUM_FAKE_MIC` covers the microphone only.
-Needs either Alison's OK to use the real camera or a fake camera device.
+Baseline (T017): **not measured.** The harness (`just test-app-call-video`) opens a camera.
+v4l2loopback devices exist (`/dev/video10`-`13`), but PipeWire also lists a real webcam as a
+video source, the application ranks real cameras above loopbacks, and it has no
+camera-override switch, so a live run would open the real webcam. `ELEMENTIUM_FAKE_MIC`
+covers the microphone only. Needs Alison's OK to use the real camera, or an application
+switch that selects a loopback device. The worktree also lacks `element-web-dist`, which the
+application build needs.
 
-Red test (T022): `frontend/tests/matrixrtc/keyframe-rate.spec.ts` is written and
-type-checks; its verdict (`keyframe-verdict.ts`) is unit-tested. It has not been run against
-a call, so it has not yet been seen red.
+Red test (T022): `frontend/tests/matrixrtc/keyframe-rate.spec.ts` is written; its verdict
+(`keyframe-verdict.ts`) is unit-tested and the spec has no type errors beyond the project's
+missing Node typings (`tests/` is outside the tsconfig). It has not been run against a call,
+so it has not yet been seen red.
 
 What to read first when the baseline exists: `encoder_kind` (the libvpx fix in the backlog
 only matters if the call is VP8), then `keyframe_requests_received` against the far end's
