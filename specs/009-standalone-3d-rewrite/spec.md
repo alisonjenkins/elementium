@@ -61,6 +61,9 @@ Worth stating so planning does not re-derive it:
   platforms are added as new implementations, not by reworking callers (FR-018, FR-018a).
 - Q: Does the rewrite live in this repository or a new one? → A: This repository; the new
   tree replaces the current one here (FR-024).
+- Q: How is the rewrite built and checked? → A: With observability and test-driven
+  development throughout (constitution 1.5.0, principles II and III); this adds media-health
+  metrics and a user-exportable diagnostics file (FR-025, FR-026).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -309,6 +312,11 @@ room using the headset's input, and join a call with a desktop participant.
 - **FR-023**: Call diagnostics MUST report, per call, the counters needed to tell a sender
   fault from a receiver fault (frames sent, frames decoded at the far end where known,
   keyframe requests received and answered), following constitution principle II.
+- **FR-025**: Each call MUST report media health per track: frame rate sent and shown,
+  keyframe and PLI rate, jitter, packet loss, round-trip time, and audio underruns and
+  overruns.
+- **FR-026**: The user MUST be able to save call diagnostics and recent logs to one file
+  from the app, on every platform, with no key, token, SDP or message content in it.
 
 **Project**
 
