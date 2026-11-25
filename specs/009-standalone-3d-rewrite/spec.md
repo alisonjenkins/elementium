@@ -275,8 +275,11 @@ room using the headset's input, and join a call with a desktop participant.
   application window.
 - **FR-017**: On the desktop, a share MUST be able to carry the shared source's audio, and
   for an application share only that application's audio.
-- **FR-018**: Desktop screen sharing with audio MUST be available on [NEEDS CLARIFICATION:
-  Linux only in the first release, or Windows and macOS too?].
+- **FR-018**: Desktop screen sharing with audio MUST be available on Linux in the first
+  release. Windows and macOS follow in later releases.
+- **FR-018a**: Platform-specific screen, window and audio capture MUST sit behind one
+  common capture interface, so that adding Windows or macOS means adding a new
+  implementation of that interface without changing call or share behaviour elsewhere.
 - **FR-019**: In the browser build, screen sharing MUST work to the extent the browser
   allows, and the user MUST be told when audio or a source type is not available.
 - **FR-020**: The user MUST always be told what is being shared, video and audio, while a
@@ -363,7 +366,8 @@ room using the headset's input, and join a call with a desktop participant.
 - **Steam Frame availability**: US5 assumes hardware or a faithful development target is
   available when that story starts. If it is not, US5 waits and US1–US4 are unaffected.
 - **Screen-share audio on other desktop platforms** depends on what each operating system
-  exposes; FR-018 decides which ones the first release must cover.
+  exposes. Linux ships first (FR-018, decided by Alison 2026-11-25); how Windows and macOS
+  expose application audio is worked out when they are taken on.
 
 ## Notes for `/speckit.plan`
 
@@ -382,6 +386,11 @@ Recorded here, not as requirements, so planning starts from what is already know
   E2EE, the codecs including VAAPI, PipeWire screen and application-audio capture, and the
   keyring move across. The browser build cannot use the native media path and needs the
   browser's own WebRTC and capture; planning decides where that seam sits.
+- **Platform seams as traits** (Alison, 2026-11-25): screen/window capture, application
+  and system audio capture, and other platform-specific code (secret storage, hardware
+  encode) are defined as Rust traits, with the Linux (PipeWire/portal, VAAPI) code as the
+  first implementation. Windows and macOS are then new implementations of the same traits.
+  The browser build's capture should fit the same traits where the browser allows.
 - **Retired**: `src-tauri/`, `frontend/` (including the shims), the `scripts/*element-web*`
   scripts, `element-web-config/`, `element-web-dist/`, `element-web-patches.md` and the
   bundled Element Call. Specs 007 (Element Web upgrade) and the shim-related parts of 008

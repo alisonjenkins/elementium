@@ -31,15 +31,15 @@
 
 ## Notes
 
-Two `[NEEDS CLARIFICATION]` markers remain, deliberately. The spec was written in a relayed
-session with no one to answer them, so they go to Alison rather than being guessed:
+One `[NEEDS CLARIFICATION]` marker remains, deliberately, for Alison to answer:
 
-- **FR-018**: is desktop screen sharing with audio needed on Windows and macOS in the
-  first release, or Linux only?
 - **FR-024**: does the rewrite live in this repository, replacing the current tree, or in a
   new repository with this one archived?
 
-Run `/speckit-clarify` (or edit the spec) once they are answered, then tick the item above.
+Resolved 2026-11-25: **FR-018** — Linux first, Windows and macOS later, with platform code
+behind a common capture interface (FR-018a; traits noted for planning).
+
+Tick the item above once FR-024 is answered.
 
 Deviations from the strict "no implementation details" rule, kept on purpose, matching the
 house style of specs 005–008:
