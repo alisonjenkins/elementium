@@ -17,8 +17,11 @@
  * the two ends' counts can be compared: `keyframe_requests_received` there must agree with
  * `pliCount` here within the window (contracts/call-diagnostics.md).
  *
- * THIS USES THE CAMERA, for the reason `app-call.spec.ts` explains. The microphone is a
- * generated signal (`ELEMENTIUM_FAKE_MIC`); the camera has no such switch yet.
+ * Both devices are fake. The microphone is a generated signal (`ELEMENTIUM_FAKE_MIC`); the
+ * camera is the `v4l2loopback` node named by `ELEMENTIUM_FAKE_CAMERA`, which the caller feeds
+ * with `ffmpeg -re -f lavfi -i testsrc2=size=1280x720:rate=30 -pix_fmt yuyv422 -f v4l2
+ * /dev/videoN`. `startElementium` refuses a video run without it, so this spec cannot open
+ * a real camera.
  */
 import { expect, test, type Browser } from "@playwright/test";
 import { readFile } from "node:fs/promises";
