@@ -17,7 +17,8 @@
  * the two ends' counts can be compared: `keyframe_requests_received` there must agree with
  * `pliCount` here within the window (contracts/call-diagnostics.md).
  *
- * THIS USES THE CAMERA, for the reason `app-call.spec.ts` explains.
+ * THIS USES THE CAMERA, for the reason `app-call.spec.ts` explains. The microphone is a
+ * generated signal (`ELEMENTIUM_FAKE_MIC`); the camera has no such switch yet.
  */
 import { expect, test, type Browser } from "@playwright/test";
 import { readFile } from "node:fs/promises";
@@ -27,7 +28,8 @@ import { startElementWeb, freshSessions, type Credentials } from "./element-web"
 import { joinCall, type Participant } from "./element-call";
 import { ensureJoined, openRoomClean } from "./far-participants";
 import { startElementium, type ElementiumApp } from "./elementium-app";
-import { silentPlaybackEnv } from "./fake-audio";
+import { fakeMicEnv, silentPlaybackEnv } from "./fake-audio";
+import { LADDERS } from "./tone-ladder";
 import { judgeFarEnd, type FarEndSample } from "./keyframe-verdict";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -102,7 +104,11 @@ test.describe.serial("the far end's keyframe requests", () => {
     far = await openRoomClean(await browserRef.newContext(), server, who, env.room_id);
     await joinCall(far);
 
-    app = startElementium({ video: true, env: await silentPlaybackEnv() });
+    // A generated signal as the microphone, so only the camera is a real device.
+    app = startElementium({
+      video: true,
+      env: { ...(await silentPlaybackEnv()), ...(await fakeMicEnv(LADDERS.elementium)) },
+    });
     await app.waitFor(
       "a camera capture pipeline",
       (e) => e.message === "video pipeline started" && e.fields["source"] === "camera",
