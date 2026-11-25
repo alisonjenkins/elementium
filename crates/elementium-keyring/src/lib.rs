@@ -3,6 +3,15 @@ pub mod file_backend;
 pub mod keyring_backend;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::result::Result as StdResult;
+
+use elementium_platform::secret::{
+    SecretDeleteError, SecretGetError, SecretSetError, SecretStoreCaps, SecretStoreKind,
+    SecretValue,
+};
+use elementium_platform::{BoxFuture, SecretStore as PlatformStore};
+use keyring_backend::KeyringBackend;
 
 use error::Result;
 
@@ -132,4 +141,58 @@ pub fn create_backend() -> Option<SecretBackend> {
 #[must_use]
 pub fn is_sensitive_key(key: &str) -> bool {
     SENSITIVE_KEYS.contains(&key)
+}
+
+/// Platform [`elementium_platform::SecretStore`]: Secret Service when it is reachable,
+/// otherwise the passphrase-encrypted 0600 file.
+///
+/// Named apart from the crate-root [`SecretStore`] trait, which src-tauri still uses under
+/// [`SERVICE_NAME`]. This type files its keyring entries under
+/// [`elementium_types::product::KEYRING_SERVICE`] instead.
+///
+/// STUB (red run): every method returns a wrong value on purpose.
+pub struct PlatformSecretStore {
+    _stub: (),
+}
+
+impl PlatformSecretStore {
+    /// # Errors
+    /// Not yet implemented; the stub always succeeds.
+    pub fn open_with(
+        _secret_service: Option<KeyringBackend>,
+        _path: PathBuf,
+        _password: &str,
+    ) -> Result<Self> {
+        Ok(Self { _stub: () })
+    }
+}
+
+impl PlatformStore for PlatformSecretStore {
+    fn capabilities(&self) -> SecretStoreCaps {
+        SecretStoreCaps { persistent: false }
+    }
+
+    fn kind(&self) -> SecretStoreKind {
+        SecretStoreKind::Memory
+    }
+
+    fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, StdResult<SecretValue, SecretGetError>> {
+        Box::pin(async move {
+            Err(SecretGetError::NotFound {
+                key: key.to_owned(),
+            })
+        })
+    }
+
+    fn set<'a>(
+        &'a self,
+        _key: &'a str,
+        _value: SecretValue,
+    ) -> BoxFuture<'a, StdResult<(), SecretSetError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn delete<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, StdResult<(), SecretDeleteError>> {
+        Box::pin(async { Ok(()) })
+    }
 }

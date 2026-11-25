@@ -25,6 +25,13 @@ tempfile = "3"
 # App data directory
 dirs = "5"
 
+# Platform trait this crate implements
+elementium-platform = { workspace = true }
+elementium-types = { workspace = true }
+
+[dev-dependencies]
+futures-util = { workspace = true }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 
