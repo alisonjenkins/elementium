@@ -159,3 +159,27 @@ pub trait VideoDecoderFactory: MaybeSend + MaybeSync {
     /// [`DecoderError::UnsupportedCodec`] when neither implementation can do it.
     fn create_decoder(&self, config: DecoderConfig) -> Result<Box<dyn VideoDecoder>, DecoderError>;
 }
+
+impl<T: VideoEncoder + ?Sized> VideoEncoder for Box<T> {
+    fn implementation(&self) -> CodecImpl {
+        (**self).implementation()
+    }
+
+    fn encode(
+        &mut self,
+        frame: &VideoFrame,
+        force_keyframe: bool,
+    ) -> Result<EncodedFrame, EncoderError> {
+        (**self).encode(frame, force_keyframe)
+    }
+}
+
+impl<T: VideoDecoder + ?Sized> VideoDecoder for Box<T> {
+    fn implementation(&self) -> CodecImpl {
+        (**self).implementation()
+    }
+
+    fn decode(&mut self, frame: &EncodedFrame) -> Result<VideoFrame, DecoderError> {
+        (**self).decode(frame)
+    }
+}
