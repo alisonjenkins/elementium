@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [X] No [NEEDS CLARIFICATION] markers remain
 - [X] Requirements are testable and unambiguous
 - [X] Success criteria are measurable
 - [X] Success criteria are technology-agnostic (no implementation details)
@@ -31,18 +31,15 @@
 
 ## Notes
 
-One `[NEEDS CLARIFICATION]` marker remains, deliberately, for Alison to answer:
-
-- **FR-024**: does the rewrite live in this repository, replacing the current tree, or in a
-  new repository with this one archived?
+No `[NEEDS CLARIFICATION]` markers remain. Both were answered by Alison on 2026-11-25 and
+are recorded in the spec's Clarifications section.
 
 Resolved 2026-11-25 (see the spec's Clarifications section): **FR-018** — Linux first,
 Windows and macOS later. **FR-018a** adds the technology-neutral requirement that
 platform-specific capture and media back-ends sit behind a common interface; the explicit
 "Rust traits per platform" direction is in the Notes for `/speckit.plan`, not in the
 requirements.
-
-Tick the item above once FR-024 is answered.
+**FR-024** — the rewrite lives in this repository, replacing the current tree.
 
 Deviations from the strict "no implementation details" rule, kept on purpose, matching the
 house style of specs 005–008:

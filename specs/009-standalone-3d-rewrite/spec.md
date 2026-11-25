@@ -59,6 +59,8 @@ Worth stating so planning does not re-derive it:
   or Linux only? → A: Linux only for the first release; Windows and macOS follow later.
   All platform-specific capture and media code sits behind a common interface so those
   platforms are added as new implementations, not by reworking callers (FR-018, FR-018a).
+- Q: Does the rewrite live in this repository or a new one? → A: This repository; the new
+  tree replaces the current one here (FR-024).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -310,8 +312,8 @@ room using the headset's input, and join a call with a desktop participant.
 
 **Project**
 
-- **FR-024**: The rewrite MUST live in [NEEDS CLARIFICATION: this repository, replacing the
-  current tree, or a new repository with this one archived?].
+- **FR-024**: The rewrite MUST live in this repository, replacing the current tree, so that
+  its history, specs and constitution stay with it.
 
 ### Key Entities
 
