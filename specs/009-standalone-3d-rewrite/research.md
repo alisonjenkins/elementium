@@ -390,6 +390,50 @@ miss a signal the log has.
 - *`metrics` crate with a recorder*: rejected for now. A second pipeline beside
   `tracing` that the export would also have to read.
 
+## R14. Mutation testing: cargo-mutants (constitution III)
+
+**Decision**: use cargo-mutants 27.1.0, from nixpkgs through the devshell (flake.nix).
+
+- `just mutants-diff` runs `cargo mutants --in-diff` on the branch's diff against `main`.
+  The diff is made with `git diff --no-ext-diff`, because a configured external diff tool
+  (difftastic) would otherwise write a file cargo-mutants cannot read.
+- `just mutants` runs the whole workspace (`--workspace`), and `just mutants <crate>` one
+  crate (`-p`). Each story checkpoint runs it on the crates the story touched.
+- Settings live in .cargo/mutants.toml. Each `exclude_re` or `exclude_globs` entry needs a
+  comment giving its reason. Results go to mutants.out/, which is ignored by git.
+- cargo-mutants copies the tree into `TMPDIR` before each run. Point `TMPDIR` at a disk with
+  room (one copy plus its target/) if /tmp is small.
+- Caught percentage = caught ÷ (caught + missed). Unviable mutants (they do not build) are
+  left out. Timeouts are reported apart.
+- Target: at least 80% caught per core and boundary crate.
+
+**Open**: cargo-mutants runs host tests, so wasm-only code in elementium-web is not covered.
+The phase 1 setup task decides how it is tested (host-buildable logic, or exclusion with a
+reason).
+
+**Baseline** (existing crates on this branch, 2026-11-25, `-j 4 --timeout 120`):
+
+| Crate | Mutants | Caught | Missed | Unviable | Timeout | Caught % |
+|---|---:|---:|---:|---:|---:|---:|
+| elementium-types | 109 | 67 | 14 | 28 | 0 | 82.7 |
+| elementium-e2ee | 160 | 47 | 18 | 91 | 4 | 72.3 |
+| elementium-keyring | 62 | 10 | 13 | 39 | 0 | 43.5 |
+| elementium-observability-test | 20 | 6 | 2 | 12 | 0 | 75.0 |
+| elementium-codec | 879 | not run | | | | |
+
+- elementium-types meets the target. Its misses are small accessors such as
+  `I420Frame::height` and `CorrelationId::as_str`.
+- elementium-e2ee misses 13 in src/lib.rs and 5 in src/h264.rs.
+- elementium-keyring misses 6 in src/file_backend.rs (including `random_bytes` returning
+  zeros), 6 in src/lib.rs and 1 in src/keyring_backend.rs.
+- elementium-observability-test misses `LogCapture::install_global` and `LogCapture::clear`
+  being replaced by no-ops.
+- elementium-codec was not run: 879 mutants is a long run. Its first checkpoint run sets
+  its baseline.
+
+These figures are the starting point. Each story's mutation task records the new figures
+here.
+
 ## R15. Protocol versions targeted (constitution VII)
 
 **Decision**: target the latest stable Matrix spec and the latest revisions of the
