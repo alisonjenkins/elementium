@@ -4,7 +4,7 @@
  * All values below are invented.
  */
 import { describe, expect, test } from "vitest";
-import { createRedactor, findSecrets } from "./wire-capture";
+import { createRedactor, findCaptureSecrets, findSecrets, type WireEntry } from "./wire-capture";
 
 const FAKE_TOKEN = "syt_ZmFrZXVzZXI_AbCdEfGhIjKlMnOpQrSt_1a2b3c";
 const FAKE_KEY = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
@@ -104,5 +104,19 @@ describe("findSecrets", () => {
   });
   test("passes ordinary content", () => {
     expect(findSecrets('{"type":"m.room.member","state_key":"@a:localhost"}')).toEqual([]);
+  });
+});
+
+describe("findCaptureSecrets", () => {
+  const entry = (url: string): WireEntry => ({ at: 0, kind: "http", method: "PUT", url });
+
+  test("a readable matrix path is not a leak", () => {
+    const e = entry("http://localhost:8008/_matrix/client/v3/sendToDevice/m.room.encrypted/<id>");
+    expect(findCaptureSecrets([e]).leaks).toEqual([]);
+  });
+
+  test("a token inside a url segment is still a leak", () => {
+    const e = entry(`http://localhost:8008/_matrix/client/v3/${FAKE_TOKEN}/x`);
+    expect(findCaptureSecrets([e]).leaks.length).toBeGreaterThan(0);
   });
 });

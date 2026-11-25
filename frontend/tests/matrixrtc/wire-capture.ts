@@ -72,6 +72,23 @@ export function findSecrets(text: string): string[] {
   return hits;
 }
 
+/**
+ * `findSecrets` over a capture, with each url's path split at `/`.
+ *
+ * Urls are redacted per segment, so a readable path such as `_matrix/client/v3/sendToDevice/m`
+ * survives, and run as one string it looks like base64. Scanning segments keeps a token in a
+ * url caught and a path not.
+ */
+export function findCaptureSecrets(entries: readonly WireEntry[]): { text: string; leaks: string[] } {
+  const text = JSON.stringify(entries, null, 2);
+  const scanned = JSON.stringify(
+    entries.map((e) => (e.url === undefined ? e : { ...e, url: e.url.split("/").join(" ") })),
+    null,
+    2,
+  );
+  return { text, leaks: findSecrets(scanned) };
+}
+
 export interface Redactor {
   value(v: unknown): unknown;
   text(s: string): string;
@@ -268,8 +285,7 @@ export async function attachWireCapture(page: Page): Promise<WireCapture> {
   return {
     entries: () => entries,
     serialize: () => {
-      const text = JSON.stringify(entries, null, 2);
-      const leaks = findSecrets(text);
+      const { text, leaks } = findCaptureSecrets(entries);
       if (leaks.length > 0) {
         // Where and how long, never the value: the message ends up in test output.
         const where = leaks.map((l) => {
