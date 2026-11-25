@@ -4428,6 +4428,7 @@ dependencies = [
  "cpal 0.15.3",
  "elementium-codec",
  "elementium-observability-test",
+ "elementium-platform",
  "elementium-types",
  "jpeg-encoder",
  "libc",
