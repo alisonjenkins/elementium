@@ -291,6 +291,39 @@ only lightly (no loss), so this says nothing yet about behaviour under loss.
 
 `write_failures` still appears, flat after the first report, as before.
 
+### M2 under motion, 3 receivers, no loss (2026-11-25, str0m 0.26)
+
+`keyframe-rate.spec.ts` now takes `ELEMENTIUM_KEYFRAME_FAR=N` and judges each receiver on its
+own. Three far participants, MJPEG feed with motion and temporal noise (ffmpeg filters only,
+1280x720 at 30 fps). **Loss was not simulated**: the SFU container uses `network_mode: host`
+and has no `NET_ADMIN`, so `tc netem` in it would act on the host's interfaces; skipped.
+
+| Run | Source | Result | far `pliCount` | `framesDecoded` |
+|---|---|---|---|---|
+| 120 s | mandelbrot + noise | green | 0 on all 3 | 63 -> 2824 (about 23 fps; sender 15-25 fps, ~4.9 Mbps against a 2764 target, host load ~30) |
+| 600 s | mandelbrot + noise | red, **invalid** | 116 on all 3 | stalled at 349 |
+| 600 s | testsrc2 + noise + hue | green | 0 on all 3 | 55 -> 18049 (30 fps) |
+
+The red run failed its positive control. The feed itself collapsed: ffmpeg's speed fell from
+1.0x to 0.2x by minute 3 (mandelbrot's cost grows as it zooms), so the source delivered a frame
+every few seconds and the pictures froze. Elementium's counters then read: `fps_sent` 0.2,
+`bitrate_actual_kbps` ~97, `keyframe_requests_received` 116, `keyframe_requests_answered` 14,
+`keyframes_written` 132 of 348 frames, `write_failures` 94. The far ends asked for keyframes of
+a picture that had stopped arriving, which is what a dead source should look like; it is
+not M2's signature (a live camera). Not used as evidence.
+
+The same call on a feed that held 30 fps for the full 10 minutes: every receiver 0 PLIs, 30 fps
+decoded, `keyframe_requests_received` 1 / answered 1, `bitrate_actual_kbps` ~1700,
+`write_failures` 240 flat (still present, constant after the first report).
+
+One open observation worth its own look, not diagnosed here: with a stalled source Elementium
+answered only 14 of 116 keyframe requests. A frozen camera therefore freezes the far end for
+good rather than refreshing it. Whether the original M2 camera (an OBSBOT via gst) stalled in
+this way is a hypothesis, not a finding.
+
+Verdict: M2 does not reproduce under motion with three receivers on a healthy source. Still
+untested: packet loss and a real camera.
+
 ## R6. Browser call media: a separate `CallMediaBackend`
 
 **Decision**: in the browser, use `RTCPeerConnection` via `web-sys`, with LiveKit signalling
