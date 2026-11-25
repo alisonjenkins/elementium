@@ -68,8 +68,10 @@ fn synthetic_rgba(tick: u32) -> Vec<u8> {
     for y in 0..height {
         for x in 0..width {
             let in_bar = x >= bar && x < bar.saturating_add(64);
-            let shade = u8::try_from((x.saturating_mul(255)) / width.max(1)).unwrap_or(255);
-            let row = u8::try_from((y.saturating_mul(255)) / height.max(1)).unwrap_or(255);
+            let shade =
+                u8::try_from(x.saturating_mul(255).checked_div(width).unwrap_or(0)).unwrap_or(255);
+            let row =
+                u8::try_from(y.saturating_mul(255).checked_div(height).unwrap_or(0)).unwrap_or(255);
             if in_bar {
                 rgba.extend_from_slice(&[255, 255, 255, 255]);
             } else {
@@ -88,7 +90,8 @@ fn spawn_worker(out: &SyncSender<Decoded>) -> Result<(), String> {
     thread::Builder::new()
         .name("video-worker".into())
         .spawn(move || {
-            let period = Duration::from_secs(1) / FRAME_RATE;
+            let period =
+                Duration::from_secs_f32(1.0 / f32::from(u8::try_from(FRAME_RATE).unwrap_or(30)));
             let mut next = Instant::now();
             let mut tick = 0_u32;
             loop {
@@ -114,7 +117,7 @@ fn spawn_worker(out: &SyncSender<Decoded>) -> Result<(), String> {
                     }
                 }
                 tick = tick.wrapping_add(1);
-                next += period;
+                next = next.checked_add(period).unwrap_or_else(Instant::now);
                 thread::sleep(next.saturating_duration_since(Instant::now()));
             }
         })
@@ -164,6 +167,9 @@ fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     commands.insert_resource(Screen(handle));
 }
 
+// Bevy system parameters (Res, Single, Local) are passed by value; the scheduler fixes
+// that signature, so this lint cannot be satisfied.
+#[allow(clippy::needless_pass_by_value)]
 fn upload(
     inbox: Res<Inbox>,
     screen: Res<Screen>,
@@ -186,10 +192,13 @@ fn upload(
     if let Some(mut image) = images.get_mut(&screen.0) {
         image.data = Some(message.rgba);
         stats.uploaded = stats.uploaded.saturating_add(1);
-        stats.worker_cost_total += message.worker_cost;
+        stats.worker_cost_total = stats.worker_cost_total.saturating_add(message.worker_cost);
     }
 }
 
+// Bevy system parameters (Res, Single, Local) are passed by value; the scheduler fixes
+// that signature, so this lint cannot be satisfied.
+#[allow(clippy::needless_pass_by_value)]
 fn report(
     time: Res<Time<Real>>,
     mut stats: ResMut<Stats>,
@@ -207,7 +216,8 @@ fn report(
     let mean_cost_ms = if uploaded == 0 {
         0.0
     } else {
-        stats.worker_cost_total.as_secs_f32() * 1000.0 / f32::from(u16::try_from(uploaded).unwrap_or(u16::MAX))
+        stats.worker_cost_total.as_secs_f32() * 1000.0
+            / f32::from(u16::try_from(uploaded).unwrap_or(u16::MAX))
     };
     println!(
         "render_fps={:.1} uploaded={} worker_cost_ms={:.1} worst_main_frame_ms={:.1}",
@@ -220,6 +230,9 @@ fn report(
     *stats = Stats::default();
 }
 
+// Bevy system parameters (Res, Single, Local) are passed by value; the scheduler fixes
+// that signature, so this lint cannot be satisfied.
+#[allow(clippy::needless_pass_by_value)]
 fn stop_after(run_for: Res<RunFor>, time: Res<Time<Real>>, mut exit: MessageWriter<AppExit>) {
     if run_for.0.is_some_and(|limit| time.elapsed_secs() >= limit) {
         exit.write(AppExit::Success);

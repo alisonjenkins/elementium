@@ -154,11 +154,17 @@ fn setup(
     ));
 }
 
+// Bevy system parameters (Res, Single, Local) are passed by value; the scheduler fixes
+// that signature, so this lint cannot be satisfied.
+#[allow(clippy::needless_pass_by_value)]
 fn scroll(time: Res<Time>, mut camera: Single<&mut Transform, With<ScrollCamera>>) {
     let total = f32::from(ITEMS) * LINE_HEIGHT;
     camera.translation.y = -((time.elapsed_secs() * SCROLL_SPEED) % total);
 }
 
+// Bevy system parameters (Res, Single, Local) are passed by value; the scheduler fixes
+// that signature, so this lint cannot be satisfied.
+#[allow(clippy::needless_pass_by_value)]
 fn sway(time: Res<Time>, mut panel: Single<&mut Transform, With<Panel>>) {
     panel.rotation = Quat::from_rotation_y((time.elapsed_secs() * 0.5).sin() * 0.35);
 }
@@ -169,6 +175,9 @@ fn fps(diagnostics: &DiagnosticsStore) -> Option<f64> {
         .and_then(bevy::diagnostic::Diagnostic::smoothed)
 }
 
+// Bevy system parameters (Res, Single, Local) are passed by value; the scheduler fixes
+// that signature, so this lint cannot be satisfied.
+#[allow(clippy::needless_pass_by_value)]
 fn report_fps(
     time: Res<Time<Real>>,
     diagnostics: Res<DiagnosticsStore>,
@@ -185,12 +194,18 @@ fn report_fps(
     }
 }
 
+// Bevy system parameters (Res, Single, Local) are passed by value; the scheduler fixes
+// that signature, so this lint cannot be satisfied.
+#[allow(clippy::needless_pass_by_value)]
 fn stop_after(run_for: Res<RunFor>, time: Res<Time<Real>>, mut exit: MessageWriter<AppExit>) {
     if run_for.0.is_some_and(|limit| time.elapsed_secs() >= limit) {
         exit.write(AppExit::Success);
     }
 }
 
+// Bevy system parameters (Res, Single, Local) are passed by value; the scheduler fixes
+// that signature, so this lint cannot be satisfied.
+#[allow(clippy::needless_pass_by_value)]
 fn screenshot(
     mut commands: Commands,
     path: Res<ShotPath>,

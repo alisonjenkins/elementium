@@ -106,7 +106,9 @@ fn setup(mut commands: Commands) {
 fn log_ime(mut events: MessageReader<Ime>) {
     for event in events.read() {
         match event {
-            Ime::Preedit { value, cursor, .. } => println!("ime preedit {value:?} cursor={cursor:?}"),
+            Ime::Preedit { value, cursor, .. } => {
+                println!("ime preedit {value:?} cursor={cursor:?}");
+            }
             Ime::Commit { value, .. } => println!("ime commit {value:?}"),
             Ime::Enabled { .. } => println!("ime enabled"),
             Ime::Disabled { .. } => println!("ime disabled"),
@@ -114,6 +116,9 @@ fn log_ime(mut events: MessageReader<Ime>) {
     }
 }
 
+// Bevy system parameters (Res, Single, Local) are passed by value; the scheduler fixes
+// that signature, so this lint cannot be satisfied.
+#[allow(clippy::needless_pass_by_value)]
 fn submit(
     keys: Res<ButtonInput<KeyCode>>,
     focus: Res<InputFocus>,
@@ -131,6 +136,9 @@ fn submit(
     }
 }
 
+// Bevy system parameters (Res, Single, Local) are passed by value; the scheduler fixes
+// that signature, so this lint cannot be satisfied.
+#[allow(clippy::needless_pass_by_value)]
 fn report_focus(focus: Res<InputFocus>, mut last: Local<Option<bool>>) {
     let focused = focus.get().is_some();
     if *last != Some(focused) {
@@ -139,6 +147,9 @@ fn report_focus(focus: Res<InputFocus>, mut last: Local<Option<bool>>) {
     }
 }
 
+// Bevy system parameters (Res, Single, Local) are passed by value; the scheduler fixes
+// that signature, so this lint cannot be satisfied.
+#[allow(clippy::needless_pass_by_value)]
 fn stop_after(run_for: Res<RunFor>, time: Res<Time<Real>>, mut exit: MessageWriter<AppExit>) {
     if run_for.0.is_some_and(|limit| time.elapsed_secs() >= limit) {
         exit.write(AppExit::Success);
