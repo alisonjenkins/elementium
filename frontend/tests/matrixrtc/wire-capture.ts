@@ -147,21 +147,21 @@ export interface WireEntry {
   method?: string;
   url?: string;
   status?: number;
+  /** Which end reported a widget API message: the sender wrapping `postMessage`, or the receiver. */
+  via?: "send" | "recv";
   /** Widget API direction. */
   direction?: "toWidget" | "fromWidget";
   action?: string;
   requestBody?: unknown;
   responseBody?: unknown;
   data?: unknown;
+  /** A reply carries its result here rather than in `data`. */
+  response?: unknown;
 }
 
 /** HTTP paths worth recording; everything else (sync, media, keys/query) is noise here. */
 const INTERESTING_URL =
   /\/state\/|\/sendToDevice\/|\/send\/|\/openid\/request_token|\/sfu\/|\/get_token|\/rtc\/|\/delayed_events|org\.matrix\.msc4140|msc4195|\.well-known\/matrix|\/_matrix\/client\/unstable\/org\.matrix\.msc4143/;
-
-/** Widget API actions worth recording in full. */
-const INTERESTING_ACTION =
-  /send_to_device|update_state|send_event|update_delayed_event|get_openid|read_events|read_relations|update_delayed|org\.matrix/;
 
 function parseBody(raw: string | null | undefined): unknown {
   if (raw === null || raw === undefined || raw === "") return undefined;
@@ -211,31 +211,52 @@ export async function attachWireCapture(page: Page): Promise<WireCapture> {
   });
 
   await page.exposeBinding("__wireCapture", (_src, raw: unknown) => {
-    const m = raw as { direction: "toWidget" | "fromWidget"; frame: "top" | "widget"; msg: { action?: unknown; data?: unknown } };
+    const m = raw as { via: "send" | "recv"; direction: "toWidget" | "fromWidget"; frame: "top" | "widget"; msg: { action?: unknown; data?: unknown; response?: unknown } };
     const action = typeof m.msg.action === "string" ? m.msg.action : "?";
-    if (!INTERESTING_ACTION.test(action)) return;
     entries.push({
       at: Date.now() - started,
       kind: "widget",
       frame: m.frame,
+      via: m.via,
       direction: m.direction,
       action,
       data: redact.value(m.msg.data),
+      ...(m.msg.response === undefined ? {} : { response: redact.value(m.msg.response) }),
     });
   });
 
-  // Every frame that *receives* a widget API message reports it: the widget frame sees
-  // `toWidget`, the top frame sees `fromWidget`. No `postMessage` is wrapped.
+  // Both ends of every widget API message, in both frames: a `message` listener for what
+  // arrives, and wrapped `postMessage` (what matrix-widget-api's PostmessageTransport calls,
+  // plus `MessagePort`) for what is sent.
+  // `via` says which end reported it, so a message seen by one end and not the other shows.
   const hook = () => {
     const w = window as unknown as { __wireHooked?: boolean; __wireCapture?: (r: unknown) => void };
     if (w.__wireHooked) return;
     w.__wireHooked = true;
     const frame = window.top === window ? "top" : "widget";
-    window.addEventListener("message", (ev: MessageEvent) => {
-      const msg = ev.data as { api?: string; action?: string } | null;
-      if (msg === null || typeof msg !== "object" || typeof msg.api !== "string") return;
-      w.__wireCapture?.({ direction: msg.api === "toWidget" ? "toWidget" : "fromWidget", frame, msg });
-    });
+    const report = (via: string, msg: unknown): void => {
+      try {
+        const m = msg as { api?: unknown } | null;
+        if (m === null || typeof m !== "object" || typeof m.api !== "string") return;
+        w.__wireCapture?.({ via, direction: m.api === "toWidget" ? "toWidget" : "fromWidget", frame, msg });
+      } catch {
+        /* observation must never break the call */
+      }
+    };
+    window.addEventListener("message", (ev: MessageEvent) => report("recv", ev.data));
+    // `window.postMessage` is an own property of each window in Chromium, so wrapping
+    // `Window.prototype` would miss it; the instance is wrapped instead. A frame's outgoing
+    // calls go through the *receiving* window's function, and both frames run this script, so
+    // each direction is wrapped in the realm that owns the function called.
+    const wrap = (target: { postMessage: unknown }): void => {
+      const original = target.postMessage as (this: unknown, ...a: unknown[]) => void;
+      target.postMessage = function (this: unknown, ...args: unknown[]) {
+        report("send", args[0]);
+        return original.apply(this, args);
+      };
+    };
+    wrap(window as unknown as { postMessage: unknown });
+    wrap(MessagePort.prototype as unknown as { postMessage: unknown });
   };
   // Future documents get it as an init script; frames already loaded get it directly, so
   // attaching after the page has loaded still sees the top frame's `fromWidget` traffic.
