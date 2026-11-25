@@ -3,6 +3,14 @@
 //! Nothing here opens a camera, a microphone or a `PipeWire` connection: each test feeds the
 //! mapping a result it built by hand and checks what the platform type it becomes.
 
+// Test assertions fail by panicking, and the fixtures index known-length lists.
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::unwrap_used
+)]
+
 use std::error::Error as _;
 
 use elementium_media::camera::{
@@ -33,16 +41,14 @@ fn holder() -> DeviceHolder {
 }
 
 /// `(id, label, kind)` of a device. `MediaDevice` has no `PartialEq`, so compare its fields.
-fn fields(device: &MediaDevice) -> (&str, &str, MediaDeviceKind) {
+const fn fields(device: &MediaDevice) -> (&str, &str, MediaDeviceKind) {
     (device.id.as_str(), device.label.as_str(), device.kind)
 }
 
 #[test]
 fn named_microphone_maps_to_an_audio_input_with_its_index_as_id() {
-    let devices = audio_devices_from_names(
-        MediaDeviceKind::AudioInput,
-        &[Some("USB Mic".to_owned())],
-    );
+    let devices =
+        audio_devices_from_names(MediaDeviceKind::AudioInput, &[Some("USB Mic".to_owned())]);
     assert_eq!(devices.len(), 1);
     assert_eq!(
         fields(&devices[0]),
