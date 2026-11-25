@@ -2,3 +2,5 @@
 
 pub mod diagnostics_buffer;
 pub mod logging;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod tracing_setup;
