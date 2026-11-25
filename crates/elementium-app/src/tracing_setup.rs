@@ -124,6 +124,16 @@ pub fn build(config: &TracingConfig) -> Result<Tracing, SetupError> {
     })
 }
 
+/// Route records from the `log` crate (wgpu, naga and most other dependencies) into `tracing`.
+///
+/// Safe to call more than once. If another `log` logger is already installed it stays, and
+/// the records then do not reach `tracing`.
+pub fn bridge_log_records() {
+    // `registry().init()` would do this itself, but `init` below installs the dispatcher
+    // directly, so nothing else does. An error only means a logger is already set.
+    drop(tracing_log::LogTracer::init());
+}
+
 /// Build the subscriber and make it the process-wide default.
 ///
 /// # Errors
@@ -131,6 +141,7 @@ pub fn build(config: &TracingConfig) -> Result<Tracing, SetupError> {
 pub fn init(config: &TracingConfig) -> Result<Tracing, SetupError> {
     let tracing = build(config)?;
     tracing::dispatcher::set_global_default(tracing.dispatch.clone())?;
+    bridge_log_records();
     Ok(tracing)
 }
 

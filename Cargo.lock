@@ -4341,13 +4341,17 @@ dependencies = [
  "dirs 6.0.0",
  "elementium-codec",
  "elementium-types",
+ "log",
  "openxr",
  "regex",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "tracing-appender",
+ "tracing-log",
  "tracing-subscriber",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
