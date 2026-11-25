@@ -241,10 +241,36 @@ impl Drop for ShareSession {
 /// the specific stage that failed -- see [`ShareError`].
 #[cfg(target_os = "linux")]
 pub async fn start_share() -> Result<ShareSession, ShareError> {
+    start_share_for(true, true).await
+}
+
+/// [`start_share`], offering only the kinds of source asked for.
+///
+/// With neither `monitors` nor `windows` the portal would be asked for nothing, so that is
+/// refused as [`ShareError::Capture`] before the portal is contacted.
+///
+/// # Errors
+///
+/// As [`start_share`].
+#[cfg(target_os = "linux")]
+pub async fn start_share_for(monitors: bool, windows: bool) -> Result<ShareSession, ShareError> {
     use ashpd::desktop::screencast::{
         CursorMode, Screencast, SelectSourcesOptions, SourceType, StartCastOptions,
     };
     use ashpd::desktop::CreateSessionOptions;
+
+    let mut source_types = ashpd::enumflags2::BitFlags::<SourceType>::empty();
+    if monitors {
+        source_types |= SourceType::Monitor;
+    }
+    if windows {
+        source_types |= SourceType::Window;
+    }
+    if source_types.is_empty() {
+        return Err(ShareError::Capture {
+            reason: "neither monitors nor windows were asked for".to_owned(),
+        });
+    }
 
     tracing::info!("requesting a screencast session from the XDG desktop portal");
 
@@ -278,7 +304,7 @@ pub async fn start_share() -> Result<ShareSession, ShareError> {
                 .set_cursor_mode(CursorMode::Embedded)
                 // Both, so the compositor's picker can offer window selection where it has it.
                 // Which of the two the user actually chose comes back on the stream.
-                .set_sources(SourceType::Monitor | SourceType::Window)
+                .set_sources(source_types)
                 // Single source: the rest of the pipeline publishes one video track.
                 .set_multiple(false)
                 // Not persisted. A restore token would let a later share reuse this grant

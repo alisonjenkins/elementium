@@ -150,32 +150,140 @@ impl ScreenCapturer for WaylandCapturer {
 }
 
 /// Screen capture through the `XDG` `ScreenCast` portal, as a platform backend.
+///
+/// `pick` shows the portal's own picker and keeps the granted portal session until `start`
+/// claims it by the `PipeWire` node id the returned source carries. The portal does not name
+/// what was chosen, so the source's name is generic. It carries no application audio:
+/// the portal has none, and which application a window belongs to is not something it says
+/// (share audio is [`crate::share::PipewireShareAudio`]'s job), so `app_audio` is `false`.
 #[derive(Default)]
-pub struct WaylandScreenBackend;
+pub struct WaylandScreenBackend {
+    /// Granted sessions waiting for `start`, by `PipeWire` node id.
+    pending: std::sync::Mutex<std::collections::HashMap<u32, crate::share::ShareSession>>,
+}
+
+/// What the portal backend can capture.
+pub const CAPS: elementium_platform::ScreenCaptureCaps = elementium_platform::ScreenCaptureCaps {
+    monitors: true,
+    windows: true,
+    app_audio: false,
+};
+
+fn pick_error_from_share(error: crate::share::ShareError) -> PickError {
+    match error {
+        crate::share::ShareError::Cancelled => PickError::Cancelled,
+        crate::share::ShareError::NoBackend(e) | crate::share::ShareError::Portal(e) => {
+            crate::portal::pick_error(e)
+        }
+        crate::share::ShareError::Capture { reason } => PickError::Picker {
+            source: reason.into(),
+        },
+    }
+}
 
 impl elementium_platform::ScreenCaptureBackend for WaylandScreenBackend {
     fn capabilities(&self) -> elementium_platform::ScreenCaptureCaps {
-        elementium_platform::ScreenCaptureCaps::default()
+        CAPS
     }
 
     fn pick(
         &self,
-        _request: elementium_platform::PickRequest,
-    ) -> elementium_platform::BoxFuture<
-        '_,
-        Result<elementium_platform::ShareSource, elementium_platform::PickError>,
-    > {
-        Box::pin(async { Err(elementium_platform::PickError::Unsupported) })
+        request: elementium_platform::PickRequest,
+    ) -> elementium_platform::BoxFuture<'_, Result<elementium_platform::ShareSource, PickError>>
+    {
+        Box::pin(async move {
+            if !request.monitors && !request.windows {
+                return Err(PickError::Unsupported);
+            }
+            let session = crate::share::start_share_for(request.monitors, request.windows)
+                .await
+                .map_err(pick_error_from_share)?;
+            let crate::share::ShareSource::Wayland { node_id } = *session.source() else {
+                return Err(PickError::Picker {
+                    source: "the portal session carries no PipeWire node".into(),
+                });
+            };
+            let id = node_id.to_string();
+            let source = match session.source_kind() {
+                Some(elementium_types::CaptureSourceKind::Window) => {
+                    elementium_platform::ShareSource::Window {
+                        id,
+                        title: "Shared window".to_owned(),
+                    }
+                }
+                _ => elementium_platform::ShareSource::Monitor {
+                    id,
+                    name: "Shared screen".to_owned(),
+                },
+            };
+            self.pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(node_id, session);
+            Ok(source)
+        })
     }
 
     fn start(
         &self,
-        _source: elementium_platform::ShareSource,
-        _sink: elementium_platform::VideoFrameSink,
+        source: elementium_platform::ShareSource,
+        sink: elementium_platform::VideoFrameSink,
     ) -> elementium_platform::BoxFuture<
         '_,
-        Result<elementium_platform::CaptureHandle, elementium_platform::CaptureStartError>,
+        Result<elementium_platform::CaptureHandle, CaptureStartError>,
     > {
-        Box::pin(async { Err(elementium_platform::CaptureStartError::Unsupported) })
+        Box::pin(async move {
+            let (elementium_platform::ShareSource::Monitor { id, .. }
+            | elementium_platform::ShareSource::Window { id, .. }) = &source;
+            let gone = || CaptureStartError::SourceGone {
+                source_id: id.clone(),
+            };
+            let node_id: u32 = id.parse().map_err(|_| gone())?;
+            let session = self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&node_id)
+                .ok_or_else(gone)?;
+
+            // On failure `session` drops here, which closes the portal session.
+            let capture = elementium_media::pipewire_capture::PipewireCapturer::start(node_id)
+                .map_err(|e| CaptureStartError::Backend {
+                    source: Box::new(e),
+                })?;
+
+            let running = Arc::new(AtomicBool::new(true));
+            let pump_running = Arc::clone(&running);
+            std::thread::Builder::new()
+                .name("wayland-screencast".to_owned())
+                .spawn(move || {
+                    while pump_running.load(Ordering::SeqCst) {
+                        if let Some(frame) = capture.try_recv().and_then(|f| f.to_planar()) {
+                            sink(elementium_codec::i420_to_rgba(&frame));
+                        } else {
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                        }
+                    }
+                    capture.stop();
+                    tracing::info!("Wayland screencast pump stopped");
+                })
+                .map_err(|e| CaptureStartError::Backend {
+                    source: Box::new(e),
+                })?;
+
+            // Closing the portal session is async; hand it to the runtime `start` ran on.
+            let runtime = tokio::runtime::Handle::try_current().ok();
+            Ok(elementium_platform::CaptureHandle::new(move || {
+                running.store(false, Ordering::SeqCst);
+                match runtime {
+                    Some(runtime) => {
+                        runtime.spawn(session.close());
+                    }
+                    // No runtime to await on: `ShareSession`'s `Drop` logs that it cannot.
+                    None => drop(session),
+                }
+                Ok(())
+            }))
+        })
     }
 }
