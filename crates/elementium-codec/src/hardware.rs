@@ -289,6 +289,97 @@ mod platform {
     }
 }
 
+// ---------------------------------------------------------------------------------------
+// Platform factories
+// ---------------------------------------------------------------------------------------
+
+use std::sync::Arc;
+
+use elementium_platform::codec as plat;
+
+type ProbeFn = Arc<dyn Fn() -> HardwareCapabilities + Send + Sync>;
+
+/// STUB (red step): the real implementation follows.
+#[derive(Clone)]
+pub struct CodecFactory {
+    probe: ProbeFn,
+}
+
+impl CodecFactory {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_probe(|| capabilities().clone())
+    }
+
+    #[must_use]
+    pub fn with_probe(probe: impl Fn() -> HardwareCapabilities + Send + Sync + 'static) -> Self {
+        Self {
+            probe: Arc::new(probe),
+        }
+    }
+
+    /// # Errors
+    ///
+    /// Stub.
+    pub fn plan_encoder(
+        &self,
+        config: plat::EncoderConfig,
+    ) -> Result<plat::CodecImpl, plat::EncoderError> {
+        let _ = &self.probe;
+        Err(plat::EncoderError::UnsupportedCodec {
+            codec: config.codec,
+        })
+    }
+
+    /// # Errors
+    ///
+    /// Stub.
+    pub fn plan_decoder(
+        &self,
+        config: plat::DecoderConfig,
+    ) -> Result<plat::CodecImpl, plat::DecoderError> {
+        Err(plat::DecoderError::UnsupportedCodec {
+            codec: config.codec,
+        })
+    }
+}
+
+impl Default for CodecFactory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl plat::VideoEncoderFactory for CodecFactory {
+    fn capabilities(&self) -> plat::CodecCaps {
+        plat::CodecCaps::default()
+    }
+
+    fn create_encoder(
+        &self,
+        config: plat::EncoderConfig,
+    ) -> Result<Box<dyn plat::VideoEncoder>, plat::EncoderError> {
+        Err(plat::EncoderError::UnsupportedCodec {
+            codec: config.codec,
+        })
+    }
+}
+
+impl plat::VideoDecoderFactory for CodecFactory {
+    fn capabilities(&self) -> plat::CodecCaps {
+        plat::CodecCaps::default()
+    }
+
+    fn create_decoder(
+        &self,
+        config: plat::DecoderConfig,
+    ) -> Result<Box<dyn plat::VideoDecoder>, plat::DecoderError> {
+        Err(plat::DecoderError::UnsupportedCodec {
+            codec: config.codec,
+        })
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
