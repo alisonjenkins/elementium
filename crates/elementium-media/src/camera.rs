@@ -2,7 +2,7 @@
 
 use std::sync::mpsc;
 
-use elementium_types::{I420Frame, MediaDevice};
+use elementium_types::{I420Frame, MediaDevice, MediaDeviceKind};
 
 use crate::device_holders::DeviceHolder;
 use crate::pipewire_nodes::{PipewireError, PipewireVideoSource};
@@ -13,8 +13,14 @@ use crate::pipewire_nodes::{PipewireError, PipewireVideoSource};
 /// already uses, so an id chosen there resolves here without translation.
 #[must_use]
 pub fn camera_devices_from_sources(sources: &[PipewireVideoSource]) -> Vec<MediaDevice> {
-    let _ = sources;
-    Vec::new()
+    sources
+        .iter()
+        .map(|source| MediaDevice {
+            id: format!("video-input-pw-{}", source.node_id),
+            label: source.description.clone(),
+            kind: MediaDeviceKind::VideoInput,
+        })
+        .collect()
 }
 
 /// The `PipeWire` node a camera id names, if that node is one of `sources`.
@@ -31,8 +37,22 @@ pub fn resolve_camera_node(
     sources: &[PipewireVideoSource],
     device_id: Option<&str>,
 ) -> Result<u32, elementium_platform::CameraError> {
-    let _ = (sources, device_id);
-    Err(elementium_platform::CameraError::Unsupported)
+    let Some(requested) = device_id else {
+        return sources.first().map(|source| source.node_id).ok_or_else(|| {
+            elementium_platform::CameraError::NotFound {
+                device_id: "default".to_owned(),
+            }
+        });
+    };
+    let node = requested
+        .strip_prefix("video-input-pw-")
+        .and_then(|n| n.parse::<u32>().ok());
+    match node {
+        Some(node_id) if sources.iter().any(|s| s.node_id == node_id) => Ok(node_id),
+        _ => Err(elementium_platform::CameraError::NotFound {
+            device_id: requested.to_owned(),
+        }),
+    }
 }
 
 /// Classify a camera that failed to start from `PipeWire`.
@@ -48,8 +68,16 @@ pub fn camera_error_from_pipewire(
     err: PipewireError,
     holders: &[DeviceHolder],
 ) -> elementium_platform::CameraError {
-    let _ = (device_id, err, holders);
-    elementium_platform::CameraError::Unsupported
+    match err {
+        PipewireError::StreamSetup { .. } if !holders.is_empty() => {
+            elementium_platform::CameraError::Busy {
+                device_id: device_id.to_owned(),
+            }
+        }
+        other => elementium_platform::CameraError::Backend {
+            source: Box::new(other),
+        },
+    }
 }
 
 /// Error type for camera operations.

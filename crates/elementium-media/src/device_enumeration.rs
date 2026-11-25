@@ -11,9 +11,24 @@ use elementium_types::{MediaDevice, MediaDeviceKind};
 /// `kind` must be [`MediaDeviceKind::AudioInput`] or [`MediaDeviceKind::AudioOutput`]; any
 /// other kind yields an empty list.
 #[must_use]
-pub fn audio_devices_from_names(kind: MediaDeviceKind, names: &[Option<String>]) -> Vec<MediaDevice> {
-    let _ = (kind, names);
-    Vec::new()
+pub fn audio_devices_from_names(
+    kind: MediaDeviceKind,
+    names: &[Option<String>],
+) -> Vec<MediaDevice> {
+    let (prefix, fallback) = match kind {
+        MediaDeviceKind::AudioInput => ("audio-input", "Microphone"),
+        MediaDeviceKind::AudioOutput => ("audio-output", "Speaker"),
+        MediaDeviceKind::VideoInput => return Vec::new(),
+    };
+    names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| MediaDevice {
+            id: format!("{prefix}-{i}"),
+            label: name.clone().unwrap_or_else(|| format!("{fallback} {i}")),
+            kind,
+        })
+        .collect()
 }
 
 /// Enumerate all available audio input and output devices.
