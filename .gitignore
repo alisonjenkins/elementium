@@ -39,6 +39,10 @@ result-*
 !.env.example
 .direnv
 
+# cargo-mutants output
+mutants.out/
+mutants.out.old/
+
 # Playwright run artifacts
 frontend/test-results/
 frontend/playwright-report/

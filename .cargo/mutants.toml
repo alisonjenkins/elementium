@@ -1,0 +1,11 @@
+# cargo-mutants settings (constitution III).
+#
+# A mutant that survives in new or changed code is killed by a better test, or excluded
+# here. Every exclusion carries a comment above it saying why the mutant cannot or need
+# not be caught. An exclusion without a reason is a test gap, not a decision.
+
+# Regexes matched against the mutant's name, e.g. "replace foo -> bool with true".
+exclude_re = []
+
+# Files that are never mutated.
+exclude_globs = []

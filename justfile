@@ -281,6 +281,23 @@ fmt:
 fmt-check:
     cargo fmt --all -- --check
 
+# A missed mutant needs a better test, or an entry in .cargo/mutants.toml with a
+# comment giving the reason (constitution III). Fast: run it before a change lands.
+# Mutation-test the code changed since a base branch
+mutants-diff base="main":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    diff="$(mktemp)"
+    trap 'rm -f "$diff"' EXIT
+    # --no-ext-diff: an external diff tool (difftastic) writes a format cargo-mutants cannot read.
+    git diff --no-ext-diff "{{base}}..." > "$diff"
+    cargo mutants --in-diff "$diff"
+
+# Run at each story checkpoint, and record the caught percentage per crate.
+# Mutation-test a whole crate, or the workspace when none is given
+mutants crate="":
+    cargo mutants {{ if crate == "" { "--workspace" } else { "-p " + crate } }}
+
 # Install frontend dependencies
 frontend-install:
     cd frontend && pnpm install

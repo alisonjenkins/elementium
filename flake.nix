@@ -135,6 +135,9 @@
       in {
         devShells.default = pkgs.mkShell {
           inherit nativeBuildInputs buildInputs;
+          # Dev-only tools, kept out of the package build's inputs. cargo-mutants checks
+          # that the tests can fail (constitution III): `just mutants-diff`.
+          packages = [ pkgs.cargo-mutants ];
 
           shellHook = ''
             export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath runtimeLibs}:$LD_LIBRARY_PATH"
