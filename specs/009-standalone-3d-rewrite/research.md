@@ -56,7 +56,7 @@ Facts:
 
 | # | Criterion | Result |
 |---|---|---|
-| 1 | Desktop, 500 items, 60 fps, legible | **Automated part passes; legibility needs Alison** |
+| 1 | Desktop, 500 items, 60 fps, legible | **Pass** (legibility hand-checked 2026-11-25) |
 | 2 | Text input: IME, cut and paste, selection | **Needs Alison** (automated part passes) |
 | 3 | Browser, WebGPU, no WebGL2 fallback | **Pass**, with a size caveat |
 | 4 | OpenXR on Monado | **Blocked: no plugin for Bevy 0.20** (stop rule) |
@@ -77,7 +77,9 @@ at about three lines a second.
   resampled when the quad is tilted or far away: it is as sharp as the texture resolution
   allows, not resolution-independent. A per-message-height panel and mip-mapping are the
   next things to try.
-- Needs Alison: legibility at the planned reading distance in a headset or on screen.
+- Legibility hand check: passed 2026-11-25 on screen. Alison ran the release example at
+  525 fps and reported the tilted panel legible ("lgtm"), with Latin, CJK and `ü` crisp.
+  Headset distance is still unchecked; it falls to the OpenXR work.
   `cargo run -p elementium-app --example spike_timeline --release -- --screenshot /tmp/t.png`
   (add `--seconds 20` for a timed run).
 - Finding: with the default font, `ü` and CJK draw as boxes. The system sans-serif fixes it
@@ -151,8 +153,9 @@ The Bevy side swaps the newest frame into an image asset.
   are not exercised.
 
 **Go or no-go.** Bevy 0.20.1 is **go** for US1 to US4 on criteria 3, 5 and 6 and on the
-automated parts of 1 and 2. Two hand checks remain (legibility, IME and clipboard under
-Wayland); the gate stays closed on those until Alison reports. Criterion 4 fails on the
+automated parts of 1 and 2. Criterion 1's legibility hand check passed on 2026-11-25. One
+hand check remains (IME and clipboard under Wayland); the gate stays closed on it until
+Alison reports. Criterion 4 fails on the
 letter of the criterion (no released plugin for Bevy 0.20) and is raised above as a
 decision; it does not change the US1 to US4 plan.
 
