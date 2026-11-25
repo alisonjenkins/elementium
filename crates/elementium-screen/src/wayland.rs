@@ -156,3 +156,34 @@ impl ScreenCapturer for WaylandCapturer {
         Ok(())
     }
 }
+
+/// Screen capture through the `XDG` `ScreenCast` portal, as a platform backend.
+#[derive(Default)]
+pub struct WaylandScreenBackend;
+
+impl elementium_platform::ScreenCaptureBackend for WaylandScreenBackend {
+    fn capabilities(&self) -> elementium_platform::ScreenCaptureCaps {
+        elementium_platform::ScreenCaptureCaps::default()
+    }
+
+    fn pick(
+        &self,
+        _request: elementium_platform::PickRequest,
+    ) -> elementium_platform::BoxFuture<
+        '_,
+        Result<elementium_platform::ShareSource, elementium_platform::PickError>,
+    > {
+        Box::pin(async { Err(elementium_platform::PickError::Unsupported) })
+    }
+
+    fn start(
+        &self,
+        _source: elementium_platform::ShareSource,
+        _sink: elementium_platform::VideoFrameSink,
+    ) -> elementium_platform::BoxFuture<
+        '_,
+        Result<elementium_platform::CaptureHandle, elementium_platform::CaptureStartError>,
+    > {
+        Box::pin(async { Err(elementium_platform::CaptureStartError::Unsupported) })
+    }
+}

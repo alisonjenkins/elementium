@@ -4338,8 +4338,16 @@ dependencies = [
  "bevy",
  "bevy_mod_openxr",
  "bevy_mod_xr",
+ "dirs 6.0.0",
  "elementium-codec",
+ "elementium-types",
  "openxr",
+ "regex",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -4457,6 +4465,7 @@ dependencies = [
  "ashpd",
  "elementium-codec",
  "elementium-media",
+ "elementium-platform",
  "elementium-types",
  "thiserror 2.0.21",
  "tokio",

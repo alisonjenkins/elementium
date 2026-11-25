@@ -497,6 +497,51 @@ fn capture_window(target_id: u32) -> Option<I420Frame> {
     Some(frame_from_capture(window.capture_image().ok()?))
 }
 
+/// Screen capture through `xcap`, as a platform backend.
+#[derive(Default)]
+pub struct X11ScreenBackend;
+
+/// What the X11 backend can capture, given whether the session is Wayland.
+#[must_use]
+pub fn caps_for_session(_wayland_session: bool) -> elementium_platform::ScreenCaptureCaps {
+    elementium_platform::ScreenCaptureCaps::default()
+}
+
+impl elementium_platform::ScreenCaptureBackend for X11ScreenBackend {
+    fn capabilities(&self) -> elementium_platform::ScreenCaptureCaps {
+        caps_for_session(false)
+    }
+
+    fn pick(
+        &self,
+        _request: elementium_platform::PickRequest,
+    ) -> elementium_platform::BoxFuture<
+        '_,
+        Result<elementium_platform::ShareSource, elementium_platform::PickError>,
+    > {
+        Box::pin(async {
+            Err(elementium_platform::PickError::Picker {
+                source: "stub".into(),
+            })
+        })
+    }
+
+    fn start(
+        &self,
+        _source: elementium_platform::ShareSource,
+        _sink: elementium_platform::VideoFrameSink,
+    ) -> elementium_platform::BoxFuture<
+        '_,
+        Result<elementium_platform::CaptureHandle, elementium_platform::CaptureStartError>,
+    > {
+        Box::pin(async {
+            Err(elementium_platform::CaptureStartError::Backend {
+                source: "stub".into(),
+            })
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
