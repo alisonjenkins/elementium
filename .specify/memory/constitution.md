@@ -1,3 +1,15 @@
+<!--
+Sync Impact Report
+- Version: 1.3.0 -> 1.4.0 (MINOR: new principle VI added; no principle removed or redefined)
+- Added: VI. Code Stays Easy To Change
+- Modified: Governance (notes VI was adopted ahead of a failure, not after one)
+- Templates: plan-template.md OK (Constitution Check is filled per plan from this file);
+  spec-template.md OK (no new mandatory section); tasks-template.md OK (boundary checks are
+  ordinary foundation tasks)
+- Propagated: specs/009-standalone-3d-rewrite/plan.md Constitution Check gains a row for VI;
+  tasks.md T046 gains the crate-boundary check
+- Deferred: none
+-->
 # Elementium Constitution
 
 ## Core Principles
@@ -116,6 +128,35 @@ Changing code because a symptom moved is not debugging.
 - Verify the thing under test is the thing running. A whole test round was spent on a
   snapshot that predated the fix being tested.
 
+### VI. Code Stays Easy To Change
+
+The test for any change: is what it leaves behind easier to change than what it found? Ask
+two questions. If the requirement behind this code changed tomorrow, how many files would
+change? Can this module's job be said in one sentence without "and"?
+
+- **Boundaries are traits.** Platform, media, codecs, secret storage, the Matrix SDK and
+  XR are reached through a trait or a wrapper crate the project owns, never through the
+  concrete type from elsewhere. Swapping one implementation touches its own crate and the
+  one place that picks it.
+- **Nothing leaks past its boundary crate.** A platform `cfg` appears only where backends
+  are chosen. A third-party crate is a dependency of the one crate that wraps it: no crate
+  outside the UI depends on the renderer, and the UI does not depend on the Matrix SDK
+  directly. Plain identifier types may be re-exported. Each rule is enforced by a script
+  that `just check` runs, not by review alone.
+- **Every boundary has a fake**, so the code behind it can be tested and replaced without
+  the real thing. Fakes obey Principle III: they can refuse, as the real thing can.
+- **One reason to change per module.** A module that changes for two unrelated reasons is
+  two modules. The lint limits on length and arguments are the floor, not the target.
+- **Compose, don't branch.** Behaviour that varies is a value or a trait object passed in,
+  not a growing `match` on a mode flag. Add a setting only when a real case needs it: an
+  unused knob is one more thing that has to keep working.
+- **Hard-to-reverse choices are written down.** A dependency, a data or wire format, a
+  module boundary: record why it was chosen and what would make it worth revisiting, in the
+  feature's research.md or an ADR.
+- **Scatter is a finding.** When a change has to touch many unrelated places, say so in the
+  review or commit message, and record a refactor task so the next change of that kind
+  touches one.
+
 ## Rust Standards
 
 The workspace denies `pedantic`, `nursery`, `unwrap_used`, `expect_used`, `indexing_slicing`,
@@ -143,6 +184,7 @@ This constitution supersedes convenience. A change that violates a principle is 
 rewritten or the principle is amended deliberately — not waived in passing.
 
 Amendments are made when a failure teaches something general. Each principle here was
-written after it was paid for.
+written after it was paid for, except VI, which was adopted ahead of the standalone rewrite
+(spec 009) at the maintainer's request, so the rewrite does not have to pay for it first.
 
-**Version**: 1.3.0 | **Ratified**: 2026-08-09 | **Last Amended**: 2026-08-10
+**Version**: 1.4.0 | **Ratified**: 2026-08-09 | **Last Amended**: 2026-11-25
