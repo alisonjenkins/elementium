@@ -10,18 +10,28 @@ elementium-platform = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+tracing = { workspace = true }
+futures-util = { version = "0.3", default-features = false }
+zeroize = { version = "1", features = ["derive"] }
+# Channels only: the `full` feature set the workspace asks for does not build for the browser.
+tokio = { version = "1", default-features = false, features = ["sync"] }
 
 # One SDK version, two stores. The default feature set is dropped on both targets because it
 # enables `sqlite` and `native-tls`, neither of which exists on wasm32.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "sqlite", "bundled-sqlite", "rustls-aws-lc-rs"] }
+matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "qrcode", "sqlite", "bundled-sqlite", "rustls-aws-lc-rs"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "indexeddb", "js"] }
+matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "qrcode", "indexeddb", "js"] }
 
 [dev-dependencies]
 elementium-platform = { workspace = true, features = ["fake"] }
 tokio = { workspace = true }
+elementium-observability-test = { workspace = true }
+
+# matrix-sdk's own mock homeserver (wiremock), native only.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "qrcode", "sqlite", "bundled-sqlite", "rustls-aws-lc-rs", "testing"] }
 
 [lints]
 workspace = true
