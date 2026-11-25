@@ -5,6 +5,8 @@ use std::fmt;
 use elementium_platform::{SecretDeleteError, SecretGetError, SecretStore, SecretValue};
 use serde::{Deserialize, Serialize};
 
+use matrix_sdk::Client;
+
 use crate::{SessionRestoreError, SessionSaveError, SessionSignOutError};
 
 /// Which flow created the session.
@@ -121,5 +123,46 @@ impl AccountSession {
                 source,
             }),
         }
+    }
+}
+
+/// A restored or freshly signed-in account with its live client.
+#[derive(Debug, Clone)]
+pub struct SignedIn {
+    pub session: AccountSession,
+    pub client: Client,
+}
+
+impl AccountSession {
+    /// Build a client for this session. STUB.
+    ///
+    /// # Errors
+    /// [`SessionRestoreError`].
+    pub async fn restore_client(
+        &self,
+        store: &crate::StoreLocation,
+    ) -> Result<Client, SessionRestoreError> {
+        crate::build_client(&self.meta.homeserver, store)
+            .await
+            .map_err(|source| SessionRestoreError::Client {
+                user_id: self.meta.user_id.clone(),
+                source,
+            })
+    }
+}
+
+impl SignedIn {
+    /// Restore the session of `meta` from `secrets` into a usable client, without a password.
+    ///
+    /// # Errors
+    /// [`SessionRestoreError`].
+    pub async fn restore(
+        meta: SessionMeta,
+        secrets: &dyn SecretStore,
+        store: &crate::StoreLocation,
+    ) -> Result<Self, SessionRestoreError> {
+        let session = AccountSession::restore(meta, secrets).await?;
+        let client = session.restore_client(store).await?;
+        Ok(Self { session, client })
     }
 }

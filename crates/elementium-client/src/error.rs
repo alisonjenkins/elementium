@@ -29,6 +29,18 @@ pub enum SessionRestoreError {
         #[source]
         source: SecretGetError,
     },
+    #[error("opening the client for the session of {user_id}")]
+    Client {
+        user_id: String,
+        #[source]
+        source: ClientError,
+    },
+    #[error("the homeserver session of {user_id} could not be restored into the client")]
+    Session {
+        user_id: String,
+        #[source]
+        source: matrix_sdk::Error,
+    },
     #[error("the stored secret for the session of {user_id} is not valid")]
     Corrupt {
         user_id: String,

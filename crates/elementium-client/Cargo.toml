@@ -10,18 +10,30 @@ elementium-platform = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
 
 # One SDK version, two stores. The default feature set is dropped on both targets because it
 # enables `sqlite` and `native-tls`, neither of which exists on wasm32.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom = "0.2"
 matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "sqlite", "bundled-sqlite", "rustls-aws-lc-rs"] }
+tokio = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
 matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "indexeddb", "js"] }
 
 [dev-dependencies]
+elementium-observability-test = { workspace = true }
 elementium-platform = { workspace = true, features = ["fake"] }
+tempfile = "3"
 tokio = { workspace = true }
+wiremock = "=0.6.5"
+
+# The SDK's own mock homeserver and OAuth server. Native only: the tests do not run in a browser.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+matrix-sdk = { version = "=0.19.1", default-features = false, features = ["testing"] }
 
 [lints]
 workspace = true
