@@ -59,7 +59,7 @@ Facts:
 | 1 | Desktop, 500 items, 60 fps, legible | **Automated part passes; legibility needs Alison** |
 | 2 | Text input: IME, cut and paste, selection | **Needs Alison** (automated part passes) |
 | 3 | Browser, WebGPU, no WebGL2 fallback | **Pass**, with a size caveat |
-| 4 | OpenXR on Monado | **Blocked: no plugin for Bevy 0.20** (stop rule) |
+| 4 | OpenXR on Monado | **Pass** with PR #212 as a git dependency (phase 0a follow-up) |
 | 5 | Workspace deny-level clippy | **Pass**, one forced allow |
 | 6 | Video texture, 30 fps, no render stall | **Pass** |
 
@@ -128,6 +128,36 @@ browser without WebGPU panics with "Unable to find a GPU" instead of falling bac
   follow-up spike (small, keeps Bevy 0.20); (b) wait for a 0.20-compatible release and
   keep US5 last; (c) pin Bevy 0.19.1 (rejected by the brief: do not downgrade). US5 is
   the last story, so this does not block US1 to US4.
+
+**4, follow-up (2026-11-25, branch `009-0a-openxr-pr212`).** Option (a) was run, with Alison's
+approval, on Bevy 0.20.1.
+- Plugin: PR #212 head `e33b525269a7bdb7016c7607d99839f94bac8ba7` (branch `bevy_0.20` of
+  `MaximilianHausen/bevy_oxr`, open at the time). `bevy_mod_openxr` and `bevy_mod_xr` are
+  dev-dependencies of `elementium-app` by `git` and full `rev`, plus `openxr = "0.22"` from
+  crates.io (the plugin does not re-export it). No shipped crate depends on them.
+- Compile: **builds as is** with Bevy `=0.20.1`, no patches and no fork. The example is
+  crates/elementium-app/examples/spike_openxr.rs; it passes the workspace clippy set with
+  three `#[allow]`s (`needless_pass_by_value` on Bevy systems, `arithmetic_side_effects` on
+  float vector maths in `setup`).
+- Run: `scripts/spike-openxr-monado.sh` in `nix develop` starts `monado-service` with
+  `SIMULATED_ENABLE=1` and `XRT_COMPOSITOR_NULL=1`, sets `XR_RUNTIME_JSON` to the nixpkgs
+  `openxr_monado.json`, and runs the example with no window (`WinitPlugin` off, no primary
+  window). No headset, camera, microphone or sudo.
+- Result: session states `IDLE`, `READY`, `SYNCHRONIZED`, `VISIBLE`, `FOCUSED`, all within
+  25 ms of session start. 120 frames rendered while the session ran, then exit 0. The null
+  compositor ran the app at about 20 frames a second, so this shows the session and render
+  loop work, not a frame rate. The plugin logged a stereo `XrCamera` of 320x240 per eye and
+  a warning that the simulated system has no hand tracking.
+- Verdict: **criterion 4 passes**. The remaining risk is that the pin is an unreviewed,
+  unreleased fork commit. T016 should keep the full `rev` pin until upstream merges and
+  releases, and re-check on every Bevy bump. The 128 KiB limit below is a trap for T016 too.
+- Dev-shell trap found: the shell's `NIX_CFLAGS_COMPILE` plus its build-platform copy sit
+  just under 128 KiB. Adding the whole `monado` or `openxr-loader` package to `buildInputs`
+  pushed them over, and every `clang` link then failed with "Argument list too long". The
+  flake exposes only Monado's `bin` and `share`, and puts the loader on `LD_LIBRARY_PATH`.
+- Not covered: a real headset, controller input, a Vulkan GPU other than this machine's,
+  and the world-space panel showing the 500-item list (this spike draws a plain panel and
+  a spinning cube).
 
 **5. Lints.** `cargo clippy -p elementium-app --all-targets` (and with `--features dev`)
 passes under the workspace deny set with no crate-level allow. The one forced allow is
