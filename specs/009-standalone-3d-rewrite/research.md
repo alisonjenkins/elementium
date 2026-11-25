@@ -175,6 +175,43 @@ These are hypotheses, not findings (principle V).
 **Rationale**: M2 is in code that the rewrite keeps. Waiting for the 3D client would delay
 the fix by months, and the current tree already has the harness.
 
+### Status, 2026-11-25 (phase 0b): instrumented, not yet diagnosed
+
+**No cause is chosen.** Steps 2 and 3 are done; step 1 (the baseline run) is blocked, so step 4
+has no evidence to act on. The two hypotheses above remain hypotheses.
+
+What exists, all on the carried-over crates:
+
+| Contract field | Where it is counted | State |
+|---|---|---|
+| `keyframes_encoded`, `encoder_kind` | `elementium-codec` `NegotiatedEncoder` | counted and logged at encoder creation (`video encoder created for camera`) |
+| `keyframe_requests_received` / `_answered` | `peer_connection::note_keyframe_request`, `OutboundVideoCounters` | counted per track, "answered" = a keyframe written within 1 s of the first waiting request |
+| `keyframes_written`, `frames_written`, `bitrate_actual_kbps`, `fps_sent` | both write paths (`engine::handle_write_video`, `livekit::transport::write_encrypted_or_drop`) | counted on the plaintext frame before encryption |
+| `encrypt_failures`, `write_failures` | same two paths | counted |
+| inbound `frames_received`, `frames_decrypted`, `decrypt_failures_no_key` / `_bad_key` | `e2ee_io::maybe_decrypt_event` | counted |
+| inbound `keyframe_requests_sent` | `peer_connection::request_remote_keyframe` | counted on success only |
+| inbound `frames_decoded` | native `VideoPipeline` only | `None` on the LiveKit subscriber path (decodes in `room.rs`); it is not zero |
+| `frames_captured`, `frames_dropped_pacer`, `bitrate_target_kbps`, `encoder_kind` on the line | setters exist, nothing calls them yet | absent from the line, never 0. The capture thread lives in `src-tauri`, which the rewrite discards; its own `outbound video` line already carries `captured` and `paced_out` |
+| `packet_loss_pct`, `rtt_ms`, `jitter_ms`, `fps_shown` | not implemented | absent |
+
+One `call-diagnostics` line per track every 10 s per peer connection, and one more when the
+connection ends (`final_report=true`). In a LiveKit call there are two peer connections
+(publisher and subscriber), so outbound lines come from the publisher's `pc_id`.
+
+Baseline (T017): **not measured.** The harness (`just test-app-call-video`) opens the real
+webcam and microphone, and this machine had only v4l2loopback devices at the time, with no
+fake-camera switch in the application. `ELEMENTIUM_FAKE_MIC` covers the microphone only.
+Needs either Alison's OK to use the real camera or a fake camera device.
+
+Red test (T022): `frontend/tests/matrixrtc/keyframe-rate.spec.ts` is written and
+type-checks; its verdict (`keyframe-verdict.ts`) is unit-tested. It has not been run against
+a call, so it has not yet been seen red.
+
+What to read first when the baseline exists: `encoder_kind` (the libvpx fix in the backlog
+only matters if the call is VP8), then `keyframe_requests_received` against the far end's
+`pliCount`, then `keyframe_requests_answered`, then `bitrate_actual_kbps` against
+`bitrate_target_kbps`.
+
 ## R6. Browser call media: a separate `CallMediaBackend`
 
 **Decision**: in the browser, use `RTCPeerConnection` via `web-sys`, with LiveKit signalling
