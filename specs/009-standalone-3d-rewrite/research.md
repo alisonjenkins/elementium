@@ -80,6 +80,11 @@ Facts:
 - **A `wasm32-unknown-unknown` build with IndexedDB has not been tested.** [unverified] Plan
   task 0.4 builds a minimal client for wasm in week 1.
 - There is no native MatrixRTC module. See R3. [confirmed]
+- matrix-sdk 0.19.1 cannot resolve in the same workspace as str0m 0.16: vodozemac 0.11 needs
+  `base64ct` ^1.8.3, and str0m-proto 0.1.2 needs <1.8. str0m 0.26 (str0m-proto 0.8) asks
+  only for `base64ct` ^1. [confirmed 2026-11-25 by the 0c build and crates.io metadata]
+  **Decision (2026-11-25)**: upgrade str0m to 0.26 (task T172) and keep one workspace,
+  rather than a separate workspace for elementium-client.
 
 **Rationale**: This is the SDK Element X uses. It covers FR-004 to FR-009 (sign-in,
 verification, recovery, the timeline and decryption) without us writing any crypto. It is
