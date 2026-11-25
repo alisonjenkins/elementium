@@ -3,7 +3,7 @@
 **Satisfies**: FR-001, FR-012, FR-013 · **Date**: 2026-11-25 · **Owner crate**: `elementium-matrixrtc`
 
 This is what Elementium sends and reads to join a call that Element Call participants also
-use. Shapes marked **[capture]** are fixed only after plan task 0.3 records what Element
+use. Shapes marked **[capture]** are fixed only after tasks T025–T027 record what Element
 Call v0.29.0 actually sends (research R3). Until then they are the best current
 understanding, taken from today's shims and matrix-js-sdk.
 
@@ -98,6 +98,6 @@ interoperates with.
 
 ## Test fixtures
 
-Task 0.3's redacted capture lives in `crates/elementium-matrixrtc/tests/fixtures/`. Every
+The redacted capture from T027 lives in `crates/elementium-matrixrtc/tests/fixtures/`. Every
 **[capture]** above becomes a parse-and-emit test against those fixtures. Each test is shown
 to fail before the code exists (constitution III).
