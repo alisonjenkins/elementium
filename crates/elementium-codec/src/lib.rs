@@ -20,7 +20,7 @@ pub use pixel_convert::{
     scaled_dimensions,
 };
 pub use video::{
-    EncodedFrame, EncoderConfig, NegotiatedDecoder, NegotiatedEncoder, PixelLayout, VideoCodec,
-    VideoDecoder, VideoEncoder,
+    EncodedFrame, EncoderConfig, EncoderKind, NegotiatedDecoder, NegotiatedEncoder, PixelLayout,
+    VideoCodec, VideoDecoder, VideoEncoder,
 };
 pub use vpx_codec::{Vp8Decoder, Vp8Encoder, Vp8Packet};

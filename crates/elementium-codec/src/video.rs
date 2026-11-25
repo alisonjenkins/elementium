@@ -263,11 +263,35 @@ pub trait VideoDecoder: Send {
 // call and freed when it ends. The whole reason this is an enum rather than a `dyn` is to
 // keep that path free of pointer chasing.
 #[allow(clippy::large_enum_variant)]
-pub enum NegotiatedEncoder {
+enum EncoderImpl {
     Vp8(crate::vpx_codec::Vp8Encoder),
     /// H.264 on the GPU. Only where VAAPI is compiled in and a device offers it.
     #[cfg(all(target_os = "linux", feature = "vaapi"))]
     VaapiH264(crate::vaapi::H264Encoder),
+}
+
+/// Which implementation is producing the video, for the call diagnostics (`encoder_kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncoderKind {
+    /// A GPU encoder, reached through the named API.
+    Hardware(&'static str),
+    /// A CPU encoder for the named codec.
+    Software(&'static str),
+}
+
+impl std::fmt::Display for EncoderKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Hardware(api) => write!(f, "hardware:{api}"),
+            Self::Software(codec) => write!(f, "software:{codec}"),
+        }
+    }
+}
+
+/// The encoder for whichever codec was negotiated, counting the keyframes it emits.
+pub struct NegotiatedEncoder {
+    inner: EncoderImpl,
+    keyframes_encoded: u64,
 }
 
 impl NegotiatedEncoder {
@@ -277,6 +301,38 @@ impl NegotiatedEncoder {
     ///
     /// Returns an error if the encoder fails to initialise.
     pub fn new(codec: VideoCodec, config: EncoderConfig) -> Result<Self, CodecError> {
+        EncoderImpl::new(codec, config).map(|inner| Self {
+            inner,
+            keyframes_encoded: 0,
+        })
+    }
+
+    /// Keyframes this encoder has emitted, whether requested or periodic.
+    #[must_use]
+    pub const fn keyframes_encoded(&self) -> u64 {
+        self.keyframes_encoded
+    }
+
+    /// Hardware or software, and through what.
+    #[must_use]
+    pub const fn kind(&self) -> EncoderKind {
+        match &self.inner {
+            EncoderImpl::Vp8(_) => EncoderKind::Software("vp8"),
+            #[cfg(all(target_os = "linux", feature = "vaapi"))]
+            EncoderImpl::VaapiH264(_) => EncoderKind::Hardware("vaapi"),
+        }
+    }
+
+    fn count_keyframes<'a>(&mut self, frames: impl IntoIterator<Item = &'a EncodedFrame>) {
+        let keyframes = frames.into_iter().filter(|f| f.is_keyframe).count();
+        self.keyframes_encoded = self
+            .keyframes_encoded
+            .saturating_add(u64::try_from(keyframes).unwrap_or(u64::MAX));
+    }
+}
+
+impl EncoderImpl {
+    fn new(codec: VideoCodec, config: EncoderConfig) -> Result<Self, CodecError> {
         match codec {
             VideoCodec::Vp8 => Ok(Self::Vp8(crate::vpx_codec::Vp8Encoder::new(
                 config.width,
@@ -295,7 +351,10 @@ impl NegotiatedEncoder {
             // send H.264, and sending something else produces a peer that receives
             // undecodable video with nothing to explain it.
             #[cfg(not(all(target_os = "linux", feature = "vaapi")))]
-            VideoCodec::H264 => Err(CodecError::new(Codec::H264Vaapi, CodecErrorKind::Unsupported)),
+            VideoCodec::H264 => Err(CodecError::new(
+                Codec::H264Vaapi,
+                CodecErrorKind::Unsupported,
+            )),
             VideoCodec::Av1 => Err(CodecError::new(Codec::Av1, CodecErrorKind::Unsupported)),
         }
     }
@@ -303,58 +362,64 @@ impl NegotiatedEncoder {
 
 impl VideoEncoder for NegotiatedEncoder {
     fn codec(&self) -> VideoCodec {
-        match self {
-            Self::Vp8(e) => e.codec(),
+        match &self.inner {
+            EncoderImpl::Vp8(e) => e.codec(),
             #[cfg(all(target_os = "linux", feature = "vaapi"))]
-            Self::VaapiH264(e) => e.codec(),
+            EncoderImpl::VaapiH264(e) => e.codec(),
         }
     }
 
     fn size(&self) -> (u32, u32) {
-        match self {
-            Self::Vp8(e) => VideoEncoder::size(e),
+        match &self.inner {
+            EncoderImpl::Vp8(e) => VideoEncoder::size(e),
             #[cfg(all(target_os = "linux", feature = "vaapi"))]
-            Self::VaapiH264(e) => VideoEncoder::size(e),
+            EncoderImpl::VaapiH264(e) => VideoEncoder::size(e),
         }
     }
 
     fn preferred_input(&self) -> PixelLayout {
-        match self {
-            Self::Vp8(e) => e.preferred_input(),
+        match &self.inner {
+            EncoderImpl::Vp8(e) => e.preferred_input(),
             #[cfg(all(target_os = "linux", feature = "vaapi"))]
-            Self::VaapiH264(e) => e.preferred_input(),
+            EncoderImpl::VaapiH264(e) => e.preferred_input(),
         }
     }
 
     fn encode(&mut self, frame: &I420Frame) -> Result<Vec<EncodedFrame>, CodecError> {
-        match self {
-            Self::Vp8(e) => VideoEncoder::encode(e, frame),
+        let frames = match &mut self.inner {
+            EncoderImpl::Vp8(e) => VideoEncoder::encode(e, frame),
             #[cfg(all(target_os = "linux", feature = "vaapi"))]
-            Self::VaapiH264(e) => VideoEncoder::encode(e, frame),
-        }
+            EncoderImpl::VaapiH264(e) => VideoEncoder::encode(e, frame),
+        }?;
+        self.count_keyframes(&frames);
+        Ok(frames)
     }
 
     fn encode_mjpeg(&mut self, jpeg: &[u8]) -> Option<Result<Vec<EncodedFrame>, CodecError>> {
-        match self {
-            Self::Vp8(e) => e.encode_mjpeg(jpeg),
+        let result = match &mut self.inner {
+            EncoderImpl::Vp8(e) => e.encode_mjpeg(jpeg),
             #[cfg(all(target_os = "linux", feature = "vaapi"))]
-            Self::VaapiH264(e) => e.encode_mjpeg(jpeg),
+            EncoderImpl::VaapiH264(e) => e.encode_mjpeg(jpeg),
+        };
+        if let Some(Ok(frames)) = &result {
+            self.count_keyframes(frames);
         }
+        result
     }
 
     fn request_keyframe(&mut self) {
-        match self {
-            Self::Vp8(e) => e.request_keyframe(),
+        match &mut self.inner {
+            EncoderImpl::Vp8(e) => e.request_keyframe(),
             #[cfg(all(target_os = "linux", feature = "vaapi"))]
-            Self::VaapiH264(e) => e.request_keyframe(),
+            EncoderImpl::VaapiH264(e) => e.request_keyframe(),
         }
     }
 
     fn set_bitrate(&mut self, kbps: u32) -> Result<(), CodecError> {
-        match self {
-            Self::Vp8(e) => VideoEncoder::set_bitrate(e, kbps),
+        match &mut self.inner {
+            EncoderImpl::Vp8(e) => VideoEncoder::set_bitrate(e, kbps),
             #[cfg(all(target_os = "linux", feature = "vaapi"))]
-            Self::VaapiH264(e) => VideoEncoder::set_bitrate(e, kbps),
+            EncoderImpl::VaapiH264(e) => VideoEncoder::set_bitrate(e, kbps),
         }
     }
 }
@@ -481,6 +546,45 @@ mod tests {
                 .iter()
                 .any(|p| p.is_keyframe),
             "a requested keyframe must arrive"
+        );
+    }
+
+    #[test]
+    fn keyframes_are_counted_as_the_encoder_emits_them() {
+        let mut encoder =
+            NegotiatedEncoder::new(VideoCodec::Vp8, config(320, 240)).expect("encoder");
+        assert_eq!(encoder.keyframes_encoded(), 0, "nothing encoded yet");
+
+        drive(&mut encoder, &frame(320, 240));
+        assert_eq!(encoder.keyframes_encoded(), 1, "the opening keyframe");
+
+        drive(&mut encoder, &frame(320, 240));
+        assert_eq!(
+            encoder.keyframes_encoded(),
+            1,
+            "a delta frame is not a keyframe"
+        );
+
+        encoder.request_keyframe();
+        drive(&mut encoder, &frame(320, 240));
+        assert_eq!(encoder.keyframes_encoded(), 2, "the requested keyframe");
+    }
+
+    #[test]
+    fn the_vp8_encoder_reports_itself_as_software() {
+        let encoder = NegotiatedEncoder::new(VideoCodec::Vp8, config(320, 240)).expect("encoder");
+        assert_eq!(encoder.kind().to_string(), "software:vp8");
+    }
+
+    #[test]
+    fn encoder_kind_renders_the_contract_strings() {
+        assert_eq!(
+            super::EncoderKind::Hardware("vaapi").to_string(),
+            "hardware:vaapi"
+        );
+        assert_eq!(
+            super::EncoderKind::Software("vp8").to_string(),
+            "software:vp8"
         );
     }
 
