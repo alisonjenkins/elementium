@@ -181,6 +181,13 @@ test.describe.serial("the far end's keyframe requests", () => {
           .map(([k, v]) => `${k}=${String(v)}`)
           .join(" "),
       );
+    // Always printed, passing or not: a green run is only a baseline if it says which encoder
+    // it measured. Both values are short enumerated names, not secrets.
+    const encoder = app.events.find((e) => e.message === "video encoder created for camera");
+    console.log(
+      `  encoder: kind=${String(encoder?.fields["encoder_kind"])} codec=${String(encoder?.fields["codec"])}`,
+    );
+    console.log(`  Elementium's last outbound call-diagnostics lines:\n${diagnostics.join("\n")}`);
     expect(
       failures,
       `${summary}\nElementium's last outbound call-diagnostics lines:\n${diagnostics.join("\n")}`,
