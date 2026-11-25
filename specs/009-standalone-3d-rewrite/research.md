@@ -77,8 +77,21 @@ Facts:
   (MSC3861). QR login is not available on wasm.
   [confirmed: https://docs.rs/matrix-sdk/latest/matrix_sdk/authentication/oauth/index.html]
 - The `indexeddb` and `js` features exist. [confirmed: https://docs.rs/crate/matrix-sdk/latest/features]
-- **A `wasm32-unknown-unknown` build with IndexedDB has not been tested.** [unverified] Plan
-  task 0.4 builds a minimal client for wasm in week 1.
+- **A `wasm32-unknown-unknown` build with IndexedDB compiles on its own.** [confirmed
+  2026-11-25, T030] A minimal crate (`Client::builder().homeserver_url(..).indexeddb_store(..)
+  .build()`) with `matrix-sdk = "=0.19.1"`, `default-features = false`, features
+  `e2e-encryption`, `indexeddb`, `js`, builds for `wasm32-unknown-unknown` in 1m22s (dev
+  profile) with no errors. Native uses `e2e-encryption`, `sqlite`, `bundled-sqlite`,
+  `rustls-aws-lc-rs`; the crate has no `rustls-tls` feature. The default feature set is
+  dropped because it enables `sqlite` and `native-tls`. This only proves it compiles: it
+  has not run in a browser.
+- **It cannot join this workspace as the dependencies stand.** [confirmed 2026-11-25, T030]
+  `matrix-sdk` 0.19.1 pulls `vodozemac` 0.11.0, which needs `base64ct ^1.8.3`.
+  `str0m-proto` 0.1.2 (from `str0m` 0.16, used by `elementium-webrtc`) needs
+  `base64ct >=1.0, <1.8`. One lockfile cannot hold both, so adding `elementium-client` to
+  `members` fails at resolution. Options: bump `str0m` (0.26.0 is current on crates.io;
+  its API differs from 0.16 and `elementium-webrtc` would need porting), or keep
+  `elementium-client` in a separate workspace. Not decided here.
 - There is no native MatrixRTC module. See R3. [confirmed]
 
 **Rationale**: This is the SDK Element X uses. It covers FR-004 to FR-009 (sign-in,
