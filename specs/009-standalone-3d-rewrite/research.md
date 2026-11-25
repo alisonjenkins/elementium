@@ -85,6 +85,14 @@ Facts:
   only for `base64ct` ^1. [confirmed 2026-11-25 by the 0c build and crates.io metadata]
   **Decision (2026-11-25)**: upgrade str0m to 0.26 (task T172) and keep one workspace,
   rather than a separate workspace for elementium-client.
+  **Resolved (2026-11-25, branch 009-str0m-026)**: with str0m 0.26.0 a throwaway member
+  depending on `matrix-sdk = { version = "=0.19.1", default-features = false, features =
+  ["e2e-encryption"] }` resolves with one `base64ct v1.8.3` and vodozemac 0.11.2, and
+  `cargo check -p` on it passes. [confirmed]
+  **str0m crypto features**: the default (`aws-lc-rs`), as on 0.16. 0.26 adds `rust-crypto`,
+  `apple-crypto`, `openssl`, `wincrypto` and `*-dimpl` variants; none is needed on Linux and
+  none is enabled, so there is no change in behaviour. Native only; str0m is not built for
+  wasm.
 
 **Rationale**: This is the SDK Element X uses. It covers FR-004 to FR-009 (sign-in,
 verification, recovery, the timeline and decryption) without us writing any crypto. It is
