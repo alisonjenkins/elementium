@@ -307,6 +307,14 @@ fn pc_io_loop(
     // See `engine::io_loop`'s `dropped_events` -- same invisible-loss blind spot on the
     // LiveKit subscriber path's own event channel to `room.rs`.
     let mut dropped_events: u64 = 0;
+    let mut diagnostics_reporter = {
+        let pc = lock_pc(&handle);
+        crate::engine::DiagnosticsReporter::new(
+            pc.id.clone(),
+            std::sync::Arc::clone(&pc.diagnostics),
+            std::time::Instant::now(),
+        )
+    };
 
     loop {
         // Process commands (only Publisher has commands)
@@ -371,6 +379,8 @@ fn pc_io_loop(
                 }
             }
         };
+
+        diagnostics_reporter.tick(Instant::now());
 
         let wait = deadline
             .saturating_duration_since(Instant::now())
