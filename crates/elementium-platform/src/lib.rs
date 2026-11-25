@@ -13,6 +13,7 @@ pub mod codec;
 pub mod devices;
 pub mod maybe_send;
 pub mod screen;
+pub mod secret;
 pub mod share_audio;
 
 /// The source carried by an error variant. `Send + Sync` so errors cross threads natively.
@@ -29,5 +30,9 @@ pub use devices::{
 pub use maybe_send::{BoxFnOnce, BoxFuture, MaybeSend, MaybeSync, Sink};
 pub use screen::{
     CaptureStartError, PickError, PickRequest, ScreenCaptureBackend, ScreenCaptureCaps, ShareSource,
+};
+pub use secret::{
+    SecretDeleteError, SecretGetError, SecretSetError, SecretStore, SecretStoreCaps,
+    SecretStoreKind, SecretValue,
 };
 pub use share_audio::{AudioScope, ShareAudioBackend, ShareAudioCaps, ShareAudioError};
