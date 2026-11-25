@@ -1,0 +1,11 @@
+[package]
+name = "elementium-matrixrtc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native MatrixRTC signalling: membership, transport discovery, SFU grant, call keys"
+
+[dependencies]
+
+[lints]
+workspace = true
