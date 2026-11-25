@@ -358,6 +358,9 @@ room using the headset's input, and join a call with a desktop participant.
   US1–US2 pass on all three platforms by the time US5 ships.
 - **SC-009**: A user new to Elementium completes sign-in, opens a room and sends a message
   on each platform on the first attempt, without help, in at least 9 of 10 trials.
+- **SC-010**: After a one-line change to interface code, rebuilding the desktop
+  development build takes 3 seconds or less on the reference development machine, so the
+  3D interface can be tuned by eye in a fast edit-run loop.
 
 ## Assumptions
 
