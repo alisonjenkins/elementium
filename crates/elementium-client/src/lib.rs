@@ -5,16 +5,11 @@
 
 use matrix_sdk::Client;
 
-/// Why a client could not be built.
-#[derive(Debug, thiserror::Error)]
-pub enum ClientError {
-    #[error("building a client for {homeserver}: {source}")]
-    Build {
-        homeserver: String,
-        #[source]
-        source: matrix_sdk::ClientBuildError,
-    },
-}
+mod error;
+mod session;
+
+pub use error::{ClientError, SessionRestoreError, SessionSaveError, SessionSignOutError};
+pub use session::{AccountSession, AuthKind, SessionMeta, SessionSecrets};
 
 /// Where the client keeps its state.
 #[cfg(not(target_arch = "wasm32"))]

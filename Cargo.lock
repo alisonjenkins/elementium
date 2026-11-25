@@ -4354,8 +4354,12 @@ dependencies = [
 name = "elementium-client"
 version = "0.1.0"
 dependencies = [
+ "elementium-platform",
  "matrix-sdk",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
