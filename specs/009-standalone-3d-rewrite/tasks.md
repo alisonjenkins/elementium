@@ -122,20 +122,29 @@ passed its gate.
 
 ### Linux implementations over the kept crates
 
-- [ ] T039 Migrate `ScreenCapturer` from `ElementiumError` to the `ScreenCaptureBackend` error enum, and implement the trait for the Wayland and X11 capturers in crates/elementium-screen/src/traits.rs, crates/elementium-screen/src/wayland.rs and crates/elementium-screen/src/x11.rs
-- [ ] T040 [P] Implement `ShareAudioBackend` over the spec 008 per-application capture in crates/elementium-screen/src/share.rs
-- [ ] T041 [P] Implement `AudioDevices` and `CameraBackend` in crates/elementium-media/src/device_enumeration.rs and crates/elementium-media/src/camera.rs
-- [ ] T042 [P] Implement `VideoEncoderFactory` and `VideoDecoderFactory` (VAAPI first, then software) in crates/elementium-codec/src/hardware.rs
-- [ ] T043 [P] Implement `SecretStore` (Secret Service, then the encrypted 0600 file) in crates/elementium-keyring/src/lib.rs
-- [ ] T044 Implement `CallMediaBackend` over str0m and LiveKit signalling, with `set_frame_key` passing keys to `elementium-e2ee`, in crates/elementium-webrtc/src/engine.rs
+- [ ] T039 [P] Write tests for the screen backends' caps and error mapping (portal cancel becomes `Cancelled`, portal denial becomes `PermissionDenied`) in crates/elementium-screen/tests/backend.rs, and run them red
+- [ ] T040 [P] Write tests for device enumeration and camera errors in crates/elementium-media/tests/backend.rs, and run them red
+- [ ] T041 [P] Write tests that the codec factories report hardware or software in caps and fall back to software when VAAPI is absent, in crates/elementium-codec/tests/factory.rs, and run them red
+- [ ] T042 [P] Write tests that the keyring `SecretStore` falls back to the 0600 file, reports which store it used, and refuses to follow an existing path, in crates/elementium-keyring/tests/secret_store.rs, and run them red
+- [ ] T043 [P] Write tests that `CallMediaBackend::connect` maps each signalling and transport failure to its own `ConnectError` variant, in crates/elementium-webrtc/tests/call_media.rs, and run them red
+- [ ] T044 Migrate `ScreenCapturer` from `ElementiumError` to the `ScreenCaptureBackend` error enum, and implement the trait for the Wayland and X11 capturers in crates/elementium-screen/src/traits.rs, crates/elementium-screen/src/wayland.rs and crates/elementium-screen/src/x11.rs
+- [ ] T045 [P] Implement `ShareAudioBackend` over the spec 008 per-application capture in crates/elementium-screen/src/share.rs
+- [ ] T046 [P] Implement `AudioDevices` and `CameraBackend` in crates/elementium-media/src/device_enumeration.rs and crates/elementium-media/src/camera.rs
+- [ ] T047 [P] Implement `VideoEncoderFactory` and `VideoDecoderFactory` (VAAPI first, then software) in crates/elementium-codec/src/hardware.rs
+- [ ] T048 [P] Implement `SecretStore` (Secret Service, then the encrypted 0600 file) in crates/elementium-keyring/src/lib.rs
+- [ ] T049 Implement `CallMediaBackend` over str0m and LiveKit signalling, with `set_frame_key` passing keys to `elementium-e2ee`, in crates/elementium-webrtc/src/engine.rs
 
 ### Client crate and app skeleton
 
-- [ ] T045 Add a per-surface error enum in crates/elementium-client/src/error.rs, and a session type that stores its credentials through `SecretStore` in crates/elementium-client/src/session.rs
-- [ ] T046 Add the `PlatformBackends` builder in crates/elementium-app/src/platform.rs, the only place a platform `cfg` may appear, and scripts/check-no-platform-cfg.sh, which fails on `cfg(target_os` or `cfg(target_arch` anywhere else under crates/elementium-app/src/, run from `just check`; and scripts/check-crate-boundaries.sh, which fails if any crate other than `elementium-app` depends on `bevy`, or if `elementium-app` depends on `matrix-sdk` directly (constitution VI), also run from `just check`
-- [ ] T047 Add the app skeleton: plugin modules crates/elementium-app/src/call/mod.rs, crates/elementium-app/src/share/mod.rs and crates/elementium-app/src/xr/mod.rs, and the async bridge between the tokio runtime and Bevy in crates/elementium-app/src/runtime.rs
-- [ ] T048 Write crates/elementium-app/tests/log_redaction.rs, which feeds an access token, a JWT, a call key and an SDP blob through the app's logging and fails if any appears in the output; run it red, then add the redacting tracing layer in crates/elementium-app/src/logging.rs (constitution IV)
-- [ ] T049 Confirm `just build` (Tauri app) and `cargo build -p elementium-app` both pass, and that `just check` runs the release-static and platform-cfg checks
+- [ ] T050 Write crates/elementium-platform/tests/traced.rs, which wraps each fake backend and asserts every trait call opens a span named for the operation, with the caller's correlation id, and records failures by variant; run it red, then add the `Traced<B>` wrapper in crates/elementium-platform/src/traced.rs (constitution II, VI)
+- [ ] T051 Add a per-surface error enum in crates/elementium-client/src/error.rs, and a session type that stores its credentials through `SecretStore` in crates/elementium-client/src/session.rs
+- [ ] T052 Add the `PlatformBackends` builder in crates/elementium-app/src/platform.rs, which wraps every backend in `Traced` and is the only place a platform `cfg` may appear, and scripts/check-no-platform-cfg.sh, which fails on `cfg(target_os` or `cfg(target_arch` anywhere else under crates/elementium-app/src/, run from `just check`; and scripts/check-crate-boundaries.sh, which fails if any crate other than `elementium-app` depends on `bevy`, or if `elementium-app` depends on `matrix-sdk` directly (constitution VI), also run from `just check`
+- [ ] T053 Add the app skeleton: plugin modules crates/elementium-app/src/call/mod.rs, crates/elementium-app/src/share/mod.rs and crates/elementium-app/src/xr/mod.rs, and the async bridge between the tokio runtime and Bevy in crates/elementium-app/src/runtime.rs
+- [ ] T054 Write crates/elementium-app/tests/log_redaction.rs, which feeds an access token, a JWT, a call key and an SDP blob through the app's logging and fails if any appears in the output; run it red, then add the redacting tracing layer in crates/elementium-app/src/logging.rs (constitution IV)
+- [ ] T055 Write crates/elementium-observability-test/tests/spans.rs, which needs span capture (name, fields, parent); run it red, then add span capture to crates/elementium-observability-test/src/lib.rs alongside the existing event capture
+- [ ] T056 Write crates/elementium-app/tests/diagnostics_buffer.rs, which checks the buffer keeps the last N redacted lines and drops the oldest; run it red, then add the ring-buffer layer in crates/elementium-app/src/diagnostics_buffer.rs (FR-026)
+- [ ] T057 Write crates/elementium-app/tests/tracing_setup.rs, which checks the layer order (redaction before file and buffer), the 0600 log file, and an app-instance span with a `CorrelationId` at startup; run it red, then assemble the subscriber in crates/elementium-app/src/tracing_setup.rs (research R13)
+- [ ] T058 Confirm `just build` (Tauri app) and `cargo build -p elementium-app` both pass, and that `just check` runs the release-static and platform-cfg checks
 
 **Checkpoint**: the workspace builds both apps. Every trait has a fake. User stories can
 start.
@@ -152,36 +161,42 @@ receive, verify against a second session, restore from the recovery key.
 
 ### Tests for User Story 1 (write first, run red)
 
-- [ ] T050 [P] [US1] Test that a session saved through the fake `SecretStore` restores on relaunch without a password, and that a refused store read is reported as such, in crates/elementium-client/tests/session_restore.rs
-- [ ] T051 [P] [US1] Test that an undecryptable event is marked per message and updates when its key arrives, in crates/elementium-client/tests/undecryptable.rs
-- [ ] T052 [P] [US1] Test that the password and SSO sign-in paths log no password, token or recovery key, in crates/elementium-client/tests/no_secrets_logged.rs
+- [ ] T059 [P] [US1] Test that a session saved through the fake `SecretStore` restores on relaunch without a password, and that a refused store read is reported as such, in crates/elementium-client/tests/session_restore.rs
+- [ ] T060 [P] [US1] Test that an undecryptable event is marked per message and updates when its key arrives, in crates/elementium-client/tests/undecryptable.rs
+- [ ] T061 [P] [US1] Test that the password and SSO sign-in paths log no password, token or recovery key, in crates/elementium-client/tests/no_secrets_logged.rs
+- [ ] T062 [P] [US1] Add a fake of `elementium-client`'s public API behind a `fake` feature in crates/elementium-client/src/fake.rs, so UI tests run without a homeserver and can be told to fail
+- [ ] T063 [P] [US1] Test that sign-in, sync and send each open a span with the session's correlation id, and that no event carries message content, in crates/elementium-client/tests/spans.rs
+- [ ] T064 [US1] Write headless Bevy tests for sign-in, opening a room, sending a message and keyboard focus against the client fake, in crates/elementium-app/tests/ui_chat.rs
+- [ ] T065 [P] [US1] Test that "Save diagnostics" writes one 0600 file with the buffered log lines and no token, key or message content, in crates/elementium-app/tests/diagnostics_export.rs
 
 ### Implementation for User Story 1 — client
 
-- [ ] T053 [US1] Implement password sign-in in crates/elementium-client/src/auth/password.rs
-- [ ] T054 [US1] Implement SSO and OIDC sign-in through matrix-sdk's `oauth` module with a loopback redirect in crates/elementium-client/src/auth/oauth.rs
-- [ ] T055 [US1] Implement sign-out, which clears the session from `SecretStore`, in crates/elementium-client/src/auth/mod.rs
-- [ ] T056 [US1] Implement the sync service and live room list in crates/elementium-client/src/rooms.rs
-- [ ] T057 [US1] Implement the live timeline with back-pagination and send, including local echo and sent state, in crates/elementium-client/src/timeline.rs
-- [ ] T058 [P] [US1] Implement self and user verification (emoji and QR) in crates/elementium-client/src/verification.rs
-- [ ] T059 [P] [US1] Implement key backup setup and restore from recovery key or passphrase, including the "older history unavailable" state when the key is lost, in crates/elementium-client/src/recovery.rs
+- [ ] T066 [US1] Implement password sign-in in crates/elementium-client/src/auth/password.rs
+- [ ] T067 [US1] Implement SSO and OIDC sign-in through matrix-sdk's `oauth` module with a loopback redirect in crates/elementium-client/src/auth/oauth.rs
+- [ ] T068 [US1] Implement sign-out, which clears the session from `SecretStore`, in crates/elementium-client/src/auth/mod.rs
+- [ ] T069 [US1] Implement the sync service and live room list in crates/elementium-client/src/rooms.rs
+- [ ] T070 [US1] Implement the live timeline with back-pagination and send, including local echo and sent state, in crates/elementium-client/src/timeline.rs
+- [ ] T071 [P] [US1] Implement self and user verification (emoji and QR) in crates/elementium-client/src/verification.rs
+- [ ] T072 [P] [US1] Implement key backup setup and restore from recovery key or passphrase, including the "older history unavailable" state when the key is lost, in crates/elementium-client/src/recovery.rs
+- [ ] T073 [US1] Instrument auth, sync, timeline, verification and recovery with spans carrying the session's correlation id (constitution II) in crates/elementium-client/src/session.rs
 
 ### Implementation for User Story 1 — 3D interface
 
-- [ ] T060 [US1] Build the sign-in screen (homeserver, password, SSO) in crates/elementium-app/src/ui/sign_in.rs
-- [ ] T061 [US1] Build the 3D room list in crates/elementium-app/src/ui/room_list.rs
-- [ ] T062 [US1] Build the 3D timeline with the text approach chosen in T010, including per-message decryption state, in crates/elementium-app/src/ui/timeline.rs
-- [ ] T063 [US1] Build the composer on the text input from T011 in crates/elementium-app/src/ui/composer.rs
-- [ ] T064 [P] [US1] Build the verification flow UI in crates/elementium-app/src/ui/verification.rs
-- [ ] T065 [P] [US1] Build the recovery and backup UI in crates/elementium-app/src/ui/recovery.rs
-- [ ] T066 [US1] Add keyboard focus and navigation for every US1 action (FR-005) in crates/elementium-app/src/ui/focus.rs
-- [ ] T067 [P] [US1] Show a "no usable GPU" explanation instead of a blank window in crates/elementium-app/src/ui/startup_error.rs
-- [ ] T068 [US1] Add a test control interface, behind a `test-control` feature, that lets the harness sign in, open a room and read state, in crates/elementium-app/src/test_control.rs
+- [ ] T074 [US1] Build the sign-in screen (homeserver, password, SSO) in crates/elementium-app/src/ui/sign_in.rs
+- [ ] T075 [US1] Build the 3D room list in crates/elementium-app/src/ui/room_list.rs
+- [ ] T076 [US1] Build the 3D timeline with the text approach chosen in T010, including per-message decryption state, in crates/elementium-app/src/ui/timeline.rs
+- [ ] T077 [US1] Build the composer on the text input from T011 in crates/elementium-app/src/ui/composer.rs
+- [ ] T078 [P] [US1] Build the verification flow UI in crates/elementium-app/src/ui/verification.rs
+- [ ] T079 [P] [US1] Build the recovery and backup UI in crates/elementium-app/src/ui/recovery.rs
+- [ ] T080 [US1] Add keyboard focus and navigation for every US1 action (FR-005) in crates/elementium-app/src/ui/focus.rs
+- [ ] T081 [P] [US1] Show a "no usable GPU" explanation instead of a blank window in crates/elementium-app/src/ui/startup_error.rs
+- [ ] T082 [US1] Add the "Save diagnostics" action (FR-026) in crates/elementium-app/src/ui/save_diagnostics.rs, writing through crates/elementium-app/src/diagnostics_export.rs
+- [ ] T083 [US1] Add a test control interface, behind a `test-control` feature, that lets the harness sign in, open a room and read state, in crates/elementium-app/src/test_control.rs
 
 ### Checks for User Story 1
 
-- [ ] T069 [US1] Extend test-env/provision.sh to create an account with 200 joined rooms, and measure SC-002 (room list within 5 s of launch) and SC-003 (message within 2 s)
-- [ ] T070 [US1] Measure SC-007 (60 fps while scrolling) and SC-004 (decryption after restore) and record both in specs/009-standalone-3d-rewrite/quickstart.md §6
+- [ ] T084 [US1] Extend test-env/provision.sh to create an account with 200 joined rooms, and measure SC-002 (room list within 5 s of launch) and SC-003 (message within 2 s)
+- [ ] T085 [US1] Measure SC-007 (60 fps while scrolling) and SC-004 (decryption after restore) and record both in specs/009-standalone-3d-rewrite/quickstart.md §6
 
 **Checkpoint**: US1 acceptance scenarios 1–6 pass on Linux. The new app replaces the
 Element-based client for chat. The Tauri app still handles calls.
@@ -198,27 +213,33 @@ with continuous far-end video.
 
 ### Tests for User Story 2 (write first against the 0c fixtures, run red)
 
-- [ ] T071 [P] [US2] Test transport discovery order (`rtc/transports`, then `.well-known`, then `NoneAdvertised`) and skipping non-LiveKit types in crates/elementium-matrixrtc/tests/transports.rs
-- [ ] T072 [P] [US2] Test the OpenID-to-`/sfu/get` grant request and response shapes, and that neither token reaches the log, in crates/elementium-matrixrtc/tests/sfu_grant.rs
-- [ ] T073 [P] [US2] Test membership parse for every read type, emit for the captured send types, expiry and leave, in crates/elementium-matrixrtc/tests/membership.rs
-- [ ] T074 [P] [US2] Test key distribution: current key to a joiner only; new key to the rest after a leave, switched after the captured delay; in crates/elementium-matrixrtc/tests/keys.rs
-- [ ] T075 [P] [US2] Test the call state machine in data-model.md, with each `Joining` sub-step failing separately, in crates/elementium-app/tests/call_state.rs
+- [ ] T086 [P] [US2] Test transport discovery order (`rtc/transports`, then `.well-known`, then `NoneAdvertised`) and skipping non-LiveKit types in crates/elementium-matrixrtc/tests/transports.rs
+- [ ] T087 [P] [US2] Test the OpenID-to-`/sfu/get` grant request and response shapes, and that neither token reaches the log, in crates/elementium-matrixrtc/tests/sfu_grant.rs
+- [ ] T088 [P] [US2] Test membership parse for every read type, emit for the captured send types, expiry and leave, in crates/elementium-matrixrtc/tests/membership.rs
+- [ ] T089 [P] [US2] Test key distribution: current key to a joiner only; new key to the rest after a leave, switched after the captured delay; in crates/elementium-matrixrtc/tests/keys.rs
+- [ ] T090 [P] [US2] Test the call state machine in data-model.md, with each `Joining` sub-step failing separately, in crates/elementium-app/tests/call_state.rs
+- [ ] T091 [P] [US2] Test that each media-health field in contracts/call-diagnostics.md (fps, PLI rate, jitter, loss, RTT, audio underruns and overruns) is emitted with the right value from a scripted stream, in crates/elementium-webrtc/tests/media_health.rs
+- [ ] T092 [P] [US2] Test that join, publish, subscribe and key exchange each open a span with the call's and track's correlation ids, in crates/elementium-app/tests/call_spans.rs
+- [ ] T093 [US2] Write headless Bevy tests for video tiles and call controls (mute, camera, device change, leave) against the fakes, in crates/elementium-app/tests/call_ui.rs
 
 ### Implementation for User Story 2
 
-- [ ] T076 [P] [US2] Implement transport discovery in crates/elementium-matrixrtc/src/transports.rs
-- [ ] T077 [P] [US2] Implement the SFU grant in crates/elementium-matrixrtc/src/sfu_grant.rs
-- [ ] T078 [US2] Implement membership read, send, leave and (where supported) delayed leave in crates/elementium-matrixrtc/src/membership.rs
-- [ ] T079 [US2] Implement `CallKeyRing` and encrypted to-device key send and receive in crates/elementium-matrixrtc/src/keys.rs
-- [ ] T080 [US2] Implement the call state machine, including reconnect, in crates/elementium-app/src/call/state.rs
-- [ ] T081 [US2] Wire join, publish, subscribe and leave through `CallMediaBackend` in crates/elementium-app/src/call/session.rs, releasing camera and microphone on leave
-- [ ] T082 [US2] Build video tiles on the texture path from T012 in crates/elementium-app/src/call/tiles.rs
-- [ ] T083 [P] [US2] Add mute, camera on and off, and device change (FR-015) in crates/elementium-app/src/call/controls.rs
-- [ ] T084 [P] [US2] Emit the per-call diagnostics line from contracts/call-diagnostics.md in crates/elementium-app/src/call/diagnostics.rs
-- [ ] T085 [P] [US2] Tell the user whose media cannot be shown when a participant uses an unsupported codec or encryption setting, in crates/elementium-app/src/call/unsupported.rs
-- [ ] T086 [US2] Extend the test control interface with join, leave and media state in crates/elementium-app/src/test_control.rs, and drive it from frontend/tests/matrixrtc/elementium-app.ts
-- [ ] T087 [US2] Add frontend/tests/matrixrtc/native-app-call.spec.ts (both-way audio and video with Element Call, key rotation on join and leave) and a `test-native-call` recipe in justfile
-- [ ] T088 [US2] Run frontend/tests/matrixrtc/keyframe-rate.spec.ts against the new app for 10 minutes and record SC-005 in specs/009-standalone-3d-rewrite/quickstart.md §6
+- [ ] T094 [P] [US2] Implement transport discovery in crates/elementium-matrixrtc/src/transports.rs
+- [ ] T095 [P] [US2] Implement the SFU grant in crates/elementium-matrixrtc/src/sfu_grant.rs
+- [ ] T096 [US2] Implement membership read, send, leave and (where supported) delayed leave in crates/elementium-matrixrtc/src/membership.rs
+- [ ] T097 [US2] Implement `CallKeyRing` and encrypted to-device key send and receive in crates/elementium-matrixrtc/src/keys.rs
+- [ ] T098 [US2] Implement the call state machine, including reconnect, in crates/elementium-app/src/call/state.rs
+- [ ] T099 [US2] Wire join, publish, subscribe and leave through `CallMediaBackend` in crates/elementium-app/src/call/session.rs, releasing camera and microphone on leave
+- [ ] T100 [US2] Open spans with call and track correlation ids for each step of join, publish, subscribe and key exchange in crates/elementium-app/src/call/session.rs and crates/elementium-matrixrtc/src/membership.rs
+- [ ] T101 [US2] Build video tiles on the texture path from T012 in crates/elementium-app/src/call/tiles.rs
+- [ ] T102 [P] [US2] Add mute, camera on and off, and device change (FR-015) in crates/elementium-app/src/call/controls.rs
+- [ ] T103 [P] [US2] Emit the per-call diagnostics line from contracts/call-diagnostics.md in crates/elementium-app/src/call/diagnostics.rs
+- [ ] T104 [US2] Add the media-health fields from contracts/call-diagnostics.md in crates/elementium-webrtc/src/video_pipeline.rs, crates/elementium-webrtc/src/audio_pipeline.rs and crates/elementium-webrtc/src/peer_connection.rs (FR-025)
+- [ ] T105 [US2] Include recent calls' diagnostics lines in the export in crates/elementium-app/src/diagnostics_export.rs
+- [ ] T106 [P] [US2] Tell the user whose media cannot be shown when a participant uses an unsupported codec or encryption setting, in crates/elementium-app/src/call/unsupported.rs
+- [ ] T107 [US2] Extend the test control interface with join, leave and media state in crates/elementium-app/src/test_control.rs, and drive it from frontend/tests/matrixrtc/elementium-app.ts
+- [ ] T108 [US2] Add frontend/tests/matrixrtc/native-app-call.spec.ts (both-way audio and video with Element Call, key rotation on join and leave) and a `test-native-call` recipe in justfile
+- [ ] T109 [US2] Run frontend/tests/matrixrtc/keyframe-rate.spec.ts against the new app for 10 minutes and record SC-005 in specs/009-standalone-3d-rewrite/quickstart.md §6
 
 **Checkpoint**: US2 acceptance scenarios 1–5 pass against Element Call. SC-005 holds.
 
@@ -234,16 +255,18 @@ Call peer while a second application plays; 10 minutes for SC-006.
 
 ### Tests for User Story 3 (write first, run red)
 
-- [ ] T089 [P] [US3] Test that a cancelled picker on the fake `ScreenCaptureBackend` starts no share and leaves the call unchanged, in crates/elementium-app/tests/share_cancel.rs
-- [ ] T090 [P] [US3] Test that the indicator states the audio scope (application, system or none) before any share audio is published, in crates/elementium-app/tests/share_indicator.rs
+- [ ] T110 [P] [US3] Test that a cancelled picker on the fake `ScreenCaptureBackend` starts no share and leaves the call unchanged, in crates/elementium-app/tests/share_cancel.rs
+- [ ] T111 [P] [US3] Test that the indicator states the audio scope (application, system or none) before any share audio is published, in crates/elementium-app/tests/share_indicator.rs
+- [ ] T112 [P] [US3] Test that starting and stopping a share opens and closes a span with its track's correlation id, and that the screen tracks report `audio_scope` and the media-health fields, in crates/elementium-app/tests/share_signals.rs
 
 ### Implementation for User Story 3
 
-- [ ] T091 [US3] Build the share picker over `ScreenCaptureBackend` (monitor or window, from its caps) in crates/elementium-app/src/share/picker.rs
-- [ ] T092 [US3] Publish and unpublish the screen video track, and end the share when the user stops it or the window closes, in crates/elementium-app/src/share/publish.rs
-- [ ] T093 [US3] Publish application audio through `ShareAudioBackend`, excluding the app's own call audio to avoid echo, in crates/elementium-app/src/share/audio.rs
-- [ ] T094 [US3] Build the what's-being-shared indicator from `ShareSource` and caps (FR-020) in crates/elementium-app/src/share/indicator.rs
-- [ ] T095 [US3] Add frontend/tests/matrixrtc/native-app-share.spec.ts, which checks the far end sees the window, hears the first application only, and stays within 150 ms A/V sync over 10 minutes (SC-006)
+- [ ] T113 [US3] Build the share picker over `ScreenCaptureBackend` (monitor or window, from its caps) in crates/elementium-app/src/share/picker.rs
+- [ ] T114 [US3] Publish and unpublish the screen video track, and end the share when the user stops it or the window closes, in crates/elementium-app/src/share/publish.rs
+- [ ] T115 [US3] Publish application audio through `ShareAudioBackend`, excluding the app's own call audio to avoid echo, in crates/elementium-app/src/share/audio.rs
+- [ ] T116 [US3] Build the what's-being-shared indicator from `ShareSource` and caps (FR-020) in crates/elementium-app/src/share/indicator.rs
+- [ ] T117 [US3] Emit the share span and screen-track fields in crates/elementium-app/src/share/publish.rs and crates/elementium-app/src/share/audio.rs
+- [ ] T118 [US3] Add frontend/tests/matrixrtc/native-app-share.spec.ts, which checks the far end sees the window, hears the first application only, and stays within 150 ms A/V sync over 10 minutes (SC-006)
 
 **Checkpoint**: US3 acceptance scenarios 1–5 pass. The new app now does everything the
 Tauri app does, so retirement can start.
@@ -255,15 +278,15 @@ Tauri app does, so retirement can start.
 **Purpose**: remove Tauri, the shims and the Element Web pieces (FR-002, SC-001, R11). Each
 task is one commit, and the workspace must build after each.
 
-- [ ] T096 Repoint the `dev` recipe at the new app, remove `app-dev`, and remove the Tauri-only recipes (`app-join`, `frontend-dev`, `frontend-build`, the Tauri `build` steps) in justfile
-- [ ] T097 Remove src-tauri/ and its entry in `members` in Cargo.toml
-- [ ] T098 Remove frontend/src/, frontend/dist/, frontend/dist-shims/, frontend/index.html and the vite configs, keeping frontend/tests/, frontend/package.json and frontend/playwright.config.ts for the harness
-- [ ] T099 Remove the Element-only harness files frontend/tests/matrixrtc/element-web.ts, frontend/tests/matrixrtc/element-web-session.spec.ts and frontend/tests/matrixrtc/shim-contract.spec.ts, and the old Tauri-driven app-call specs
-- [ ] T100 Remove element-web-config/, element-web-dist/, element-web-patches.md, scripts/*element-web*, and the `element-web-patches` and `element-web-patch-selftest` recipes in justfile
-- [ ] T101 Remove elementium.config.sh and its callers
-- [ ] T102 Remove the Tauri and Element Web packages and outputs from flake.nix
-- [ ] T103 Remove `ElementiumError` from crates/elementium-types/src/error.rs once nothing uses it
-- [ ] T104 Run the quickstart §7 check (SC-001) and update the README and docs/ to describe the standalone client
+- [ ] T119 Repoint the `dev` recipe at the new app, remove `app-dev`, and remove the Tauri-only recipes (`app-join`, `frontend-dev`, `frontend-build`, the Tauri `build` steps) in justfile
+- [ ] T120 Remove src-tauri/ and its entry in `members` in Cargo.toml
+- [ ] T121 Remove frontend/src/, frontend/dist/, frontend/dist-shims/, frontend/index.html and the vite configs, keeping frontend/tests/, frontend/package.json and frontend/playwright.config.ts for the harness
+- [ ] T122 Remove the Element-only harness files frontend/tests/matrixrtc/element-web.ts, frontend/tests/matrixrtc/element-web-session.spec.ts and frontend/tests/matrixrtc/shim-contract.spec.ts, and the old Tauri-driven app-call specs
+- [ ] T123 Remove element-web-config/, element-web-dist/, element-web-patches.md, scripts/*element-web*, and the `element-web-patches` and `element-web-patch-selftest` recipes in justfile
+- [ ] T124 Remove elementium.config.sh and its callers
+- [ ] T125 Remove the Tauri and Element Web packages and outputs from flake.nix
+- [ ] T126 Remove `ElementiumError` from crates/elementium-types/src/error.rs once nothing uses it
+- [ ] T127 Run the quickstart §7 check (SC-001) and update the README and docs/ to describe the standalone client
 
 **Checkpoint**: SC-001 holds. One client, all Rust.
 
@@ -279,20 +302,25 @@ US2 checks; share says "audio unavailable" where the browser supplies none.
 
 ### Tests for User Story 4 (write first, run red)
 
-- [ ] T105 [P] [US4] Add a `web-check` recipe in justfile that builds `elementium-app` for `wasm32-unknown-unknown` without the `dev` feature and fails on any warning, and run it red
-- [ ] T106 [P] [US4] Test that the web `SecretStore` refuses to unlock with a wrong passphrase and reports which failure occurred, in crates/elementium-web/tests/secret_store.rs (wasm-bindgen-test)
+- [ ] T128 [P] [US4] Add a `web-check` recipe in justfile that builds `elementium-app` for `wasm32-unknown-unknown` without the `dev` feature and fails on any warning, and run it red
+- [ ] T129 [P] [US4] Test that the web `SecretStore` refuses to unlock with a wrong passphrase and reports which failure occurred, in crates/elementium-web/tests/secret_store.rs (wasm-bindgen-test)
+- [ ] T130 [P] [US4] Test that a frame encrypted by the web E2EE path decrypts with `elementium-e2ee`, and the other way round, in crates/elementium-web/tests/e2ee_framing.rs (wasm-bindgen-test)
+- [ ] T131 [P] [US4] Test that the web tracing layer writes to the console and the diagnostics buffer after redaction, and that export produces a download, in crates/elementium-web/tests/tracing_web.rs
+- [ ] T132 [P] [US4] Test that `RTCPeerConnection.getStats()` reports map to the media-health fields, in crates/elementium-web/tests/media_health.rs
 
 ### Implementation for User Story 4
 
-- [ ] T107 [US4] Create crates/elementium-web/Cargo.toml and crates/elementium-web/src/lib.rs (web-sys, wasm-bindgen), and add the crate to `members` in Cargo.toml
-- [ ] T108 [P] [US4] Implement the IndexedDB `SecretStore`, wrapped with a passphrase-derived key, in crates/elementium-web/src/secret.rs
-- [ ] T109 [P] [US4] Implement `AudioDevices` and `CameraBackend` over `getUserMedia` in crates/elementium-web/src/devices.rs
-- [ ] T110 [P] [US4] Implement `ScreenCaptureBackend` and `ShareAudioBackend` over `getDisplayMedia`, reporting no audio in caps where the browser supplies none, in crates/elementium-web/src/screen.rs
-- [ ] T111 [US4] Implement `CallMediaBackend` over `RTCPeerConnection` with LiveKit signalling on a browser WebSocket, using the shared `livekit-protocol` types, in crates/elementium-web/src/call_media.rs
-- [ ] T112 [US4] Implement frame E2EE through `RTCRtpScriptTransform`, falling back to `createEncodedStreams`, with the `elementium-e2ee` framing, in crates/elementium-web/src/e2ee.rs and its worker crates/elementium-web/src/e2ee_worker.rs
-- [ ] T113 [US4] Add the wasm32 arm to `PlatformBackends` in crates/elementium-app/src/platform.rs
-- [ ] T114 [US4] Add the host page web/index.html, which explains a missing capability (no WebGPU, no insertable streams) instead of showing a blank page, and a `web-build` recipe in justfile using the tool chosen in T013
-- [ ] T115 [US4] Add frontend/tests/web/web-client.spec.ts, which runs the US1 and US2 checks against the web build in Chromium and Firefox with Element Call as the far end
+- [ ] T133 [US4] Create crates/elementium-web/Cargo.toml and crates/elementium-web/src/lib.rs (web-sys, wasm-bindgen), and add the crate to `members` in Cargo.toml
+- [ ] T134 [P] [US4] Implement the IndexedDB `SecretStore`, wrapped with a passphrase-derived key, in crates/elementium-web/src/secret.rs
+- [ ] T135 [P] [US4] Implement `AudioDevices` and `CameraBackend` over `getUserMedia` in crates/elementium-web/src/devices.rs
+- [ ] T136 [P] [US4] Implement `ScreenCaptureBackend` and `ShareAudioBackend` over `getDisplayMedia`, reporting no audio in caps where the browser supplies none, in crates/elementium-web/src/screen.rs
+- [ ] T137 [US4] Implement `CallMediaBackend` over `RTCPeerConnection` with LiveKit signalling on a browser WebSocket, using the shared `livekit-protocol` types, in crates/elementium-web/src/call_media.rs
+- [ ] T138 [US4] Map `getStats()` to the media-health fields in crates/elementium-web/src/stats.rs
+- [ ] T139 [US4] Implement frame E2EE through `RTCRtpScriptTransform`, falling back to `createEncodedStreams`, with the `elementium-e2ee` framing, in crates/elementium-web/src/e2ee.rs and its worker crates/elementium-web/src/e2ee_worker.rs
+- [ ] T140 [US4] Add the wasm32 arm to `PlatformBackends` in crates/elementium-app/src/platform.rs
+- [ ] T141 [US4] Add the browser tracing layer (research R13 candidate, checked first) and the export-as-download in crates/elementium-web/src/tracing_layer.rs and crates/elementium-web/src/download.rs
+- [ ] T142 [US4] Add the host page web/index.html, which explains a missing capability (no WebGPU, no insertable streams) instead of showing a blank page, and a `web-build` recipe in justfile using the tool chosen in T013
+- [ ] T143 [US4] Add frontend/tests/web/web-client.spec.ts, which runs the US1 and US2 checks against the web build in Chromium and Firefox with Element Call as the far end
 
 **Checkpoint**: US4 acceptance scenarios 1–4 pass in Chromium and Firefox.
 
@@ -308,17 +336,19 @@ US1 and US2 at native refresh rate.
 
 ### Tests for User Story 5 (write first, run red)
 
-- [ ] T116 [P] [US5] Test with the fake `XrRuntime` that tracking lost, headset removed and restored keep the session and any call alive, in crates/elementium-app/tests/xr_lifecycle.rs
-- [ ] T117 [P] [US5] Test that `PlatformBackends` on aarch64 selects a software encoder when the codec caps report no hardware path, in crates/elementium-app/tests/platform_select.rs
+- [ ] T144 [P] [US5] Test with the fake `XrRuntime` that tracking lost, headset removed and restored keep the session and any call alive, in crates/elementium-app/tests/xr_lifecycle.rs
+- [ ] T145 [P] [US5] Test that `PlatformBackends` on aarch64 selects a software encoder when the codec caps report no hardware path, in crates/elementium-app/tests/platform_select.rs
+- [ ] T146 [P] [US5] Test that the XR runtime reports frame timing (rendered and missed frames) and emits tracking-lost and restored events with the session's correlation id, in crates/elementium-app/tests/xr_signals.rs
 
 ### Implementation for User Story 5
 
-- [ ] T118 [US5] Add the `aarch64-unknown-linux-gnu` linker entry to .cargo/config.toml and an aarch64 package output to flake.nix
-- [ ] T119 [US5] Implement `XrRuntime` over the OpenXR plugin pinned in T016 in crates/elementium-app/src/xr/runtime.rs
-- [ ] T120 [US5] Lay out the room list, timeline and call tiles around the user at a comfortable distance in crates/elementium-app/src/xr/layout.rs
-- [ ] T121 [US5] Add controller pointing and headset text input in crates/elementium-app/src/xr/input.rs
-- [ ] T122 [US5] Run US1 and US2 on Monado and record the frame rate in specs/009-standalone-3d-rewrite/quickstart.md §6
-- [ ] T123 [US5] Run US1 and US2 on Steam Frame hardware (manual), record SC-007 at native refresh rate, and resolve the [unverified] Steam Frame facts in specs/009-standalone-3d-rewrite/research.md (R7)
+- [ ] T147 [US5] Add the `aarch64-unknown-linux-gnu` linker entry to .cargo/config.toml and an aarch64 package output to flake.nix
+- [ ] T148 [US5] Implement `XrRuntime` over the OpenXR plugin pinned in T016 in crates/elementium-app/src/xr/runtime.rs
+- [ ] T149 [US5] Lay out the room list, timeline and call tiles around the user at a comfortable distance in crates/elementium-app/src/xr/layout.rs
+- [ ] T150 [US5] Add controller pointing and headset text input in crates/elementium-app/src/xr/input.rs
+- [ ] T151 [US5] Emit XR frame timing and tracking events in crates/elementium-app/src/xr/runtime.rs
+- [ ] T152 [US5] Run US1 and US2 on Monado and record the frame rate in specs/009-standalone-3d-rewrite/quickstart.md §6
+- [ ] T153 [US5] Run US1 and US2 on Steam Frame hardware (manual), record SC-007 at native refresh rate, and resolve the [unverified] Steam Frame facts in specs/009-standalone-3d-rewrite/research.md (R7)
 
 **Checkpoint**: US5 acceptance scenarios 1–4 pass on hardware.
 
@@ -326,10 +356,11 @@ US1 and US2 at native refresh rate.
 
 ## Phase 8: Polish and cross-cutting
 
-- [ ] T124 [P] Run US1 and US2 on desktop, web and headset, and record the SC-008 matrix in specs/009-standalone-3d-rewrite/quickstart.md §6
-- [ ] T125 [P] Run the SC-009 first-attempt trials (10 per platform) and record the results in specs/009-standalone-3d-rewrite/quickstart.md §6
-- [ ] T126 Re-run quickstart §2 and record the rebuild time again, now that the UI code is full size (SC-010)
-- [ ] T127 Run every quickstart section end to end and fix any drift in specs/009-standalone-3d-rewrite/quickstart.md
+- [ ] T154 [P] Run US1 and US2 on desktop, web and headset, and record the SC-008 matrix in specs/009-standalone-3d-rewrite/quickstart.md §6
+- [ ] T155 [P] Run the SC-009 first-attempt trials (10 per platform) and record the results in specs/009-standalone-3d-rewrite/quickstart.md §6
+- [ ] T156 Run a 10-minute call with a share on each platform, save diagnostics, and check that every contract field is present and that nothing from constitution IV's never list is in the file
+- [ ] T157 Re-run quickstart §2 and record the rebuild time again, now that the UI code is full size (SC-010)
+- [ ] T158 Run every quickstart section end to end and fix any drift in specs/009-standalone-3d-rewrite/quickstart.md
 
 ---
 
@@ -354,6 +385,8 @@ US1 and US2 at native refresh rate.
 ### Within each story
 
 - Tests first, run red, then the code that turns them green (constitution III).
+- Each story has its own observability tests (spans, correlation ids, media-health fields),
+  written with the other tests and run red (constitution II).
 - Client and protocol code before the UI that shows it.
 - A story is done at its checkpoint, not when its last task is ticked.
 
@@ -362,8 +395,8 @@ US1 and US2 at native refresh rate.
 - Phases 0a, 0b and 0c together.
 - In 0a: T003–T005 together; T010–T012 together.
 - In 0b: T018–T020 together.
-- In phase 1: all seven trait files (T031–T037), then the Linux implementations
-  (T040–T043).
+- In phase 1: all seven trait files (T031–T037), then the Linux backend tests (T039–T043),
+  then the Linux implementations (T045–T048).
 - Each story's tests marked [P] together.
 - US5 alongside US4 once US2 is done.
 
