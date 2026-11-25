@@ -2,14 +2,18 @@
 //! VAAPI is absent. VAAPI availability is injected through the factory's probe seam, so none
 //! of this depends on the GPU of the machine running it.
 
-#![allow(clippy::expect_used, clippy::unwrap_used)]
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::arithmetic_side_effects
+)]
 
+use elementium_codec::CodecFactory;
 use elementium_codec::VideoCodec as CrateCodec;
 use elementium_codec::hardware::{EncoderBackend, EncoderCapability, HardwareCapabilities};
-use elementium_codec::CodecFactory;
 use elementium_platform::codec::{
-    CodecImpl, DecoderConfig, DecoderError, EncodedFrame, EncoderConfig, EncoderError,
-    VideoCodec, VideoDecoderFactory, VideoEncoderFactory,
+    CodecImpl, DecoderConfig, DecoderError, EncodedFrame, EncoderConfig, EncoderError, VideoCodec,
+    VideoDecoderFactory, VideoEncoderFactory,
 };
 use elementium_types::VideoFrame;
 
@@ -31,7 +35,7 @@ fn vaapi_h264() -> CodecFactory {
     })
 }
 
-fn enc_config(codec: VideoCodec, width: u32, height: u32) -> EncoderConfig {
+const fn enc_config(codec: VideoCodec, width: u32, height: u32) -> EncoderConfig {
     EncoderConfig {
         codec,
         width,
@@ -75,12 +79,12 @@ fn without_vaapi_the_encoder_is_software_and_works() {
         }
     );
     assert_eq!(encoder.implementation().to_string(), "software:vp8");
-    let encoded = encoder
+    let packet = encoder
         .encode(&rgba_frame(64, 64), true)
         .expect("a matching frame encodes");
-    assert!(!encoded.data.is_empty());
-    assert!(encoded.keyframe);
-    assert_eq!(encoded.timestamp_us, 7);
+    assert!(!packet.data.is_empty());
+    assert!(packet.keyframe);
+    assert_eq!(packet.timestamp_us, 7);
 }
 
 #[test]
@@ -88,8 +92,8 @@ fn without_vaapi_h264_encode_is_unsupported_not_a_silent_substitute() {
     let factory = no_hardware();
     let err = factory
         .create_encoder(enc_config(VideoCodec::H264, 64, 64))
-        .err()
-        .expect("there is no software H.264 encoder");
+        .map(|_| ())
+        .expect_err("there is no software H.264 encoder");
     assert!(matches!(
         err,
         EncoderError::UnsupportedCodec {
@@ -106,8 +110,7 @@ fn a_frame_of_the_wrong_size_is_an_encode_error() {
         .expect("encoder");
     let err = encoder
         .encode(&rgba_frame(32, 32), false)
-        .err()
-        .expect("size mismatch");
+        .expect_err("size mismatch");
     assert!(matches!(err, EncoderError::Encode { .. }));
 }
 
@@ -120,17 +123,15 @@ fn without_vaapi_decoders_are_software() {
             .expect("software decoder");
         assert_eq!(
             decoder.implementation(),
-            CodecImpl::Software {
-                codec: name.into()
-            }
+            CodecImpl::Software { codec: name.into() }
         );
     }
     let err = factory
         .create_decoder(DecoderConfig {
             codec: VideoCodec::Av1,
         })
-        .err()
-        .expect("no AV1 decoder");
+        .map(|_| ())
+        .expect_err("no AV1 decoder");
     assert!(matches!(err, DecoderError::UnsupportedCodec { .. }));
 }
 
@@ -145,10 +146,10 @@ fn vp8_round_trips_through_the_factories() {
             codec: VideoCodec::Vp8,
         })
         .expect("decoder");
-    let encoded: EncodedFrame = encoder.encode(&rgba_frame(64, 64), true).expect("encode");
-    let decoded = decoder.decode(&encoded).expect("decode");
-    assert_eq!((decoded.width, decoded.height), (64, 64));
-    assert_eq!(decoded.data.len(), 64 * 64 * 4);
+    let packet: EncodedFrame = encoder.encode(&rgba_frame(64, 64), true).expect("encode");
+    let picture = decoder.decode(&packet).expect("decode");
+    assert_eq!((picture.width, picture.height), (64, 64));
+    assert_eq!(picture.data.len(), 64 * 64 * 4);
 }
 
 #[cfg(all(target_os = "linux", feature = "vaapi"))]
@@ -201,8 +202,7 @@ fn hardware_too_small_for_the_size_with_no_software_is_a_resolution_error() {
     let factory = vaapi_h264();
     let err = factory
         .plan_encoder(enc_config(VideoCodec::H264, 8192, 4320))
-        .err()
-        .expect("beyond the hardware limit and no software H.264 encoder");
+        .expect_err("beyond the hardware limit and no software H.264 encoder");
     assert!(matches!(
         err,
         EncoderError::UnsupportedResolution {
