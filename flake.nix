@@ -18,12 +18,19 @@
 
         rustToolchain = pkgs.rust-bin.stable.latest.default.override {
           extensions = [ "rust-src" "rust-analyzer" "clippy" ];
+          # The browser build of crates/elementium-app (R1 criterion 3).
           targets = [ "wasm32-unknown-unknown" ];
         };
 
+        # Nightly toolchain for the opt-in fast-compile shell (R12). Cranelift builds the
+        # workspace crates; dependencies stay on LLVM. Never used by CI or the default shell.
+        nightlyToolchain = pkgs.rust-bin.nightly.latest.default.override {
+          extensions = [ "rust-src" "rust-analyzer" "clippy" "rustc-codegen-cranelift-preview" ];
+        };
+
         # Native libraries needed at build time
-        nativeBuildInputs = with pkgs; [
-          rustToolchain
+        nativeBuildInputsFor = toolchain: with pkgs; [
+          toolchain
           pkg-config
           gobject-introspection
           wrapGAppsHook3
@@ -38,7 +45,10 @@
           llvmPackages.clang
           llvmPackages.libclang
           mold
+          lld
+          binaryen
         ];
+        nativeBuildInputs = nativeBuildInputsFor rustToolchain;
 
         # Libraries needed for linking
         buildInputs = with pkgs; [
@@ -107,6 +117,13 @@
           libxinerama
           libxcursor
           libxi
+
+          # Bevy (crates/elementium-app): gamepad input (udev), the window system
+          # (Wayland, xkbcommon), and the Vulkan loader wgpu opens at run time.
+          udev
+          wayland
+          libxkbcommon
+          vulkan-loader
         ];
 
         # Libraries needed on LD_LIBRARY_PATH at runtime during dev
@@ -131,17 +148,36 @@
           gst_all_1.gst-plugins-good
           gst_all_1.gst-plugins-bad
           gst_all_1.gst-libav
+          # Run-time libraries for crates/elementium-app and the codec it links in its
+          # examples. winit and wgpu open several of these with dlopen.
+          wayland
+          libxkbcommon
+          vulkan-loader
+          udev
+          libva
+          # libstdc++ for openh264, which the codec crate builds from C++.
+          stdenv.cc.cc.lib
+          # System font discovery (named fonts, CJK fallback).
+          fontconfig
+          libx11
+          libxcursor
+          libxi
+          libxrandr
         ];
 
-      in {
-        devShells.default = pkgs.mkShell {
-          inherit nativeBuildInputs buildInputs;
+        mkDevShell = { toolchain, extraPackages ? [ ], extraHook ? "" }: pkgs.mkShell {
+          nativeBuildInputs = nativeBuildInputsFor toolchain;
+          inherit buildInputs;
           # Dev-only tools, kept out of the package build's inputs. cargo-mutants checks
           # that the tests can fail (constitution III): `just mutants-diff`.
-          packages = [ pkgs.cargo-mutants ];
+          packages = [ pkgs.cargo-mutants ] ++ extraPackages;
 
           shellHook = ''
             export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath runtimeLibs}:$LD_LIBRARY_PATH"
+            # A binary built with `--features dev` links Bevy as a dylib, and that dylib
+            # needs the toolchain's own std dylib. `cargo run` sets this up; a binary
+            # started directly does not.
+            export LD_LIBRARY_PATH="$(rustc --print target-libdir):$LD_LIBRARY_PATH"
             export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:$XDG_DATA_DIRS"
             export GIO_EXTRA_MODULES="${pkgs.glib-networking}/lib/gio/modules"
             export LIBCLANG_PATH="${pkgs.llvmPackages.libclang.lib}/lib"
@@ -157,6 +193,24 @@
               pkgs.gst_all_1.gst-plugins-bad
               pkgs.gst_all_1.gst-libav
             ]}''${GST_PLUGIN_PATH:+:$GST_PLUGIN_PATH}"
+          '' + extraHook;
+        };
+
+      in {
+        devShells.default = mkDevShell { toolchain = rustToolchain; };
+
+        # Opt-in fast-compile shell (R12): `nix develop .#nightly`. The cargo wrapper adds
+        # .cargo/nightly.toml (Cranelift for workspace crates, -Zshare-generics, -Zthreads)
+        # to every cargo call, so nothing outside this shell sees those settings.
+        devShells.nightly = mkDevShell {
+          toolchain = nightlyToolchain;
+          extraPackages = [
+            (pkgs.writeShellScriptBin "cargo" ''
+              exec ${nightlyToolchain}/bin/cargo --config "''${ELEMENTIUM_ROOT:?}/.cargo/nightly.toml" "$@"
+            '')
+          ];
+          extraHook = ''
+            export ELEMENTIUM_ROOT="$PWD"
           '';
         };
 
