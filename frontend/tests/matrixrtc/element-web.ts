@@ -91,12 +91,19 @@ export async function startElementWeb(
 
       // Element Web is a single-page app with hash routing, so any path that is not a real
       // file is the app itself. Without this, a reload on `#/room/...` 404s.
-      const asFile = path.join(DIST, pathname);
-      const isFile = path.extname(pathname) !== "" && asFile.startsWith(DIST);
+      // `ELEMENTIUM_EC_DIST` swaps in another build of the embedded Element Call, so a
+      // capture can target a release other than the one Element Web bundles.
+      const ecDist = process.env["ELEMENTIUM_EC_DIST"];
+      const ecPrefix = "/widgets/element-call/";
+      const root = ecDist && pathname.startsWith(ecPrefix) ? ecDist : DIST;
+      if (root === ecDist) pathname = `/${pathname.slice(ecPrefix.length)}`;
+
+      const asFile = path.join(root, pathname);
+      const isFile = path.extname(pathname) !== "" && asFile.startsWith(root);
       if (!isFile) pathname = "/index.html";
 
-      const file = path.join(DIST, pathname);
-      if (!file.startsWith(DIST)) {
+      const file = path.join(root, pathname);
+      if (!file.startsWith(root)) {
         res.writeHead(403).end();
         return;
       }
