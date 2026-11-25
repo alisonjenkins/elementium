@@ -26,6 +26,8 @@ openxr = "0.22"
 bevy_mod_xr = { git = "https://github.com/MaximilianHausen/bevy_oxr", rev = "e33b525269a7bdb7016c7607d99839f94bac8ba7" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The async bridge (src/runtime.rs) owns a tokio runtime; wasm uses the event loop instead.
+tokio = { workspace = true }
 # The log file is native only; the browser build logs to the console (R13).
 tracing-appender = "0.2.5"
 dirs = "6.0.0"
@@ -35,6 +37,7 @@ bevy = { version = "=0.20.1", features = ["system_font_discovery"] }
 
 # The browser build renders through WebGPU only, with no WebGL2 fallback (R1 criterion 3).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = "0.4"
 bevy = { version = "=0.20.1", features = ["webgpu"] }
 
 [features]

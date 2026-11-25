@@ -1,0 +1,10 @@
+//! Call state and the call scene (US1).
+
+use bevy::prelude::*;
+
+/// Registers the call resources and systems. The systems arrive with US1.
+pub struct CallPlugin;
+
+impl Plugin for CallPlugin {
+    fn build(&self, _app: &mut App) {}
+}
