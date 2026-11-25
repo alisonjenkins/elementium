@@ -493,11 +493,40 @@ impl Default for PipewireShareAudio {
 #[cfg(target_os = "linux")]
 #[must_use]
 pub fn scope_for_source(
-    _source: &elementium_platform::ShareSource,
-    _nodes: &[elementium_media::pipewire_nodes::PipewireAudioSource],
-    _own_pid: u32,
+    source: &elementium_platform::ShareSource,
+    nodes: &[elementium_media::pipewire_nodes::PipewireAudioSource],
+    own_pid: u32,
 ) -> elementium_platform::AudioScope {
-    elementium_platform::AudioScope::NoAudio
+    use elementium_platform::{AudioScope, ShareSource};
+
+    let ShareSource::Window { title, .. } = source else {
+        // A monitor would take the desktop mix, which includes our own playback.
+        return AudioScope::NoAudio;
+    };
+    let title = title.to_lowercase();
+    application_streams(nodes, own_pid)
+        .filter(|node| {
+            [&node.name, &node.description]
+                .iter()
+                .any(|label| !label.is_empty() && title.contains(&label.to_lowercase()))
+        })
+        .max_by_key(|node| node.name.len())
+        .map_or(AudioScope::NoAudio, |node| AudioScope::Application {
+            name: node.name.clone(),
+        })
+}
+
+/// Playback streams of other applications: never a sink, never one of ours.
+#[cfg(target_os = "linux")]
+fn application_streams(
+    nodes: &[elementium_media::pipewire_nodes::PipewireAudioSource],
+    own_pid: u32,
+) -> impl Iterator<Item = &elementium_media::pipewire_nodes::PipewireAudioSource> {
+    use elementium_media::pipewire_nodes::AudioSourceClass;
+
+    nodes.iter().filter(move |node| {
+        node.class == AudioSourceClass::AppStream && node.application_pid != Some(own_pid)
+    })
 }
 
 /// The node that carries `scope`.
@@ -509,38 +538,94 @@ pub fn scope_for_source(
 #[cfg(target_os = "linux")]
 pub fn select_node<'a>(
     scope: &elementium_platform::AudioScope,
-    _nodes: &'a [elementium_media::pipewire_nodes::PipewireAudioSource],
-    _own_pid: u32,
+    nodes: &'a [elementium_media::pipewire_nodes::PipewireAudioSource],
+    own_pid: u32,
 ) -> Result<
     &'a elementium_media::pipewire_nodes::PipewireAudioSource,
     elementium_platform::ShareAudioError,
 > {
-    Err(elementium_platform::ShareAudioError::ScopeUnavailable {
-        scope: scope.clone(),
-    })
+    use elementium_platform::{AudioScope, ShareAudioError};
+
+    let AudioScope::Application { name } = scope else {
+        return Err(ShareAudioError::ScopeUnavailable {
+            scope: scope.clone(),
+        });
+    };
+    application_streams(nodes, own_pid)
+        .find(|node| &node.name == name)
+        .ok_or_else(|| ShareAudioError::ScopeUnavailable {
+            scope: scope.clone(),
+        })
 }
 
 #[cfg(target_os = "linux")]
 impl elementium_platform::ShareAudioBackend for PipewireShareAudio {
     fn capabilities(&self) -> elementium_platform::ShareAudioCaps {
-        elementium_platform::ShareAudioCaps::default()
+        elementium_platform::ShareAudioCaps {
+            application: true,
+            system_mix: false,
+        }
     }
 
-    fn scope_for(&self, source: &elementium_platform::ShareSource) -> elementium_platform::AudioScope {
-        let nodes = (self.lister)().unwrap_or_default();
+    fn scope_for(
+        &self,
+        source: &elementium_platform::ShareSource,
+    ) -> elementium_platform::AudioScope {
+        // Not knowing the graph is not a reason to send audio nobody chose: no audio.
+        let nodes = (self.lister)().unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not list PipeWire audio nodes; the share carries no audio");
+            Vec::new()
+        });
         scope_for_source(source, &nodes, self.own_pid)
     }
 
     fn start(
         &self,
         scope: elementium_platform::AudioScope,
-        _sink: elementium_platform::AudioFrameSink,
+        sink: elementium_platform::AudioFrameSink,
     ) -> elementium_platform::BoxFuture<
         '_,
         Result<elementium_platform::CaptureHandle, elementium_platform::ShareAudioError>,
     > {
+        use elementium_media::pipewire_audio::{AudioSourceKind, PipewireAudioCapture};
+        use elementium_platform::{CaptureHandle, ShareAudioError};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let backend_error = |source: Box<dyn std::error::Error + Send + Sync>| {
+            ShareAudioError::Backend { source }
+        };
         Box::pin(async move {
-            Err(elementium_platform::ShareAudioError::ScopeUnavailable { scope })
+            // Listing waits for the graph to settle, so it must not hold an async worker.
+            let lister = std::sync::Arc::clone(&self.lister);
+            let nodes = tokio::task::spawn_blocking(move || lister())
+                .await
+                .map_err(|e| backend_error(Box::new(e)))?
+                .map_err(|e| backend_error(Box::new(e)))?;
+            let node = select_node(&scope, &nodes, self.own_pid)?;
+            let node_id = node.node_id;
+
+            let capture = PipewireAudioCapture::start(node_id, AudioSourceKind::AppStream)
+                .map_err(|e| backend_error(Box::new(e)))?;
+            let running = std::sync::Arc::new(AtomicBool::new(true));
+            let pump_running = std::sync::Arc::clone(&running);
+            std::thread::Builder::new()
+                .name("share-audio".to_owned())
+                .spawn(move || {
+                    while pump_running.load(Ordering::SeqCst) {
+                        if let Some(frame) = capture.try_recv() {
+                            sink(frame);
+                        } else {
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                        }
+                    }
+                    capture.stop();
+                    tracing::info!(node_id, "share audio capture stopped");
+                })
+                .map_err(|e| backend_error(Box::new(e)))?;
+            Ok(CaptureHandle::new(move || {
+                running.store(false, Ordering::SeqCst);
+                Ok(())
+            }))
         })
     }
 }
