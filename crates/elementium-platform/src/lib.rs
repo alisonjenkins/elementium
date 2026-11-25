@@ -18,6 +18,7 @@ pub mod maybe_send;
 pub mod screen;
 pub mod secret;
 pub mod share_audio;
+pub mod traced;
 pub mod xr;
 
 /// The source carried by an error variant. `Send + Sync` so errors cross threads natively.
@@ -45,3 +46,4 @@ pub use secret::{
 };
 pub use share_audio::{AudioScope, ShareAudioBackend, ShareAudioCaps, ShareAudioError};
 pub use xr::{XrCaps, XrError, XrEvent, XrEventSink, XrRuntime};
+pub use traced::Traced;

@@ -17,6 +17,7 @@ tracing = { workspace = true }
 [dev-dependencies]
 # Enables the `fake` feature for this crate's own integration tests.
 elementium-platform = { workspace = true, features = ["fake"] }
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true
