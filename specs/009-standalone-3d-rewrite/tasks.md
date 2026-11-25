@@ -96,7 +96,8 @@ and prove matrix-sdk builds for the browser (R2).
 - [ ] T027 Run `just test-browser` with the wire logger on, and check the redacted output into crates/elementium-matrixrtc/tests/fixtures/ (membership, encryption keys, SFU grant, leave), after confirming by search that no secret survives
 - [ ] T028 Resolve every **[capture]** in specs/009-standalone-3d-rewrite/contracts/matrixrtc-wire.md from the fixtures, citing the fixture file for each
 - [ ] T029 Update the protocol-versions table in research R15 from the capture: settle each **[unverified]** row, and re-check each MSC revision and the Element Call and lk-jwt-service releases against upstream on the day (constitution VII)
-- [ ] T030 [P] Create crates/elementium-client/Cargo.toml and crates/elementium-client/src/lib.rs with matrix-sdk 0.19.1 (`sqlite` native; `indexeddb` and `js` on wasm32), build it for `wasm32-unknown-unknown`, and record the result in specs/009-standalone-3d-rewrite/research.md (R2)
+- [ ] T030 [P] Create crates/elementium-client/Cargo.toml and crates/elementium-client/src/lib.rs with matrix-sdk 0.19.1 (`sqlite` native; `indexeddb` and `js` on wasm32), build it for `wasm32-unknown-unknown`, and record the result in specs/009-standalone-3d-rewrite/research.md (R2). Done only when the crate is in `members` and builds for native and wasm32 in the same workspace, which needs T172
+- [ ] T172 Upgrade str0m from 0.16 to 0.26 in crates/elementium-webrtc (and any other crate that uses it), so that matrix-sdk 0.19.1 resolves in the same workspace: vodozemac 0.11 needs `base64ct` ^1.8.3 and str0m-proto 0.1.2 (str0m 0.16) needs <1.8 (R2). Tests first; the existing elementium-webrtc tests and call specs must pass on 0.26. Afterwards, re-run the M2 counters from T018–T022 on the upgraded tree and record in R5 whether M2 is unchanged, changed or gone
 
 **Checkpoint**: no **[capture]** left in the wire contract. The SDK's wasm build is known to
 work, or the blocker is recorded.
@@ -387,6 +388,9 @@ US1 and US2 at native refresh rate.
   spike tasks.
 - **Phase 1 (foundations)**: needs the 0a gate to pass. T030 (client crate) and T026
   (matrixrtc crate) come from 0c.
+- **T172 (str0m 0.26)**: runs on its own branch. 0b (T017–T024) stays on str0m 0.16 so the M2
+  diagnosis is not mixed with the upgrade. T172's M2 re-check comes after both land. T030
+  completes after T172.
 - **US1**: needs phase 1.
 - **US2**: needs phase 1, the 0c fixtures (T027, T028) and the M2 fix (T024). It reuses
   US1's client and test control.
