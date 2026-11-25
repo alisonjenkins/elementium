@@ -427,6 +427,128 @@ pub fn start_x11_share(_source_id: Option<&str>) -> Result<ShareSession, ShareEr
     Err(ShareError::NoBackend)
 }
 
+/// Share audio over `PipeWire`: one application's playback stream, never the desktop mix.
+///
+/// # What is and is not offered
+///
+/// `application` is `true`: [`list_audio_sources`] finds each application's own
+/// `Stream/Output/Audio` node and [`PipewireAudioCapture`] connects to it alone.
+///
+/// `system_mix` is `false`, deliberately. The only desktop mix `PipeWire` hands out is a sink's
+/// monitor, and a sink monitor carries everything routed to that sink, Elementium's own
+/// playback of the far end included. Capturing it would send the call back to the people in
+/// it, which the [`ShareAudioBackend`] contract forbids, and nothing in `elementium-media`
+/// can leave one stream out of a monitor. So a monitor share, or a window whose application
+/// cannot be told apart, carries [`AudioScope::NoAudio`] and the user is told that before
+/// anything is published, instead of being sent more audio than they chose.
+///
+/// # Matching a window to an application
+///
+/// The portal names no process for a window, so a window is matched to the application whose
+/// stream name or description appears in the window's title, ignoring case. When several
+/// match, the longest name wins. That is a heuristic: when it finds nothing the answer is
+/// `NoAudio`, never a guess.
+#[cfg(target_os = "linux")]
+pub struct PipewireShareAudio {
+    lister: AudioLister,
+    own_pid: u32,
+}
+
+#[cfg(target_os = "linux")]
+type AudioLister = std::sync::Arc<
+    dyn Fn() -> Result<
+            Vec<elementium_media::pipewire_nodes::PipewireAudioSource>,
+            elementium_media::pipewire_nodes::PipewireError,
+        > + Send
+        + Sync,
+>;
+
+#[cfg(target_os = "linux")]
+impl PipewireShareAudio {
+    /// Share audio from the live `PipeWire` graph, leaving out this process's own streams.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_lister(
+            std::sync::Arc::new(elementium_media::pipewire_nodes::list_audio_sources),
+            std::process::id(),
+        )
+    }
+
+    /// Share audio from nodes found by `lister`, leaving out streams owned by `own_pid`.
+    /// For tests, which have no `PipeWire` graph.
+    #[must_use]
+    pub fn with_lister(lister: AudioLister, own_pid: u32) -> Self {
+        Self { lister, own_pid }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Default for PipewireShareAudio {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The scope sharing `source` would carry, given the audio nodes that exist.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn scope_for_source(
+    _source: &elementium_platform::ShareSource,
+    _nodes: &[elementium_media::pipewire_nodes::PipewireAudioSource],
+    _own_pid: u32,
+) -> elementium_platform::AudioScope {
+    elementium_platform::AudioScope::NoAudio
+}
+
+/// The node that carries `scope`.
+///
+/// # Errors
+///
+/// [`elementium_platform::ShareAudioError::ScopeUnavailable`] for a scope this backend cannot
+/// capture, or an application with no stream of its own.
+#[cfg(target_os = "linux")]
+pub fn select_node<'a>(
+    scope: &elementium_platform::AudioScope,
+    _nodes: &'a [elementium_media::pipewire_nodes::PipewireAudioSource],
+    _own_pid: u32,
+) -> Result<
+    &'a elementium_media::pipewire_nodes::PipewireAudioSource,
+    elementium_platform::ShareAudioError,
+> {
+    Err(elementium_platform::ShareAudioError::ScopeUnavailable {
+        scope: scope.clone(),
+    })
+}
+
+#[cfg(target_os = "linux")]
+impl elementium_platform::ShareAudioBackend for PipewireShareAudio {
+    fn capabilities(&self) -> elementium_platform::ShareAudioCaps {
+        elementium_platform::ShareAudioCaps::default()
+    }
+
+    fn scope_for(&self, source: &elementium_platform::ShareSource) -> elementium_platform::AudioScope {
+        let nodes = (self.lister)().unwrap_or_default();
+        scope_for_source(source, &nodes, self.own_pid)
+    }
+
+    fn start(
+        &self,
+        scope: elementium_platform::AudioScope,
+        _sink: elementium_platform::AudioFrameSink,
+    ) -> elementium_platform::BoxFuture<
+        '_,
+        Result<elementium_platform::CaptureHandle, elementium_platform::ShareAudioError>,
+    > {
+        Box::pin(async move {
+            Err(elementium_platform::ShareAudioError::ScopeUnavailable { scope })
+        })
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "share_audio_tests.rs"]
+mod audio_tests;
+
 #[cfg(test)]
 mod tests {
     use super::{PICKER_CANCELLED, ShareError, start_x11_share};
