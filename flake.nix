@@ -153,6 +153,10 @@
           wayland
           libxkbcommon
           vulkan-loader
+          # Opened at run time by the headset spike (R1 criterion 4). Not in buildInputs: that
+          # would push NIX_CFLAGS_COMPILE past 128 KiB together with its build-platform copy,
+          # and the clang wrapper then fails with "Argument list too long".
+          openxr-loader
           udev
           libva
           # libstdc++ for openh264, which the codec crate builds from C++.
@@ -165,12 +169,22 @@
           libxrandr
         ];
 
+        # Monado is the OpenXR runtime the headset spike runs against without hardware (R1
+        # criterion 4, R8). Only its bin and share are exposed: putting the whole package in
+        # the shell adds its include and lib paths to NIX_CFLAGS_COMPILE and NIX_LDFLAGS, and
+        # the environment then overflows the argument limit when clang runs mktemp.
+        monadoRuntime = pkgs.runCommand "monado-runtime" { } ''
+          mkdir -p $out
+          ln -s ${pkgs.monado}/bin $out/bin
+          ln -s ${pkgs.monado}/share $out/share
+        '';
+
         mkDevShell = { toolchain, extraPackages ? [ ], extraHook ? "" }: pkgs.mkShell {
           nativeBuildInputs = nativeBuildInputsFor toolchain;
           inherit buildInputs;
           # Dev-only tools, kept out of the package build's inputs. cargo-mutants checks
           # that the tests can fail (constitution III): `just mutants-diff`.
-          packages = [ pkgs.cargo-mutants ] ++ extraPackages;
+          packages = [ pkgs.cargo-mutants monadoRuntime ] ++ extraPackages;
 
           shellHook = ''
             export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath runtimeLibs}:$LD_LIBRARY_PATH"
