@@ -12,6 +12,8 @@ pub mod call_media;
 pub mod capture;
 pub mod codec;
 pub mod devices;
+#[cfg(feature = "fake")]
+pub mod fake;
 pub mod maybe_send;
 pub mod screen;
 pub mod secret;

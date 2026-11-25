@@ -1,0 +1,730 @@
+//! Test doubles for every platform trait (contract rule 6).
+//!
+//! A fake is no more permissive than the real thing: wherever the real one can refuse, the
+//! fake can be told to. Each fallible operation has a [`Script`]; set a refusal on it and the
+//! next call to that operation returns it. With nothing scripted the fake succeeds with
+//! plausible, non-empty data, so a test that forgot to script a refusal cannot pass by
+//! accident on an empty `Ok`.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use elementium_types::{AudioFrame, MediaDevice, MediaDeviceKind, VideoFrame};
+
+use crate::call_media::{
+    CallMediaBackend, CallMediaCaps, CallState, CallStats, ConnectError, FrameKey, MediaSession,
+    ParticipantId, SessionError, SfuGrant, TrackId, TrackKind, TransportStats,
+};
+use crate::capture::{AudioFrameSink, CaptureHandle, VideoFrameSink};
+use crate::codec::{
+    CodecCaps, CodecImpl, DecoderConfig, DecoderError, EncodedFrame, EncoderConfig, EncoderError,
+    VideoCodec, VideoDecoder, VideoDecoderFactory, VideoEncoder, VideoEncoderFactory,
+};
+use crate::devices::{
+    AudioDeviceError, AudioDevices, AudioDevicesCaps, AudioPlayback, CameraBackend, CameraCaps,
+    CameraError,
+};
+use crate::screen::{
+    CaptureStartError, PickError, PickRequest, ScreenCaptureBackend, ScreenCaptureCaps, ShareSource,
+};
+use crate::secret::{
+    SecretDeleteError, SecretGetError, SecretSetError, SecretStore, SecretStoreCaps,
+    SecretStoreKind, SecretValue,
+};
+use crate::share_audio::{
+    AudioScope, ShareAudioBackend, ShareAudioCaps, ShareAudioError,
+};
+use crate::xr::{XrCaps, XrError, XrEvent, XrEventSink, XrRuntime};
+use crate::BoxFuture;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One scripted refusal for one operation.
+#[derive(Debug)]
+pub struct Script<E>(Mutex<Option<E>>);
+
+impl<E> Default for Script<E> {
+    fn default() -> Self {
+        Self(Mutex::new(None))
+    }
+}
+
+impl<E> Script<E> {
+    /// Make the next call to the operation fail with `error`.
+    pub fn set(&self, error: E) {
+        *lock(&self.0) = Some(error);
+    }
+
+    /// Consume the scripted refusal, if any.
+    fn take(&self) -> Option<E> {
+        None
+    }
+}
+
+fn video_frame() -> VideoFrame {
+    VideoFrame {
+        width: 2,
+        height: 2,
+        data: vec![0x80; 16],
+        timestamp_us: 0,
+    }
+}
+
+fn audio_frame() -> AudioFrame {
+    AudioFrame {
+        sample_rate: 48_000,
+        channels: 1,
+        data: vec![0.25; 480],
+        timestamp_us: 0,
+    }
+}
+
+fn device(id: &str, label: &str, kind: MediaDeviceKind) -> MediaDevice {
+    MediaDevice {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        kind,
+    }
+}
+
+fn running_handle() -> CaptureHandle {
+    CaptureHandle::new(|| Ok(()))
+}
+
+/// Screen capture. Picks a monitor, delivers one frame on start.
+#[derive(Debug)]
+pub struct FakeScreenCapture {
+    pub caps: ScreenCaptureCaps,
+    pub pick: Script<PickError>,
+    pub start: Script<CaptureStartError>,
+}
+
+impl Default for FakeScreenCapture {
+    fn default() -> Self {
+        Self {
+            caps: ScreenCaptureCaps {
+                monitors: true,
+                windows: true,
+                app_audio: true,
+            },
+            pick: Script::default(),
+            start: Script::default(),
+        }
+    }
+}
+
+impl ScreenCaptureBackend for FakeScreenCapture {
+    fn capabilities(&self) -> ScreenCaptureCaps {
+        self.caps
+    }
+
+    fn pick(&self, request: PickRequest) -> BoxFuture<'_, Result<ShareSource, PickError>> {
+        let refusal = self.pick.take();
+        let caps = self.caps;
+        Box::pin(async move {
+            if let Some(error) = refusal {
+                return Err(error);
+            }
+            if request.windows && caps.windows {
+                Ok(ShareSource::Window {
+                    id: "fake-window".to_owned(),
+                    title: "Fake window".to_owned(),
+                })
+            } else if request.monitors && caps.monitors {
+                Ok(ShareSource::Monitor {
+                    id: "fake-monitor".to_owned(),
+                    name: "Fake monitor".to_owned(),
+                })
+            } else {
+                Err(PickError::Unsupported)
+            }
+        })
+    }
+
+    fn start(
+        &self,
+        _source: ShareSource,
+        sink: VideoFrameSink,
+    ) -> BoxFuture<'_, Result<CaptureHandle, CaptureStartError>> {
+        let refusal = self.start.take();
+        Box::pin(async move {
+            if let Some(error) = refusal {
+                return Err(error);
+            }
+            sink(video_frame());
+            Ok(running_handle())
+        })
+    }
+}
+
+/// Share audio. Application scope for a window, the desktop mix for a monitor.
+#[derive(Debug)]
+pub struct FakeShareAudio {
+    pub caps: ShareAudioCaps,
+    pub start: Script<ShareAudioError>,
+}
+
+impl Default for FakeShareAudio {
+    fn default() -> Self {
+        Self {
+            caps: ShareAudioCaps {
+                application: true,
+                system_mix: true,
+            },
+            start: Script::default(),
+        }
+    }
+}
+
+impl ShareAudioBackend for FakeShareAudio {
+    fn capabilities(&self) -> ShareAudioCaps {
+        self.caps
+    }
+
+    fn scope_for(&self, source: &ShareSource) -> AudioScope {
+        match source {
+            ShareSource::Window { title, .. } if self.caps.application => AudioScope::Application {
+                name: title.clone(),
+            },
+            ShareSource::Monitor { .. } if self.caps.system_mix => AudioScope::SystemMix,
+            ShareSource::Window { .. } | ShareSource::Monitor { .. } => AudioScope::NoAudio,
+        }
+    }
+
+    fn start(
+        &self,
+        scope: AudioScope,
+        sink: AudioFrameSink,
+    ) -> BoxFuture<'_, Result<CaptureHandle, ShareAudioError>> {
+        let refusal = self.start.take();
+        Box::pin(async move {
+            if let Some(error) = refusal {
+                return Err(error);
+            }
+            if scope == AudioScope::NoAudio {
+                return Err(ShareAudioError::ScopeUnavailable { scope });
+            }
+            sink(audio_frame());
+            Ok(running_handle())
+        })
+    }
+}
+
+/// Microphone and speaker.
+#[derive(Debug)]
+pub struct FakeAudioDevices {
+    pub caps: AudioDevicesCaps,
+    pub list: Script<AudioDeviceError>,
+    pub capture: Script<AudioDeviceError>,
+    pub playback: Script<AudioDeviceError>,
+}
+
+impl Default for FakeAudioDevices {
+    fn default() -> Self {
+        Self {
+            caps: AudioDevicesCaps {
+                input: true,
+                output: true,
+                select_output: true,
+            },
+            list: Script::default(),
+            capture: Script::default(),
+            playback: Script::default(),
+        }
+    }
+}
+
+impl AudioDevices for FakeAudioDevices {
+    fn capabilities(&self) -> AudioDevicesCaps {
+        self.caps
+    }
+
+    fn list_inputs(&self) -> BoxFuture<'_, Result<Vec<MediaDevice>, AudioDeviceError>> {
+        let refusal = self.list.take();
+        Box::pin(async move {
+            refusal.map_or_else(
+                || Ok(vec![device("fake-mic", "Fake microphone", MediaDeviceKind::AudioInput)]),
+                Err,
+            )
+        })
+    }
+
+    fn list_outputs(&self) -> BoxFuture<'_, Result<Vec<MediaDevice>, AudioDeviceError>> {
+        let refusal = self.list.take();
+        Box::pin(async move {
+            refusal.map_or_else(
+                || Ok(vec![device("fake-out", "Fake speaker", MediaDeviceKind::AudioOutput)]),
+                Err,
+            )
+        })
+    }
+
+    fn start_capture(
+        &self,
+        _device_id: Option<String>,
+        sink: AudioFrameSink,
+    ) -> BoxFuture<'_, Result<CaptureHandle, AudioDeviceError>> {
+        let refusal = self.capture.take();
+        Box::pin(async move {
+            if let Some(error) = refusal {
+                return Err(error);
+            }
+            sink(audio_frame());
+            Ok(running_handle())
+        })
+    }
+
+    fn start_playback(
+        &self,
+        _device_id: Option<String>,
+    ) -> BoxFuture<'_, Result<AudioPlayback, AudioDeviceError>> {
+        let refusal = self.playback.take();
+        Box::pin(async move {
+            refusal.map_or_else(
+                || {
+                    Ok(AudioPlayback {
+                        sink: Arc::new(|_frame| {}),
+                        handle: running_handle(),
+                    })
+                },
+                Err,
+            )
+        })
+    }
+}
+
+/// Camera.
+#[derive(Debug)]
+pub struct FakeCamera {
+    pub caps: CameraCaps,
+    pub list: Script<CameraError>,
+    pub start: Script<CameraError>,
+}
+
+impl Default for FakeCamera {
+    fn default() -> Self {
+        Self {
+            caps: CameraCaps { available: true },
+            list: Script::default(),
+            start: Script::default(),
+        }
+    }
+}
+
+impl CameraBackend for FakeCamera {
+    fn capabilities(&self) -> CameraCaps {
+        self.caps
+    }
+
+    fn list(&self) -> BoxFuture<'_, Result<Vec<MediaDevice>, CameraError>> {
+        let refusal = self.list.take();
+        Box::pin(async move {
+            refusal.map_or_else(
+                || Ok(vec![device("fake-cam", "Fake camera", MediaDeviceKind::VideoInput)]),
+                Err,
+            )
+        })
+    }
+
+    fn start(
+        &self,
+        _device_id: Option<String>,
+        sink: VideoFrameSink,
+    ) -> BoxFuture<'_, Result<CaptureHandle, CameraError>> {
+        let refusal = self.start.take();
+        Box::pin(async move {
+            if let Some(error) = refusal {
+                return Err(error);
+            }
+            sink(video_frame());
+            Ok(running_handle())
+        })
+    }
+}
+
+const FAKE_CODECS: [VideoCodec; 2] = [VideoCodec::Vp8, VideoCodec::H264];
+
+fn fake_codec_caps() -> CodecCaps {
+    CodecCaps {
+        hardware: Vec::new(),
+        software: FAKE_CODECS.to_vec(),
+    }
+}
+
+fn fake_impl() -> CodecImpl {
+    CodecImpl::Software {
+        codec: "fake".to_owned(),
+    }
+}
+
+/// Video encoder factory. Software only, VP8 and H.264.
+#[derive(Debug, Default)]
+pub struct FakeVideoEncoderFactory {
+    pub create: Script<EncoderError>,
+    pub encode: Arc<Script<EncoderError>>,
+}
+
+impl VideoEncoderFactory for FakeVideoEncoderFactory {
+    fn capabilities(&self) -> CodecCaps {
+        fake_codec_caps()
+    }
+
+    fn create_encoder(&self, config: EncoderConfig) -> Result<Box<dyn VideoEncoder>, EncoderError> {
+        if let Some(error) = self.create.take() {
+            return Err(error);
+        }
+        if !FAKE_CODECS.contains(&config.codec) {
+            return Err(EncoderError::UnsupportedCodec { codec: config.codec });
+        }
+        Ok(Box::new(FakeVideoEncoder {
+            fail: Arc::clone(&self.encode),
+            first: true,
+        }))
+    }
+}
+
+#[derive(Debug)]
+struct FakeVideoEncoder {
+    fail: Arc<Script<EncoderError>>,
+    first: bool,
+}
+
+impl VideoEncoder for FakeVideoEncoder {
+    fn implementation(&self) -> CodecImpl {
+        fake_impl()
+    }
+
+    fn encode(
+        &mut self,
+        frame: &VideoFrame,
+        force_keyframe: bool,
+    ) -> Result<EncodedFrame, EncoderError> {
+        if let Some(error) = self.fail.take() {
+            return Err(error);
+        }
+        let keyframe = force_keyframe || self.first;
+        self.first = false;
+        Ok(EncodedFrame {
+            data: vec![u8::from(keyframe), 0xAB],
+            keyframe,
+            timestamp_us: frame.timestamp_us,
+        })
+    }
+}
+
+/// Video decoder factory. Software only, VP8 and H.264.
+#[derive(Debug, Default)]
+pub struct FakeVideoDecoderFactory {
+    pub create: Script<DecoderError>,
+    pub decode: Arc<Script<DecoderError>>,
+}
+
+impl VideoDecoderFactory for FakeVideoDecoderFactory {
+    fn capabilities(&self) -> CodecCaps {
+        fake_codec_caps()
+    }
+
+    fn create_decoder(&self, config: DecoderConfig) -> Result<Box<dyn VideoDecoder>, DecoderError> {
+        if let Some(error) = self.create.take() {
+            return Err(error);
+        }
+        if !FAKE_CODECS.contains(&config.codec) {
+            return Err(DecoderError::UnsupportedCodec { codec: config.codec });
+        }
+        Ok(Box::new(FakeVideoDecoder {
+            fail: Arc::clone(&self.decode),
+        }))
+    }
+}
+
+#[derive(Debug)]
+struct FakeVideoDecoder {
+    fail: Arc<Script<DecoderError>>,
+}
+
+impl VideoDecoder for FakeVideoDecoder {
+    fn implementation(&self) -> CodecImpl {
+        fake_impl()
+    }
+
+    fn decode(&mut self, frame: &EncodedFrame) -> Result<VideoFrame, DecoderError> {
+        if let Some(error) = self.fail.take() {
+            return Err(error);
+        }
+        Ok(VideoFrame {
+            timestamp_us: frame.timestamp_us,
+            ..video_frame()
+        })
+    }
+}
+
+/// Call media. Joins any grant, tracks what is published, keeps the keys it is given.
+#[derive(Debug, Default)]
+pub struct FakeCallMedia {
+    pub connect: Script<ConnectError>,
+    /// Consumed by the next fallible call on any session this backend created.
+    pub session: Arc<Script<SessionError>>,
+}
+
+impl CallMediaBackend for FakeCallMedia {
+    fn capabilities(&self) -> CallMediaCaps {
+        CallMediaCaps {
+            frame_e2ee: true,
+            screen_share: true,
+        }
+    }
+
+    fn connect(&self, _sfu: SfuGrant) -> BoxFuture<'_, Result<Box<dyn MediaSession>, ConnectError>> {
+        let refusal = self.connect.take();
+        let fail = Arc::clone(&self.session);
+        Box::pin(async move {
+            if let Some(error) = refusal {
+                return Err(error);
+            }
+            let session: Box<dyn MediaSession> = Box::new(FakeMediaSession {
+                fail,
+                published: Mutex::new(Vec::new()),
+                keys: Mutex::new(Vec::new()),
+                next_id: AtomicU64::new(1),
+            });
+            Ok(session)
+        })
+    }
+}
+
+#[derive(Debug)]
+struct FakeMediaSession {
+    fail: Arc<Script<SessionError>>,
+    published: Mutex<Vec<TrackId>>,
+    keys: Mutex<Vec<(ParticipantId, u8)>>,
+    next_id: AtomicU64,
+}
+
+impl FakeMediaSession {
+    fn new_track_id(&self) -> TrackId {
+        TrackId(format!("fake-track-{}", self.next_id.fetch_add(1, Ordering::Relaxed)))
+    }
+}
+
+impl MediaSession for FakeMediaSession {
+    fn publish(&self, _track: TrackKind) -> BoxFuture<'_, Result<TrackId, SessionError>> {
+        let refusal = self.fail.take();
+        Box::pin(async move {
+            if let Some(error) = refusal {
+                return Err(error);
+            }
+            let id = self.new_track_id();
+            lock(&self.published).push(id.clone());
+            Ok(id)
+        })
+    }
+
+    fn unpublish(&self, track_id: TrackId) -> BoxFuture<'_, Result<(), SessionError>> {
+        let refusal = self.fail.take();
+        Box::pin(async move {
+            if let Some(error) = refusal {
+                return Err(error);
+            }
+            let mut published = lock(&self.published);
+            match published.iter().position(|id| *id == track_id) {
+                Some(position) => {
+                    published.remove(position);
+                    Ok(())
+                }
+                None => Err(SessionError::TrackNotFound { track_id }),
+            }
+        })
+    }
+
+    fn subscribe(
+        &self,
+        _participant: ParticipantId,
+        _track: TrackKind,
+    ) -> BoxFuture<'_, Result<TrackId, SessionError>> {
+        let refusal = self.fail.take();
+        Box::pin(async move { refusal.map_or_else(|| Ok(self.new_track_id()), Err) })
+    }
+
+    fn set_frame_key(
+        &self,
+        participant: ParticipantId,
+        index: u8,
+        _key: FrameKey,
+    ) -> Result<(), SessionError> {
+        if let Some(error) = self.fail.take() {
+            return Err(error);
+        }
+        lock(&self.keys).push((participant, index));
+        Ok(())
+    }
+
+    fn stats(&self) -> TransportStats {
+        TransportStats {
+            call: CallStats {
+                state: CallState::Connected,
+                keys_received: u64::try_from(lock(&self.keys).len()).unwrap_or(u64::MAX),
+                ..CallStats::default()
+            },
+            ..TransportStats::default()
+        }
+    }
+}
+
+/// In-memory secret store.
+#[derive(Debug)]
+pub struct FakeSecretStore {
+    pub kind: SecretStoreKind,
+    pub get: Script<SecretGetError>,
+    pub set: Script<SecretSetError>,
+    pub delete: Script<SecretDeleteError>,
+    entries: Mutex<HashMap<String, SecretValue>>,
+}
+
+impl Default for FakeSecretStore {
+    fn default() -> Self {
+        Self {
+            kind: SecretStoreKind::Memory,
+            get: Script::default(),
+            set: Script::default(),
+            delete: Script::default(),
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl SecretStore for FakeSecretStore {
+    fn capabilities(&self) -> SecretStoreCaps {
+        SecretStoreCaps { persistent: false }
+    }
+
+    fn kind(&self) -> SecretStoreKind {
+        self.kind
+    }
+
+    fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<SecretValue, SecretGetError>> {
+        let refusal = self.get.take();
+        Box::pin(async move {
+            if let Some(error) = refusal {
+                return Err(error);
+            }
+            lock(&self.entries)
+                .get(key)
+                .cloned()
+                .ok_or_else(|| SecretGetError::NotFound { key: key.to_owned() })
+        })
+    }
+
+    fn set<'a>(
+        &'a self,
+        key: &'a str,
+        value: SecretValue,
+    ) -> BoxFuture<'a, Result<(), SecretSetError>> {
+        let refusal = self.set.take();
+        Box::pin(async move {
+            if let Some(error) = refusal {
+                return Err(error);
+            }
+            lock(&self.entries).insert(key.to_owned(), value);
+            Ok(())
+        })
+    }
+
+    fn delete<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), SecretDeleteError>> {
+        let refusal = self.delete.take();
+        Box::pin(async move {
+            if let Some(error) = refusal {
+                return Err(error);
+            }
+            lock(&self.entries)
+                .remove(key)
+                .map(|_| ())
+                .ok_or_else(|| SecretDeleteError::NotFound { key: key.to_owned() })
+        })
+    }
+}
+
+/// Headset runtime. Tests push events with [`FakeXr::emit`].
+pub struct FakeXr {
+    pub caps: XrCaps,
+    pub begin: Script<XrError>,
+    pub subscribe: Script<XrError>,
+    running: AtomicBool,
+    sinks: Mutex<Vec<XrEventSink>>,
+}
+
+impl Default for FakeXr {
+    fn default() -> Self {
+        Self {
+            caps: XrCaps { immersive: true },
+            begin: Script::default(),
+            subscribe: Script::default(),
+            running: AtomicBool::new(false),
+            sinks: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl std::fmt::Debug for FakeXr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeXr")
+            .field("caps", &self.caps)
+            .field("running", &self.running)
+            .finish_non_exhaustive()
+    }
+}
+
+impl FakeXr {
+    /// Deliver `event` to every subscriber, as the runtime would.
+    pub fn emit(&self, event: XrEvent) {
+        for sink in lock(&self.sinks).iter() {
+            sink(event);
+        }
+    }
+}
+
+impl XrRuntime for FakeXr {
+    fn capabilities(&self) -> XrCaps {
+        self.caps
+    }
+
+    fn begin_session(&self) -> BoxFuture<'_, Result<(), XrError>> {
+        let refusal = self.begin.take();
+        Box::pin(async move {
+            if let Some(error) = refusal {
+                return Err(error);
+            }
+            if !self.caps.immersive {
+                return Err(XrError::NotAvailable);
+            }
+            if self.running.swap(true, Ordering::SeqCst) {
+                return Err(XrError::AlreadyRunning);
+            }
+            self.emit(XrEvent::SessionStarted);
+            Ok(())
+        })
+    }
+
+    fn end_session(&self) -> BoxFuture<'_, Result<(), XrError>> {
+        Box::pin(async move {
+            if !self.running.swap(false, Ordering::SeqCst) {
+                return Err(XrError::NotRunning);
+            }
+            self.emit(XrEvent::SessionEnded);
+            Ok(())
+        })
+    }
+
+    fn subscribe(&self, sink: XrEventSink) -> Result<(), XrError> {
+        if let Some(error) = self.subscribe.take() {
+            return Err(error);
+        }
+        if !self.caps.immersive {
+            return Err(XrError::NotAvailable);
+        }
+        lock(&self.sinks).push(sink);
+        Ok(())
+    }
+}

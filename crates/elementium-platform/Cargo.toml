@@ -14,5 +14,9 @@ elementium-types = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
+[dev-dependencies]
+# Enables the `fake` feature for this crate's own integration tests.
+elementium-platform = { workspace = true, features = ["fake"] }
+
 [lints]
 workspace = true
