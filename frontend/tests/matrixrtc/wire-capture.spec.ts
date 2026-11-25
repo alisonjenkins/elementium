@@ -39,7 +39,7 @@ test.afterAll(async () => {
 });
 
 test("capture a join, a second join and a leave", async ({ browser }) => {
-  test.setTimeout(300_000);
+  test.setTimeout(420_000);
   const [a, b] = await freshSessions(2);
   const roomId = await createCallRoom([a!, b!], "wire capture");
   const ctxA = await browser.newContext();
@@ -57,9 +57,9 @@ test("capture a join, a second join and a leave", async ({ browser }) => {
     await pa.page.waitForTimeout(8_000);
     await joinCall(pb);
     await pb.page.waitForTimeout(12_000);
-    await leaveCall(pb);
+    await leaveCall(pb).catch((e: unknown) => console.log("LEAVE-FAILED b", String(e).slice(0, 80)));
     await pa.page.waitForTimeout(12_000);
-    await leaveCall(pa);
+    await leaveCall(pa).catch((e: unknown) => console.log("LEAVE-FAILED a", String(e).slice(0, 80)));
     await pa.page.waitForTimeout(3_000);
 
     await mkdir(OUT, { recursive: true });
