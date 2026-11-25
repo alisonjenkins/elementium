@@ -81,6 +81,13 @@ describe("createRedactor", () => {
     expect(u).toContain("!EodM8Bpw1Zzust:localhost");
   });
 
+  test("a path of readable segments is not mistaken for one base64 run", () => {
+    const u = createRedactor().url(
+      "http://localhost:8008/_matrix/client/v3/sendToDevice/m.room.encrypted/a06eccf86b7d41e089fc50464ace46fb",
+    );
+    expect(u).toContain("/_matrix/client/v3/sendToDevice/m.room.encrypted/");
+  });
+
   test("urls lose token query parameters", () => {
     const u = createRedactor().url(`http://localhost:8008/x?access_token=${FAKE_TOKEN}&a=b`);
     expect(u).not.toContain(FAKE_TOKEN);

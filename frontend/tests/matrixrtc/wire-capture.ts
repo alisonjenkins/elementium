@@ -132,7 +132,9 @@ export function createRedactor(): Redactor {
     } catch {
       /* malformed escape: redact the raw text instead */
     }
-    return text(decoded);
+    // Per path segment: the base64 rules match `/`, so over a whole path they swallow a
+    // run such as `_matrix/client/v3/sendToDevice/m` and leave `<blob>.room.encrypted`.
+    return decoded.split("/").map(text).join("/");
   };
 
   return { value, text, url };
