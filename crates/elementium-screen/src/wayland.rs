@@ -14,7 +14,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use elementium_types::{CaptureSource, ElementiumError, I420Frame};
+use elementium_platform::{CaptureStartError, CaptureStopError, PickError};
+use elementium_types::{CaptureSource, I420Frame};
 
 use crate::traits::ScreenCapturer;
 
@@ -43,28 +44,21 @@ impl WaylandCapturer {
 /// are possible when several outputs are picked; the first is used, because everything
 /// above this expects a single video track.
 #[cfg(target_os = "linux")]
-async fn request_screencast_node() -> Result<u32, ElementiumError> {
+async fn request_screencast_node() -> Result<u32, CaptureStartError> {
     use ashpd::desktop::screencast::{
         CursorMode, Screencast, SelectSourcesOptions, SourceType, StartCastOptions,
     };
     use ashpd::desktop::CreateSessionOptions;
 
-    // Every `ashpd::Error` here is boxed as `ElementiumError::Backend`'s real, walkable
-    // source rather than stringified -- see that variant's doc for why boxing (not
-    // `elementium-types` naming `ashpd::Error` directly) is the right shape at this
-    // dependency boundary.
-    let backend = |description: &'static str| {
-        move |e: ashpd::Error| ElementiumError::Backend {
-            description: format!("{description}: {e}"),
-            cause: Box::new(e),
-        }
-    };
+    // Every `ashpd::Error` is mapped by `portal::start_error`: a cancel or denial gets its own
+    // variant, anything else keeps the real error as its source.
+    let backend = crate::portal::start_error;
 
-    let proxy = Screencast::new().await.map_err(backend("screencast portal unavailable"))?;
+    let proxy = Screencast::new().await.map_err(backend)?;
     let session = proxy
         .create_session(CreateSessionOptions::default())
         .await
-        .map_err(backend("could not create portal session"))?;
+        .map_err(backend)?;
 
     proxy
         .select_sources(
@@ -77,28 +71,25 @@ async fn request_screencast_node() -> Result<u32, ElementiumError> {
                 .set_persist_mode(ashpd::desktop::PersistMode::DoNot),
         )
         .await
-        .map_err(backend("portal rejected the source selection request"))?;
+        .map_err(backend)?;
 
     let response = proxy
         .start(&session, None, StartCastOptions::default())
         .await
-        .map_err(backend("portal rejected the start request"))?
+        .map_err(backend)?
         .response()
-        .map_err(backend("portal exchange failed"))?;
+        .map_err(backend)?;
 
+    // No stream selected means the picker was closed without a choice.
     response
         .streams()
         .first()
         .map(ashpd::desktop::screencast::Stream::pipe_wire_node_id)
-        .ok_or_else(|| {
-            ElementiumError::InvalidSource(
-                "the portal returned no streams; the picker was probably cancelled".to_owned(),
-            )
-        })
+        .ok_or(CaptureStartError::Cancelled)
 }
 
 impl ScreenCapturer for WaylandCapturer {
-    fn sources(&self) -> Result<Vec<CaptureSource>, ElementiumError> {
+    fn sources(&self) -> Result<Vec<CaptureSource>, PickError> {
         // Source selection is the portal's job, not ours: the compositor will not tell an
         // application what windows exist, and showing our own list would either be empty or
         // a lie. An empty list here means "ask the portal", which `start` does.
@@ -109,10 +100,13 @@ impl ScreenCapturer for WaylandCapturer {
         &mut self,
         _source_id: &str,
         callback: Box<dyn Fn(I420Frame) + Send>,
-    ) -> Result<(), ElementiumError> {
+    ) -> Result<(), CaptureStartError> {
         tracing::info!("Requesting a screencast session from the XDG desktop portal");
 
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| CaptureStartError::Backend { source: Box::new(e) })?;
 
         let node_id = runtime
             .block_on(request_screencast_node())
@@ -121,10 +115,7 @@ impl ScreenCapturer for WaylandCapturer {
         tracing::info!(node_id, "Portal granted a screencast stream");
 
         let capture = elementium_media::pipewire_capture::PipewireCapturer::start(node_id)
-            .map_err(|e| ElementiumError::Backend {
-                description: format!("PipeWire screencast capture failed: {e}"),
-                cause: Box::new(e),
-            })?;
+            .map_err(|e| CaptureStartError::Backend { source: Box::new(e) })?;
 
         self.running.store(true, Ordering::SeqCst);
         let running = Arc::clone(&self.running);
@@ -146,13 +137,153 @@ impl ScreenCapturer for WaylandCapturer {
                 }
                 capture.stop();
                 tracing::info!("Wayland screencast pump stopped");
-            })?;
+            })
+            .map_err(|e| CaptureStartError::Backend { source: Box::new(e) })?;
 
         Ok(())
     }
 
-    fn stop(&mut self) -> Result<(), ElementiumError> {
+    fn stop(&mut self) -> Result<(), CaptureStopError> {
         self.running.store(false, Ordering::SeqCst);
         Ok(())
+    }
+}
+
+/// Screen capture through the `XDG` `ScreenCast` portal, as a platform backend.
+///
+/// `pick` shows the portal's own picker and keeps the granted portal session until `start`
+/// claims it by the `PipeWire` node id the returned source carries. The portal does not name
+/// what was chosen, so the source's name is generic. It carries no application audio:
+/// the portal has none, and which application a window belongs to is not something it says
+/// (share audio is [`crate::share::PipewireShareAudio`]'s job), so `app_audio` is `false`.
+#[derive(Default)]
+pub struct WaylandScreenBackend {
+    /// Granted sessions waiting for `start`, by `PipeWire` node id.
+    pending: std::sync::Mutex<std::collections::HashMap<u32, crate::share::ShareSession>>,
+}
+
+/// What the portal backend can capture.
+pub const CAPS: elementium_platform::ScreenCaptureCaps = elementium_platform::ScreenCaptureCaps {
+    monitors: true,
+    windows: true,
+    app_audio: false,
+};
+
+fn pick_error_from_share(error: crate::share::ShareError) -> PickError {
+    match error {
+        crate::share::ShareError::Cancelled => PickError::Cancelled,
+        crate::share::ShareError::NoBackend(e) | crate::share::ShareError::Portal(e) => {
+            crate::portal::pick_error(e)
+        }
+        crate::share::ShareError::Capture { reason } => PickError::Picker {
+            source: reason.into(),
+        },
+    }
+}
+
+impl elementium_platform::ScreenCaptureBackend for WaylandScreenBackend {
+    fn capabilities(&self) -> elementium_platform::ScreenCaptureCaps {
+        CAPS
+    }
+
+    fn pick(
+        &self,
+        request: elementium_platform::PickRequest,
+    ) -> elementium_platform::BoxFuture<'_, Result<elementium_platform::ShareSource, PickError>>
+    {
+        Box::pin(async move {
+            if !request.monitors && !request.windows {
+                return Err(PickError::Unsupported);
+            }
+            let session = crate::share::start_share_for(request.monitors, request.windows)
+                .await
+                .map_err(pick_error_from_share)?;
+            let crate::share::ShareSource::Wayland { node_id } = *session.source() else {
+                return Err(PickError::Picker {
+                    source: "the portal session carries no PipeWire node".into(),
+                });
+            };
+            let id = node_id.to_string();
+            let source = match session.source_kind() {
+                Some(elementium_types::CaptureSourceKind::Window) => {
+                    elementium_platform::ShareSource::Window {
+                        id,
+                        title: "Shared window".to_owned(),
+                    }
+                }
+                _ => elementium_platform::ShareSource::Monitor {
+                    id,
+                    name: "Shared screen".to_owned(),
+                },
+            };
+            self.pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(node_id, session);
+            Ok(source)
+        })
+    }
+
+    fn start(
+        &self,
+        source: elementium_platform::ShareSource,
+        sink: elementium_platform::VideoFrameSink,
+    ) -> elementium_platform::BoxFuture<
+        '_,
+        Result<elementium_platform::CaptureHandle, CaptureStartError>,
+    > {
+        Box::pin(async move {
+            let (elementium_platform::ShareSource::Monitor { id, .. }
+            | elementium_platform::ShareSource::Window { id, .. }) = &source;
+            let gone = || CaptureStartError::SourceGone {
+                source_id: id.clone(),
+            };
+            let node_id: u32 = id.parse().map_err(|_| gone())?;
+            let session = self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&node_id)
+                .ok_or_else(gone)?;
+
+            // On failure `session` drops here, which closes the portal session.
+            let capture = elementium_media::pipewire_capture::PipewireCapturer::start(node_id)
+                .map_err(|e| CaptureStartError::Backend {
+                    source: Box::new(e),
+                })?;
+
+            let running = Arc::new(AtomicBool::new(true));
+            let pump_running = Arc::clone(&running);
+            std::thread::Builder::new()
+                .name("wayland-screencast".to_owned())
+                .spawn(move || {
+                    while pump_running.load(Ordering::SeqCst) {
+                        if let Some(frame) = capture.try_recv().and_then(|f| f.to_planar()) {
+                            sink(elementium_codec::i420_to_rgba(&frame));
+                        } else {
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                        }
+                    }
+                    capture.stop();
+                    tracing::info!("Wayland screencast pump stopped");
+                })
+                .map_err(|e| CaptureStartError::Backend {
+                    source: Box::new(e),
+                })?;
+
+            // Closing the portal session is async; hand it to the runtime `start` ran on.
+            let runtime = tokio::runtime::Handle::try_current().ok();
+            Ok(elementium_platform::CaptureHandle::new(move || {
+                running.store(false, Ordering::SeqCst);
+                match runtime {
+                    Some(runtime) => {
+                        runtime.spawn(session.close());
+                    }
+                    // No runtime to await on: `ShareSession`'s `Drop` logs that it cannot.
+                    None => drop(session),
+                }
+                Ok(())
+            }))
+        })
     }
 }

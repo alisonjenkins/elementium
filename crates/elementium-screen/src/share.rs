@@ -241,10 +241,36 @@ impl Drop for ShareSession {
 /// the specific stage that failed -- see [`ShareError`].
 #[cfg(target_os = "linux")]
 pub async fn start_share() -> Result<ShareSession, ShareError> {
+    start_share_for(true, true).await
+}
+
+/// [`start_share`], offering only the kinds of source asked for.
+///
+/// With neither `monitors` nor `windows` the portal would be asked for nothing, so that is
+/// refused as [`ShareError::Capture`] before the portal is contacted.
+///
+/// # Errors
+///
+/// As [`start_share`].
+#[cfg(target_os = "linux")]
+pub async fn start_share_for(monitors: bool, windows: bool) -> Result<ShareSession, ShareError> {
     use ashpd::desktop::screencast::{
         CursorMode, Screencast, SelectSourcesOptions, SourceType, StartCastOptions,
     };
     use ashpd::desktop::CreateSessionOptions;
+
+    let mut source_types = ashpd::enumflags2::BitFlags::<SourceType>::empty();
+    if monitors {
+        source_types |= SourceType::Monitor;
+    }
+    if windows {
+        source_types |= SourceType::Window;
+    }
+    if source_types.is_empty() {
+        return Err(ShareError::Capture {
+            reason: "neither monitors nor windows were asked for".to_owned(),
+        });
+    }
 
     tracing::info!("requesting a screencast session from the XDG desktop portal");
 
@@ -278,7 +304,7 @@ pub async fn start_share() -> Result<ShareSession, ShareError> {
                 .set_cursor_mode(CursorMode::Embedded)
                 // Both, so the compositor's picker can offer window selection where it has it.
                 // Which of the two the user actually chose comes back on the stream.
-                .set_sources(SourceType::Monitor | SourceType::Window)
+                .set_sources(source_types)
                 // Single source: the rest of the pipeline publishes one video track.
                 .set_multiple(false)
                 // Not persisted. A restore token would let a later share reuse this grant
@@ -400,6 +426,213 @@ pub fn start_x11_share(source_id: Option<&str>) -> Result<ShareSession, ShareErr
 pub fn start_x11_share(_source_id: Option<&str>) -> Result<ShareSession, ShareError> {
     Err(ShareError::NoBackend)
 }
+
+/// Share audio over `PipeWire`: one application's playback stream, never the desktop mix.
+///
+/// # What is and is not offered
+///
+/// `application` is `true`: [`list_audio_sources`] finds each application's own
+/// `Stream/Output/Audio` node and [`PipewireAudioCapture`] connects to it alone.
+///
+/// `system_mix` is `false`, deliberately. The only desktop mix `PipeWire` hands out is a sink's
+/// monitor, and a sink monitor carries everything routed to that sink, Elementium's own
+/// playback of the far end included. Capturing it would send the call back to the people in
+/// it, which the [`ShareAudioBackend`] contract forbids, and nothing in `elementium-media`
+/// can leave one stream out of a monitor. So a monitor share, or a window whose application
+/// cannot be told apart, carries [`AudioScope::NoAudio`] and the user is told that before
+/// anything is published, instead of being sent more audio than they chose.
+///
+/// # Matching a window to an application
+///
+/// The portal names no process for a window, so a window is matched to the application whose
+/// stream name or description appears in the window's title, ignoring case. When several
+/// match, the longest name wins. That is a heuristic: when it finds nothing the answer is
+/// `NoAudio`, never a guess.
+#[cfg(target_os = "linux")]
+pub struct PipewireShareAudio {
+    lister: AudioLister,
+    own_pid: u32,
+}
+
+#[cfg(target_os = "linux")]
+type AudioLister = std::sync::Arc<
+    dyn Fn() -> Result<
+            Vec<elementium_media::pipewire_nodes::PipewireAudioSource>,
+            elementium_media::pipewire_nodes::PipewireError,
+        > + Send
+        + Sync,
+>;
+
+#[cfg(target_os = "linux")]
+impl PipewireShareAudio {
+    /// Share audio from the live `PipeWire` graph, leaving out this process's own streams.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_lister(
+            std::sync::Arc::new(elementium_media::pipewire_nodes::list_audio_sources),
+            std::process::id(),
+        )
+    }
+
+    /// Share audio from nodes found by `lister`, leaving out streams owned by `own_pid`.
+    /// For tests, which have no `PipeWire` graph.
+    #[must_use]
+    pub fn with_lister(lister: AudioLister, own_pid: u32) -> Self {
+        Self { lister, own_pid }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Default for PipewireShareAudio {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The scope sharing `source` would carry, given the audio nodes that exist.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn scope_for_source(
+    source: &elementium_platform::ShareSource,
+    nodes: &[elementium_media::pipewire_nodes::PipewireAudioSource],
+    own_pid: u32,
+) -> elementium_platform::AudioScope {
+    use elementium_platform::{AudioScope, ShareSource};
+
+    let ShareSource::Window { title, .. } = source else {
+        // A monitor would take the desktop mix, which includes our own playback.
+        return AudioScope::NoAudio;
+    };
+    let title = title.to_lowercase();
+    application_streams(nodes, own_pid)
+        .filter(|node| {
+            [&node.name, &node.description]
+                .iter()
+                .any(|label| !label.is_empty() && title.contains(&label.to_lowercase()))
+        })
+        .max_by_key(|node| node.name.len())
+        .map_or(AudioScope::NoAudio, |node| AudioScope::Application {
+            name: node.name.clone(),
+        })
+}
+
+/// Playback streams of other applications: never a sink, never one of ours.
+#[cfg(target_os = "linux")]
+fn application_streams(
+    nodes: &[elementium_media::pipewire_nodes::PipewireAudioSource],
+    own_pid: u32,
+) -> impl Iterator<Item = &elementium_media::pipewire_nodes::PipewireAudioSource> {
+    use elementium_media::pipewire_nodes::AudioSourceClass;
+
+    nodes.iter().filter(move |node| {
+        node.class == AudioSourceClass::AppStream && node.application_pid != Some(own_pid)
+    })
+}
+
+/// The node that carries `scope`.
+///
+/// # Errors
+///
+/// [`elementium_platform::ShareAudioError::ScopeUnavailable`] for a scope this backend cannot
+/// capture, or an application with no stream of its own.
+#[cfg(target_os = "linux")]
+pub fn select_node<'a>(
+    scope: &elementium_platform::AudioScope,
+    nodes: &'a [elementium_media::pipewire_nodes::PipewireAudioSource],
+    own_pid: u32,
+) -> Result<
+    &'a elementium_media::pipewire_nodes::PipewireAudioSource,
+    elementium_platform::ShareAudioError,
+> {
+    use elementium_platform::{AudioScope, ShareAudioError};
+
+    let AudioScope::Application { name } = scope else {
+        return Err(ShareAudioError::ScopeUnavailable {
+            scope: scope.clone(),
+        });
+    };
+    application_streams(nodes, own_pid)
+        .find(|node| &node.name == name)
+        .ok_or_else(|| ShareAudioError::ScopeUnavailable {
+            scope: scope.clone(),
+        })
+}
+
+#[cfg(target_os = "linux")]
+impl elementium_platform::ShareAudioBackend for PipewireShareAudio {
+    fn capabilities(&self) -> elementium_platform::ShareAudioCaps {
+        elementium_platform::ShareAudioCaps {
+            application: true,
+            system_mix: false,
+        }
+    }
+
+    fn scope_for(
+        &self,
+        source: &elementium_platform::ShareSource,
+    ) -> elementium_platform::AudioScope {
+        // Not knowing the graph is not a reason to send audio nobody chose: no audio.
+        let nodes = (self.lister)().unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not list PipeWire audio nodes; the share carries no audio");
+            Vec::new()
+        });
+        scope_for_source(source, &nodes, self.own_pid)
+    }
+
+    fn start(
+        &self,
+        scope: elementium_platform::AudioScope,
+        sink: elementium_platform::AudioFrameSink,
+    ) -> elementium_platform::BoxFuture<
+        '_,
+        Result<elementium_platform::CaptureHandle, elementium_platform::ShareAudioError>,
+    > {
+        use elementium_media::pipewire_audio::{AudioSourceKind, PipewireAudioCapture};
+        use elementium_platform::{CaptureHandle, ShareAudioError};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let backend_error = |source: Box<dyn std::error::Error + Send + Sync>| {
+            ShareAudioError::Backend { source }
+        };
+        Box::pin(async move {
+            // Listing waits for the graph to settle, so it must not hold an async worker.
+            let lister = std::sync::Arc::clone(&self.lister);
+            let nodes = tokio::task::spawn_blocking(move || lister())
+                .await
+                .map_err(|e| backend_error(Box::new(e)))?
+                .map_err(|e| backend_error(Box::new(e)))?;
+            let node = select_node(&scope, &nodes, self.own_pid)?;
+            let node_id = node.node_id;
+
+            let capture = PipewireAudioCapture::start(node_id, AudioSourceKind::AppStream)
+                .map_err(|e| backend_error(Box::new(e)))?;
+            let running = std::sync::Arc::new(AtomicBool::new(true));
+            let pump_running = std::sync::Arc::clone(&running);
+            std::thread::Builder::new()
+                .name("share-audio".to_owned())
+                .spawn(move || {
+                    while pump_running.load(Ordering::SeqCst) {
+                        if let Some(frame) = capture.try_recv() {
+                            sink(frame);
+                        } else {
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                        }
+                    }
+                    capture.stop();
+                    tracing::info!(node_id, "share audio capture stopped");
+                })
+                .map_err(|e| backend_error(Box::new(e)))?;
+            Ok(CaptureHandle::new(move || {
+                running.store(false, Ordering::SeqCst);
+                Ok(())
+            }))
+        })
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "share_audio_tests.rs"]
+mod audio_tests;
 
 #[cfg(test)]
 mod tests {

@@ -4470,6 +4470,7 @@ dependencies = [
  "ashpd",
  "elementium-codec",
  "elementium-media",
+ "elementium-platform",
  "elementium-types",
  "thiserror 2.0.21",
  "tokio",
