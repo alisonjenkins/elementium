@@ -9,8 +9,9 @@
 #![allow(clippy::module_name_repetitions)]
 
 pub mod capture;
-pub mod maybe_send;
+pub mod codec;
 pub mod devices;
+pub mod maybe_send;
 pub mod screen;
 pub mod share_audio;
 
@@ -18,12 +19,15 @@ pub mod share_audio;
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 pub use capture::{AudioFrameSink, CaptureHandle, CaptureStopError, VideoFrameSink};
+pub use codec::{
+    CodecCaps, CodecImpl, DecoderError, EncoderError, VideoDecoderFactory, VideoEncoderFactory,
+};
 pub use devices::{
     AudioDeviceError, AudioDevices, AudioDevicesCaps, AudioPlayback, CameraBackend, CameraCaps,
     CameraError,
 };
-pub use share_audio::{AudioScope, ShareAudioBackend, ShareAudioCaps, ShareAudioError};
 pub use maybe_send::{BoxFnOnce, BoxFuture, MaybeSend, MaybeSync, Sink};
 pub use screen::{
     CaptureStartError, PickError, PickRequest, ScreenCaptureBackend, ScreenCaptureCaps, ShareSource,
 };
+pub use share_audio::{AudioScope, ShareAudioBackend, ShareAudioCaps, ShareAudioError};
