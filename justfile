@@ -8,6 +8,11 @@ list:
 dev:
     cargo tauri dev
 
+# Run the new Bevy app with the fast-compile `dev` feature (dynamic linking, R12). It takes
+# over the name `dev` in phase 5, when the Tauri recipe above is retired.
+app-dev:
+    cargo run -p elementium-app --features dev
+
 # Run against the local MatrixRTC stack in test-env/ rather than a real homeserver.
 #
 # Brings the stack up, points Element Web at it, and creates participants. Use this
