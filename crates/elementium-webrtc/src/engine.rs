@@ -70,11 +70,7 @@ pub enum IoCommand {
     /// The track key is here for the same class of reason: a camera frame and a screen
     /// frame are both video, and sending one down the other's m-line fails in a way only
     /// the receivers can see.
-    WriteVideo(
-        MediaTrackKey,
-        PlaintextMedia,
-        elementium_codec::VideoCodec,
-    ),
+    WriteVideo(MediaTrackKey, PlaintextMedia, elementium_codec::VideoCodec),
     /// Shut down the I/O loop.
     Shutdown,
 }
@@ -576,6 +572,40 @@ fn handle_write_audio(
     dispatch_audio_write(handle, cmd_rx, pacing, key, frames);
 }
 
+/// Encrypt one queued video frame and write it to the connection.
+fn handle_write_video(
+    handle: &PeerConnectionHandle,
+    e2ee: Option<&E2eeContext>,
+    key: MediaTrackKey,
+    frame: PlaintextMedia,
+    codec: elementium_codec::VideoCodec,
+) {
+    let Some(kind) = crate::e2ee_io::video_media_kind(codec) else {
+        tracing::warn!(
+            reason = "no_e2ee_framing_for_codec",
+            codec = codec.sdp_name(),
+            "Dropping outbound video frame: this codec has no E2EE framing"
+        );
+        return;
+    };
+    // Read before encryption: H.264's NAL headers are not in the clear afterwards.
+    let keyframe = crate::video_pipeline::is_keyframe(codec, frame.as_bytes());
+    let bytes = frame.as_bytes().len();
+    let track = lock_pc(handle).diagnostics.outbound(key);
+    let Some(data) = encrypt_or_drop(e2ee, frame, kind, "video") else {
+        track.record_encrypt_failure();
+        return;
+    };
+    let mut pc = lock_pc(handle);
+    match peer_connection::write_video(&mut pc, key, &data, codec) {
+        Ok(()) => track.record_frame_written(Instant::now(), keyframe, bytes),
+        Err(e) => {
+            track.record_write_failure();
+            tracing::debug!("write_video: {e}");
+        }
+    }
+}
+
 /// Drain any pending I/O commands (non-blocking). Returns `true` if the
 /// I/O loop should shut down.
 fn drain_io_commands(
@@ -607,21 +637,7 @@ fn drain_io_commands(
                 }
             }
             Ok(IoCommand::WriteVideo(key, frame, codec)) => {
-                let Some(kind) = crate::e2ee_io::video_media_kind(codec) else {
-                    tracing::warn!(
-                        reason = "no_e2ee_framing_for_codec",
-                        codec = codec.sdp_name(),
-                        "Dropping outbound video frame: this codec has no E2EE framing"
-                    );
-                    continue;
-                };
-                let Some(data) = encrypt_or_drop(e2ee, frame, kind, "video") else {
-                    continue;
-                };
-                let mut pc = lock_pc(handle);
-                if let Err(e) = peer_connection::write_video(&mut pc, key, &data, codec) {
-                    tracing::debug!("write_video: {e}");
-                }
+                handle_write_video(handle, e2ee, key, frame, codec);
             }
             Ok(IoCommand::Shutdown) => {
                 tracing::info!(reason = "shutdown_command", "peer connection closed");
@@ -680,7 +696,9 @@ fn io_loop(
             match peer_connection::poll_once(&mut pc, socket, &mut recv_buf) {
                 Ok((events, deadline)) => {
                     for event in events {
-                        let Some(event) = maybe_decrypt_event(event, e2ee.as_context()) else {
+                        let Some(event) =
+                            maybe_decrypt_event(event, e2ee.as_context(), &pc.diagnostics)
+                        else {
                             continue;
                         };
                         // Media is droppable under backpressure; control is not. Splitting
@@ -746,6 +764,62 @@ fn io_loop(
 }
 
 #[cfg(test)]
+mod outbound_video_counting_tests {
+    use super::handle_write_video;
+    use crate::peer_connection::{PeerConnectionHandle, create_peer_connection};
+    use elementium_codec::VideoCodec;
+    use elementium_e2ee::{E2eeContext, E2eeOptions};
+    use elementium_types::{MediaTrackKey, PlaintextMedia};
+    use std::sync::{Arc, Mutex};
+
+    fn handle() -> PeerConnectionHandle {
+        Arc::new(Mutex::new(create_peer_connection("pc-test".to_owned())))
+    }
+
+    fn snapshot(handle: &PeerConnectionHandle) -> crate::video_pipeline::OutboundVideoSnapshot {
+        handle
+            .lock()
+            .map(|pc| pc.diagnostics.outbound(MediaTrackKey::camera()).snapshot())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_write_the_connection_refuses_is_a_write_failure() {
+        let handle = handle();
+        // No m-line has been negotiated, so the write has nowhere to go.
+        handle_write_video(
+            &handle,
+            None,
+            MediaTrackKey::camera(),
+            PlaintextMedia::from_encoder(vec![0x10; 32]),
+            VideoCodec::Vp8,
+        );
+
+        let s = snapshot(&handle);
+        assert_eq!(s.write_failures, 1);
+        assert_eq!(s.encrypt_failures, 0);
+        assert_eq!(s.frames_written, 0);
+    }
+
+    #[test]
+    fn a_frame_that_cannot_be_encrypted_is_an_encrypt_failure() {
+        let handle = handle();
+        let no_keys = E2eeContext::new(E2eeOptions::default());
+        handle_write_video(
+            &handle,
+            Some(&no_keys),
+            MediaTrackKey::camera(),
+            PlaintextMedia::from_encoder(vec![0x10; 32]),
+            VideoCodec::Vp8,
+        );
+
+        let s = snapshot(&handle);
+        assert_eq!(s.encrypt_failures, 1);
+        assert_eq!(s.write_failures, 0, "it never reached the writer");
+    }
+}
+
+#[cfg(test)]
 mod audio_pace_tests {
     use super::{
         AUDIO_PACE_EARLY_BELOW, AUDIO_PACE_MAX_BACKLOG, AudioPaceDecision, decide_audio_pace,
@@ -784,8 +858,7 @@ mod audio_pace_tests {
     #[test]
     fn already_late_frame_is_never_deferred_regardless_of_backlog() {
         for backlog_depth in [1, AUDIO_PACE_MAX_BACKLOG, AUDIO_PACE_MAX_BACKLOG + 10] {
-            let decision =
-                decide_audio_pace(true, Duration::from_millis(1), backlog_depth, true);
+            let decision = decide_audio_pace(true, Duration::from_millis(1), backlog_depth, true);
             assert_eq!(
                 decision,
                 AudioPaceDecision::Send,
@@ -850,9 +923,12 @@ mod socket_setup_tests {
     /// address, not just avoid erroring.
     #[test]
     fn a_clean_bind_reports_its_own_local_address() {
-        let (socket, addr) =
-            bind_socket("127.0.0.1:0", SocketRole::Connection).expect("ephemeral bind must succeed");
-        assert_eq!(socket.local_addr().expect("bound socket has a local addr"), addr);
+        let (socket, addr) = bind_socket("127.0.0.1:0", SocketRole::Connection)
+            .expect("ephemeral bind must succeed");
+        assert_eq!(
+            socket.local_addr().expect("bound socket has a local addr"),
+            addr
+        );
     }
 
     /// `role` and `step` must both reach the message, not just one of them -- a reader

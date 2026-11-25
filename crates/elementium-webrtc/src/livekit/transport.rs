@@ -352,6 +352,7 @@ fn pc_io_loop(
                         if let Some(event) = log_and_decrypt_event(
                             event,
                             e2ee.as_context(),
+                            &pc.diagnostics,
                             &mut inbound_audio_count,
                         ) && event_tx.try_send(event).is_err()
                         {
@@ -469,7 +470,18 @@ fn write_encrypted_or_drop(
         }
     };
 
+    let video_track = match what {
+        WriteKind::Audio => None,
+        WriteKind::Video(codec) => Some((
+            lock_pc(handle).diagnostics.outbound(key),
+            crate::video_pipeline::is_keyframe(codec, data.as_bytes()),
+            data.as_bytes().len(),
+        )),
+    };
     let Some(data) = crate::e2ee_io::encrypt_or_drop(e2ee, data, kind, label) else {
+        if let Some((track, _, _)) = &video_track {
+            track.record_encrypt_failure();
+        }
         counters.encrypt_dropped = counters.encrypt_dropped.saturating_add(1);
         counters.last_failure = Some("e2ee encryption failed".to_owned());
         if counters
@@ -488,6 +500,12 @@ fn write_encrypted_or_drop(
             WriteKind::Video(codec) => peer_connection::write_video(&mut pc, key, &data, codec),
         }
     };
+    if let Some((track, keyframe, bytes)) = &video_track {
+        match &result {
+            Ok(()) => track.record_frame_written(std::time::Instant::now(), *keyframe, *bytes),
+            Err(_) => track.record_write_failure(),
+        }
+    }
     match result {
         Ok(()) => counters.written = counters.written.saturating_add(1),
         Err(e) => {
@@ -510,6 +528,7 @@ fn write_encrypted_or_drop(
 fn log_and_decrypt_event(
     event: crate::peer_connection::WirePcEvent,
     e2ee: Option<&E2eeContext>,
+    diagnostics: &crate::video_pipeline::PcDiagnostics,
     inbound_audio_count: &mut u64,
 ) -> Option<PcEvent> {
     if let PcEvent::AudioData { ref data, .. } = event {
@@ -523,7 +542,7 @@ fn log_and_decrypt_event(
             );
         }
     }
-    let decrypted = crate::e2ee_io::maybe_decrypt_event(event, e2ee);
+    let decrypted = crate::e2ee_io::maybe_decrypt_event(event, e2ee, diagnostics);
     if let Some(PcEvent::AudioData { ref data, .. }) = decrypted
         && inbound_audio_count.is_multiple_of(100)
     {
@@ -635,7 +654,10 @@ mod subscriber_offer_error_tests {
     fn no_answer_produced_converts_into_the_sdp_variant() {
         let err = WebRtcError::from(SubscriberOfferError::NoAnswerProduced);
         assert!(
-            matches!(err, WebRtcError::Sdp(SubscriberOfferError::NoAnswerProduced)),
+            matches!(
+                err,
+                WebRtcError::Sdp(SubscriberOfferError::NoAnswerProduced)
+            ),
             "{err:?}"
         );
     }

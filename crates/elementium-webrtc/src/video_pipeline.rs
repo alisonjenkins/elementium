@@ -24,6 +24,8 @@ use crate::peer_connection::PcEvent;
 pub struct VideoPipeline {
     /// Whether playback (decode) is active.
     playback_active: bool,
+    /// Where decoded frames are counted, if anyone is keeping count.
+    diagnostics: Option<Arc<PcDiagnostics>>,
 }
 
 impl VideoPipeline {
@@ -31,7 +33,15 @@ impl VideoPipeline {
     pub const fn new() -> Self {
         Self {
             playback_active: false,
+            diagnostics: None,
         }
+    }
+
+    /// Count decoded frames per track in `diagnostics`.
+    #[must_use]
+    pub fn with_diagnostics(mut self, diagnostics: Arc<PcDiagnostics>) -> Self {
+        self.diagnostics = Some(diagnostics);
+        self
     }
 
     /// Start the playback (decode) pipeline: peer connection → VP8 decode → frame buffer.
@@ -55,6 +65,7 @@ impl VideoPipeline {
             return None;
         }
         self.playback_active = true;
+        let diagnostics = self.diagnostics.clone();
 
         Some(std::thread::spawn(move || {
             // One decoder per remote track (`mid`), not one shared decoder for the whole
@@ -121,6 +132,9 @@ impl VideoPipeline {
                         Ok(frames) => {
                             for i420_frame in frames {
                                 tally.0 = tally.0.saturating_add(1);
+                                if let Some(d) = &diagnostics {
+                                    d.inbound(&mid).record_decoded();
+                                }
                                 // Convert I420 to RGBA for display
                                 let rgba_frame = elementium_codec::i420_to_rgba(&i420_frame);
 
@@ -439,6 +453,29 @@ impl PcDiagnostics {
     }
 }
 
+/// Whether an encoded frame decodes without any earlier one, read from the bytes.
+///
+/// The transport receives frames as bytes with no flag, and the cheapest honest answer is
+/// the one the codec itself gives. Must be given the frame before encryption: H.264's
+/// NAL headers are not in the clear once the payload is encrypted.
+#[must_use]
+pub fn is_keyframe(codec: VideoCodec, frame: &[u8]) -> bool {
+    match codec {
+        // RFC 6386 section 9.1: bit 0 of the frame tag is 0 for a key frame.
+        VideoCodec::Vp8 => frame.first().is_some_and(|b| b & 0x01 == 0),
+        VideoCodec::H264 => annex_b_has_idr(frame),
+        VideoCodec::Av1 => false,
+    }
+}
+
+/// Whether an Annex B stream carries an IDR slice (NAL unit type 5).
+fn annex_b_has_idr(stream: &[u8]) -> bool {
+    stream.windows(4).any(|w| match w {
+        [0, 0, 1, header] => header & 0x1f == 5,
+        _ => false,
+    })
+}
+
 impl Default for VideoPipeline {
     fn default() -> Self {
         Self::new()
@@ -481,6 +518,74 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         handle.join().expect("the decode thread ended cleanly");
+    }
+
+    mod decode_counting {
+        use super::super::{PcDiagnostics, VideoFrameBuffer, VideoPipeline};
+        use crate::peer_connection::PcEvent;
+        use elementium_codec::{EncoderConfig, NegotiatedEncoder, VideoCodec, VideoEncoder};
+        use elementium_types::{I420Frame, PlaintextMedia};
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        #[test]
+        #[allow(clippy::expect_used)]
+        fn decoded_frames_are_counted_per_track() {
+            let (w, h) = (64_usize, 64_usize);
+            let uv = (w / 2) * (h / 2);
+            let frame = I420Frame::from_planes(
+                64,
+                64,
+                &vec![100; w * h],
+                &vec![128; uv],
+                &vec![128; uv],
+                0,
+            )
+            .expect("planes match");
+            let mut encoder = NegotiatedEncoder::new(
+                VideoCodec::Vp8,
+                EncoderConfig {
+                    width: 64,
+                    height: 64,
+                    bitrate_kbps: 300,
+                    max_framerate: 30,
+                },
+            )
+            .expect("encoder");
+            let packets = encoder.encode(&frame).expect("encode");
+            assert!(!packets.is_empty(), "the opening frame must produce output");
+
+            let diagnostics = Arc::new(PcDiagnostics::default());
+            let (tx, rx) = tokio::sync::mpsc::channel(8);
+            let frames: VideoFrameBuffer = Arc::new(Mutex::new(HashMap::new()));
+            let mut pipeline = VideoPipeline::new().with_diagnostics(Arc::clone(&diagnostics));
+            let handle = pipeline
+                .start_playback(rx, frames, "pc-test".to_owned())
+                .expect("a fresh pipeline starts playback");
+            for packet in packets {
+                tx.blocking_send(PcEvent::VideoData {
+                    mid: "7".to_owned(),
+                    data: PlaintextMedia::from_encoder(packet.data.as_bytes().to_vec()),
+                    codec: VideoCodec::Vp8,
+                })
+                .expect("the decode thread is listening");
+            }
+            drop(tx);
+
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !handle.is_finished() {
+                assert!(
+                    Instant::now() < deadline,
+                    "the decode thread did not finish"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            handle.join().expect("clean exit");
+
+            assert_eq!(diagnostics.inbound("7").snapshot().frames_decoded, 1);
+            assert_eq!(diagnostics.inbound("8").snapshot().frames_decoded, 0);
+        }
     }
 
     mod outbound_counters {
@@ -618,6 +723,45 @@ mod tests {
             let rates = s.rates_since(&s, Duration::ZERO);
             assert!(rates.fps_sent.abs() < f64::EPSILON);
             assert!(rates.bitrate_actual_kbps.abs() < f64::EPSILON);
+        }
+    }
+
+    mod keyframe_detection {
+        use super::super::is_keyframe;
+        use elementium_codec::VideoCodec;
+
+        #[test]
+        fn vp8_reads_the_frame_tag() {
+            assert!(
+                is_keyframe(VideoCodec::Vp8, &[0x10, 0, 0]),
+                "bit 0 clear is a key frame"
+            );
+            assert!(
+                !is_keyframe(VideoCodec::Vp8, &[0x11, 0, 0]),
+                "bit 0 set is a delta frame"
+            );
+            assert!(
+                !is_keyframe(VideoCodec::Vp8, &[]),
+                "no bytes is no keyframe"
+            );
+        }
+
+        #[test]
+        fn h264_finds_an_idr_after_either_start_code() {
+            let idr3 = [0, 0, 1, 0x65, 0xaa];
+            let idr4 = [0, 0, 0, 1, 0x65, 0xaa];
+            let sps_then_idr = [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x65, 9];
+            let delta = [0, 0, 0, 1, 0x41, 0xaa, 0xbb];
+            assert!(is_keyframe(VideoCodec::H264, &idr3));
+            assert!(is_keyframe(VideoCodec::H264, &idr4));
+            assert!(is_keyframe(VideoCodec::H264, &sps_then_idr));
+            assert!(!is_keyframe(VideoCodec::H264, &delta));
+            assert!(!is_keyframe(VideoCodec::H264, &[]));
+        }
+
+        #[test]
+        fn av1_is_never_called_a_keyframe() {
+            assert!(!is_keyframe(VideoCodec::Av1, &[0x10, 0, 0]));
         }
     }
 
