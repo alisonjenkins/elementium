@@ -362,6 +362,54 @@ https://bevy.org/news/bevy-0-20/. [confirmed]
   and `cargo test --doc` needs `rustc --print target-libdir` on `PATH` (R12 piece 1).
   The 0.20 feature guidance itself is still unverified by a 0.20 build until T002.
 
+**Measured** (2026-11-25, ali-desktop, `touch crates/elementium-app/src/ui/mod.rs` then
+`cargo build -p elementium-app --features dev`, `CARGO_BUILD_JOBS=8`, Bevy 0.20.1, stable
+1.97.1). **All numbers were taken under load**: two other tracks were building on the same 32
+cores, and the load average (`uptime`, 1/5/15 min) is given per set. Five runs per row; the
+figure is the median, the runs are in brackets.
+
+Stable toolchain (T006). The crate is a stub (an empty window plus one plugin), so these
+times are a floor: they will grow with the app.
+
+| Linker | `[profile.dev] opt-level` | Median | Runs (s) | Load before / after |
+|---|---|---|---|---|
+| mold | 0 | **3.26 s** | 10.56, 3.26, 3.63, 2.64, 2.55 | 37.3 / 43.3 |
+| mold | 0 (repeat) | **2.07 s** | 1.80, 1.79, 2.07, 5.47, 2.44 | 21.1 / 18.6 |
+| mold | 1 | **2.01 s** | 2.40, 2.16, 2.01, 2.00, 1.93 | 29.4 / 26.1 |
+| lld | 0 | **0.63 s** | 4.05, 0.72, 0.54, 0.63, 0.54 | 24.9 / 28.9 |
+| lld | 1 | **0.67 s** | 0.67, 0.74, 0.74, 0.64, 0.65 | 22.7 / 22.7 |
+
+A real edit (a colour constant, three edits in a row) with the kept setup: 0.54, 0.54,
+0.53 s, load 19.7 at the end. Same as the `touch` stand-in.
+
+Reading: lld beats mold here by about 3x, the reverse of Bevy's "mold up to 5x faster"
+note. A likely cause is that mold spawns a thread per core and suffers when the cores are
+busy, as they were; this is a hypothesis, not measured. `opt-level` 0 against 1 is within
+noise for lld. **Kept: lld, workspace `opt-level` left at 0.** `.cargo/config.toml` now
+uses `-fuse-ld=lld` and the devshell provides `lld`. Re-measure on a quiet machine, and
+again once the UI has real code in it; mold is a one-line change back.
+
+Nightly shell (T008), lld, `opt-level` 0, each extra alone and all together. The first
+run after a flag change includes rebuilds that spilled over, so the bimodal rows reflect
+load more than the setting:
+
+| Setup | Median | Runs (s) | Load before / after |
+|---|---|---|---|
+| nightly, LLVM, no extras | 3.67 s | 35.56, 3.67, 0.59, 3.86, 0.58 | 18.7 / 14.0 |
+| Cranelift only | 0.57 s | 0.55, 0.56, 0.63, 0.57, 0.58 | 14.0 / 13.2 |
+| `-Zshare-generics=y` only | 1.04 s | 5.57, 5.78, 0.76, 0.80, 1.04 | 39.3 / 41.2 |
+| `-Zthreads=8` only | 1.57 s | 6.01, 1.49, 1.87, 1.57, 1.27 | 27.5 / 32.3 |
+| all three | 1.02 s | 1.24, 0.97, 1.02, 1.00, 1.20 | 41.0 / 39.6 |
+
+Reading: no extra shows a gain larger than the load noise, because the stable setup is
+already at about 0.6 s on a stub crate and most of that is cargo's own start-up and the
+link. The nightly extras are not worth their cost today; revisit when the app is large.
+The nightly shell works (`nix develop .#nightly -c rustc -V` gives nightly 2026-08-05, and
+its `cargo` wrapper adds `.cargo/nightly.toml`).
+
+**Budget (T009)**: met by the lld setup at 0.5 to 0.7 s, so the Open Risk 6 fallbacks were
+not needed. SC-010 is a pass for the stub. It is not yet evidence for a large UI crate.
+
 **Rationale**: a 3D UI is tuned by eye, many times an hour. A slow loop slows every later
 phase, so it is set up first and measured.
 
