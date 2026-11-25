@@ -474,7 +474,17 @@ client written against last year's shapes would join rooms Element Call no longe
 (contracts/matrixrtc-wire.md, Test fixtures), so a later upstream change shows up as a
 failing test when the fixtures are re-captured.
 
-**Extensions**: none planned. Any we add will use the `io.elementium.*` namespace
-**[to confirm: the project's reversed domain]**, be recorded here with its reason, and
-degrade to plain MSC behaviour for clients without it.
+**Extensions**: none planned. Any we add will use the `io.elementium.*` namespace, be
+recorded here with its reason, and degrade to plain MSC behaviour for clients without it.
+The namespace is confirmed (2026-11-25) but provisional: the project is likely to be
+renamed, and the namespace follows the new name.
+
+- The prefix is defined once, as `EXTENSION_NAMESPACE` in
+  crates/elementium-matrixrtc/src/namespace.rs. Every extension event type and field name
+  is built from it, so a rename is a one-line change (constitution VI).
+- A rename is free only until an extension has been sent in real rooms. After that, old
+  events stay in room history and older copies of the app keep sending the old name. The
+  rename then needs a compatibility window: read both names, send only the new one, and
+  drop the old one in a recorded later release. So the rename should land before any
+  extension ships.
 

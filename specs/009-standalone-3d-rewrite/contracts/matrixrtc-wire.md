@@ -21,7 +21,7 @@ Each shape here is one of three kinds:
 |---|---|
 | Current | What the targeted MSC revision and current Element Call use. Sent and read. |
 | Legacy | Deprecated, kept only while a current client needs it. Read only, unless the capture shows a current client cannot see us without it. Its code names the client that needs it, and a removal task is recorded. |
-| Extension | Ours. Namespaced, recorded in research R15 with its reason, optional for other clients. None today. |
+| Extension | Ours. Namespaced under `EXTENSION_NAMESPACE` (crates/elementium-matrixrtc/src/namespace.rs, provisionally `io.elementium`), recorded in research R15 with its reason, optional for other clients. No extension name is written out anywhere else. None today. |
 
 ## 1. Transport discovery
 
