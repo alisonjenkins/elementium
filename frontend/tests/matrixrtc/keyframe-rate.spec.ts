@@ -49,6 +49,17 @@ const FIRST_FRAME_MS = 150_000;
  */
 const WATCH_MS = Number(process.env["ELEMENTIUM_KEYFRAME_WATCH_MS"] ?? "120000");
 const SAMPLE_EVERY_MS = 1000;
+/**
+ * How many browser participants receive Elementium's video. One by default: the question is
+ * about a single stream. `ELEMENTIUM_KEYFRAME_FAR=3` widens the SFU's fan-out, and every
+ * receiver is judged on its own. Provision enough testers (`ELEMENTIUM_TEST_PARTICIPANTS`).
+ */
+const FAR_COUNT = Number(process.env["ELEMENTIUM_KEYFRAME_FAR"] ?? "1");
+/**
+ * The width of Elementium's test feed. With several far participants each also receives the
+ * others' Chromium fake camera (640x480), so Elementium's stream is picked out by width.
+ */
+const ELEMENTIUM_FEED_WIDTH = 1280;
 
 interface Fixture {
   room_id: string;
@@ -62,7 +73,7 @@ interface InboundReading {
 }
 
 let app: ElementiumApp;
-let far: Participant;
+let far: Participant[] = [];
 let server: Awaited<ReturnType<typeof startElementWeb>>;
 let browserRef: Browser;
 
@@ -70,13 +81,14 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** The far end's reading of the one inbound video stream it has, or `undefined` before it exists. */
 async function readInbound(p: Participant): Promise<InboundReading | undefined> {
-  return p.widget().evaluate(async () => {
+  return p.widget().evaluate(async ([wanted, width]: [number, number]) => {
     const store = window as unknown as { __pcs?: RTCPeerConnection[] };
     for (const pc of store.__pcs ?? []) {
       const report = await pc.getStats();
       let found: InboundReading | undefined;
       report.forEach((r: Record<string, unknown>) => {
         if (r["type"] !== "inbound-rtp" || r["kind"] !== "video") return;
+        if (wanted > 1 && Number(r["frameWidth"] ?? 0) !== width) return;
         found = {
           pliCount: Number(r["pliCount"] ?? 0),
           framesDecoded: Number(r["framesDecoded"] ?? 0),
@@ -86,7 +98,7 @@ async function readInbound(p: Participant): Promise<InboundReading | undefined> 
       if (found) return found;
     }
     return undefined;
-  }) as Promise<InboundReading | undefined>;
+  }, [FAR_COUNT, ELEMENTIUM_FEED_WIDTH]) as Promise<InboundReading | undefined>;
 }
 
 test.describe.serial("the far end's keyframe requests", () => {
@@ -100,12 +112,16 @@ test.describe.serial("the far end's keyframe requests", () => {
     browserRef = browser;
     const env = JSON.parse(await readFile(FIXTURE, "utf8")) as Fixture;
 
-    // tester1 is Elementium's, from `scripts/patch-element-web.sh`; the next is the far end.
-    const who = (await freshSessions(2))[1]!;
+    // tester1 is Elementium's, from `scripts/patch-element-web.sh`; the rest are the far end.
+    const peers = (await freshSessions(FAR_COUNT + 1)).slice(1);
     server = await startElementWeb();
-    await ensureJoined(who, env.room_id);
-    far = await openRoomClean(await browserRef.newContext(), server, who, env.room_id);
-    await joinCall(far);
+    // One at a time: they share a homeserver and an SFU (see `app-call-video.spec.ts`).
+    for (const who of peers) {
+      await ensureJoined(who, env.room_id);
+      const p = await openRoomClean(await browserRef.newContext(), server, who, env.room_id);
+      await joinCall(p);
+      far.push(p);
+    }
 
     // A generated signal as the microphone, so only the camera is a real device.
     app = startElementium({
@@ -126,8 +142,8 @@ test.describe.serial("the far end's keyframe requests", () => {
 
     const deadline = Date.now() + FIRST_FRAME_MS;
     for (;;) {
-      const r = await readInbound(far);
-      if (r && r.framesDecoded > 0) break;
+      const all = await Promise.all(far.map((p) => readInbound(p)));
+      if (all.every((r) => r && r.framesDecoded > 0)) break;
       if (Date.now() > deadline) {
         throw new Error(`the far end decoded no frame of Elementium's video within ${FIRST_FRAME_MS}ms`);
       }
@@ -137,40 +153,46 @@ test.describe.serial("the far end's keyframe requests", () => {
 
   test.afterAll(async () => {
     await app?.stop();
-    await far?.context.close().catch(() => undefined);
+    for (const p of far) await p.context.close().catch(() => undefined);
     await server?.close();
   });
 
   test("asks for a keyframe no more than once per 30 s after the first 10 s, and keeps decoding", async () => {
     test.setTimeout(WATCH_MS + 5 * 60 * 1000);
 
-    const samples: FarEndSample[] = [];
+    const samples: FarEndSample[][] = far.map(() => []);
+    const lasts: (InboundReading | undefined)[] = far.map(() => undefined);
     const start = Date.now();
-    let last: InboundReading | undefined;
     while (Date.now() - start < WATCH_MS) {
-      last = (await readInbound(far)) ?? last;
-      if (last) {
-        samples.push({
-          atMs: Date.now() - start,
-          pliCount: last.pliCount,
-          framesDecoded: last.framesDecoded,
-        });
-      }
+      const readings = await Promise.all(far.map((p) => readInbound(p)));
+      readings.forEach((r, i) => {
+        lasts[i] = r ?? lasts[i];
+        const last = lasts[i];
+        if (last) {
+          samples[i]!.push({
+            atMs: Date.now() - start,
+            pliCount: last.pliCount,
+            framesDecoded: last.framesDecoded,
+          });
+        }
+      });
       await wait(SAMPLE_EVERY_MS);
     }
 
-    const first = samples[0];
-    const final = samples[samples.length - 1];
-    const summary =
-      first && final
-        ? `${samples.length} samples over ${((final.atMs - first.atMs) / 1000).toFixed(0)}s: ` +
-          `pliCount ${first.pliCount} -> ${final.pliCount}, ` +
-          `framesDecoded ${first.framesDecoded} -> ${final.framesDecoded}, ` +
-          `keyFramesDecoded ${last?.keyFramesDecoded ?? 0}`
+    const summaries = samples.map((s, i) => {
+      const first = s[0];
+      const final = s[s.length - 1];
+      return first && final
+        ? `${s.length} samples over ${((final.atMs - first.atMs) / 1000).toFixed(0)}s: ` +
+            `pliCount ${first.pliCount} -> ${final.pliCount}, ` +
+            `framesDecoded ${first.framesDecoded} -> ${final.framesDecoded}, ` +
+            `keyFramesDecoded ${lasts[i]?.keyFramesDecoded ?? 0}`
         : "no samples";
-    console.log(`  far end: ${summary}`);
+    });
+    const summary = summaries.map((s, i) => `receiver ${i + 1}: ${s}`).join("\n");
+    console.log(`  far end (${far.length} receivers):\n${summary}`);
 
-    const failures = judgeFarEnd(samples);
+    const failures = samples.flatMap((s, i) => judgeFarEnd(s).map((f) => `receiver ${i + 1}: ${f}`));
     const diagnostics = app.events
       .filter((e) => e.message === "call-diagnostics" && e.fields["scope"] === "outbound_video")
       .slice(-4)
