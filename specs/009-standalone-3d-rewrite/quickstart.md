@@ -110,7 +110,7 @@ contracts/matrixrtc-wire.md.
 ## 7. Retirement check (phase 5, SC-001)
 
 ```bash
-! rg -l "element-web|element-call|widget-api|tauri" --glob '!specs/**' --glob '!docs/**' --glob '!frontend/tests/**' --glob '!test-env/**' .
+! git grep -lE "element-web|element-call|widget-api|tauri" -- . ':!specs' ':!docs' ':!frontend/tests' ':!test-env'
 ```
 
 The only Element code left in the repository is the far-end test harness.

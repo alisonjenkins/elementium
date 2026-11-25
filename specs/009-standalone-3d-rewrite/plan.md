@@ -28,8 +28,8 @@ The approach has five parts:
 
 ## Technical Context
 
-**Language/Version**: Rust, stable toolchain (1.96.0 installed). Edition 2024 for new crates
-if the existing crates' edition allows a mixed workspace; otherwise match theirs.
+**Language/Version**: Rust, stable toolchain (1.96.0 installed). Workspace edition for new
+crates (`edition.workspace = true`, as the existing crates use).
 
 **Primary Dependencies**:
 

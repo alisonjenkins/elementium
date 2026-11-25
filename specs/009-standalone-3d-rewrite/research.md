@@ -342,6 +342,10 @@ Pieces:
 range in Alison's request is not on the page that was fetched. The 3 s budget is
 therefore ours, and the spike records the numbers it actually measures.
 
+**Source version**: the setup page fetched is written for Bevy 0.19 (its snippets show
+`bevy = "0.19"`). The feature name, profile and linker guidance above is therefore
+[unverified] for 0.20. The spike's first commit re-checks it against the 0.20 page.
+
 **Rationale**: a 3D UI is tuned by eye, many times an hour. A slow loop slows every later
 phase, so it is set up first and measured.
 
