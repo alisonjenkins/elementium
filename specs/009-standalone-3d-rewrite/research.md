@@ -183,11 +183,11 @@ The Bevy side swaps the newest frame into an image asset.
   RGBA copy per frame and is a later optimisation. Camera and screen sources, and H.264,
   are not exercised.
 
-**Go or no-go.** Bevy 0.20.1 is **go** for US1 to US4 on criteria 1, 2, 3, 5 and 6.
+**Go or no-go.** Bevy 0.20.1 is **go** for US1 to US4 on all six criteria.
 Both hand checks (legibility, and IME, selection and clipboard under Wayland) passed on
-2026-11-25, so the gate is open. Criterion 4 fails on the
-letter of the criterion (no released plugin for Bevy 0.20) and is raised above as a
-decision; it does not change the US1 to US4 plan.
+2026-11-25, so the gate is open. Criterion 4 passes only with bevy_oxr PR #212 as a git
+dependency, since no released plugin supports Bevy 0.20; moving to a release is a
+follow-up.
 
 **Rationale**: Bevy is the one Rust engine that targets all three surfaces on a single
 renderer (wgpu), and it has a maintained OpenXR path. The spec's Notes rule out Pharos's
