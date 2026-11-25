@@ -10,6 +10,7 @@ use elementium_media::audio_playback::AudioSink;
 use elementium_types::{MediaTrackKey, PlaintextMedia, VideoFrame, WireMedia};
 
 use crate::e2ee_io::{EncryptionPolicy, StartupHold, encrypt_or_drop, maybe_decrypt_event};
+use crate::livekit::LiveKitRoom;
 use crate::peer_connection::{
     self, PcEvent, PeerConnectionHandle, discover_and_add_srflx, lock_pc,
 };
@@ -874,36 +875,333 @@ fn io_loop(
 // elementium_platform::CallMediaBackend over LiveKit signalling and str0m.
 // ---------------------------------------------------------------------------------------
 
-/// Joins an SFU through [`LiveKitRoom`] and hands back a [`elementium_platform::MediaSession`].
+use elementium_platform::{BoxFuture, call_media as platform};
+
+/// How long [`LiveKitCallMedia::connect`] waits for the SFU before reporting
+/// [`platform::ConnectError::TimedOut`]: the websocket handshake plus the join response.
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Joins an SFU through [`LiveKitRoom`] and hands back a [`platform::MediaSession`].
 pub struct LiveKitCallMedia {
     connect_timeout: Duration,
+    e2ee: elementium_e2ee::E2eeOptions,
+}
+
+impl Default for LiveKitCallMedia {
+    fn default() -> Self {
+        Self::new(DEFAULT_CONNECT_TIMEOUT)
+    }
 }
 
 impl LiveKitCallMedia {
     #[must_use]
-    pub const fn new(connect_timeout: Duration) -> Self {
-        Self { connect_timeout }
+    pub fn new(connect_timeout: Duration) -> Self {
+        Self {
+            connect_timeout,
+            e2ee: elementium_e2ee::E2eeOptions::default(),
+        }
+    }
+
+    /// Use `options` for the frame key ring of every session this backend joins.
+    #[must_use]
+    pub fn with_e2ee_options(mut self, options: elementium_e2ee::E2eeOptions) -> Self {
+        self.e2ee = options;
+        self
     }
 }
 
-impl elementium_platform::CallMediaBackend for LiveKitCallMedia {
-    fn capabilities(&self) -> elementium_platform::CallMediaCaps {
-        elementium_platform::CallMediaCaps::default()
+/// Which [`platform::ConnectError`] a failed [`LiveKitRoom::connect`] is.
+///
+/// Only a rejected handshake says anything about the grant: the SFU answering the
+/// websocket upgrade with 401 or 403 is the token being refused. A transport-level failure
+/// (TCP, TLS) means the SFU was not reached. Everything else -- a malformed URL, a socket
+/// closed before the join response, a bad HTTP status that is not an auth failure -- is the
+/// signalling exchange going wrong, and keeps its cause.
+fn map_connect_error(url: &str, err: crate::error::WebRtcError) -> platform::ConnectError {
+    use crate::error::{SignalingError, WebRtcError};
+    use crate::livekit::SignalError;
+    use tokio_tungstenite::tungstenite::Error as WsError;
+
+    enum Kind {
+        Unauthorized,
+        Unreachable,
+        TimedOut,
+        Signalling,
+    }
+    let kind = match &err {
+        WebRtcError::Timeout(_) => Kind::TimedOut,
+        WebRtcError::Signaling(SignalingError {
+            source: SignalError::Handshake(ws),
+            ..
+        }) => match &**ws {
+            WsError::Http(resp) if matches!(resp.status().as_u16(), 401 | 403) => {
+                Kind::Unauthorized
+            }
+            WsError::Io(_) | WsError::Tls(_) => Kind::Unreachable,
+            _ => Kind::Signalling,
+        },
+        _ => Kind::Signalling,
+    };
+    match kind {
+        Kind::Unauthorized => platform::ConnectError::Unauthorized,
+        Kind::TimedOut => platform::ConnectError::TimedOut {
+            url: url.to_owned(),
+        },
+        Kind::Unreachable => platform::ConnectError::Unreachable {
+            url: url.to_owned(),
+            source: Box::new(err),
+        },
+        Kind::Signalling => platform::ConnectError::Signalling {
+            source: Box::new(err),
+        },
+    }
+}
+
+impl platform::CallMediaBackend for LiveKitCallMedia {
+    fn capabilities(&self) -> platform::CallMediaCaps {
+        platform::CallMediaCaps {
+            frame_e2ee: true,
+            screen_share: true,
+        }
     }
 
     fn connect(
         &self,
-        _sfu: elementium_platform::SfuGrant,
-    ) -> elementium_platform::BoxFuture<
-        '_,
-        Result<Box<dyn elementium_platform::MediaSession>, elementium_platform::ConnectError>,
-    > {
-        let _ = self.connect_timeout;
-        Box::pin(async {
-            Err(elementium_platform::ConnectError::Signalling {
-                source: "not implemented".into(),
-            })
+        sfu: platform::SfuGrant,
+    ) -> BoxFuture<'_, Result<Box<dyn platform::MediaSession>, platform::ConnectError>> {
+        Box::pin(async move {
+            let ctx = E2eeContext::new(self.e2ee.clone());
+            let attempt = LiveKitRoom::connect(
+                &sfu.url,
+                &sfu.token,
+                VideoFrameBuffer::default(),
+                elementium_types::CorrelationId::new(),
+                EncryptionPolicy::Encrypted(ctx.clone()),
+            );
+            let (room, events) = match tokio::time::timeout(self.connect_timeout, attempt).await {
+                Err(_elapsed) => {
+                    return Err(platform::ConnectError::TimedOut { url: sfu.url });
+                }
+                Ok(Err(e)) => return Err(map_connect_error(&sfu.url, e)),
+                Ok(Ok(joined)) => joined,
+            };
+            ctx.set_local_identity(&room.local_identity);
+            let session: Box<dyn platform::MediaSession> =
+                Box::new(LiveKitMediaSession::new(room, events, ctx));
+            Ok(session)
         })
+    }
+}
+
+/// Video published without a caller-chosen format: what the trait's `publish` can say.
+const DEFAULT_VIDEO_CODEC: elementium_codec::VideoCodec = elementium_codec::VideoCodec::Vp8;
+const DEFAULT_VIDEO_SIZE: (u32, u32) = (1280, 720);
+
+struct SessionState {
+    room: Option<LiveKitRoom>,
+    events: mpsc::UnboundedReceiver<crate::livekit::RoomEvent>,
+    /// `LiveKit` identities currently in the room, from the room's own events.
+    participants: std::collections::HashSet<String>,
+    published: HashMap<platform::TrackId, MediaTrackKey>,
+}
+
+impl SessionState {
+    /// Fold the room events seen since the last call into `participants`.
+    fn drain_events(&mut self) {
+        use crate::livekit::RoomEvent;
+        while let Ok(event) = self.events.try_recv() {
+            match event {
+                RoomEvent::ParticipantJoined { identity, .. } => {
+                    self.participants.insert(identity);
+                }
+                RoomEvent::ParticipantLeft { identity, .. } => {
+                    self.participants.remove(&identity);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// A joined `LiveKit` room seen as a [`platform::MediaSession`].
+pub struct LiveKitMediaSession {
+    state: Mutex<SessionState>,
+    e2ee: E2eeContext,
+}
+
+/// How the frame key ring names a participant: the `LiveKit` identity Element Call uses.
+fn identity_of(participant: &platform::ParticipantId) -> String {
+    format!("{}:{}", participant.user_id, participant.device_id)
+}
+
+const fn track_key(track: platform::TrackKind) -> MediaTrackKey {
+    match track {
+        platform::TrackKind::Camera => MediaTrackKey::camera(),
+        platform::TrackKind::Screen => MediaTrackKey::screen_share(),
+        platform::TrackKind::Microphone => MediaTrackKey::microphone(),
+        platform::TrackKind::ScreenAudio => MediaTrackKey::screen_share_audio(),
+    }
+}
+
+impl LiveKitMediaSession {
+    fn new(
+        room: LiveKitRoom,
+        events: mpsc::UnboundedReceiver<crate::livekit::RoomEvent>,
+        e2ee: E2eeContext,
+    ) -> Self {
+        let mut state = SessionState {
+            participants: room
+                .participants()
+                .into_iter()
+                .map(|p| p.identity.clone())
+                .collect(),
+            room: Some(room),
+            events,
+            published: HashMap::new(),
+        };
+        state.drain_events();
+        Self {
+            state: Mutex::new(state),
+            e2ee,
+        }
+    }
+
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, SessionState>, platform::SessionError> {
+        self.state
+            .lock()
+            .map_err(|_| platform::SessionError::Transport {
+                source: Box::new(crate::error::WebRtcError::LockPoisoned),
+            })
+    }
+}
+
+impl Drop for LiveKitMediaSession {
+    /// Leave the room. `Drop` cannot await, so the disconnect runs on the ambient runtime
+    /// if there is one; without one the sockets close with the room's own drop.
+    fn drop(&mut self) {
+        let room = self.state.get_mut().ok().and_then(|s| s.room.take());
+        if let (Some(mut room), Ok(handle)) = (room, tokio::runtime::Handle::try_current()) {
+            handle.spawn(async move { room.disconnect().await });
+        }
+    }
+}
+
+impl platform::MediaSession for LiveKitMediaSession {
+    fn publish(
+        &self,
+        track: platform::TrackKind,
+    ) -> BoxFuture<'_, Result<platform::TrackId, platform::SessionError>> {
+        Box::pin(async move {
+            let key = track_key(track);
+            let mut state = self.lock()?;
+            let room = state.room.as_mut().ok_or(platform::SessionError::Closed)?;
+            let sent = if key.kind() == elementium_types::TrackKind::Video {
+                room.publish_video_track(
+                    key,
+                    DEFAULT_VIDEO_CODEC,
+                    DEFAULT_VIDEO_SIZE.0,
+                    DEFAULT_VIDEO_SIZE.1,
+                )
+            } else {
+                room.publish_track(key)
+            };
+            sent.map_err(|e| platform::SessionError::Transport {
+                source: Box::new(e),
+            })?;
+            let id = platform::TrackId(key.cid_suffix());
+            state.published.insert(id.clone(), key);
+            drop(state);
+            Ok(id)
+        })
+    }
+
+    fn unpublish(
+        &self,
+        track_id: platform::TrackId,
+    ) -> BoxFuture<'_, Result<(), platform::SessionError>> {
+        Box::pin(async move {
+            let mut state = self.lock()?;
+            let Some(&key) = state.published.get(&track_id) else {
+                return Err(platform::SessionError::TrackNotFound { track_id });
+            };
+            let room = state.room.as_ref().ok_or(platform::SessionError::Closed)?;
+            // The room has no unpublish request yet: muting tells the SFU and every other
+            // participant that the track carries nothing, and the capture side stops
+            // writing when its source is stopped.
+            room.set_track_muted(key, true)
+                .map_err(|e| platform::SessionError::Transport {
+                    source: Box::new(e),
+                })?;
+            state.published.remove(&track_id);
+            drop(state);
+            Ok(())
+        })
+    }
+
+    fn subscribe(
+        &self,
+        participant: platform::ParticipantId,
+        track: platform::TrackKind,
+    ) -> BoxFuture<'_, Result<platform::TrackId, platform::SessionError>> {
+        Box::pin(async move {
+            let mut state = self.lock()?;
+            if state.room.is_none() {
+                return Err(platform::SessionError::Closed);
+            }
+            state.drain_events();
+            let identity = identity_of(&participant);
+            let present = state.participants.contains(&identity);
+            drop(state);
+            if !present {
+                return Err(platform::SessionError::ParticipantNotFound { participant });
+            }
+            // The room joins with `auto_subscribe=true`, so the SFU already forwards
+            // every track; this names the one the caller wants.
+            Ok(platform::TrackId(format!(
+                "{identity}/{}",
+                track_key(track).cid_suffix()
+            )))
+        })
+    }
+
+    fn set_frame_key(
+        &self,
+        participant: platform::ParticipantId,
+        index: u8,
+        key: platform::FrameKey,
+    ) -> Result<(), platform::SessionError> {
+        if key.expose().is_empty() {
+            return Err(platform::SessionError::KeyRejected { index });
+        }
+        self.e2ee
+            .set_key(&identity_of(&participant), index, key.expose());
+        Ok(())
+    }
+
+    fn stats(&self) -> platform::TransportStats {
+        // Only what this layer can state truthfully. Per-track counters live in the
+        // capture and transport threads and are not yet wired to the session; they are
+        // left empty or zero rather than guessed.
+        let (state, participants) =
+            self.state
+                .lock()
+                .map_or((platform::CallState::Ended, 0), |mut s| {
+                    s.drain_events();
+                    let state = if s.room.is_some() {
+                        platform::CallState::Connected
+                    } else {
+                        platform::CallState::Ended
+                    };
+                    (state, s.participants.len())
+                });
+        platform::TransportStats {
+            call: platform::CallStats {
+                state,
+                participants: u32::try_from(participants).unwrap_or(u32::MAX),
+                ..platform::CallStats::default()
+            },
+            ..platform::TransportStats::default()
+        }
     }
 }
 
@@ -1025,7 +1323,9 @@ mod call_diagnostics_tests {
         let out = lines(&capture);
         assert_eq!(out.len(), 2, "one outbound track, one inbound track, once");
 
-        let outbound = out.iter().find(|e| e.field("scope") == Some("outbound_video"));
+        let outbound = out
+            .iter()
+            .find(|e| e.field("scope") == Some("outbound_video"));
         let outbound = outbound.expect("an outbound line");
         assert_eq!(outbound.field("pc_id"), Some("pc-1"));
         assert_eq!(outbound.field("track"), Some("camera"));
@@ -1036,10 +1336,16 @@ mod call_diagnostics_tests {
         assert_eq!(outbound.field("write_failures"), Some("0"));
         assert_eq!(outbound.field("fps_sent"), Some("30.1"));
         assert_eq!(outbound.field("final_report"), Some("false"));
-        assert_eq!(outbound.field("frames_captured"), None, "unwired is absent, not zero");
+        assert_eq!(
+            outbound.field("frames_captured"),
+            None,
+            "unwired is absent, not zero"
+        );
         assert_eq!(outbound.field("bitrate_target_kbps"), None);
 
-        let inbound = out.iter().find(|e| e.field("scope") == Some("inbound_video"));
+        let inbound = out
+            .iter()
+            .find(|e| e.field("scope") == Some("inbound_video"));
         let inbound = inbound.expect("an inbound line");
         assert_eq!(inbound.field("mid"), Some("4"));
         assert_eq!(inbound.field("frames_received"), Some("1"));
@@ -1056,9 +1362,12 @@ mod call_diagnostics_tests {
         let diagnostics = populated();
         let capture = LogCapture::new();
         capture.run(|| {
-            let mut reporter = DiagnosticsReporter::new("pc-1".to_owned(), Arc::clone(&diagnostics), t0);
+            let mut reporter =
+                DiagnosticsReporter::new("pc-1".to_owned(), Arc::clone(&diagnostics), t0);
             reporter.tick(t0 + DIAGNOSTICS_INTERVAL);
-            diagnostics.outbound(MediaTrackKey::camera()).record_frame_written(t0, false, 100);
+            diagnostics
+                .outbound(MediaTrackKey::camera())
+                .record_frame_written(t0, false, 100);
             reporter.tick(t0 + DIAGNOSTICS_INTERVAL * 2);
             std::mem::forget(reporter);
         });
@@ -1067,14 +1376,21 @@ mod call_diagnostics_tests {
             .filter(|e| e.field("scope") == Some("outbound_video"))
             .collect();
         assert_eq!(cameras.len(), 2);
-        assert_eq!(cameras.get(1).and_then(|e| e.field("fps_sent")), Some("0.1"));
+        assert_eq!(
+            cameras.get(1).and_then(|e| e.field("fps_sent")),
+            Some("0.1")
+        );
     }
 
     #[test]
     fn ending_the_connection_reports_once_more_marked_final() {
         let capture = LogCapture::new();
         capture.run(|| {
-            drop(DiagnosticsReporter::new("pc-1".to_owned(), populated(), Instant::now()));
+            drop(DiagnosticsReporter::new(
+                "pc-1".to_owned(),
+                populated(),
+                Instant::now(),
+            ));
         });
         let out = lines(&capture);
         assert_eq!(out.len(), 2);

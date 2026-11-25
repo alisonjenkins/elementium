@@ -2,6 +2,8 @@
 //! `ConnectError`. Every test dials a loopback listener that this file controls, so the
 //! real signalling code runs and no network is touched.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::error::Error as _;
 use std::time::Duration;
 
