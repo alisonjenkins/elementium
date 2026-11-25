@@ -261,7 +261,7 @@ const fn set_owner_only(_path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn secrets_file_path() -> Result<PathBuf> {
+pub(crate) fn secrets_file_path() -> Result<PathBuf> {
     let config_dir = dirs::config_dir().ok_or_else(|| {
         SecretStoreError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
