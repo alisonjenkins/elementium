@@ -1,0 +1,161 @@
+//! Assembles the app's `tracing` subscriber (research R13).
+
+use std::fs::{File, OpenOptions};
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
+
+use elementium_types::CorrelationId;
+use tracing::{Dispatch, Span};
+use tracing_appender::non_blocking::WorkerGuard;
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::prelude::*;
+
+use crate::diagnostics_buffer::{self, DiagnosticsBuffer};
+use crate::logging::{redacting_json_layer, redacting_layer};
+
+/// Where the log goes and how much of it is kept.
+#[derive(Debug, Clone)]
+pub struct TracingConfig {
+    pub log_path: PathBuf,
+    pub buffer_capacity: usize,
+    /// `EnvFilter` directive syntax, e.g. `info,wgpu=warn`.
+    pub filter: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SetupError {
+    #[error("log filter {filter:?} is not valid")]
+    Filter {
+        filter: String,
+        source: tracing_subscriber::filter::ParseError,
+    },
+    #[error("could not create the log directory {}", path.display())]
+    CreateLogDir {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("could not open the log file {}", path.display())]
+    OpenLog {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[cfg(unix)]
+    #[error("could not restrict the log file {} to its owner", path.display())]
+    RestrictLog {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("a global tracing subscriber is already installed")]
+    SetGlobal(#[from] tracing::dispatcher::SetGlobalDefaultError),
+}
+
+/// The assembled subscriber and the handles the app keeps for its lifetime.
+pub struct Tracing {
+    dispatch: Dispatch,
+    diagnostics: DiagnosticsBuffer,
+    correlation_id: CorrelationId,
+    app_span: Span,
+    // Flushes the log file's background writer when the app drops this.
+    _log_guard: WorkerGuard,
+}
+
+impl Tracing {
+    #[must_use]
+    pub const fn dispatch(&self) -> &Dispatch {
+        &self.dispatch
+    }
+
+    #[must_use]
+    pub const fn diagnostics(&self) -> &DiagnosticsBuffer {
+        &self.diagnostics
+    }
+
+    #[must_use]
+    pub const fn correlation_id(&self) -> &CorrelationId {
+        &self.correlation_id
+    }
+
+    #[must_use]
+    pub const fn app_span(&self) -> &Span {
+        &self.app_span
+    }
+}
+
+/// Build the subscriber without installing it.
+///
+/// Sinks, in order: the JSON log file, the diagnostics ring buffer, stderr. Each is built
+/// through the redacting layers in [`crate::logging`], so redaction runs before any of them
+/// sees a line. The app-instance span is opened here so that every later event carries the
+/// instance's [`CorrelationId`].
+///
+/// # Errors
+/// Returns an error if the filter does not parse or the log file cannot be created or
+/// made private.
+pub fn build(config: &TracingConfig) -> Result<Tracing, SetupError> {
+    let filter = EnvFilter::try_new(&config.filter).map_err(|source| SetupError::Filter {
+        filter: config.filter.clone(),
+        source,
+    })?;
+    let file = open_private_log(&config.log_path)?;
+    let (file_writer, log_guard) = tracing_appender::non_blocking(file);
+    let diagnostics = DiagnosticsBuffer::new(config.buffer_capacity);
+
+    let subscriber = tracing_subscriber::registry()
+        .with(filter)
+        .with(redacting_json_layer(file_writer))
+        .with(diagnostics_buffer::layer(&diagnostics))
+        .with(redacting_layer(std::io::stderr));
+    let dispatch = Dispatch::new(subscriber);
+
+    let correlation_id = CorrelationId::new();
+    let app_span = tracing::dispatcher::with_default(&dispatch, || {
+        let span = tracing::info_span!("app_instance", correlation_id = %correlation_id);
+        span.in_scope(|| tracing::info!(log_path = %config.log_path.display(), "logging started"));
+        span
+    });
+
+    Ok(Tracing {
+        dispatch,
+        diagnostics,
+        correlation_id,
+        app_span,
+        _log_guard: log_guard,
+    })
+}
+
+/// Build the subscriber and make it the process-wide default.
+///
+/// # Errors
+/// As [`build`], and if another global subscriber is already installed.
+pub fn init(config: &TracingConfig) -> Result<Tracing, SetupError> {
+    let tracing = build(config)?;
+    tracing::dispatcher::set_global_default(tracing.dispatch.clone())?;
+    Ok(tracing)
+}
+
+/// Open the log for appending, owner-only. The log holds call and account diagnostics, so
+/// a file left readable by others by an earlier version or a loose umask is tightened too.
+fn open_private_log(path: &Path) -> Result<File, SetupError> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|source| SetupError::CreateLogDir {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+    }
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let file = options.open(path).map_err(|source| SetupError::OpenLog {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    #[cfg(unix)]
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .map_err(|source| SetupError::RestrictLog {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    Ok(file)
+}

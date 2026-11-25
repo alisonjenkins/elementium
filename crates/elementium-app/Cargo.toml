@@ -7,10 +7,16 @@ description = "Standalone 3D Matrix client on Bevy (spec 009)"
 
 [dependencies]
 bevy = "=0.20.1"
+elementium-types = { workspace = true }
+regex = "1"
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 # The examples that decode video use the codec crate, which links C libraries that do not
 # exist for wasm; the wasm build of spike_timeline must not pull them in.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tempfile = "3"
 elementium-codec = { workspace = true }
 # R1 criterion 4: the headset spike. The released bevy_mod_openxr 0.6.0 requires Bevy 0.19, so
 # this is PR #212 (Bevy 0.20, openxr 0.22) at its head commit, unreviewed and unreleased.
@@ -20,6 +26,9 @@ openxr = "0.22"
 bevy_mod_xr = { git = "https://github.com/MaximilianHausen/bevy_oxr", rev = "e33b525269a7bdb7016c7607d99839f94bac8ba7" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The log file is native only; the browser build logs to the console (R13).
+tracing-appender = "0.2.5"
+dirs = "6.0.0"
 # Named fonts such as "sans-serif" resolve through the system. Chat needs the system's CJK
 # and emoji fallbacks, which Bevy's one bundled font lacks.
 bevy = { version = "=0.20.1", features = ["system_font_discovery"] }
