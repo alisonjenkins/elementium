@@ -15,9 +15,11 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use tracing::field::{Field, Visit};
+use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::prelude::*;
+use tracing_subscriber::registry::LookupSpan;
 
 /// One captured `tracing` event: its metadata name, level, and all recorded
 /// fields (stringified via `Display`/`Debug`, per `tracing`'s `Visit` trait).
@@ -86,15 +88,71 @@ impl Visit for FieldVisitor<'_> {
     }
 }
 
+/// Shared, mutable record of one span. The span list and the span's own
+/// extension both hold a handle to it, so `on_record` can update the captured
+/// fields in place after creation.
+type SpanSlot = Arc<Mutex<CapturedSpan>>;
+
+/// Stored in each span's extensions so `on_record` can find its `SpanSlot`.
+struct SpanHandle(SpanSlot);
+
 /// The `Layer` implementation: on every event, records it into the shared
-/// `events` buffer. Cheap and side-effect-free otherwise (no formatting to
-/// stdout, no filtering — that's the test's job via `find_event`/`field`).
+/// `events` buffer; on every span, records it into the shared `spans` buffer
+/// and keeps that record up to date as fields are recorded. Cheap and
+/// side-effect-free otherwise (no formatting to stdout, no filtering — that's
+/// the test's job via `find_event`/`find_span`/`field`).
 #[derive(Clone)]
 struct CaptureLayer {
     events: Arc<Mutex<Vec<CapturedEvent>>>,
+    spans: Arc<Mutex<Vec<SpanSlot>>>,
 }
 
-impl<S: Subscriber> Layer<S> for CaptureLayer {
+impl<S> Layer<S> for CaptureLayer
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
+    fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
+        let mut fields = HashMap::new();
+        attrs.record(&mut FieldVisitor {
+            fields: &mut fields,
+        });
+        let parent_name = ctx
+            .span(id)
+            .and_then(|span| span.parent())
+            .map(|parent| parent.name().to_owned());
+
+        let slot: SpanSlot = Arc::new(Mutex::new(CapturedSpan {
+            name: attrs.metadata().name().to_owned(),
+            fields,
+            parent_name,
+        }));
+
+        if let Ok(mut guard) = self.spans.lock() {
+            guard.push(Arc::clone(&slot));
+        }
+        if let Some(span) = ctx.span(id) {
+            span.extensions_mut().insert(SpanHandle(slot));
+        }
+    }
+
+    fn on_record(&self, id: &Id, values: &Record<'_>, ctx: Context<'_, S>) {
+        let Some(span) = ctx.span(id) else {
+            return;
+        };
+        let slot = span
+            .extensions()
+            .get::<SpanHandle>()
+            .map(|handle| Arc::clone(&handle.0));
+        let Some(slot) = slot else {
+            return;
+        };
+        if let Ok(mut captured) = slot.lock() {
+            values.record(&mut FieldVisitor {
+                fields: &mut captured.fields,
+            });
+        }
+    }
+
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
         let mut fields = HashMap::new();
         let mut visitor = FieldVisitor {
@@ -122,6 +180,7 @@ impl<S: Subscriber> Layer<S> for CaptureLayer {
 #[derive(Clone, Default)]
 pub struct LogCapture {
     events: Arc<Mutex<Vec<CapturedEvent>>>,
+    spans: Arc<Mutex<Vec<SpanSlot>>>,
 }
 
 impl LogCapture {
@@ -131,17 +190,23 @@ impl LogCapture {
         Self::default()
     }
 
+    /// The layer that writes into this fixture's buffers.
+    fn layer(&self) -> CaptureLayer {
+        CaptureLayer {
+            events: Arc::clone(&self.events),
+            spans: Arc::clone(&self.spans),
+        }
+    }
+
     /// Run `f` under a subscriber that records every emitted `tracing` event
-    /// into this fixture. Scoped to the closure via
+    /// and span into this fixture. Scoped to the closure via
     /// [`tracing::subscriber::with_default`], so it does not affect any
     /// other thread or leak past this call.
     pub fn run<F, R>(&self, f: F) -> R
     where
         F: FnOnce() -> R,
     {
-        let layer = CaptureLayer {
-            events: Arc::clone(&self.events),
-        };
+        let layer = self.layer();
         let subscriber = tracing_subscriber::registry().with(layer);
         tracing::subscriber::with_default(subscriber, f)
     }
@@ -156,14 +221,12 @@ impl LogCapture {
     /// the same process is a no-op rather than a panic, since `tracing` only allows setting
     /// the global default once per process.
     pub fn install_global(&self) {
-        let layer = CaptureLayer {
-            events: Arc::clone(&self.events),
-        };
+        let layer = self.layer();
         let subscriber = tracing_subscriber::registry().with(layer);
         let _ = tracing::subscriber::set_global_default(subscriber);
     }
 
-    /// Discard everything captured so far, keeping the subscriber installed.
+    /// Discard everything captured so far (events and spans), keeping the subscriber installed.
     ///
     /// For measurements with a warm-up phase: a test that counts events over a window
     /// needs the window to start somewhere, and reinstalling a subscriber mid-test is not
@@ -172,6 +235,24 @@ impl LogCapture {
         if let Ok(mut guard) = self.events.lock() {
             guard.clear();
         }
+        if let Ok(mut guard) = self.spans.lock() {
+            guard.clear();
+        }
+    }
+
+    /// All spans captured so far, in creation order. Each entry reflects the
+    /// fields recorded up to the time of this call (including `Span::record`).
+    #[must_use]
+    pub fn spans(&self) -> Vec<CapturedSpan> {
+        let slots: Vec<SpanSlot> = self
+            .spans
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        slots
+            .iter()
+            .filter_map(|slot| slot.lock().ok().map(|span| span.clone()))
+            .collect()
     }
 
     /// All events captured so far, in emission order.
@@ -181,13 +262,6 @@ impl LogCapture {
             .lock()
             .map(|guard| guard.clone())
             .unwrap_or_default()
-    }
-
-    /// All spans captured so far, in creation order.
-    // STUB (red phase): always empty until span capture is implemented.
-    #[must_use]
-    pub fn spans(&self) -> Vec<CapturedSpan> {
-        Vec::new()
     }
 
     /// Find the first captured span whose metadata name equals `name` exactly.
