@@ -11,6 +11,7 @@ members = [
     "crates/elementium-e2ee",
     "crates/elementium-observability-test",
     "crates/elementium-matrixrtc",
+    "crates/elementium-client",
 ]
 
 # Warnings that are only ever read once scroll past; these are the groups whose
