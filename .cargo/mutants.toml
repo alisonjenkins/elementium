@@ -5,7 +5,11 @@
 # not be caught. An exclusion without a reason is a test gap, not a decision.
 
 # Regexes matched against the mutant's name, e.g. "replace foo -> bool with true".
-exclude_re = []
+exclude_re = [
+    # from_env only reads the process environment, which a test cannot set (set_var is unsafe
+    # and unsafe code is denied). The parsing it hands the value to is tested through `parse`.
+    "replace from_env -> Result<Option<FakeCamera>, FakeCameraError> with Ok\\(None\\)",
+]
 
 # Files that are never mutated.
 exclude_globs = []
