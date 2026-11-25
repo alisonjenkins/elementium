@@ -164,6 +164,8 @@
           # System font discovery (named fonts, CJK fallback).
           fontconfig
           libx11
+          # elementium-screen's X11 capture links it; lld adds no Nix rpath for it.
+          libxcb
           libxcursor
           libxi
           libxrandr
