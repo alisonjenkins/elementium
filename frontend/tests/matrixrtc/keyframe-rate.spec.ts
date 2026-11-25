@@ -19,7 +19,7 @@
  *
  * Both devices are fake. The microphone is a generated signal (`ELEMENTIUM_FAKE_MIC`); the
  * camera is the `v4l2loopback` node named by `ELEMENTIUM_FAKE_CAMERA`, which the caller feeds
- * with `ffmpeg -re -f lavfi -i testsrc2=size=1280x720:rate=30 -pix_fmt yuyv422 -f v4l2
+ * with `ffmpeg -re -f lavfi -i testsrc2=size=1280x720:rate=30 -c:v mjpeg -pix_fmt yuvj422p -f v4l2
  * /dev/videoN`. `startElementium` refuses a video run without it, so this spec cannot open
  * a real camera.
  */
