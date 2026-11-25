@@ -110,8 +110,11 @@ export function createRedactor(): Redactor {
       for (const [k, x] of Object.entries(v)) {
         if (SECRET_KEYS.has(k.toLowerCase()) && typeof x === "string") {
           out[k] = k === "jwt" ? PLACEHOLDER.jwt : k === "key" || k === "k" ? PLACEHOLDER.key : PLACEHOLDER.token;
+        } else if (k.toLowerCase() === "ciphertext") {
+          // An Olm ciphertext is an object keyed by recipient identity keys.
+          out[k] = PLACEHOLDER.blob;
         } else {
-          out[k] = value(x);
+          out[text(k)] = value(x);
         }
       }
       return out;
@@ -210,15 +213,21 @@ export async function attachWireCapture(page: Page): Promise<WireCapture> {
 
   // Every frame that *receives* a widget API message reports it: the widget frame sees
   // `toWidget`, the top frame sees `fromWidget`. No `postMessage` is wrapped.
-  await page.addInitScript(() => {
+  const hook = () => {
+    const w = window as unknown as { __wireHooked?: boolean; __wireCapture?: (r: unknown) => void };
+    if (w.__wireHooked) return;
+    w.__wireHooked = true;
     const frame = window.top === window ? "top" : "widget";
     window.addEventListener("message", (ev: MessageEvent) => {
       const msg = ev.data as { api?: string; action?: string } | null;
       if (msg === null || typeof msg !== "object" || typeof msg.api !== "string") return;
-      const binding = (window as unknown as { __wireCapture?: (r: unknown) => void }).__wireCapture;
-      binding?.({ direction: msg.api === "toWidget" ? "toWidget" : "fromWidget", frame, msg });
+      w.__wireCapture?.({ direction: msg.api === "toWidget" ? "toWidget" : "fromWidget", frame, msg });
     });
-  });
+  };
+  // Future documents get it as an init script; frames already loaded get it directly, so
+  // attaching after the page has loaded still sees the top frame's `fromWidget` traffic.
+  await page.addInitScript(hook);
+  for (const f of page.frames()) await f.evaluate(hook).catch(() => undefined);
 
   return {
     entries: () => entries,
@@ -226,7 +235,12 @@ export async function attachWireCapture(page: Page): Promise<WireCapture> {
       const text = JSON.stringify(entries, null, 2);
       const leaks = findSecrets(text);
       if (leaks.length > 0) {
-        throw new Error(`wire capture still holds ${leaks.length} secret-looking value(s)`);
+        // Where and how long, never the value: the message ends up in test output.
+        const where = leaks.map((l) => {
+          const at = text.indexOf(l);
+          return `${text.slice(Math.max(0, at - 40), at).replace(/\s+/g, " ")}<${l.length} chars>`;
+        });
+        throw new Error(`wire capture still holds ${leaks.length} secret-looking value(s):\n${where.join("\n")}`);
       }
       return text;
     },

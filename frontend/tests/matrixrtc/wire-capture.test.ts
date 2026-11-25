@@ -59,6 +59,20 @@ describe("createRedactor", () => {
     expect(o.event_id).toMatch(/^\$EVENT_\d+$/);
   });
 
+  test("an Olm ciphertext object is dropped whole, including the identity keys it is keyed by", () => {
+    const curve = "Zm9vYmFyQmF6UXV4MTIzNDU2Nzg5MGFiY2RlZmdoaWo";
+    const o = JSON.stringify(
+      createRedactor().value({
+        type: "m.room.encrypted",
+        content: { ciphertext: { [curve]: { body: "AwogQmFzZTY0Qm9keQ", type: 0 } }, sender_key: curve },
+      }),
+    );
+    expect(o).not.toContain(curve);
+    expect(o).not.toContain("AwogQmFzZTY0Qm9keQ");
+    expect(findSecrets(o)).toEqual([]);
+    expect(o).toContain("m.room.encrypted");
+  });
+
   test("urls lose token query parameters", () => {
     const u = createRedactor().url(`http://localhost:8008/x?access_token=${FAKE_TOKEN}&a=b`);
     expect(u).not.toContain(FAKE_TOKEN);
