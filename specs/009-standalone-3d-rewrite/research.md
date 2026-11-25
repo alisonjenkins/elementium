@@ -216,6 +216,46 @@ only matters if the call is VP8), then `keyframe_requests_received` against the 
 `pliCount`, then `keyframe_requests_answered`, then `bitrate_actual_kbps` against
 `bitrate_target_kbps`.
 
+### Status, 2026-11-25 (phase 0b, second pass): baseline measured, M2 does not reproduce here
+
+**No cause is chosen, and no fix was made.** With a fake camera the baseline ran, and T022
+(`keyframe-rate.spec.ts`) is **green** on the current code. By the method above that means M2
+does not reproduce on this setup, so there is nothing to diagnose yet.
+
+Setup: `ELEMENTIUM_FAKE_CAMERA=/dev/video12` (new; `crates/elementium-media/src/fake_camera.rs`)
+selects exactly one source and never falls back; a missing or malformed value is an error.
+`startElementium` now refuses a video run without it. The feed was a `v4l2loopback` node
+written by `ffmpeg -re -f lavfi -i testsrc2=size=1280x720:rate=30 -c:v mjpeg -pix_fmt yuvj422p
+-f v4l2 /dev/video12`. It has to be MJPEG: the capture path asks nokhwa for 1280x720 MJPEG,
+and a YUYV-only device fails that match ("Failed to Fufill"), which the app reports as
+"another application is using the camera". That first failure was loud and opened nothing else.
+
+Baseline (T017), one far participant (Element Call in a browser), Elementium sending VP8:
+
+| Measure | 120 s run | 600 s run (full SC-005) |
+|---|---|---|
+| `encoder_kind` / codec | `software:vp8` / VP8 | `software:vp8` / VP8 |
+| far end `pliCount` | 0 -> 0 | 0 -> 0 |
+| far end `framesDecoded` | 50 -> 3626 (~30 fps) | 57 -> 18007 (~30 fps) |
+| far end `keyFramesDecoded` | 41 | 200 |
+| `keyframes_written` (ours) | 41 | 200 (periodic, about one per 3 s) |
+| `keyframe_requests_received` / `_answered` | 1 / 1 | 1 / 1 |
+| `bitrate_actual_kbps` (target 2764) | ~1700 | ~1700 |
+| `fps_sent` | ~30 | ~30 |
+
+The two hypotheses in the backlog are not supported on this run: there is no bitrate
+overshoot (actual stays at about 60% of target) and no keyframe-request storm (one request,
+answered). What this run cannot rule out, because the source is a synthetic test pattern with
+one far participant on a local SFU: real camera content, motion and noise driving rate
+control; several receivers; a lossy network. M2 was seen with a real camera and real peers.
+
+Open, unexplained: `write_failures=241` appears on the first diagnostics line after the call
+connects and never changes afterwards. The picture was healthy, so these look like writes
+before the transport was ready, but that is not verified.
+
+Not covered: the same run with `just test-app-call-video` (more participants, plus a share).
+Next evidence to get: the same spec with motion in the source, and with 3+ far participants.
+
 ## R6. Browser call media: a separate `CallMediaBackend`
 
 **Decision**: in the browser, use `RTCPeerConnection` via `web-sys`, with LiveKit signalling
