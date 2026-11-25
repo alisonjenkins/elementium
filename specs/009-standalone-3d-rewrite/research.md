@@ -118,7 +118,7 @@ Facts:
   Today's shims also watch `m.call.member` and `m.rtc.member`.
 - MSC4143 defines `m.rtc.member` as a sticky event and keys as encrypted to-device
   `m.rtc.encryption_key`, with the unstable name `io.element.call.encryption_keys`.
-  The MSC's status is unknown.
+  The MSC was merged as a proposal on 2026-10-21 and is not yet in a spec release (R15).
   [confirmed text: https://github.com/matrix-org/matrix-spec-proposals/blob/main/proposals/4143-matrix-rtc.md]
 
 **Method (constitution V, diagnosis before code)**: plan task 0.3 records what Element
@@ -127,9 +127,10 @@ harness. It captures the state events, to-device types and JWT request body, all
 That capture is checked in as test fixtures. The contract is then fixed to whatever the
 capture shows.
 
-**Interop rule**: read every membership type in the contract. Send the type the capture
-shows Element Call sending. Keep sending the legacy type in parallel for as long as Element
-Call still reads it.
+**Interop rule** (constitution VII): read every membership type in the contract. Send the
+type the capture shows Element Call sending. Send a legacy type in parallel only if the
+capture shows a current client needs it to see us; mark that code for removal. The
+versions targeted are in R15.
 
 **Rationale**: FR-001 forbids the widget path, and the SDK has nothing native, so we must
 write it. Doing it as its own crate keeps it testable against the fixtures, with no media
@@ -388,3 +389,48 @@ miss a signal the log has.
   touching instrumented code (constitution VI).
 - *`metrics` crate with a recorder*: rejected for now. A second pipeline beside
   `tracing` that the export would also have to read.
+
+## R15. Protocol versions targeted (constitution VII)
+
+**Decision**: target the latest stable Matrix spec and the latest revisions of the
+MatrixRTC proposals below. Use each proposal's unstable prefixes until a stable spec
+release includes it. This table is the pinned record. Review it when Matrix releases a
+spec version, when one of these MSCs changes, and when Element Call or lk-jwt-service
+releases.
+
+Checked 2026-11-25 against spec.matrix.org, the matrix-spec-proposals repository and the
+element-hq releases pages.
+
+| Item | Target | State on 2026-11-25 | Used for |
+|---|---|---|---|
+| Matrix spec | v1.19 (2026-07-08) | Latest stable release | Client-server API |
+| MSC4143 MatrixRTC | revision `773fe468f` (2026-10-21) | Merged as a proposal; not yet in a spec release | Slots (`rtc.slot` state) and membership (`rtc.member`), transports per member |
+| MSC4195 LiveKit transport | revision `01df19653` (2026-11-09) | Merged as a proposal; spec PR missing | `livekit` transport, SFU grant through the homeserver-proxied JWT service |
+| MSC4354 sticky events | revision `fd4a696e4` (2026-10-20) | Merged as a proposal | Carries `rtc.member` |
+| MSC4140 delayed events | revision `b7cb09664` (2026-09-29) | Merged as a proposal | Scheduled leave if the client vanishes |
+| MSC4075 call notification | revision `4bdec0f96` (2026-10-16, PR head) | Open | `rtc.notification` ring or notify; optional for us |
+| MSC3401 legacy group VoIP | none | Closed as obsolete | Read-only, and only if the capture shows a current client still sends it |
+| Call encryption keys | `m.rtc.encryption_key` per MSC4143 (R3); `io.element.call.encryption_keys` as sent by matrix-js-sdk | No separate key MSC found; which name Element Call v0.29.0 sends **[unverified]** | Per-participant frame keys, to-device |
+| Element Call | v0.29.0 (2026-11-24) | Latest release | The interop yardstick |
+| lk-jwt-service | v0.10.0 (2026-11-12) | Latest release | SFU grant; `/sfu/get` and `/get_token` are now its legacy endpoints |
+
+Open points, each settled by the 0c wire capture (T025–T027) against Element Call v0.29.0:
+
+- Whether Element Call sends `org.matrix.msc4143.rtc.member` as a sticky event, the older
+  `m.call.member` state form, or both, by default. **[unverified]**
+- The current homeserver-proxied path for the SFU grant (MSC4195 names an
+  `io.element.msc4195` unstable prefix) and its request body. **[unverified]**
+- Whether any current client still needs MSC3401 or `m.call.member` shapes from us.
+
+**Rationale**: constitution VII. MatrixRTC moved in October 2026: MSC4143 was rewritten
+around slots and sticky membership, and the standalone JWT endpoints became legacy. A
+client written against last year's shapes would join rooms Element Call no longer sees.
+
+**Validation**: the 0c capture is the check. Each captured shape becomes a fixture test
+(contracts/matrixrtc-wire.md, Test fixtures), so a later upstream change shows up as a
+failing test when the fixtures are re-captured.
+
+**Extensions**: none planned. Any we add will use the `io.elementium.*` namespace
+**[to confirm: the project's reversed domain]**, be recorded here with its reason, and
+degrade to plain MSC behaviour for clients without it.
+
