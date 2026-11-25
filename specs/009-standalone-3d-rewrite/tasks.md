@@ -94,8 +94,8 @@ meets the six exit criteria (R1).
 **Purpose**: fix the native call protocol to what Element Call v0.29.0 actually sends (R3),
 and prove matrix-sdk builds for the browser (R2).
 
-- [ ] T025 Add a redacting wire logger to frontend/tests/matrixrtc/wire-capture.ts that records membership state events, to-device event types and contents, and the `/sfu/get` request and response, with every token, key and JWT replaced by a placeholder
-- [ ] T026 Create crates/elementium-matrixrtc/Cargo.toml and crates/elementium-matrixrtc/src/lib.rs (empty public API), and add the crate to `members` in Cargo.toml
+- [x] T025 Add a redacting wire logger to frontend/tests/matrixrtc/wire-capture.ts that records membership state events, to-device event types and contents, and the `/sfu/get` request and response, with every token, key and JWT replaced by a placeholder
+- [x] T026 Create crates/elementium-matrixrtc/Cargo.toml and crates/elementium-matrixrtc/src/lib.rs (empty public API), and add the crate to `members` in Cargo.toml
 - [x] T027 Run `just test-browser` with the wire logger on, and check the redacted output into crates/elementium-matrixrtc/tests/fixtures/ (membership, encryption keys, SFU grant, leave), after confirming by search that no secret survives
 - [x] T028 Resolve every **[capture]** in specs/009-standalone-3d-rewrite/contracts/matrixrtc-wire.md from the fixtures, citing the fixture file for each
 - [x] T029 Update the protocol-versions table in research R15 from the capture: settle each **[unverified]** row, and re-check each MSC revision and the Element Call and lk-jwt-service releases against upstream on the day (constitution VII)
