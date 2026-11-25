@@ -1,0 +1,17 @@
+[package]
+name = "elementium-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Standalone 3D Matrix client on Bevy (spec 009)"
+
+[dependencies]
+bevy = "0.20"
+
+[features]
+# Dev loop only (R12): links Bevy as a dylib so a rebuild does not relink it. Never in
+# release, wasm or aarch64 builds; `just check-release-static` enforces that.
+dev = ["bevy/dynamic_linking"]
+
+[lints]
+workspace = true

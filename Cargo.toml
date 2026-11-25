@@ -10,6 +10,7 @@ members = [
     "crates/elementium-keyring",
     "crates/elementium-e2ee",
     "crates/elementium-observability-test",
+    "crates/elementium-app",
 ]
 
 # Warnings that are only ever read once scroll past; these are the groups whose
