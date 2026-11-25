@@ -38,3 +38,15 @@ impl<T: ?Sized> MaybeSync for T {}
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 #[cfg(target_arch = "wasm32")]
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+/// A one-shot callback, `Send` natively. Used for capture-stop closures.
+#[cfg(not(target_arch = "wasm32"))]
+pub type BoxFnOnce<R> = Box<dyn FnOnce() -> R + Send>;
+#[cfg(target_arch = "wasm32")]
+pub type BoxFnOnce<R> = Box<dyn FnOnce() -> R>;
+
+/// A shared callback that receives items of type `T`: frames, events.
+#[cfg(not(target_arch = "wasm32"))]
+pub type Sink<T> = std::sync::Arc<dyn Fn(T) + Send + Sync>;
+#[cfg(target_arch = "wasm32")]
+pub type Sink<T> = std::rc::Rc<dyn Fn(T)>;

@@ -6,4 +6,4 @@
 
 pub mod maybe_send;
 
-pub use maybe_send::{BoxFuture, MaybeSend, MaybeSync};
+pub use maybe_send::{BoxFnOnce, BoxFuture, MaybeSend, MaybeSync, Sink};
