@@ -52,8 +52,15 @@ services:
   livekit:
     image: livekit/livekit-server:latest
     container_name: elementium-test-livekit-stack
-    network_mode: host
-    command: --dev --bind 0.0.0.0
+    # On a compose bridge rather than the host's network, so loss can be added to this one
+    # container's own network namespace (see `test-env/netem.sh`) without touching a host
+    # interface. Everything is published on loopback only, and the advertised address is
+    # loopback too, so clients reach media through the published UDP port.
+    ports:
+      - "127.0.0.1:7880:7880"
+      - "127.0.0.1:7881:7881"
+      - "127.0.0.1:7882:7882/udp"
+    command: --dev --bind 0.0.0.0 --node-ip 127.0.0.1 --udp-port 7882
 
   # The bridge between the two: Element Call presents a Matrix OpenID token, this
   # verifies it against the homeserver and mints a LiveKit JWT. Without it the

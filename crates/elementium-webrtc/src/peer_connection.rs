@@ -278,6 +278,8 @@ pub struct PeerConnectionInner {
     /// Latest connection-level stats (RTT, selected ICE candidate pair), from
     /// `Event::PeerStats`. See `egress_stats` for why this is a snapshot.
     pub peer_stats: Option<str0m::stats::PeerStats>,
+    /// Video counters for the call-diagnostics line, shared with whoever else sees the media.
+    pub diagnostics: Arc<crate::video_pipeline::PcDiagnostics>,
     /// Label -> `ChannelId` of every data channel this side has seen open, i.e. every
     /// channel `Event::ChannelOpen` has fired for.
     ///
@@ -345,6 +347,7 @@ pub fn create_peer_connection(id: String) -> PeerConnectionInner {
 
     PeerConnectionInner {
         id,
+        diagnostics: Arc::default(),
         ice_restart_requested: false,
         rtc,
         audio_mid: None,
@@ -1288,7 +1291,9 @@ pub fn request_remote_keyframe(
             source: str0m::RtcError::NotReceivingDirection,
         })?
         .request_keyframe(None, str0m::media::KeyframeRequestKind::Pli)
-        .map_err(|source| Error::NotReceiving { mid: mid_text.to_owned(), source })
+        .map_err(|source| Error::NotReceiving { mid: mid_text.to_owned(), source })?;
+    pc.diagnostics.inbound(mid_text).record_keyframe_request_sent();
+    Ok(())
 }
 
 /// Take every data-channel event queued since the last call, for the Tauri command layer
@@ -2001,6 +2006,16 @@ fn is_first_media_for_mid(
     announced.insert(mid, kind).is_none()
 }
 
+/// Count a receiver's keyframe request against the outbound track sent on `mid`.
+///
+/// A request on a mid we do not send on is counted nowhere: there is no outbound track for
+/// it to belong to.
+pub(crate) fn note_keyframe_request(pc: &PeerConnectionInner, mid: Mid, now: Instant) {
+    if let Some((key, _)) = pc.send_mids.iter().find(|(_, sent_on)| **sent_on == mid) {
+        pc.diagnostics.outbound(*key).record_keyframe_request(now);
+    }
+}
+
 fn media_data_event(
     pc: &mut PeerConnectionInner,
     data: &str0m::media::MediaData,
@@ -2130,6 +2145,7 @@ fn handle_str0m_event(pc: &mut PeerConnectionInner, event: Event) -> Option<Wire
             None
         }
         Event::KeyframeRequest(req) => {
+            note_keyframe_request(pc, req.mid, Instant::now());
             tracing::info!(
                 pc_id = %pc.id,
                 mid = %req.mid,
@@ -3947,6 +3963,29 @@ a=recvonly\r\n";
         let sdp = "v=0\r\nm=audio 9 x 111\r\na=mid:0\r\na=sendrecv\r\n";
         assert!(parse_remote_stream_ids(sdp).is_empty());
         assert!(parse_remote_stream_ids("").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod keyframe_request_counting_tests {
+    use super::{create_peer_connection, note_keyframe_request};
+    use elementium_types::MediaTrackKey;
+    use std::time::Instant;
+    use str0m::media::Mid;
+
+    #[test]
+    fn a_request_is_counted_against_the_track_sent_on_that_mid() {
+        let mut pc = create_peer_connection("pc-test".to_owned());
+        pc.send_mids.insert(MediaTrackKey::camera(), Mid::from("1"));
+        pc.send_mids.insert(MediaTrackKey::screen_share(), Mid::from("2"));
+
+        note_keyframe_request(&pc, Mid::from("2"), Instant::now());
+        note_keyframe_request(&pc, Mid::from("2"), Instant::now());
+        note_keyframe_request(&pc, Mid::from("9"), Instant::now());
+
+        let count = |key| pc.diagnostics.outbound(key).snapshot().keyframe_requests_received;
+        assert_eq!(count(MediaTrackKey::screen_share()), 2);
+        assert_eq!(count(MediaTrackKey::camera()), 0);
     }
 }
 

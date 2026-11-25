@@ -20,6 +20,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createWriteStream, mkdirSync, type WriteStream } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { cameraEnv } from "./fake-camera";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "../../..");
@@ -125,6 +126,8 @@ export function startElementium(options: {
    */
   env?: Record<string, string>;
 }): ElementiumApp {
+  // Before anything is spawned: a video run with no chosen camera must not start at all.
+  const camera = cameraEnv({ video: options.video, processEnv: process.env });
   const events: AppEvent[] = [];
   const started = Date.now();
 
@@ -164,6 +167,7 @@ export function startElementium(options: {
       // allowed to stop it. Letting `app-join` bring it up again restarts the homeserver in
       // the middle of the call being measured -- see the comment on the recipe.
       ELEMENTIUM_STACK_READY: "1",
+      ...camera,
       ...(options.env ?? {}),
     },
     stdio: ["ignore", "pipe", "pipe"],

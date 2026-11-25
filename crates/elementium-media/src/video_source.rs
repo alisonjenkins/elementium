@@ -187,11 +187,16 @@ impl VideoSource {
         target: elementium_codec::EncodeTarget,
         preferred_node: Option<u32>,
     ) -> Result<Self, String> {
+        // A test's camera is the only camera: no ranking, no fallback to a real device.
+        if let Some(fake) = crate::fake_camera::from_env().map_err(|e| e.to_string())? {
+            return Self::start_fake(&fake, width, height, target_fps, target);
+        }
         let pipewire_err = match start_pipewire(
             target_fps,
             requested_size(width, height),
             target,
             preferred_node,
+            None,
         ) {
             Ok(source) => return Ok(source),
             Err(e) => e,
@@ -210,6 +215,33 @@ impl VideoSource {
             Err(v4l2_err) => Err(format!(
                 "no camera could be started. PipeWire: {pipewire_err}. V4L2: {v4l2_err}"
             )),
+        }
+    }
+
+    /// Start the one camera `ELEMENTIUM_FAKE_CAMERA` named, and no other.
+    fn start_fake(
+        fake: &crate::fake_camera::FakeCamera,
+        width: Option<u32>,
+        height: Option<u32>,
+        target_fps: u32,
+        target: elementium_codec::EncodeTarget,
+    ) -> Result<Self, String> {
+        use crate::fake_camera::{FakeCamera, require_device};
+        tracing::info!(camera = ?fake, "ELEMENTIUM_FAKE_CAMERA is set; no other camera will be opened");
+        match fake {
+            FakeCamera::V4l2Index(index) => {
+                require_device(*index).map_err(|e| e.to_string())?;
+                CameraCapturer::start_with_index(*index, width, height)
+                    .map(Self::V4l2)
+                    .map_err(|e| format!("ELEMENTIUM_FAKE_CAMERA /dev/video{index}: {e}"))
+            }
+            FakeCamera::PipewireNode(name) => start_pipewire(
+                target_fps,
+                requested_size(width, height),
+                target,
+                None,
+                Some(name),
+            ),
         }
     }
 
@@ -433,8 +465,12 @@ fn start_pipewire(
     target_size: libspa::utils::Rectangle,
     target: elementium_codec::EncodeTarget,
     preferred_node: Option<u32>,
+    only_named: Option<&str>,
 ) -> Result<VideoSource, String> {
-    let sources = crate::pipewire_nodes::list_video_sources().map_err(|e| e.to_string())?;
+    let mut sources = crate::pipewire_nodes::list_video_sources().map_err(|e| e.to_string())?;
+    if let Some(name) = only_named {
+        sources = crate::fake_camera::only_named(sources, name).map_err(|e| e.to_string())?;
+    }
     if sources.is_empty() {
         return Err("PipeWire offered no video sources".to_owned());
     }

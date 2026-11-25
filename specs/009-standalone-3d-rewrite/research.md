@@ -201,6 +201,193 @@ These are hypotheses, not findings (principle V).
 **Rationale**: M2 is in code that the rewrite keeps. Waiting for the 3D client would delay
 the fix by months, and the current tree already has the harness.
 
+### Status, 2026-11-25 (phase 0b): instrumented, not yet diagnosed
+
+**No cause is chosen.** Steps 2 and 3 are done; step 1 (the baseline run) is blocked, so step 4
+has no evidence to act on. The two hypotheses above remain hypotheses.
+
+What exists, all on the carried-over crates:
+
+| Contract field | Where it is counted | State |
+|---|---|---|
+| `keyframes_encoded`, `encoder_kind` | `elementium-codec` `NegotiatedEncoder` | counted and logged at encoder creation (`video encoder created for camera`) |
+| `keyframe_requests_received` / `_answered` | `peer_connection::note_keyframe_request`, `OutboundVideoCounters` | counted per track, "answered" = a keyframe written within 1 s of the first waiting request |
+| `keyframes_written`, `frames_written`, `bitrate_actual_kbps`, `fps_sent` | both write paths (`engine::handle_write_video`, `livekit::transport::write_encrypted_or_drop`) | counted on the plaintext frame before encryption |
+| `encrypt_failures`, `write_failures` | same two paths | counted |
+| inbound `frames_received`, `frames_decrypted`, `decrypt_failures_no_key` / `_bad_key` | `e2ee_io::maybe_decrypt_event` | counted |
+| inbound `keyframe_requests_sent` | `peer_connection::request_remote_keyframe` | counted on success only |
+| inbound `frames_decoded` | native `VideoPipeline` only | `None` on the LiveKit subscriber path (decodes in `room.rs`); it is not zero |
+| `frames_captured`, `frames_dropped_pacer`, `bitrate_target_kbps`, `encoder_kind` on the line | setters exist, nothing calls them yet | absent from the line, never 0. The capture thread lives in `src-tauri`, which the rewrite discards; its own `outbound video` line already carries `captured` and `paced_out` |
+| `packet_loss_pct`, `rtt_ms`, `jitter_ms`, `fps_shown` | not implemented | absent |
+
+One `call-diagnostics` line per track every 10 s per peer connection, and one more when the
+connection ends (`final_report=true`). In a LiveKit call there are two peer connections
+(publisher and subscriber), so outbound lines come from the publisher's `pc_id`.
+
+Baseline (T017): **not measured.** The harness (`just test-app-call-video`) opens a camera.
+v4l2loopback devices exist (`/dev/video10`-`13`), but PipeWire also lists a real webcam as a
+video source, the application ranks real cameras above loopbacks, and it has no
+camera-override switch, so a live run would open the real webcam. `ELEMENTIUM_FAKE_MIC`
+covers the microphone only. Needs Alison's OK to use the real camera, or an application
+switch that selects a loopback device. The worktree also lacks `element-web-dist`, which the
+application build needs.
+
+Red test (T022): `frontend/tests/matrixrtc/keyframe-rate.spec.ts` is written; its verdict
+(`keyframe-verdict.ts`) is unit-tested and the spec has no type errors beyond the project's
+missing Node typings (`tests/` is outside the tsconfig). It has not been run against a call,
+so it has not yet been seen red.
+
+What to read first when the baseline exists: `encoder_kind` (the libvpx fix in the backlog
+only matters if the call is VP8), then `keyframe_requests_received` against the far end's
+`pliCount`, then `keyframe_requests_answered`, then `bitrate_actual_kbps` against
+`bitrate_target_kbps`.
+
+### Status, 2026-11-25 (phase 0b, second pass): baseline measured, M2 does not reproduce here
+
+**No cause is chosen, and no fix was made.** With a fake camera the baseline ran, and T022
+(`keyframe-rate.spec.ts`) is **green** on the current code. By the method above that means M2
+does not reproduce on this setup, so there is nothing to diagnose yet.
+
+Setup: `ELEMENTIUM_FAKE_CAMERA=/dev/video12` (new; `crates/elementium-media/src/fake_camera.rs`)
+selects exactly one source and never falls back; a missing or malformed value is an error.
+`startElementium` now refuses a video run without it. The feed was a `v4l2loopback` node
+written by `ffmpeg -re -f lavfi -i testsrc2=size=1280x720:rate=30 -c:v mjpeg -pix_fmt yuvj422p
+-f v4l2 /dev/video12`. It has to be MJPEG: the capture path asks nokhwa for 1280x720 MJPEG,
+and a YUYV-only device fails that match ("Failed to Fufill"), which the app reports as
+"another application is using the camera". That first failure was loud and opened nothing else.
+
+Baseline (T017), one far participant (Element Call in a browser), Elementium sending VP8:
+
+| Measure | 120 s run | 600 s run (full SC-005) |
+|---|---|---|
+| `encoder_kind` / codec | `software:vp8` / VP8 | `software:vp8` / VP8 |
+| far end `pliCount` | 0 -> 0 | 0 -> 0 |
+| far end `framesDecoded` | 50 -> 3626 (~30 fps) | 57 -> 18007 (~30 fps) |
+| far end `keyFramesDecoded` | 41 | 200 |
+| `keyframes_written` (ours) | 41 | 200 (periodic, about one per 3 s) |
+| `keyframe_requests_received` / `_answered` | 1 / 1 | 1 / 1 |
+| `bitrate_actual_kbps` (target 2764) | ~1700 | ~1700 |
+| `fps_sent` | ~30 | ~30 |
+
+The two hypotheses in the backlog are not supported on this run: there is no bitrate
+overshoot (actual stays at about 60% of target) and no keyframe-request storm (one request,
+answered). What this run cannot rule out, because the source is a synthetic test pattern with
+one far participant on a local SFU: real camera content, motion and noise driving rate
+control; several receivers; a lossy network. M2 was seen with a real camera and real peers.
+
+Open, unexplained: `write_failures=241` appears on the first diagnostics line after the call
+connects and never changes afterwards. The picture was healthy, so these look like writes
+before the transport was ready, but that is not verified.
+
+Not covered: the same run with `just test-app-call-video` (more participants, plus a share).
+Next evidence to get: the same spec with motion in the source, and with 3+ far participants.
+
+### M2 on str0m 0.26 (2026-11-25)
+
+Same setup as the 120 s baseline above (MJPEG test pattern on `/dev/video12`, one far
+participant, tree merged with the str0m 0.26 upgrade at f10f24f). Verdict: **unchanged, M2
+still does not reproduce.** T022 green. str0m 0.25/0.26 changed NACK recovery and
+incomplete-frame expiry, which is the receiving and retransmission side this run exercises
+only lightly (no loss), so this says nothing yet about behaviour under loss.
+
+| Measure | 0.16, 120 s | 0.26, 120 s |
+|---|---|---|
+| `encoder_kind` / codec | `software:vp8` / VP8 | `software:vp8` / VP8 |
+| far end `pliCount` | 0 -> 0 | 0 -> 0 |
+| far end `framesDecoded` | 50 -> 3626 | 60 -> 3637 |
+| far end `keyFramesDecoded` | 41 | 41 |
+| `keyframes_written` | 41 | 41 |
+| `keyframe_requests_received` / `_answered` | 1 / 1 | 1 / 1 |
+| `bitrate_actual_kbps` | ~1700 | ~1698 |
+| `fps_sent` | ~30 | ~30 |
+| `write_failures` | 241 | 242 |
+
+`write_failures` still appears, flat after the first report, as before.
+
+### M2 under motion, 3 receivers, no loss (2026-11-25, str0m 0.26)
+
+`keyframe-rate.spec.ts` now takes `ELEMENTIUM_KEYFRAME_FAR=N` and judges each receiver on its
+own. Three far participants, MJPEG feed with motion and temporal noise (ffmpeg filters only,
+1280x720 at 30 fps). **Loss was not simulated**: the SFU container uses `network_mode: host`
+and has no `NET_ADMIN`, so `tc netem` in it would act on the host's interfaces; skipped.
+
+| Run | Source | Result | far `pliCount` | `framesDecoded` |
+|---|---|---|---|---|
+| 120 s | mandelbrot + noise | green | 0 on all 3 | 63 -> 2824 (about 23 fps; sender 15-25 fps, ~4.9 Mbps against a 2764 target, host load ~30) |
+| 600 s | mandelbrot + noise | red, **invalid** | 116 on all 3 | stalled at 349 |
+| 600 s | testsrc2 + noise + hue | green | 0 on all 3 | 55 -> 18049 (30 fps) |
+
+The red run failed its positive control. The feed itself collapsed: ffmpeg's speed fell from
+1.0x to 0.2x by minute 3 (mandelbrot's cost grows as it zooms), so the source delivered a frame
+every few seconds and the pictures froze. Elementium's counters then read: `fps_sent` 0.2,
+`bitrate_actual_kbps` ~97, `keyframe_requests_received` 116, `keyframe_requests_answered` 14,
+`keyframes_written` 132 of 348 frames, `write_failures` 94. The far ends asked for keyframes of
+a picture that had stopped arriving, which is what a dead source should look like; it is
+not M2's signature (a live camera). Not used as evidence.
+
+The same call on a feed that held 30 fps for the full 10 minutes: every receiver 0 PLIs, 30 fps
+decoded, `keyframe_requests_received` 1 / answered 1, `bitrate_actual_kbps` ~1700,
+`write_failures` 240 flat (still present, constant after the first report).
+
+One open observation worth its own look, not diagnosed here: with a stalled source Elementium
+answered only 14 of 116 keyframe requests. A frozen camera therefore freezes the far end for
+good rather than refreshing it. Whether the original M2 camera (an OBSBOT via gst) stalled in
+this way is a hypothesis, not a finding.
+
+Verdict: M2 does not reproduce under motion with three receivers on a healthy source. Still
+untested: packet loss and a real camera.
+
+### M2 under motion, 3 receivers, loss 3% (2026-11-25, str0m 0.26)
+
+The SFU now sits on a compose bridge (`test-env/docker-compose.yml`, 7880, 7881 and 7882/udp
+published on loopback, `--node-ip 127.0.0.1`). `test-env/netem.sh` runs `tc` from a sidecar
+that joins the SFU's network namespace (the SFU image has no `tc`), never the host's.
+Applied about 45 s after the app started: `qdisc netem root limit 1000 delay 20ms 10ms loss 3%`
+on the SFU's `eth0`. It is egress only, so it shapes what the SFU sends to its viewers; traffic
+into the SFU, including Elementium's uplink, is not shaped. A call spec still passes on the
+bridged SFU without loss (120 s, 1 receiver: pliCount 0, framesDecoded 66 -> 3641).
+
+Feed: testsrc2 + noise + hue, ffmpeg held 1.0x (30 fps) throughout. VP8, 3 receivers.
+
+| Run | Result | far `pliCount` (each of 3) | far `framesDecoded` | Elementium counters at end |
+|---|---|---|---|---|
+| 120 s | green | 0 | 51 -> 3627 | requests 1/1, 1674 kbps, 30 fps |
+| 600 s | green | 0 | 53 -> 18027 | requests 1/1, 1715 kbps, 30 fps, `write_failures` 241 |
+
+Verdict: unchanged, M2 does not reproduce with 3% loss and 20 ms +/- 10 ms delay on the SFU's
+downlink. Every receiver decoded 30 fps, so NACK recovery covered the loss. Not measured: the
+netem drop counters (`tc -s` was not captured, so the effect on the wire is inferred from the
+qdisc being present, not from dropped-packet counts), loss on Elementium's uplink (needs ifb),
+and the real camera.
+
+### Verdict (T023, 2026-11-25): M2 not reproduced, no cause chosen
+
+**Decision (2026-11-25)**: close phase 0b with M2 recorded as not reproduced. No fix is made
+under T024, because the method above (step 4) needs evidence of a cause, and none of the
+counters point to one.
+
+Evidence, all runs above, VP8, Element Call far ends on a local SFU:
+
+| Condition | str0m | Receivers | Result |
+|---|---|---|---|
+| test pattern, 120 s and 600 s | 0.16 | 1 | green, 0 PLIs, ~30 fps decoded |
+| test pattern, 120 s | 0.26 | 1 | green, unchanged |
+| motion + noise, 120 s and 600 s | 0.26 | 3 | green, 0 PLIs on every receiver |
+| motion + noise, 3% loss, 20 ms +/- 10 ms on the SFU downlink, 120 s and 600 s | 0.26 | 3 | green, 0 PLIs, NACK covered the loss |
+
+Neither backlog hypothesis holds on these runs: bitrate stays at about 60% of target, and the
+far end sends one keyframe request, which is answered.
+
+The one red run (the stalled mandelbrot source) shows the spec can fail, and points to a
+hypothesis that fits M2's signature: when the source stalls, Elementium answers 14 of 116
+keyframe requests, so a far end that loses its picture stays frozen. Whether the OBSBOT feed
+that showed M2 stalled like this is not known. T173 takes this on, tests first, and replaces
+T024's fix.
+
+Still untested, each logged as a task: loss on Elementium's uplink (T174, needs ifb in the
+SFU's namespace) and a real camera (T175, only with Alison's OK to open it). `write_failures`
+(~240, flat after the first report) stays unexplained; it did not change any run's result.
+
 ## R6. Browser call media: a separate `CallMediaBackend`
 
 **Decision**: in the browser, use `RTCPeerConnection` via `web-sys`, with LiveKit signalling

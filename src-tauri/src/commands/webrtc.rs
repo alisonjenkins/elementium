@@ -1091,7 +1091,10 @@ async fn forward_events(state: &WebRtcState, app: &AppHandle, pc_id: &str) {
     }
 
     // Start video playback pipeline (receives VP8 → decodes → frame buffer)
-    let mut video_pipeline = VideoPipeline::new();
+    let mut video_pipeline = match handle.lock() {
+        Ok(pc) => VideoPipeline::new().with_diagnostics(std::sync::Arc::clone(&pc.diagnostics)),
+        Err(_) => VideoPipeline::new(),
+    };
     // Infallible, for the same reason as the audio pipeline above.
     video_pipeline.start_playback(video_rx, video_frames, pc_id.to_string());
 

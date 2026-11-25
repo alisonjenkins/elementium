@@ -2870,6 +2870,7 @@ fn ensure_encoder(
                 bitrate_kbps = bitrate,
                 max_fps = MAX_ENCODE_FPS,
                 codec = wanted.sdp_name(),
+                encoder_kind = %enc.kind(),
                 "video encoder created for camera"
             );
             *encoder = Some(enc);

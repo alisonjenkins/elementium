@@ -70,11 +70,7 @@ pub enum IoCommand {
     /// The track key is here for the same class of reason: a camera frame and a screen
     /// frame are both video, and sending one down the other's m-line fails in a way only
     /// the receivers can see.
-    WriteVideo(
-        MediaTrackKey,
-        PlaintextMedia,
-        elementium_codec::VideoCodec,
-    ),
+    WriteVideo(MediaTrackKey, PlaintextMedia, elementium_codec::VideoCodec),
     /// Shut down the I/O loop.
     Shutdown,
 }
@@ -576,6 +572,141 @@ fn handle_write_audio(
     dispatch_audio_write(handle, cmd_rx, pacing, key, frames);
 }
 
+/// How often a connection reports its video counters (contract: call-diagnostics.md).
+pub(crate) const DIAGNOSTICS_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Emits the `call-diagnostics` lines for one peer connection: one per track every
+/// [`DIAGNOSTICS_INTERVAL`], and one more per track when the connection ends.
+///
+/// Carries counts, rates and codec names only. Nothing here can see a key, a token or an
+/// SDP, so the line cannot leak one.
+pub(crate) struct DiagnosticsReporter {
+    pc_id: String,
+    diagnostics: Arc<crate::video_pipeline::PcDiagnostics>,
+    window_start: Instant,
+    previous: HashMap<MediaTrackKey, crate::video_pipeline::OutboundVideoSnapshot>,
+}
+
+impl DiagnosticsReporter {
+    pub(crate) fn new(
+        pc_id: String,
+        diagnostics: Arc<crate::video_pipeline::PcDiagnostics>,
+        now: Instant,
+    ) -> Self {
+        Self {
+            pc_id,
+            diagnostics,
+            window_start: now,
+            previous: HashMap::new(),
+        }
+    }
+
+    /// Emit if a full interval has passed since the last report. Cheap enough to call on
+    /// every I/O loop iteration.
+    pub(crate) fn tick(&mut self, now: Instant) {
+        if now.saturating_duration_since(self.window_start) >= DIAGNOSTICS_INTERVAL {
+            self.emit(now, false);
+        }
+    }
+
+    fn emit(&mut self, now: Instant, final_report: bool) {
+        let window = now.saturating_duration_since(self.window_start);
+        self.window_start = now;
+
+        let mut outbound = self.diagnostics.outbound_snapshots();
+        outbound.sort_by_key(|(key, _)| track_label(*key));
+        for (key, snapshot) in outbound {
+            let earlier = self.previous.remove(&key).unwrap_or_default();
+            let rates = snapshot.rates_since(&earlier, window);
+            tracing::info!(
+                scope = "outbound_video",
+                pc_id = %self.pc_id,
+                track = track_label(key),
+                final_report,
+                frames_captured = snapshot.frames_captured,
+                frames_encoded = snapshot.frames_encoded,
+                frames_dropped_pacer = snapshot.frames_dropped_pacer,
+                frames_written = snapshot.frames_written,
+                keyframes_written = snapshot.keyframes_written,
+                keyframe_requests_received = snapshot.keyframe_requests_received,
+                keyframe_requests_answered = snapshot.keyframe_requests_answered,
+                bitrate_target_kbps = snapshot.bitrate_target_kbps,
+                bitrate_actual_kbps = rates.bitrate_actual_kbps,
+                fps_sent = rates.fps_sent,
+                encrypt_failures = snapshot.encrypt_failures,
+                write_failures = snapshot.write_failures,
+                encoder_kind = snapshot.encoder_kind.as_deref(),
+                "call-diagnostics"
+            );
+            self.previous.insert(key, snapshot);
+        }
+
+        for (mid, snapshot) in self.diagnostics.inbound_snapshots() {
+            tracing::info!(
+                scope = "inbound_video",
+                pc_id = %self.pc_id,
+                mid = %mid,
+                final_report,
+                frames_received = snapshot.frames_received,
+                frames_decrypted = snapshot.frames_decrypted,
+                frames_decoded = snapshot.frames_decoded,
+                decrypt_failures_no_key = snapshot.decrypt_failures_no_key,
+                decrypt_failures_bad_key = snapshot.decrypt_failures_bad_key,
+                keyframe_requests_sent = snapshot.keyframe_requests_sent,
+                "call-diagnostics"
+            );
+        }
+    }
+}
+
+fn track_label(key: MediaTrackKey) -> &'static str {
+    if key == MediaTrackKey::camera() {
+        "camera"
+    } else {
+        "screen"
+    }
+}
+
+impl Drop for DiagnosticsReporter {
+    fn drop(&mut self) {
+        self.emit(Instant::now(), true);
+    }
+}
+
+/// Encrypt one queued video frame and write it to the connection.
+fn handle_write_video(
+    handle: &PeerConnectionHandle,
+    e2ee: Option<&E2eeContext>,
+    key: MediaTrackKey,
+    frame: PlaintextMedia,
+    codec: elementium_codec::VideoCodec,
+) {
+    let Some(kind) = crate::e2ee_io::video_media_kind(codec) else {
+        tracing::warn!(
+            reason = "no_e2ee_framing_for_codec",
+            codec = codec.sdp_name(),
+            "Dropping outbound video frame: this codec has no E2EE framing"
+        );
+        return;
+    };
+    // Read before encryption: H.264's NAL headers are not in the clear afterwards.
+    let keyframe = crate::video_pipeline::is_keyframe(codec, frame.as_bytes());
+    let bytes = frame.as_bytes().len();
+    let track = lock_pc(handle).diagnostics.outbound(key);
+    let Some(data) = encrypt_or_drop(e2ee, frame, kind, "video") else {
+        track.record_encrypt_failure();
+        return;
+    };
+    let mut pc = lock_pc(handle);
+    match peer_connection::write_video(&mut pc, key, &data, codec) {
+        Ok(()) => track.record_frame_written(Instant::now(), keyframe, bytes),
+        Err(e) => {
+            track.record_write_failure();
+            tracing::debug!("write_video: {e}");
+        }
+    }
+}
+
 /// Drain any pending I/O commands (non-blocking). Returns `true` if the
 /// I/O loop should shut down.
 fn drain_io_commands(
@@ -607,21 +738,7 @@ fn drain_io_commands(
                 }
             }
             Ok(IoCommand::WriteVideo(key, frame, codec)) => {
-                let Some(kind) = crate::e2ee_io::video_media_kind(codec) else {
-                    tracing::warn!(
-                        reason = "no_e2ee_framing_for_codec",
-                        codec = codec.sdp_name(),
-                        "Dropping outbound video frame: this codec has no E2EE framing"
-                    );
-                    continue;
-                };
-                let Some(data) = encrypt_or_drop(e2ee, frame, kind, "video") else {
-                    continue;
-                };
-                let mut pc = lock_pc(handle);
-                if let Err(e) = peer_connection::write_video(&mut pc, key, &data, codec) {
-                    tracing::debug!("write_video: {e}");
-                }
+                handle_write_video(handle, e2ee, key, frame, codec);
             }
             Ok(IoCommand::Shutdown) => {
                 tracing::info!(reason = "shutdown_command", "peer connection closed");
@@ -656,6 +773,10 @@ fn io_loop(
     let mut dropped_events: u64 = 0;
     let mut write_pacing = WritePacing::default();
     let mut startup_hold = StartupHold::default();
+    let mut diagnostics_reporter = {
+        let pc = lock_pc(handle);
+        DiagnosticsReporter::new(pc.id.clone(), Arc::clone(&pc.diagnostics), Instant::now())
+    };
 
     loop {
         // Snapshot the E2EE policy for this iteration.
@@ -680,7 +801,9 @@ fn io_loop(
             match peer_connection::poll_once(&mut pc, socket, &mut recv_buf) {
                 Ok((events, deadline)) => {
                     for event in events {
-                        let Some(event) = maybe_decrypt_event(event, e2ee.as_context()) else {
+                        let Some(event) =
+                            maybe_decrypt_event(event, e2ee.as_context(), &pc.diagnostics)
+                        else {
                             continue;
                         };
                         // Media is droppable under backpressure; control is not. Splitting
@@ -733,6 +856,8 @@ fn io_loop(
             }
         };
 
+        diagnostics_reporter.tick(Instant::now());
+
         // Wait for UDP data or timeout
         let wait = deadline
             .saturating_duration_since(Instant::now())
@@ -742,6 +867,181 @@ fn io_loop(
         if !recv_phase(handle, socket, &mut recv_buf, wait) {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod outbound_video_counting_tests {
+    use super::handle_write_video;
+    use crate::peer_connection::{PeerConnectionHandle, create_peer_connection};
+    use elementium_codec::VideoCodec;
+    use elementium_e2ee::{E2eeContext, E2eeOptions};
+    use elementium_types::{MediaTrackKey, PlaintextMedia};
+    use std::sync::{Arc, Mutex};
+
+    fn handle() -> PeerConnectionHandle {
+        Arc::new(Mutex::new(create_peer_connection("pc-test".to_owned())))
+    }
+
+    fn snapshot(handle: &PeerConnectionHandle) -> crate::video_pipeline::OutboundVideoSnapshot {
+        handle
+            .lock()
+            .map(|pc| pc.diagnostics.outbound(MediaTrackKey::camera()).snapshot())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_write_the_connection_refuses_is_a_write_failure() {
+        let handle = handle();
+        // No m-line has been negotiated, so the write has nowhere to go.
+        handle_write_video(
+            &handle,
+            None,
+            MediaTrackKey::camera(),
+            PlaintextMedia::from_encoder(vec![0x10; 32]),
+            VideoCodec::Vp8,
+        );
+
+        let s = snapshot(&handle);
+        assert_eq!(s.write_failures, 1);
+        assert_eq!(s.encrypt_failures, 0);
+        assert_eq!(s.frames_written, 0);
+    }
+
+    #[test]
+    fn a_frame_that_cannot_be_encrypted_is_an_encrypt_failure() {
+        let handle = handle();
+        let no_keys = E2eeContext::new(E2eeOptions::default());
+        handle_write_video(
+            &handle,
+            Some(&no_keys),
+            MediaTrackKey::camera(),
+            PlaintextMedia::from_encoder(vec![0x10; 32]),
+            VideoCodec::Vp8,
+        );
+
+        let s = snapshot(&handle);
+        assert_eq!(s.encrypt_failures, 1);
+        assert_eq!(s.write_failures, 0, "it never reached the writer");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod call_diagnostics_tests {
+    use super::{DIAGNOSTICS_INTERVAL, DiagnosticsReporter};
+    use crate::video_pipeline::{DecryptFailure, PcDiagnostics};
+    use elementium_observability_test::LogCapture;
+    use elementium_types::MediaTrackKey;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    fn lines(capture: &LogCapture) -> Vec<elementium_observability_test::CapturedEvent> {
+        capture
+            .events()
+            .into_iter()
+            .filter(|e| e.message() == Some("call-diagnostics"))
+            .collect()
+    }
+
+    fn populated() -> Arc<PcDiagnostics> {
+        let diagnostics = Arc::new(PcDiagnostics::default());
+        let camera = diagnostics.outbound(MediaTrackKey::camera());
+        let t0 = Instant::now();
+        for _ in 0..300 {
+            camera.record_frame_written(t0, false, 1250);
+        }
+        camera.record_keyframe_request(t0);
+        camera.record_frame_written(t0, true, 9000);
+        camera.set_encoder_kind("software:vp8");
+        let inbound = diagnostics.inbound("4");
+        inbound.record_received();
+        inbound.record_decrypted();
+        inbound.record_decoded();
+        inbound.record_decrypt_failure(DecryptFailure::BadKey);
+        inbound.record_keyframe_request_sent();
+        diagnostics
+    }
+
+    #[test]
+    fn nothing_is_reported_before_the_interval_has_passed() {
+        let t0 = Instant::now();
+        let capture = LogCapture::new();
+        capture.run(|| {
+            let mut reporter = DiagnosticsReporter::new("pc-1".to_owned(), populated(), t0);
+            reporter.tick(t0 + (DIAGNOSTICS_INTERVAL / 2));
+            std::mem::forget(reporter);
+        });
+        assert!(lines(&capture).is_empty());
+    }
+
+    #[test]
+    fn each_track_gets_one_line_when_the_interval_passes() {
+        let t0 = Instant::now();
+        let capture = LogCapture::new();
+        capture.run(|| {
+            let mut reporter = DiagnosticsReporter::new("pc-1".to_owned(), populated(), t0);
+            reporter.tick(t0 + DIAGNOSTICS_INTERVAL);
+            reporter.tick(t0 + DIAGNOSTICS_INTERVAL + Duration::from_secs(1));
+            std::mem::forget(reporter);
+        });
+        let out = lines(&capture);
+        assert_eq!(out.len(), 2, "one outbound track, one inbound track, once");
+
+        let outbound = out.iter().find(|e| e.field("scope") == Some("outbound_video"));
+        let outbound = outbound.expect("an outbound line");
+        assert_eq!(outbound.field("pc_id"), Some("pc-1"));
+        assert_eq!(outbound.field("track"), Some("camera"));
+        assert_eq!(outbound.field("keyframes_written"), Some("1"));
+        assert_eq!(outbound.field("keyframe_requests_received"), Some("1"));
+        assert_eq!(outbound.field("keyframe_requests_answered"), Some("1"));
+        assert_eq!(outbound.field("encoder_kind"), Some("software:vp8"));
+        assert_eq!(outbound.field("write_failures"), Some("0"));
+        assert_eq!(outbound.field("fps_sent"), Some("30.1"));
+        assert_eq!(outbound.field("final_report"), Some("false"));
+        assert_eq!(outbound.field("frames_captured"), None, "unwired is absent, not zero");
+        assert_eq!(outbound.field("bitrate_target_kbps"), None);
+
+        let inbound = out.iter().find(|e| e.field("scope") == Some("inbound_video"));
+        let inbound = inbound.expect("an inbound line");
+        assert_eq!(inbound.field("mid"), Some("4"));
+        assert_eq!(inbound.field("frames_received"), Some("1"));
+        assert_eq!(inbound.field("frames_decrypted"), Some("1"));
+        assert_eq!(inbound.field("frames_decoded"), Some("1"));
+        assert_eq!(inbound.field("decrypt_failures_no_key"), Some("0"));
+        assert_eq!(inbound.field("decrypt_failures_bad_key"), Some("1"));
+        assert_eq!(inbound.field("keyframe_requests_sent"), Some("1"));
+    }
+
+    #[test]
+    fn a_second_window_reports_its_own_rate_not_the_whole_call() {
+        let t0 = Instant::now();
+        let diagnostics = populated();
+        let capture = LogCapture::new();
+        capture.run(|| {
+            let mut reporter = DiagnosticsReporter::new("pc-1".to_owned(), Arc::clone(&diagnostics), t0);
+            reporter.tick(t0 + DIAGNOSTICS_INTERVAL);
+            diagnostics.outbound(MediaTrackKey::camera()).record_frame_written(t0, false, 100);
+            reporter.tick(t0 + DIAGNOSTICS_INTERVAL * 2);
+            std::mem::forget(reporter);
+        });
+        let cameras: Vec<_> = lines(&capture)
+            .into_iter()
+            .filter(|e| e.field("scope") == Some("outbound_video"))
+            .collect();
+        assert_eq!(cameras.len(), 2);
+        assert_eq!(cameras.get(1).and_then(|e| e.field("fps_sent")), Some("0.1"));
+    }
+
+    #[test]
+    fn ending_the_connection_reports_once_more_marked_final() {
+        let capture = LogCapture::new();
+        capture.run(|| {
+            drop(DiagnosticsReporter::new("pc-1".to_owned(), populated(), Instant::now()));
+        });
+        let out = lines(&capture);
+        assert_eq!(out.len(), 2);
+        assert!(out.iter().all(|e| e.field("final_report") == Some("true")));
     }
 }
 
@@ -784,8 +1084,7 @@ mod audio_pace_tests {
     #[test]
     fn already_late_frame_is_never_deferred_regardless_of_backlog() {
         for backlog_depth in [1, AUDIO_PACE_MAX_BACKLOG, AUDIO_PACE_MAX_BACKLOG + 10] {
-            let decision =
-                decide_audio_pace(true, Duration::from_millis(1), backlog_depth, true);
+            let decision = decide_audio_pace(true, Duration::from_millis(1), backlog_depth, true);
             assert_eq!(
                 decision,
                 AudioPaceDecision::Send,
@@ -850,9 +1149,12 @@ mod socket_setup_tests {
     /// address, not just avoid erroring.
     #[test]
     fn a_clean_bind_reports_its_own_local_address() {
-        let (socket, addr) =
-            bind_socket("127.0.0.1:0", SocketRole::Connection).expect("ephemeral bind must succeed");
-        assert_eq!(socket.local_addr().expect("bound socket has a local addr"), addr);
+        let (socket, addr) = bind_socket("127.0.0.1:0", SocketRole::Connection)
+            .expect("ephemeral bind must succeed");
+        assert_eq!(
+            socket.local_addr().expect("bound socket has a local addr"),
+            addr
+        );
     }
 
     /// `role` and `step` must both reach the message, not just one of them -- a reader

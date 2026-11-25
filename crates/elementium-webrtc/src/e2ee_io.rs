@@ -13,6 +13,7 @@ use elementium_e2ee::{E2eeContext, MediaKind as E2eeMediaKind};
 use elementium_types::{PlaintextMedia, WireMedia};
 
 use crate::peer_connection::{PcEvent, WirePcEvent};
+use crate::video_pipeline::{DecryptFailure, PcDiagnostics};
 
 /// Whether a connection encrypts media with E2EE, or deliberately does not.
 ///
@@ -290,6 +291,7 @@ fn passthrough(event: WirePcEvent) -> Option<PcEvent> {
 pub(crate) fn maybe_decrypt_event(
     event: WirePcEvent,
     e2ee: Option<&E2eeContext>,
+    diagnostics: &PcDiagnostics,
 ) -> Option<PcEvent> {
     let Some(ctx) = e2ee else {
         // No E2EE context: media is passed through byte-for-byte. That is correct only if
@@ -319,11 +321,16 @@ pub(crate) fn maybe_decrypt_event(
                     contiguous,
                 })
             }
-            PcEvent::VideoData { mid, data, codec } => Some(PcEvent::VideoData {
-                mid,
-                data: PlaintextMedia::assume_peer_sends_unencrypted(data),
-                codec,
-            }),
+            PcEvent::VideoData { mid, data, codec } => {
+                let track = diagnostics.inbound(&mid);
+                track.record_received();
+                track.record_decrypted();
+                Some(PcEvent::VideoData {
+                    mid,
+                    data: PlaintextMedia::assume_peer_sends_unencrypted(data),
+                    codec,
+                })
+            }
             other => passthrough(other),
         };
     };
@@ -358,6 +365,8 @@ pub(crate) fn maybe_decrypt_event(
             }
         }
         PcEvent::VideoData { mid, data, codec } => {
+            let track = diagnostics.inbound(&mid);
+            track.record_received();
             // The framing has to match the codec that was sent, not the one we usually
             // send. VP8 and H.264 size their clear-text header differently and H.264
             // RBSP-escapes its ciphertext, so decrypting an H.264 frame as VP8 authenticates
@@ -374,13 +383,20 @@ pub(crate) fn maybe_decrypt_event(
                 return None;
             };
             match ctx.decrypt_frame_any(&data, kind) {
-                Ok(Some(decrypted)) => Some(PcEvent::VideoData {
-                    mid,
-                    data: decrypted,
-                    codec,
-                }),
-                Ok(None) => None,
+                Ok(Some(decrypted)) => {
+                    track.record_decrypted();
+                    Some(PcEvent::VideoData {
+                        mid,
+                        data: decrypted,
+                        codec,
+                    })
+                }
+                Ok(None) => {
+                    track.record_decrypt_failure(DecryptFailure::NoKey);
+                    None
+                }
                 Err(e) => {
+                    track.record_decrypt_failure(DecryptFailure::BadKey);
                     // Throttled: one real call produced hundreds of identical lines, which
                     // buries the events either side of it. The interesting fact was never
                     // the count but that it happened at all, and which key index the sender
@@ -505,7 +521,8 @@ mod tests {
         let mut hold = StartupHold::default();
 
         assert_eq!(
-            hold.encrypt_audio(Some(&ctx), PlaintextMedia::from_encoder(vec![1; 40])).len(),
+            hold.encrypt_audio(Some(&ctx), PlaintextMedia::from_encoder(vec![1; 40]))
+                .len(),
             1
         );
 
@@ -515,7 +532,8 @@ mod tests {
         assert!(out.is_empty(), "the frame is dropped");
         // And nothing accumulated: the next success releases only itself.
         assert_eq!(
-            hold.encrypt_audio(Some(&ctx), PlaintextMedia::from_encoder(vec![3; 40])).len(),
+            hold.encrypt_audio(Some(&ctx), PlaintextMedia::from_encoder(vec![3; 40]))
+                .len(),
             1,
             "a dropped frame must not reappear later"
         );
@@ -529,7 +547,10 @@ mod tests {
         let mut hold = StartupHold::default();
         for i in 0..(STARTUP_HOLD_FRAMES + 25) {
             let byte = u8::try_from(i % 250).unwrap_or(0);
-            assert!(hold.encrypt_audio(Some(&ctx), PlaintextMedia::from_encoder(vec![byte; 40])).is_empty());
+            assert!(
+                hold.encrypt_audio(Some(&ctx), PlaintextMedia::from_encoder(vec![byte; 40]))
+                    .is_empty()
+            );
         }
 
         ctx.set_key("alice", 0, &[9_u8; 16]);
@@ -583,6 +604,7 @@ mod tests {
                     contiguous: true,
                 },
                 Some(&ctx),
+                &PcDiagnostics::default(),
             )
         });
 
@@ -616,6 +638,7 @@ mod tests {
                 contiguous: true,
             },
             Some(&receiver),
+            &PcDiagnostics::default(),
         );
         let PcEvent::AudioData {
             data: decrypted, ..
@@ -635,11 +658,119 @@ mod tests {
             data: WireMedia::from_network(b"raw-unencrypted-opus".to_vec()),
             contiguous: true,
         };
-        let result = maybe_decrypt_event(event, None);
+        let result = maybe_decrypt_event(event, None, &PcDiagnostics::default());
         let PcEvent::AudioData { data, .. } = result.expect("no-op passthrough should return Some")
         else {
             panic!("expected AudioData variant");
         };
         assert_eq!(data.as_bytes(), b"raw-unencrypted-opus");
+    }
+
+    fn video_frame(mid: &str, data: WireMedia) -> WirePcEvent {
+        WirePcEvent::VideoData {
+            mid: mid.to_string(),
+            data,
+            codec: elementium_codec::VideoCodec::Vp8,
+        }
+    }
+
+    /// A VP8 key frame is 10 bytes of clear header then payload.
+    fn vp8_plaintext() -> PlaintextMedia {
+        PlaintextMedia::from_encoder([&[0x10_u8; 10][..], b"payload-bytes"].concat())
+    }
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn inbound_video_is_counted_received_and_decrypted_with_the_right_key() {
+        let sender = E2eeContext::new(E2eeOptions::default());
+        sender.set_local_identity("alice");
+        sender.set_key("alice", 0, b"test-key-material-1234567890abc");
+        let encrypted = sender
+            .encrypt_frame(&vp8_plaintext(), elementium_e2ee::MediaKind::VideoVp8)
+            .expect("encrypt");
+        let receiver = E2eeContext::new(E2eeOptions::default());
+        receiver.set_key("alice", 0, b"test-key-material-1234567890abc");
+        let diagnostics = PcDiagnostics::default();
+
+        let out = maybe_decrypt_event(video_frame("3", encrypted), Some(&receiver), &diagnostics);
+
+        assert!(out.is_some());
+        let s = diagnostics.inbound("3").snapshot();
+        assert_eq!((s.frames_received, s.frames_decrypted), (1, 1));
+        assert_eq!(
+            (s.decrypt_failures_no_key, s.decrypt_failures_bad_key),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn a_frame_with_no_key_known_is_a_no_key_failure() {
+        let sender = E2eeContext::new(E2eeOptions::default());
+        sender.set_local_identity("alice");
+        sender.set_key("alice", 0, b"test-key-material-1234567890abc");
+        let encrypted = sender
+            .encrypt_frame(&vp8_plaintext(), elementium_e2ee::MediaKind::VideoVp8)
+            .expect("encrypt");
+        let receiver = E2eeContext::new(E2eeOptions::default());
+        let diagnostics = PcDiagnostics::default();
+
+        let out = maybe_decrypt_event(video_frame("3", encrypted), Some(&receiver), &diagnostics);
+
+        assert!(out.is_none());
+        let s = diagnostics.inbound("3").snapshot();
+        assert_eq!((s.frames_received, s.frames_decrypted), (1, 0));
+        assert_eq!(
+            (s.decrypt_failures_no_key, s.decrypt_failures_bad_key),
+            (1, 0)
+        );
+    }
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn a_frame_under_the_wrong_key_is_a_bad_key_failure() {
+        let sender = E2eeContext::new(E2eeOptions::default());
+        sender.set_local_identity("alice");
+        sender.set_key("alice", 0, b"test-key-material-1234567890abc");
+        let encrypted = sender
+            .encrypt_frame(&vp8_plaintext(), elementium_e2ee::MediaKind::VideoVp8)
+            .expect("encrypt");
+        let receiver = E2eeContext::new(E2eeOptions::default());
+        receiver.set_key("alice", 0, b"a-completely-different-key-12345");
+        let diagnostics = PcDiagnostics::default();
+
+        let out = maybe_decrypt_event(video_frame("3", encrypted), Some(&receiver), &diagnostics);
+
+        assert!(out.is_none());
+        let s = diagnostics.inbound("3").snapshot();
+        assert_eq!((s.frames_received, s.frames_decrypted), (1, 0));
+        assert_eq!(
+            (s.decrypt_failures_no_key, s.decrypt_failures_bad_key),
+            (0, 1)
+        );
+    }
+
+    #[test]
+    fn unencrypted_inbound_video_counts_as_received_and_decrypted() {
+        let diagnostics = PcDiagnostics::default();
+        let frame = video_frame("5", WireMedia::from_network(b"raw".to_vec()));
+
+        let out = maybe_decrypt_event(frame, None, &diagnostics);
+
+        assert!(out.is_some());
+        let s = diagnostics.inbound("5").snapshot();
+        assert_eq!((s.frames_received, s.frames_decrypted), (1, 1));
+    }
+
+    #[test]
+    fn inbound_audio_is_not_counted_as_video() {
+        let diagnostics = PcDiagnostics::default();
+        let audio = WirePcEvent::AudioData {
+            mid: "1".to_string(),
+            data: WireMedia::from_network(b"raw".to_vec()),
+            contiguous: true,
+        };
+        let _ = maybe_decrypt_event(audio, None, &diagnostics);
+        assert!(diagnostics.inbound_snapshots().is_empty());
     }
 }
