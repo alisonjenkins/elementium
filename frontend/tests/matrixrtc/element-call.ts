@@ -152,6 +152,16 @@ export async function joinCall(p: Participant, timeout = 90_000): Promise<void> 
     .poll(() => p.page.frames().some((f) => f.url().includes("element-call")), { timeout })
     .toBe(true);
 
+  // Element Call 0.29 asks for MSC4515/MSC4533 capabilities that Element Web does not grant
+  // on its own, and stays on "Loading" until the person approves. Older builds ask for
+  // nothing, so a missing dialog is normal.
+  await p.page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Approve", exact: true })
+    .click({ timeout: 8_000 })
+    .then(() => step("approved the widget's capability request"))
+    .catch(() => undefined);
+
   step("widget loaded; waiting for the lobby");
   const widget = p.widget();
   await widget.getByRole("button", { name: "Join call" }).click({ timeout });
@@ -163,7 +173,13 @@ export async function joinCall(p: Participant, timeout = 90_000): Promise<void> 
 
 /** Leave the call, as a participant clicking the button would. */
 export async function leaveCall(p: Participant): Promise<void> {
-  await p.widget().getByRole("button", { name: /end call|leave/i }).click();
+  // The call controls hide after a few idle seconds; moving the mouse brings them back.
+  const box = await p.page.locator('iframe[src*="element-call"]').first().boundingBox();
+  if (box) {
+    await p.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await p.page.mouse.move(box.x + box.width / 2 + 40, box.y + box.height - 40, { steps: 5 });
+  }
+  await p.widget().getByRole("button", { name: /end call|leave/i }).click({ timeout: 30_000 });
 }
 
 /**
