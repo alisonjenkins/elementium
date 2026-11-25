@@ -317,7 +317,7 @@ pub fn create_peer_connection(id: String) -> PeerConnectionInner {
     let now = Instant::now();
     let mut rtc = RtcConfig::new()
         .clear_codecs()
-        .enable_opus(true)
+        .enable_opus(true, false)
         .enable_vp8(true)
         // H.264 as well as VP8. Not a preference between them -- an offer is not
         // per-direction, so offering H.264 also says we will *receive* it, and until there
@@ -2003,7 +2003,7 @@ fn is_first_media_for_mid(
 
 fn media_data_event(
     pc: &mut PeerConnectionInner,
-    data: str0m::media::MediaData,
+    data: &str0m::media::MediaData,
 ) -> Option<WirePcEvent> {
     let mid = data.mid.to_string();
     let contiguous = data.contiguous;
@@ -2029,7 +2029,7 @@ fn media_data_event(
         }
         Some(PcEvent::AudioData {
             mid,
-            data: WireMedia::from_network(data.data),
+            data: WireMedia::from_network(data.data.to_vec()),
             contiguous,
         })
     } else if codec == Codec::Vp8 || codec == Codec::H264 {
@@ -2049,7 +2049,7 @@ fn media_data_event(
         dump_frame_head("inbound", video.sdp_name(), data.data.len(), &data.data);
         Some(PcEvent::VideoData {
             mid,
-            data: WireMedia::from_network(data.data),
+            data: WireMedia::from_network(data.data.to_vec()),
             codec: video,
         })
     } else if codec == Codec::Unknown && pc.remote_mids.get(&data.mid) == Some(&MediaKind::Audio) {
@@ -2112,7 +2112,7 @@ fn handle_str0m_event(pc: &mut PeerConnectionInner, event: Event) -> Option<Wire
                 stream_id,
             })
         }
-        Event::MediaData(data) => media_data_event(pc, data),
+        Event::MediaData(data) => media_data_event(pc, &data),
         Event::MediaEgressStats(stats) => {
             pc.egress_stats.insert(stats.mid, stats.clone());
             Some(egress_stats_event(&pc.id, &stats))
@@ -2926,6 +2926,7 @@ mod tests {
                 nacks: 1,
                 rtt: None,
                 loss: Some(0.02),
+                jitter: 0,
                 timestamp: now,
                 remote: None,
             },
@@ -3408,6 +3409,29 @@ mod offer_track_id_tests {
             joined.contains("H264/90000"),
             "H.264 must be offered now there is a decoder for it. got:\n{joined}"
         );
+    }
+
+    /// str0m 0.26 can offer RFC 2198 RED wrapping Opus; 0.16 could not, and this client
+    /// unwraps RED only as a fallback for packets a peer sends unannounced. The offer must
+    /// stay Opus without RED so the upgrade does not change what the far end is told.
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn the_audio_offer_is_opus_without_red() {
+        let mut pc = create_peer_connection("test".to_owned());
+        let offer = create_offer(
+            &mut pc,
+            &[],
+            &[TransceiverInfo {
+                kind: MediaKind::Audio,
+                direction: Direction::SendRecv,
+                track_id: Some("cid-audio".to_owned()),
+                key: Some(MediaTrackKey::microphone()),
+            }],
+        )
+        .expect("offer");
+        let sdp = offer.sdp.to_ascii_lowercase();
+        assert!(sdp.contains("opus/48000"), "Opus must stay offered");
+        assert!(!sdp.contains(" red/"), "RED must not be offered");
     }
 
     /// livekit protocol 17 receives on the publisher connection: `onMediaSectionsRequirement`
