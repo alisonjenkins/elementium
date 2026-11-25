@@ -15,7 +15,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use elementium_types::{CaptureSource, CaptureSourceKind, ElementiumError, I420Frame};
+use elementium_platform::{CaptureStartError, CaptureStopError, PickError};
+use elementium_types::{CaptureSource, CaptureSourceKind, I420Frame};
 
 use crate::traits::ScreenCapturer;
 
@@ -72,7 +73,7 @@ impl X11Capturer {
 }
 
 impl ScreenCapturer for X11Capturer {
-    fn sources(&self) -> Result<Vec<CaptureSource>, ElementiumError> {
+    fn sources(&self) -> Result<Vec<CaptureSource>, PickError> {
         // An empty list is how this backend says "ask the portal" -- see
         // `get_capture_sources` in `src-tauri/src/commands/screen_capture.rs`, which falls
         // through to the system picker when nothing enumerates. That fallthrough was written
@@ -157,10 +158,11 @@ impl ScreenCapturer for X11Capturer {
         if window_err.is_some()
             && let Some(monitor_err) = monitor_err.take()
         {
-            let description = describe_environment_error(&monitor_err);
-            return Err(ElementiumError::Backend {
-                description,
-                cause: Box::new(monitor_err),
+            return Err(PickError::Picker {
+                source: Box::new(X11Error::Xcap {
+                    description: describe_environment_error(&monitor_err),
+                    cause: monitor_err,
+                }),
             });
         }
         if let Some(e) = &monitor_err {
@@ -177,7 +179,7 @@ impl ScreenCapturer for X11Capturer {
         &mut self,
         source_id: &str,
         callback: Box<dyn Fn(I420Frame) + Send>,
-    ) -> Result<(), ElementiumError> {
+    ) -> Result<(), CaptureStartError> {
         tracing::info!(source_id = %source_id, "Starting X11 capture");
 
         // Parse and validate before promising anything. The previous version did both of
@@ -269,12 +271,13 @@ impl ScreenCapturer for X11Capturer {
                 }
 
                 tracing::info!("X11 capture stopped");
-            })?;
+            })
+            .map_err(|e| CaptureStartError::Backend { source: Box::new(e) })?;
 
         Ok(())
     }
 
-    fn stop(&mut self) -> Result<(), ElementiumError> {
+    fn stop(&mut self) -> Result<(), CaptureStopError> {
         self.active.store(false, Ordering::Relaxed);
         Ok(())
     }
@@ -319,20 +322,21 @@ enum SourceIdKind {
 /// id-0-collision note on `sources()` -- and names the malformed id in the error instead
 /// of just logging it, so a caller that mistakenly passes a Wayland or stale id gets told
 /// why, rather than getting a capturer that starts and never calls back.
-fn parse_source_id(source_id: &str) -> Result<(SourceIdKind, u32), ElementiumError> {
+fn parse_source_id(source_id: &str) -> Result<(SourceIdKind, u32), CaptureStartError> {
     let (kind, id_str) = source_id
         .strip_prefix("monitor-")
         .map(|s| (SourceIdKind::Monitor, s))
         .or_else(|| source_id.strip_prefix("window-").map(|s| (SourceIdKind::Window, s)))
-        .ok_or_else(|| {
-            ElementiumError::InvalidSource(format!(
-                "unrecognised source id {source_id:?}: expected a \"monitor-\" or \"window-\" prefix"
-            ))
+        .ok_or_else(|| CaptureStartError::SourceGone {
+            // No `monitor-` or `window-` prefix: not an id this backend ever issued.
+            source_id: source_id.to_owned(),
         })?;
 
-    let id = id_str.parse::<u32>().map_err(|cause| ElementiumError::MalformedSourceId {
-        source_id: source_id.to_owned(),
-        cause,
+    let id = id_str.parse::<u32>().map_err(|cause| CaptureStartError::Backend {
+        source: Box::new(X11Error::MalformedSourceId {
+            source_id: source_id.to_owned(),
+            cause,
+        }),
     })?;
 
     Ok((kind, id))
@@ -357,30 +361,58 @@ fn describe_environment_error(err: &xcap::XCapError) -> String {
 /// Used both to validate a `start()` request before promising success, and by
 /// `capture_monitor` for the per-frame lookup inside the running loop -- one lookup, two
 /// callers with different tolerances for the result.
-fn find_monitor(target_id: u32) -> Result<xcap::Monitor, ElementiumError> {
-    let monitors = xcap::Monitor::all().map_err(|e| ElementiumError::Backend {
-        description: describe_environment_error(&e),
-        cause: Box::new(e),
-    })?;
+fn find_monitor(target_id: u32) -> Result<xcap::Monitor, CaptureStartError> {
+    let monitors = xcap::Monitor::all().map_err(environment_failure)?;
     monitors.into_iter().find(|m| m.id().is_ok_and(|id| id == target_id)).ok_or_else(|| {
-        ElementiumError::InvalidSource(format!(
-            "no monitor with id {target_id} was found; the source list may be stale"
-        ))
+        // The source list may be stale.
+        CaptureStartError::SourceGone { source_id: format!("monitor-{target_id}") }
     })
 }
 
 /// Find the window with the given id, or say precisely why it could not be found. Same
 /// reasoning as `find_monitor`.
-fn find_window(target_id: u32) -> Result<xcap::Window, ElementiumError> {
-    let windows = xcap::Window::all().map_err(|e| ElementiumError::Backend {
-        description: describe_environment_error(&e),
-        cause: Box::new(e),
-    })?;
+fn find_window(target_id: u32) -> Result<xcap::Window, CaptureStartError> {
+    let windows = xcap::Window::all().map_err(environment_failure)?;
     windows.into_iter().find(|w| w.id().is_ok_and(|id| id == target_id)).ok_or_else(|| {
-        ElementiumError::InvalidSource(format!(
-            "no window with id {target_id} was found; the source list may be stale"
-        ))
+        CaptureStartError::SourceGone { source_id: format!("window-{target_id}") }
     })
+}
+
+/// An xcap failure that is not about one source, as the error `start` reports.
+fn environment_failure(cause: xcap::XCapError) -> CaptureStartError {
+    CaptureStartError::Backend {
+        source: Box::new(X11Error::Xcap {
+            description: describe_environment_error(&cause),
+            cause,
+        }),
+    }
+}
+
+/// The X11 failures that have no platform variant of their own, kept as the `source` of
+/// [`CaptureStartError::Backend`] and [`PickError::Picker`] so the real cause survives.
+#[derive(Debug, thiserror::Error)]
+enum X11Error {
+    /// xcap could not reach the X server, or failed once it had.
+    #[error("{description}")]
+    Xcap {
+        description: String,
+        #[source]
+        cause: xcap::XCapError,
+    },
+    /// The numeric half of a `monitor-<n>` or `window-<n>` id did not parse.
+    #[error("invalid source id {source_id:?}")]
+    MalformedSourceId {
+        source_id: String,
+        #[source]
+        cause: std::num::ParseIntError,
+    },
+    /// The server found the source but would not say how big it is.
+    #[error("X11 source {source_id} would not report its size")]
+    Size {
+        source_id: String,
+        #[source]
+        cause: xcap::XCapError,
+    },
 }
 
 /// Whether xcap will send a *monitor* capture to the Wayland portal rather than to X11.
@@ -421,16 +453,18 @@ fn is_wayland_session(session_type: &str, wayland_display: &str) -> bool {
 /// picked. A caller that asked to share one X11 monitor and got everything on screen instead
 /// has had something disclosed that nobody chose to share. On a Wayland session the portal
 /// path in `share.rs` is the one to use, and it asks the person what to share.
-fn refuse_monitor_capture_on_wayland(source_id: &str) -> Result<(), ElementiumError> {
+fn refuse_monitor_capture_on_wayland(source_id: &str) -> Result<(), CaptureStartError> {
     if !xcap_captures_monitors_through_the_wayland_portal() {
         return Ok(());
     }
-    Err(ElementiumError::InvalidSource(format!(
-        "refusing to capture X11 monitor {source_id} on a Wayland session: xcap would ignore \
-         DISPLAY and screenshot the whole Wayland desktop through the portal instead, at about \
-         2fps. Use the PipeWire/portal share path, or clear XDG_SESSION_TYPE and \
-         WAYLAND_DISPLAY if this really is an X11 session"
-    )))
+    tracing::warn!(
+        source_id,
+        "refusing to capture an X11 monitor on a Wayland session: xcap would ignore DISPLAY and \
+         screenshot the whole Wayland desktop through the portal instead, at about 2fps. Use the \
+         PipeWire/portal share path, or clear XDG_SESSION_TYPE and WAYLAND_DISPLAY if this \
+         really is an X11 session"
+    );
+    Err(CaptureStartError::Unsupported)
 }
 
 /// The geometry the X server reports for a source, before any frame has been captured.
@@ -452,7 +486,7 @@ fn refuse_monitor_capture_on_wayland(source_id: &str) -> Result<(), ElementiumEr
 /// source that no longer exists. A source whose dimensions the X server refuses to report is
 /// a `Backend` error rather than a silent zero, for the same reason zeroes were the fault
 /// being fixed.
-pub fn source_size(source_id: &str) -> Result<(u32, u32), ElementiumError> {
+pub fn source_size(source_id: &str) -> Result<(u32, u32), CaptureStartError> {
     let (kind, id) = parse_source_id(source_id)?;
     let dimensions = match kind {
         SourceIdKind::Monitor => {
@@ -464,9 +498,11 @@ pub fn source_size(source_id: &str) -> Result<(u32, u32), ElementiumError> {
             window.width().and_then(|w| window.height().map(|h| (w, h)))
         }
     };
-    dimensions.map_err(|e| ElementiumError::Backend {
-        description: format!("X11 source {source_id} would not report its size: {e}"),
-        cause: Box::new(e),
+    dimensions.map_err(|cause| CaptureStartError::Backend {
+        source: Box::new(X11Error::Size {
+            source_id: source_id.to_owned(),
+            cause,
+        }),
     })
 }
 
@@ -614,10 +650,10 @@ mod tests {
     fn a_monitor_capture_that_would_go_through_the_portal_is_refused_by_name() {
         let refused = refuse_monitor_capture_on_wayland("monitor-0");
         if xcap_captures_monitors_through_the_wayland_portal() {
-            assert!(refused.is_err(), "a Wayland session must refuse an X11 monitor capture");
-            let message = refused.err().map(|e| e.to_string()).unwrap_or_default();
-            assert!(message.contains("monitor-0"), "the refusal must name the source: {message}");
-            assert!(message.contains("PipeWire"), "the refusal must name the way out: {message}");
+            assert!(
+                matches!(refused, Err(CaptureStartError::Unsupported)),
+                "a Wayland session must refuse an X11 monitor capture: {refused:?}"
+            );
         } else {
             assert!(refused.is_ok(), "an X11 session must not refuse an X11 monitor capture");
         }
