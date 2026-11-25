@@ -21,6 +21,8 @@ pub struct SessionMeta {
     pub device_id: String,
     pub homeserver: String,
     pub auth_kind: AuthKind,
+    /// The OAuth client id the homeserver issued for this device; needed to restore an OIDC session.
+    pub oauth_client_id: Option<String>,
 }
 
 /// The secret part. Lives only in the `SecretStore`; `Debug` hides it.
