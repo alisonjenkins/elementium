@@ -10,6 +10,9 @@ Sync Impact Report
   plan-template.md and spec-template.md OK
 - Propagated: spec 009 spec.md (FR-025), contracts/call-diagnostics.md (media-health
   fields), research.md (R13), plan.md (Technical Context, Constitution Check), tasks.md
+- 1.5.0 follow-up, same day, unreleased: III adds mutation testing (cargo-mutants on
+  changed code, survivors killed or justified, an 80% caught target on core and boundary
+  crates)
 - Deferred: none
 
 Previous report (1.3.0 -> 1.4.0)
@@ -147,6 +150,14 @@ A test that has never failed proves nothing about the code it claims to cover.
 - **Test through the boundary.** Tests drive code through its public API and the
   Principle VI fakes, not its internals, so a refactor that keeps behaviour keeps the tests
   green.
+- **Mutation testing proves the tests can fail.** A green suite says nothing until its
+  tests are shown to catch broken code. Run cargo-mutants on changed code before a change
+  lands (`just mutants-diff`), and on each touched crate at every story checkpoint
+  (`just mutants`). A mutant that survives in new or changed code is killed by a better
+  test, or is listed in `.cargo/mutants.toml` with a comment giving the reason. Core and
+  boundary crates (types, platform, client, MatrixRTC, E2EE, secret storage, call media)
+  aim for at least 80% of viable mutants caught, per crate. The feature's research.md
+  records the measured figure for each crate, starting from the baseline.
 - **A stub may not be more permissive than the thing it stands for.** `MediaStreamTrack` was
   stubbed as constructible; browsers throw. No test could catch the resulting crash, and one
   shipped.
