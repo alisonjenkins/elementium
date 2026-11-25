@@ -414,16 +414,11 @@ room using the headset's input, and join a call with a desktop participant.
   expose application audio is worked out when they are taken on.
 - **Product name**: Decision (2026-11-25): the product's display name is **Photon**. It is
   used from the first release, so no rename or data migration is needed. Crate names, the
-  repository name and branch names stay as they are. The reverse-DNS domain is still open
-  (see Open questions below), and the app id, data directory, keyring service and
-  extension namespace all follow it.
-
-## Open questions
-
-- **Which domain for the Photon namespace?** For Alison: the reverse-DNS app id, data
-  directory, keyring service name and `EXTENSION_NAMESPACE` (research R15) need a domain
-  she controls. Until one is chosen, `io.elementium` stays the provisional value. It must
-  be settled before the first release and before any extension ships.
+  repository name and branch names stay as they are.
+- **App id and namespace**: Decision (2026-11-25, confirmed): `com.alisonjenkins.photon`.
+  It is the reverse-DNS app id and the base of `EXTENSION_NAMESPACE`, so extensions are
+  named `com.alisonjenkins.photon.*` (research R15). The data-directory name and keyring
+  service name are the app id itself (T033).
 
 ## Notes for `/speckit.plan`
 

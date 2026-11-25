@@ -227,10 +227,11 @@ that picks between them. The browser build is the same `elementium-app` compiled
 8. **The product name and its domain.** Decision (2026-11-25): the display name is
    Photon from the start, so the rename this risk used to describe does not happen. The
    name lives in one module (crates/elementium-types/src/product.rs) and the protocol
-   namespace in one const (`EXTENSION_NAMESPACE`, R15); crate names stay. The remaining
-   risk is the reverse-DNS domain, which is still open (spec.md, Open questions). Two
-   things outlast a change to it: an extension already sent in real rooms (needs a window
+   namespace in one const (`EXTENSION_NAMESPACE`, R15); crate names stay. The app id and
+   namespace base are `com.alisonjenkins.photon` (confirmed 2026-11-25), and the
+   data-directory and keyring service names are that app id. The remaining risk is
+   changing it later. Two things outlast such a change: an extension already sent in real rooms (needs a window
    that reads both names and sends the new one), and data stored under the old app id,
    such as the data directory and keyring entries (needs a one-time move on first start).
-   Choosing the domain before any extension ships and before the first release avoids
+   Fixing the id now, before any extension ships and before the first release, avoids
    both.
