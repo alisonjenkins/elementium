@@ -62,8 +62,12 @@ Worth stating so planning does not re-derive it:
 - Q: Does the rewrite live in this repository or a new one? → A: This repository; the new
   tree replaces the current one here (FR-024).
 - Q: How is the rewrite built and checked? → A: With observability and test-driven
-  development throughout (constitution 1.5.0, principles II and III); this adds media-health
-  metrics and a user-exportable diagnostics file (FR-025, FR-026).
+  development throughout, and mutation testing to show the tests can fail (constitution
+  1.5.0, principles II and III); this adds media-health metrics and a user-exportable
+  diagnostics file (FR-025, FR-026).
+- Q: Which protocol versions does it follow? → A: The latest stable Matrix specification
+  and the current group-call and SFU proposal revisions, extended only on purpose
+  (constitution 1.6.0, principle VII; FR-027).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -317,6 +321,15 @@ room using the headset's input, and join a call with a desktop participant.
   overruns.
 - **FR-026**: The user MUST be able to save call diagnostics and recent logs to one file
   from the app, on every platform, with no key, token, SDP or message content in it.
+
+**Interoperability**
+
+- **FR-027**: Elementium MUST follow the latest stable Matrix specification and the current
+  revisions of the group-call and SFU proposals that other current clients use. Anything
+  it adds MUST be namespaced, recorded with its reason, and optional, so that clients
+  without it keep working in the same rooms and calls. Deprecated forms MUST be used only
+  while a current client still needs them. The targeted versions MUST be recorded, and
+  reviewed when upstream changes.
 
 **Project**
 
