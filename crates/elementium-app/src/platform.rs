@@ -334,6 +334,41 @@ impl Drop for Executor {
     }
 }
 
+/// Create a new file that only its owner can read, failing if `path` already exists.
+///
+/// Unix sets mode 0600 at creation, so the content is never readable by others, not even
+/// briefly. Other targets use their default permissions.
+///
+/// # Errors
+/// Returns the operating system's error, for example when the directory is missing.
+pub fn create_private_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+/// Where "Save diagnostics" writes by default, or `None` where the target has no file system
+/// to write to (the browser build downloads instead).
+#[must_use]
+pub fn default_diagnostics_dir() -> Option<std::path::PathBuf> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        dirs::data_dir().map(|dir| {
+            dir.join(elementium_types::product::DATA_DIR_NAME)
+                .join("diagnostics")
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
+    }
+}
+
 /// Lines kept for "Save diagnostics" (FR-026).
 #[cfg(not(target_arch = "wasm32"))]
 const DIAGNOSTICS_LINES: usize = 2_000;
