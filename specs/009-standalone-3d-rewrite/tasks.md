@@ -196,8 +196,8 @@ receive, verify against a second session, restore from the recovery key.
 - [x] T079 [US1] Build the 3D room list in crates/elementium-app/src/ui/room_list.rs
 - [x] T080 [US1] Build the 3D timeline with the text approach chosen in T010, including per-message decryption state, in crates/elementium-app/src/ui/timeline.rs
 - [x] T081 [US1] Build the composer on the text input from T011 in crates/elementium-app/src/ui/composer.rs
-- [ ] T082 [P] [US1] Build the verification flow UI in crates/elementium-app/src/ui/verification.rs
-- [ ] T083 [P] [US1] Build the recovery and backup UI in crates/elementium-app/src/ui/recovery.rs
+- [x] T082 [P] [US1] Build the verification flow UI in crates/elementium-app/src/ui/verification.rs
+- [x] T083 [P] [US1] Build the recovery and backup UI in crates/elementium-app/src/ui/recovery.rs
 - [x] T084 [US1] Add keyboard focus and navigation for every US1 action (FR-005) in crates/elementium-app/src/ui/focus.rs
 - [ ] T085 [P] [US1] Show a "no usable GPU" explanation instead of a blank window in crates/elementium-app/src/ui/startup_error.rs
 - [x] T086 [US1] Add the "Save diagnostics" action (FR-026) in crates/elementium-app/src/ui/save_diagnostics.rs, writing through crates/elementium-app/src/diagnostics_export.rs
