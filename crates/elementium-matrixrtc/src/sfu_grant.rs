@@ -4,6 +4,8 @@
 //! `contracts/matrixrtc-wire.md` section 2). Both implement [`SfuGrantProvider`], so callers
 //! get a URL and a JWT and never learn which path ran.
 
+pub mod legacy;
+
 use std::fmt;
 use std::future::Future;
 
