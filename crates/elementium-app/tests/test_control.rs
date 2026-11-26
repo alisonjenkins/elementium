@@ -29,7 +29,7 @@ use elementium_app::test_control::{
 use elementium_app::ui::ChatLogicPlugin;
 use elementium_app::ui::room_list::RoomSelection;
 use elementium_client::fake::{FakeClient, Operation};
-use elementium_client::{Membership, RoomSummary, UnreadCounts};
+use elementium_client::{Membership, RecoveryStatus, RoomSummary, UnreadCounts};
 use futures_channel::oneshot;
 use serde_json::{Value, json};
 
@@ -524,6 +524,86 @@ fn state_after_open_and_send_lists_rooms_timeline_and_focus() {
     );
     assert_eq!(state["focus"], json!("Homeserver"));
     assert_eq!(state["encryption"]["verification"], Value::Null);
+}
+
+fn recovery_is(world: &World, want: RecoveryStatus) -> bool {
+    world
+        .resource::<elementium_app::client_bridge::RecoveryFlow>()
+        .status
+        .as_ref()
+        .is_some_and(|status| status.recovery == want)
+}
+
+fn passphrase_line(cmd: &str, passphrase: &str) -> String {
+    json!({"token": TOKEN, "cmd": cmd, "passphrase": passphrase}).to_string()
+}
+
+#[test]
+fn recovery_commands_need_a_passphrase_and_keep_it_out_of_debug_output() {
+    assert!(matches!(
+        parse(&passphrase_line("setup_recovery", " ")),
+        Err(ControlError::EmptyField {
+            field: "passphrase"
+        })
+    ));
+    let setup = parse(&passphrase_line("setup_recovery", "hunter2-secret")).unwrap();
+    assert!(matches!(setup, Command::SetupRecovery { .. }));
+    let restore = parse(&passphrase_line("restore_recovery", "hunter2-secret")).unwrap();
+    assert!(matches!(restore, Command::RestoreRecovery { .. }));
+    assert!(!format!("{setup:?}{restore:?}").contains("hunter2-secret"));
+}
+
+#[test]
+fn setup_recovery_turns_recovery_on_and_a_second_setup_is_refused() {
+    let client = fake();
+    let mut app = signed_in_app(&client);
+
+    let first = parse(&passphrase_line("setup_recovery", "correct passphrase")).unwrap();
+    assert_eq!(run(&mut app, first).unwrap(), json!({}));
+    assert!(run_until(&mut app, |w| recovery_is(
+        w,
+        RecoveryStatus::Enabled
+    )));
+    let state = run(&mut app, Command::State).unwrap();
+    assert_eq!(state["encryption"]["recovery"], json!("enabled"));
+    assert_eq!(state["encryption"]["backup"], json!("enabled"));
+
+    let again = parse(&passphrase_line("setup_recovery", "correct passphrase")).unwrap();
+    let error = run(&mut app, again).unwrap_err();
+    assert!(matches!(error, ControlError::Recovery(_)), "{error}");
+}
+
+#[test]
+fn restore_recovery_restores_with_the_right_key_and_reports_a_wrong_one() {
+    let client = fake().with_recovery_key("the real key");
+    let mut app = signed_in_app(&client);
+
+    let wrong = parse(&passphrase_line("restore_recovery", "not the key")).unwrap();
+    let error = run(&mut app, wrong).unwrap_err();
+    assert!(matches!(error, ControlError::Recovery(_)), "{error}");
+    assert!(!error.to_string().contains("not the key"));
+
+    let right = parse(&passphrase_line("restore_recovery", "the real key")).unwrap();
+    assert_eq!(run(&mut app, right).unwrap(), json!({}));
+    assert!(run_until(&mut app, |w| recovery_is(
+        w,
+        RecoveryStatus::Enabled
+    )));
+    let state = run(&mut app, Command::State).unwrap();
+    assert_eq!(state["encryption"]["older_history"], json!("available"));
+}
+
+#[test]
+fn recovery_commands_before_sign_in_are_refused() {
+    let mut app = app_over(&fake());
+    app.update();
+    let setup = parse(&passphrase_line("setup_recovery", "x")).unwrap();
+    assert_eq!(run(&mut app, setup).unwrap_err(), ControlError::NotSignedIn);
+    let restore = parse(&passphrase_line("restore_recovery", "x")).unwrap();
+    assert_eq!(
+        run(&mut app, restore).unwrap_err(),
+        ControlError::NotSignedIn
+    );
 }
 
 #[test]

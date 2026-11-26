@@ -17,6 +17,8 @@
 //! | `open_room` | `room_id`                             | `room_id`, once the room is open |
 //! | `send_text` | `room_id` (the open room), `body`     | nothing more, once the client accepted it |
 //! | `state`     | none                                  | a [`StateSnapshot`] |
+//! | `setup_recovery` | `passphrase`                    | nothing more, once recovery and key backup are on |
+//! | `restore_recovery` | `passphrase`                   | nothing more, once the secrets are restored |
 //! | `frames`    | `clear` (bool, default false)         | [`FrameStats`] of the frames since the last clear |
 //!
 //! A reply is `{"ok":true,...}` or `{"ok":false,"error":"<text>"}`. A command that waits
@@ -35,7 +37,7 @@ use std::time::Duration;
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
 use elementium_client::{
-    BackupStatus, Decryption, ItemBody, ItemContent, OlderHistory, RecoveryStatus,
+    BackupStatus, Decryption, ItemBody, ItemContent, OlderHistory, RecoveryKey, RecoveryStatus,
     VerificationState,
 };
 use futures_channel::oneshot;
@@ -44,9 +46,9 @@ use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
 use crate::client_bridge::{
-    AuthState, BridgeSet, OpenRoomRequested, OutgoingState, RecoveryFlow, RoomOpenState,
-    RoomsState, SendMessageRequested, SignInError, SignInRequested, TimelineState,
-    VerificationFlow,
+    AuthState, BridgeSet, OpenRoomRequested, OutgoingState, RecoveryFlow, RestoreRecoveryRequested,
+    RoomOpenState, RoomsState, SendMessageRequested, SetupRecoveryRequested, SignInError,
+    SignInRequested, TimelineState, VerificationFlow,
 };
 use crate::client_port::PasswordSignIn;
 use crate::platform::LineHandler;
@@ -182,6 +184,10 @@ pub enum ControlError {
     OpenRoom { room_id: String, reason: String },
     #[error("another room was opened before room {room_id} finished opening")]
     Superseded { room_id: String },
+    #[error("recovery is already being set up or restored")]
+    RecoveryBusy,
+    #[error("recovery failed: {0}")]
+    Recovery(String),
     #[error("sending failed: {0}")]
     Send(String),
     #[error("the command {command} did not finish in time")]
@@ -212,6 +218,12 @@ pub enum Command {
     Frames {
         clear: bool,
     },
+    SetupRecovery {
+        passphrase: RecoveryKey,
+    },
+    RestoreRecovery {
+        passphrase: RecoveryKey,
+    },
 }
 
 impl Command {
@@ -222,6 +234,8 @@ impl Command {
             Self::SendText { .. } => "send_text",
             Self::State => "state",
             Self::Frames { .. } => "frames",
+            Self::SetupRecovery { .. } => "setup_recovery",
+            Self::RestoreRecovery { .. } => "restore_recovery",
         }
     }
 }
@@ -253,6 +267,11 @@ struct OpenRoomBody {
 struct SendTextBody {
     room_id: String,
     body: String,
+}
+
+#[derive(Deserialize)]
+struct PassphraseBody {
+    passphrase: String,
 }
 
 #[derive(Deserialize)]
@@ -311,6 +330,17 @@ pub fn parse_request(line: &str, token: &str) -> Result<Command, ControlError> {
             Ok(Command::SendText { room_id, body })
         }
         Some("state") => Ok(Command::State),
+        Some(name @ ("setup_recovery" | "restore_recovery")) => {
+            let PassphraseBody { passphrase } =
+                serde_json::from_str(line).map_err(|e| malformed(&e))?;
+            non_empty("passphrase", &passphrase)?;
+            let passphrase = RecoveryKey::new(passphrase);
+            Ok(if name == "setup_recovery" {
+                Command::SetupRecovery { passphrase }
+            } else {
+                Command::RestoreRecovery { passphrase }
+            })
+        }
         Some("frames") => {
             let FramesBody { clear } = serde_json::from_str(line).map_err(|e| malformed(&e))?;
             Ok(Command::Frames { clear })
@@ -620,6 +650,8 @@ struct Pending {
 /// What a waiting command is waiting for.
 enum Wait {
     SignIn,
+    SetupRecovery,
+    RestoreRecovery { restored_before: u64 },
     OpenRoom { room_id: String },
     Send { sent_before: u64 },
 }
@@ -710,6 +742,34 @@ fn start(world: &mut World, command: Command) -> Result<Started, ControlError> {
                 serde_json::to_value(frame_stats(&samples)).unwrap_or(Value::Null),
             ))
         }
+        Command::SetupRecovery { passphrase } => {
+            if !signed_in {
+                return Err(ControlError::NotSignedIn);
+            }
+            let mut flow = world.resource_mut::<RecoveryFlow>();
+            if flow.busy.is_some() {
+                return Err(ControlError::RecoveryBusy);
+            }
+            flow.new_key = None;
+            flow.error = None;
+            world.write_message(SetupRecoveryRequested {
+                passphrase: Some(passphrase),
+            });
+            Ok(Started::Wait(Wait::SetupRecovery))
+        }
+        Command::RestoreRecovery { passphrase } => {
+            if !signed_in {
+                return Err(ControlError::NotSignedIn);
+            }
+            let mut flow = world.resource_mut::<RecoveryFlow>();
+            if flow.busy.is_some() {
+                return Err(ControlError::RecoveryBusy);
+            }
+            flow.error = None;
+            let restored_before = flow.restored;
+            world.write_message(RestoreRecoveryRequested(passphrase));
+            Ok(Started::Wait(Wait::RestoreRecovery { restored_before }))
+        }
         Command::SignIn(request) => {
             if signing_in {
                 return Err(ControlError::AlreadySigningIn);
@@ -777,6 +837,30 @@ fn poll_waiter(world: &World, waiter: &mut Waiter) -> Option<Reply> {
             ))),
             AuthState::SignedOut => None,
         },
+        Wait::SetupRecovery => {
+            let flow = world.resource::<RecoveryFlow>();
+            if flow.busy.is_some() {
+                None
+            } else if flow.new_key.is_some() {
+                Some(Ok(json!({})))
+            } else {
+                flow.error
+                    .as_ref()
+                    .map(|error| Err(ControlError::Recovery(error.to_string())))
+            }
+        }
+        Wait::RestoreRecovery { restored_before } => {
+            let flow = world.resource::<RecoveryFlow>();
+            if flow.busy.is_some() {
+                None
+            } else if flow.restored > *restored_before {
+                Some(Ok(json!({})))
+            } else {
+                flow.error
+                    .as_ref()
+                    .map(|error| Err(ControlError::Recovery(error.to_string())))
+            }
+        }
         Wait::OpenRoom { room_id } => match world.resource::<RoomOpenState>() {
             RoomOpenState::Open(room) if room.room_id == *room_id => {
                 Some(Ok(json!({ "room_id": room_id })))
