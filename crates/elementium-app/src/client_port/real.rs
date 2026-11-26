@@ -7,11 +7,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use elementium_client::{
     ListDiff, PasswordCredentials, PasswordSignInError, RoomListUpdates, RoomSummary, SessionMeta,
-    SessionRestoreError, SignedIn, StoreLocation, SyncHandle, sign_in_with_password,
+    SessionRestoreError, SignedIn, StoreLocation, SyncHandle, TimelineError, TimelineHandle,
+    TimelineSender, sign_in_with_password,
 };
 use elementium_platform::{BoxFuture, SecretStore};
 
-use super::{AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, cause};
+use super::{
+    AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, TimelineUpdate, cause,
+};
 
 /// What [`RealPort`] needs from the platform.
 pub struct RealPortConfig {
@@ -26,10 +29,18 @@ pub struct RealPortConfig {
     pub saved_session: Option<SessionMeta>,
 }
 
+/// The room whose timeline is open. Replacing it drops the old handle and stops its task.
+struct OpenTimeline {
+    room_id: String,
+    handle: TimelineHandle,
+    sender: TimelineSender,
+}
+
 struct Live {
     signed_in: SignedIn,
     sync: Arc<SyncHandle>,
     rooms: Option<RoomListUpdates>,
+    timeline: Option<OpenTimeline>,
 }
 
 struct Inner {
@@ -83,6 +94,7 @@ impl Inner {
             signed_in,
             sync: Arc::new(sync),
             rooms: None,
+            timeline: None,
         });
         Ok(info)
     }
@@ -198,23 +210,71 @@ impl ClientPort for RealPort {
     ) -> BoxFuture<'static, Result<OpenedRoom, ClientPortError>> {
         let inner = Arc::clone(&self.inner);
         Box::pin(async move {
-            // Opening a timeline needs the SDK's `Room`, which the app must not touch.
-            // `elementium-client` has no by-id entry point yet; the timeline track adds one.
-            let user_id = inner
+            let signed_in = inner
                 .live()
                 .as_ref()
-                .map(|live| live.signed_in.session.meta.user_id.clone());
-            let Some(user_id) = user_id else {
-                return Err(ClientPortError::NotSignedIn);
-            };
-            tracing::debug!(
-                user_id = %user_id,
-                room_id = %room_id,
-                "open_room has no timeline to open yet"
-            );
-            Err(ClientPortError::Unsupported {
-                operation: "Opening a room",
-            })
+                .map(|live| live.signed_in.clone())
+                .ok_or(ClientPortError::NotSignedIn)?;
+            let handle = TimelineHandle::open_by_id(&signed_in, &room_id, &signed_in.session_id)
+                .await
+                .map_err(|error| map_timeline("Opening the room", &room_id, &error))?;
+            let sender = handle.sender();
+            if let Some(live) = inner.live().as_mut() {
+                live.timeline = Some(OpenTimeline {
+                    room_id: room_id.clone(),
+                    handle,
+                    sender,
+                });
+            }
+            Ok(OpenedRoom { room_id })
         })
+    }
+
+    fn poll_timeline(&self) -> Option<TimelineUpdate> {
+        let mut live = self.inner.live();
+        let open = live.as_mut()?.timeline.as_mut()?;
+        let diffs = open.handle.updates.try_next()?;
+        let room_id = open.room_id.clone();
+        drop(live);
+        Some(TimelineUpdate { room_id, diffs })
+    }
+
+    fn send_text(
+        &self,
+        room_id: String,
+        body: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let sender = inner
+                .live()
+                .as_ref()
+                .ok_or(ClientPortError::NotSignedIn)?
+                .timeline
+                .as_ref()
+                .filter(|open| open.room_id == room_id)
+                .map(|open| open.sender.clone());
+            let sender = sender.ok_or_else(|| ClientPortError::UnknownRoom {
+                room_id: room_id.clone(),
+            })?;
+            sender
+                .send_text(&body)
+                .await
+                .map_err(|error| map_timeline("Sending the message", &room_id, &error))
+        })
+    }
+}
+
+fn map_timeline(operation: &'static str, room_id: &str, error: &TimelineError) -> ClientPortError {
+    match error {
+        TimelineError::InvalidRoomId { .. } | TimelineError::UnknownRoom { .. } => {
+            ClientPortError::UnknownRoom {
+                room_id: room_id.to_owned(),
+            }
+        }
+        _ => ClientPortError::Failed {
+            operation,
+            source: cause(error),
+        },
     }
 }

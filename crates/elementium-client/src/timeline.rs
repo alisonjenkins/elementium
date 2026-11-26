@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use matrix_sdk::Room;
+use matrix_sdk::ruma::RoomId;
 use matrix_sdk::ruma::events::room::message::{MessageType, RoomMessageEventContent};
 use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk_ui::timeline::{
@@ -18,7 +19,7 @@ use matrix_sdk_ui::timeline::{
 use tokio::sync::mpsc;
 
 use crate::rooms::{TaskGuard, spawn_guarded};
-use crate::{CorrelationId, ListDiff, ListUpdates, TimelineError};
+use crate::{CorrelationId, ListDiff, ListUpdates, SignedIn, TimelineError};
 
 /// One entry of a room's timeline. `id` is stable for the life of the item.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -324,6 +325,29 @@ impl TimelineHandle {
         })
     }
 
+    /// Open the live timeline of the room `room_id` of `signed_in`'s account.
+    ///
+    /// # Errors
+    /// [`TimelineError::InvalidRoomId`], [`TimelineError::UnknownRoom`] when the account has no
+    /// such room, or [`TimelineError::Open`].
+    pub async fn open_by_id(
+        signed_in: &SignedIn,
+        room_id: &str,
+        session_id: &CorrelationId,
+    ) -> Result<Self, TimelineError> {
+        let id = RoomId::parse(room_id).map_err(|source| TimelineError::InvalidRoomId {
+            room_id: room_id.to_owned(),
+            source,
+        })?;
+        let room = signed_in
+            .client
+            .get_room(&id)
+            .ok_or_else(|| TimelineError::UnknownRoom {
+                room_id: room_id.to_owned(),
+            })?;
+        Self::open(&room, session_id).await
+    }
+
     /// Load up to `events` older events. Returns `true` when the start of the room is reached.
     ///
     /// # Errors
@@ -339,8 +363,46 @@ impl TimelineHandle {
             })
     }
 
+    /// A cheap, clonable way to send to this room that does not borrow the handle, for
+    /// callers that keep the handle behind a lock.
+    #[must_use]
+    pub fn sender(&self) -> TimelineSender {
+        TimelineSender {
+            timeline: Arc::clone(&self.timeline),
+            room_id: self.room_id.clone(),
+            session_id: self.session_id.clone(),
+        }
+    }
+
     /// Send a plain-text message. It shows up at once as a local echo whose `send_state`
     /// goes `Sending` then `Sent`, or `Failed`.
+    ///
+    /// # Errors
+    /// Returns [`TimelineError::Send`] when the message cannot even be queued.
+    pub async fn send_text(&self, body: &str) -> Result<(), TimelineError> {
+        self.sender().send_text(body).await
+    }
+}
+
+/// Sends to one room's timeline. Independent of the [`TimelineHandle`] it came from, which can
+/// be dropped first.
+#[derive(Clone)]
+pub struct TimelineSender {
+    timeline: Arc<Timeline>,
+    room_id: String,
+    session_id: CorrelationId,
+}
+
+impl std::fmt::Debug for TimelineSender {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TimelineSender")
+            .field("room_id", &self.room_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TimelineSender {
+    /// Send a plain-text message; see [`TimelineHandle::send_text`].
     ///
     /// # Errors
     /// Returns [`TimelineError::Send`] when the message cannot even be queued.

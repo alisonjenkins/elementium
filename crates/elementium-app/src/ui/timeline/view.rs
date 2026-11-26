@@ -1,0 +1,229 @@
+//! The view: draws the conversation and the composer on one texture-backed quad. Needs the
+//! render plugins.
+
+use bevy::prelude::*;
+use bevy::ui::UiTargetCamera;
+
+use super::TimelineView;
+use crate::client_bridge::{AuthState, OutgoingState, RoomOpenState};
+use crate::ui::composer::{self, composer_notice};
+use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel};
+use crate::ui::save_diagnostics::{SaveDiagnosticsStatus, diagnostics_text};
+
+const PANEL: PanelSpec = PanelSpec {
+    pixels: UVec2::new(960, 960),
+    world: Vec2::new(1.1, 1.1),
+    transform: Transform::from_xyz(0.65, 0.0, 0.0),
+};
+
+const TITLE_FONT: f32 = 34.0;
+const HEADER_FONT: f32 = 22.0;
+const BODY_FONT: f32 = 28.0;
+const HEADER_COLOR: Color = Color::srgb(0.6, 0.72, 1.0);
+const NOTICE_COLOR: Color = Color::srgb(0.75, 0.78, 0.9);
+const ERROR_COLOR: Color = Color::srgb(1.0, 0.55, 0.5);
+
+#[derive(Component)]
+struct TimelineRows;
+
+#[derive(Component)]
+struct TitleText;
+
+#[derive(Component)]
+struct NoticeText;
+
+#[derive(Component)]
+struct SendNoticeText;
+
+#[derive(Component)]
+struct DiagnosticsText;
+
+#[derive(Component)]
+struct TimelineQuad;
+
+/// The conversation's view. Needs the render plugins.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TimelineViewPlugin;
+
+impl Plugin for TimelineViewPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
+            .add_systems(
+                Update,
+                (
+                    rebuild_rows,
+                    show_title_and_notice,
+                    show_send_notice,
+                    show_diagnostics_status,
+                    show_only_with_a_room,
+                ),
+            );
+    }
+}
+
+fn font(size: f32) -> TextFont {
+    TextFont {
+        font: FontSource::sans_serif(),
+        font_size: FontSize::Px(size),
+        ..default()
+    }
+}
+
+fn spawn_view(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let Panel { ui_camera, quad } = spawn_panel(
+        &mut commands,
+        &mut images,
+        &mut meshes,
+        &mut materials,
+        PANEL,
+        2,
+    );
+    commands
+        .entity(quad)
+        .insert((TimelineQuad, Visibility::Hidden));
+    commands.spawn((
+        Node {
+            width: percent(100),
+            height: percent(100),
+            flex_direction: FlexDirection::Column,
+            padding: px(16).all(),
+            row_gap: px(8),
+            ..default()
+        },
+        UiTargetCamera(ui_camera),
+        children![
+            (Text::new(""), font(TITLE_FONT), TitleText),
+            (
+                // Newest at the bottom: the rows sit at the end of the column and the
+                // oldest ones are clipped away when they do not fit.
+                Node {
+                    flex_grow: 1.0,
+                    flex_direction: FlexDirection::Column,
+                    justify_content: JustifyContent::FlexEnd,
+                    row_gap: px(10),
+                    overflow: Overflow::clip(),
+                    ..default()
+                },
+                TimelineRows,
+            ),
+            (
+                Text::new(""),
+                font(HEADER_FONT),
+                TextColor(NOTICE_COLOR),
+                NoticeText
+            ),
+            composer::input_bundle(font(BODY_FONT)),
+            (
+                Text::new(""),
+                font(HEADER_FONT),
+                TextColor(ERROR_COLOR),
+                SendNoticeText
+            ),
+            (
+                Text::new(""),
+                font(HEADER_FONT),
+                TextColor(NOTICE_COLOR),
+                DiagnosticsText
+            ),
+        ],
+    ));
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn rebuild_rows(
+    mut commands: Commands,
+    view: Res<TimelineView>,
+    container: Single<Entity, With<TimelineRows>>,
+) {
+    if !view.is_changed() {
+        return;
+    }
+    // Rebuilt whole: a timeline holds the loaded window, a few hundred rows at most.
+    commands.entity(*container).despawn_children();
+    commands.entity(*container).with_children(|rows| {
+        for row in &view.rows {
+            let header = row.status.map_or_else(
+                || format!("{}  {}", row.sender, row.time),
+                |status| format!("{}  {}  ({status})", row.sender, row.time),
+            );
+            rows.spawn((
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                },
+                children![
+                    (
+                        Text::new(header),
+                        font(HEADER_FONT),
+                        TextColor(HEADER_COLOR)
+                    ),
+                    (Text::new(row.body.clone()), font(BODY_FONT)),
+                ],
+            ));
+        }
+    });
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn show_title_and_notice(
+    view: Res<TimelineView>,
+    mut title: Single<&mut Text, (With<TitleText>, Without<NoticeText>)>,
+    mut notice: Single<&mut Text, (With<NoticeText>, Without<TitleText>)>,
+) {
+    if !view.is_changed() {
+        return;
+    }
+    title.0.clone_from(&view.title);
+    notice.0 = view.notice.clone().unwrap_or_default();
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn show_send_notice(
+    outgoing: Res<OutgoingState>,
+    mut text: Single<&mut Text, With<SendNoticeText>>,
+) {
+    let wanted = composer_notice(&outgoing);
+    if text.0 != wanted {
+        text.0 = wanted;
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn show_diagnostics_status(
+    status: Option<Res<SaveDiagnosticsStatus>>,
+    mut text: Single<&mut Text, With<DiagnosticsText>>,
+) {
+    let wanted = status.map_or_else(String::new, |status| diagnostics_text(&status));
+    if text.0 != wanted {
+        text.0 = wanted;
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn show_only_with_a_room(
+    auth: Res<AuthState>,
+    open: Res<RoomOpenState>,
+    mut quads: Query<&mut Visibility, (With<TimelineQuad>, With<PanelQuad>)>,
+) {
+    let shown = matches!(*auth, AuthState::SignedIn(_)) && !matches!(*open, RoomOpenState::Idle);
+    let wanted = if shown {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for mut visibility in &mut quads {
+        if *visibility != wanted {
+            *visibility = wanted;
+        }
+    }
+}

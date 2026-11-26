@@ -5,17 +5,15 @@
 //! is dropped when the room goes away. The logic ([`RoomListPlugin`]) has no rendering; the
 //! view ([`RoomListViewPlugin`]) draws rows on a texture-backed panel.
 //!
-//! Key handling applies when no text field has input focus. The focus track (T084) decides
-//! how focus moves between panels; until then this is the default.
+//! Keys apply while the focus model ([`UiFocus`]) is on the room list.
 
 mod view;
 
-use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
-use bevy::text::EditableText;
 use elementium_client::RoomSummary;
 
 use crate::client_bridge::{AuthState, OpenRoomRequested, RoomsState};
+use crate::ui::focus::{FocusSet, FocusStop, UiFocus};
 
 pub use view::RoomListViewPlugin;
 
@@ -83,7 +81,8 @@ impl Plugin for RoomListPlugin {
                     keys_to_nav.run_if(resource_exists::<ButtonInput<KeyCode>>),
                     navigate,
                 )
-                    .chain(),
+                    .chain()
+                    .after(FocusSet),
             );
     }
 }
@@ -92,19 +91,11 @@ impl Plugin for RoomListPlugin {
 #[allow(clippy::needless_pass_by_value)]
 fn keys_to_nav(
     keys: Res<ButtonInput<KeyCode>>,
-    focus: Option<Res<InputFocus>>,
-    inputs: Query<(), With<EditableText>>,
+    focus: Res<UiFocus>,
     auth: Res<AuthState>,
     mut nav: MessageWriter<RoomNav>,
 ) {
-    if !matches!(*auth, AuthState::SignedIn(_)) {
-        return;
-    }
-    // A focused text field keeps its keys.
-    let typing = focus
-        .and_then(|focus| focus.get())
-        .is_some_and(|entity| inputs.contains(entity));
-    if typing {
+    if !matches!(*auth, AuthState::SignedIn(_)) || focus.stop != FocusStop::RoomList {
         return;
     }
     for (key, action) in [

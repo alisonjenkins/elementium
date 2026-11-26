@@ -1,0 +1,172 @@
+//! The composer (T081): a text field under the timeline.
+//!
+//! Enter sends and Shift+Enter starts a new line. The text is cleared only once the client
+//! has accepted the message, so a failed send keeps what the user wrote; why it failed shows
+//! as text under the field.
+//!
+//! The field is a Bevy `EditableText` marked [`ComposerInput`]. Which keys reach it is the
+//! focus model's business ([`UiFocus`]); this module only reads the keys while the composer
+//! has the focus.
+
+use bevy::prelude::*;
+use bevy::text::{EditableText, TextCursorStyle, TextEdit};
+use bevy::ui_widgets::TextInput;
+
+use crate::client_bridge::{OutgoingState, RoomOpenState, SendMessageRequested};
+use crate::ui::focus::{FocusSet, FocusStop, UiFocus};
+
+/// Marks the composer's `EditableText`.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct ComposerInput;
+
+/// Ask for the composer's text to be sent: Enter in the field.
+#[derive(Message, Debug, Clone, Copy, Default)]
+pub struct SubmitComposer;
+
+/// The text of the message in flight, so the field is cleared only if the user has not
+/// changed it since.
+#[derive(Resource, Debug, Default)]
+struct SentText(Option<String>);
+
+/// The message to send for what the user typed: surrounding blank space removed, `None` when
+/// nothing is left.
+#[must_use]
+pub fn compose(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// The line under the field: that a send is in progress, or why the last one failed.
+#[must_use]
+pub fn composer_notice(outgoing: &OutgoingState) -> String {
+    if outgoing.in_flight {
+        "Sending...".to_owned()
+    } else {
+        outgoing
+            .error
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default()
+    }
+}
+
+/// The field for the view to spawn.
+#[must_use]
+pub fn input_bundle(font: TextFont) -> impl Bundle {
+    (
+        Node {
+            width: percent(100),
+            padding: px(10).all(),
+            ..default()
+        },
+        BackgroundColor(Color::srgb(0.16, 0.17, 0.24)),
+        children![(
+            Node {
+                width: percent(100),
+                ..default()
+            },
+            TextInput,
+            EditableText::new(""),
+            TextLayout::no_wrap(),
+            font,
+            TextColor(Color::WHITE),
+            TextCursorStyle::default(),
+            ComposerInput,
+        )],
+    )
+}
+
+/// The composer's logic: key handling, sending and clearing. No rendering.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ComposerPlugin;
+
+impl Plugin for ComposerPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_message::<SubmitComposer>()
+            .init_resource::<SentText>()
+            .add_systems(
+                Update,
+                (
+                    enter_submits.run_if(resource_exists::<ButtonInput<KeyCode>>),
+                    submit_composer,
+                    clear_when_sent,
+                )
+                    .chain()
+                    .after(FocusSet),
+            );
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn enter_submits(
+    keys: Res<ButtonInput<KeyCode>>,
+    focus: Res<UiFocus>,
+    mut inputs: Query<&mut EditableText, With<ComposerInput>>,
+    mut submit: MessageWriter<SubmitComposer>,
+) {
+    if focus.stop != FocusStop::Composer || !keys.just_pressed(KeyCode::Enter) {
+        return;
+    }
+    if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) {
+        for mut input in &mut inputs {
+            input.queue_edit(TextEdit::Insert("\n".into()));
+        }
+    } else {
+        submit.write(SubmitComposer);
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+#[tracing::instrument(name = "composer.submit", skip_all)]
+fn submit_composer(
+    mut submits: MessageReader<SubmitComposer>,
+    inputs: Query<&EditableText, With<ComposerInput>>,
+    open: Res<RoomOpenState>,
+    outgoing: Res<OutgoingState>,
+    mut sent: ResMut<SentText>,
+    mut requests: MessageWriter<SendMessageRequested>,
+) {
+    if submits.read().count() == 0 || outgoing.in_flight {
+        return;
+    }
+    let RoomOpenState::Open(room) = &*open else {
+        return;
+    };
+    let Some(input) = inputs.iter().next() else {
+        return;
+    };
+    let text = input.value().to_string();
+    let Some(body) = compose(&text) else {
+        return;
+    };
+    sent.0 = Some(text);
+    requests.write(SendMessageRequested {
+        room_id: room.room_id.clone(),
+        body,
+    });
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn clear_when_sent(
+    outgoing: Res<OutgoingState>,
+    mut sent: ResMut<SentText>,
+    mut seen: Local<u64>,
+    mut inputs: Query<&mut EditableText, With<ComposerInput>>,
+) {
+    if outgoing.sent == *seen {
+        return;
+    }
+    *seen = outgoing.sent;
+    let Some(text) = sent.0.take() else {
+        return;
+    };
+    for mut input in &mut inputs {
+        // Typed on since the send started: that text is new, keep it.
+        if input.value().to_string() == text {
+            input.clear();
+        }
+    }
+}

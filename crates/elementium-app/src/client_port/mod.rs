@@ -11,7 +11,7 @@
 
 use std::fmt;
 
-use elementium_client::{CorrelationId, ListDiff, RoomSummary};
+use elementium_client::{CorrelationId, ListDiff, RoomSummary, TimelineItem};
 use elementium_platform::{BoxError, BoxFuture, MaybeSend, MaybeSync};
 use zeroize::Zeroizing;
 
@@ -66,10 +66,18 @@ pub struct AccountInfo {
     pub session_id: CorrelationId,
 }
 
-/// A room the user opened. The timeline track extends this with the live timeline.
+/// A room the user opened. Its live timeline is read with [`ClientPort::poll_timeline`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenedRoom {
     pub room_id: String,
+}
+
+/// A batch of diffs for the open room's timeline. The first batch after opening is a `Reset`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimelineUpdate {
+    /// The room the diffs belong to, so a batch that outlives a room switch is not misapplied.
+    pub room_id: String,
+    pub diffs: Vec<ListDiff<TimelineItem>>,
 }
 
 /// Why a request to the client failed, in words the UI can show. The cause stays in
@@ -125,7 +133,7 @@ pub(crate) fn cause(error: &(dyn std::error::Error + 'static)) -> BoxError {
     Box::new(Cause(text))
 }
 
-/// The client operations sign-in and the room list need. Add a method here when a screen
+/// The client operations sign-in, the room list and the timeline need. Add a method here when a screen
 /// needs one; keep the types plain.
 pub trait ClientPort: MaybeSend + MaybeSync {
     /// Sign in with a password. The caller owns the password and drops it after this call.
@@ -144,7 +152,20 @@ pub trait ClientPort: MaybeSend + MaybeSync {
     /// The next batch of room-list diffs, or `None` when nothing is waiting. Never blocks.
     fn poll_room_list(&self) -> Option<Vec<ListDiff<RoomSummary>>>;
 
-    /// Open `room_id`.
+    /// Open `room_id` and its live timeline, replacing the room opened before. After it
+    /// succeeds, [`Self::poll_timeline`] yields that room's diffs.
     fn open_room(&self, room_id: String)
     -> BoxFuture<'static, Result<OpenedRoom, ClientPortError>>;
+
+    /// The next batch of diffs for the open room's timeline, or `None` when nothing is
+    /// waiting or no room is open. Never blocks.
+    fn poll_timeline(&self) -> Option<TimelineUpdate>;
+
+    /// Send a plain-text message to the open room `room_id`. The message shows up in the
+    /// timeline as a local echo; this resolves once it is queued, not once the server has it.
+    fn send_text(
+        &self,
+        room_id: String,
+        body: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>>;
 }

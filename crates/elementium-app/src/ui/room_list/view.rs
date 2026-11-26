@@ -9,7 +9,7 @@ use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_p
 const PANEL: PanelSpec = PanelSpec {
     pixels: UVec2::new(720, 960),
     world: Vec2::new(0.9, 1.2),
-    transform: Transform::from_xyz(0.0, 0.0, 0.0),
+    transform: Transform::from_xyz(-0.55, 0.0, 0.0),
 };
 
 const ROW_FONT: f32 = 28.0;

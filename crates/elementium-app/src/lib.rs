@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Library half of the Elementium app: the parts that tests drive without starting Bevy.
 
 pub mod call;
