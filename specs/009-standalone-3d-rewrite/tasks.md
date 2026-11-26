@@ -174,8 +174,8 @@ receive, verify against a second session, restore from the recovery key.
 - [x] T063 [P] [US1] Test that a session saved through the fake `SecretStore` restores on relaunch without a password, and that a refused store read is reported as such, in crates/elementium-client/tests/session_restore.rs
 - [x] T064 [P] [US1] Test that an undecryptable event is marked per message and updates when its key arrives, in crates/elementium-client/tests/undecryptable.rs
 - [x] T065 [P] [US1] Test that the password and SSO sign-in paths log no password, token or recovery key, in crates/elementium-client/tests/no_secrets_logged.rs
-- [ ] T066 [P] [US1] Add a fake of `elementium-client`'s public API behind a `fake` feature in crates/elementium-client/src/fake.rs, so UI tests run without a homeserver and can be told to fail
-- [ ] T067 [P] [US1] Test that sign-in, sync and send each open a span with the session's correlation id, and that no event carries message content, in crates/elementium-client/tests/spans.rs
+- [x] T066 [P] [US1] Add a fake of `elementium-client`'s public API behind a `fake` feature in crates/elementium-client/src/fake.rs, so UI tests run without a homeserver and can be told to fail
+- [x] T067 [P] [US1] Test that sign-in, sync and send each open a span with the session's correlation id, and that no event carries message content, in crates/elementium-client/tests/spans.rs
 - [ ] T068 [US1] Write headless Bevy tests for sign-in, opening a room, sending a message and keyboard focus against the client fake, in crates/elementium-app/tests/ui_chat.rs
 - [ ] T069 [P] [US1] Test that "Save diagnostics" writes one 0600 file with the buffered log lines and no token, key or message content, in crates/elementium-app/tests/diagnostics_export.rs
 
@@ -188,7 +188,7 @@ receive, verify against a second session, restore from the recovery key.
 - [x] T074 [US1] Implement the live timeline with back-pagination and send, including local echo and sent state, in crates/elementium-client/src/timeline.rs
 - [x] T075 [P] [US1] Implement self and user verification (emoji and QR) in crates/elementium-client/src/verification.rs
 - [x] T076 [P] [US1] Implement key backup setup and restore from recovery key or passphrase, including the "older history unavailable" state when the key is lost, in crates/elementium-client/src/recovery.rs
-- [ ] T077 [US1] Instrument auth, sync, timeline, verification and recovery with spans carrying the session's correlation id (constitution II) in crates/elementium-client/src/session.rs
+- [x] T077 [US1] Instrument auth, sync, timeline, verification and recovery with spans carrying the session's correlation id (constitution II) in crates/elementium-client/src/session.rs
 
 ### Implementation for User Story 1 — 3D interface
 
