@@ -22,6 +22,8 @@ use elementium_platform::{
 };
 use elementium_types::CorrelationId;
 
+use crate::ui::startup_error::GpuProbe;
+
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tracing_setup.rs"]
 pub mod tracing_setup;
@@ -331,6 +333,34 @@ impl Drop for Executor {
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
         }
+    }
+}
+
+/// Ask the system for a GPU adapter, as Bevy's renderer will, before Bevy starts.
+///
+/// The browser build cannot probe synchronously; it reports [`GpuProbe::Unchecked`].
+#[must_use]
+pub fn probe_gpu() -> GpuProbe {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let instance = wgpu::Instance::new(
+            wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
+        );
+        match bevy::tasks::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        {
+            Ok(adapter) => {
+                let info = adapter.get_info();
+                GpuProbe::Found {
+                    adapter_name: info.name,
+                    software: info.device_type == wgpu::DeviceType::Cpu,
+                }
+            }
+            Err(_) => GpuProbe::NotFound,
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        GpuProbe::Unchecked
     }
 }
 

@@ -35,6 +35,9 @@ tokio = { workspace = true }
 tracing-appender = "0.2.5"
 tracing-log = "0.2"
 dirs = "6.0.0"
+# Probes for a GPU adapter before Bevy starts (ui/startup_error.rs). Same version as Bevy's
+# wgpu so no second copy is built; features come from Bevy's own selection.
+wgpu = { version = "=30.0.2", default-features = false }
 # Named fonts such as "sans-serif" resolve through the system. Chat needs the system's CJK
 # and emoji fallbacks, which Bevy's one bundled font lacks.
 bevy = { version = "=0.20.1", features = ["system_font_discovery"] }
