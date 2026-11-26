@@ -4438,6 +4438,7 @@ dependencies = [
  "tracing-log",
  "tracing-subscriber",
  "wasm-bindgen-futures",
+ "wgpu",
 ]
 
 [[package]]

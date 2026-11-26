@@ -22,6 +22,8 @@ use elementium_platform::{
 };
 use elementium_types::CorrelationId;
 
+use crate::ui::startup_error::GpuProbe;
+
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tracing_setup.rs"]
 pub mod tracing_setup;
@@ -334,6 +336,65 @@ impl Drop for Executor {
     }
 }
 
+/// Ask the system for a GPU adapter, as Bevy's renderer will, before Bevy starts.
+///
+/// The browser build cannot probe synchronously; it reports [`GpuProbe::Unchecked`].
+#[must_use]
+pub fn probe_gpu() -> GpuProbe {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        bevy::tasks::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .map_or(GpuProbe::NotFound, |adapter| {
+                let info = adapter.get_info();
+                GpuProbe::Found {
+                    adapter_name: info.name,
+                    software: info.device_type == wgpu::DeviceType::Cpu,
+                }
+            })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        GpuProbe::Unchecked
+    }
+}
+
+/// Create a new file that only its owner can read, failing if `path` already exists.
+///
+/// Unix sets mode 0600 at creation, so the content is never readable by others, not even
+/// briefly. Other targets use their default permissions.
+///
+/// # Errors
+/// Returns the operating system's error, for example when the directory is missing.
+pub fn create_private_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+/// Where "Save diagnostics" writes by default, or `None` where the target has no file system
+/// to write to (the browser build downloads instead).
+#[must_use]
+pub fn default_diagnostics_dir() -> Option<std::path::PathBuf> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        dirs::data_dir().map(|dir| {
+            dir.join(elementium_types::product::DATA_DIR_NAME)
+                .join("diagnostics")
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
+    }
+}
+
 /// Lines kept for "Save diagnostics" (FR-026).
 #[cfg(not(target_arch = "wasm32"))]
 const DIAGNOSTICS_LINES: usize = 2_000;
@@ -342,6 +403,24 @@ const DIAGNOSTICS_LINES: usize = 2_000;
 pub struct Logging {
     #[cfg(not(target_arch = "wasm32"))]
     tracing: Option<tracing_setup::Tracing>,
+}
+
+impl Logging {
+    /// The recent redacted log lines, for "Save diagnostics". `None` when the app runs on
+    /// Bevy's own logger, which keeps no buffer.
+    #[must_use]
+    pub fn diagnostics(&self) -> Option<crate::diagnostics_buffer::DiagnosticsBuffer> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.tracing
+                .as_ref()
+                .map(|tracing| tracing.diagnostics().clone())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            None
+        }
+    }
 }
 
 /// Install the redacting subscriber before Bevy starts, so nothing logs unredacted.
