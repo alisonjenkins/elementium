@@ -206,7 +206,7 @@ receive, verify against a second session, restore from the recovery key.
 ### Checks for User Story 1
 
 - [x] T088 [US1] Extend test-env/provision.sh to create an account with 200 joined rooms, and measure SC-002 (room list within 5 s of launch) and SC-003 (message within 2 s)
-- [ ] T089 [US1] Measure SC-007 (60 fps while scrolling) and SC-004 (decryption after restore) and record both in specs/009-standalone-3d-rewrite/quickstart.md §6
+- [x] T089 [US1] Measure SC-007 (60 fps while scrolling) and SC-004 (decryption after restore) and record both in specs/009-standalone-3d-rewrite/quickstart.md §6
 - [ ] T090 [US1] Run `just mutants` on elementium-client and elementium-app; kill every surviving mutant with a test or justify it in .cargo/mutants.toml; record each crate's caught percentage in research R14 (constitution III)
 
 **Checkpoint**: US1 acceptance scenarios 1–6 pass on Linux. The new app replaces the
