@@ -516,10 +516,11 @@ def sc004(binary, work):
         a.cmd("setup_recovery", passphrase=RECOVERY_PASSPHRASE)
         for i in range(SC004_MESSAGES):
             (a if i % 2 == 0 else c).cmd("send_text", room_id=room, body=f"sc004 message {i}")
-        _, a_ok, a_bad = wait_readable(a, SC004_MESSAGES, 60)
-        log(event="session_a", readable=a_ok, unreadable=a_bad)
+        wait_readable(a, SC004_MESSAGES, 60)
         # Key backup uploads run in the background; give them time to land before B asks.
         time.sleep(10)
+        a_ok, a_bad = readable(a.state())  # the final count: the wait above stops at the first 20
+        log(event="session_a", readable=a_ok, unreadable=a_bad)
         backed_up = backed_up_sessions(p2, room)
         log(event="server_backup", sessions=backed_up)
         b = App(binary, roots["b"], "b")
@@ -544,6 +545,12 @@ def sc004(binary, work):
         for app in (a, b, c):
             if app:
                 app.stop()
+        keep = os.environ.get("SC004_KEEP_LOGS")  # a directory to copy the apps' logs into
+        if keep:
+            Path(keep).mkdir(parents=True, exist_ok=True)
+            for tag, r in roots.items():
+                for f in r.glob("app-*.log"):
+                    shutil.copy(f, Path(keep) / f"{tag}-{f.name}")
         for r in roots.values():
             shutil.rmtree(r, ignore_errors=True)
     return {
