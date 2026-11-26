@@ -154,7 +154,7 @@ Findings behind the table:
   builds.
 
 Reproduce SC-007 and SC-004 with `nix develop --command python3 test-env/measure-us1.py --only frames,decrypt`
-(release test-control build as above). Measured 2026-11-26T12:43Z to 13:20Z on the same machine
+(release test-control build as above). Measured 2026-11-26 (SC-007 run at 12:43Z) on the same machine
 and build profile, load average 35 at the start (other builds running).
 
 - SC-007 (new `frames` test-control command, Bevy `FrameTimeDiagnosticsPlugin`): the room list
@@ -163,10 +163,10 @@ and build profile, load average 35 at the start (other builds running).
   measure drawing and rebuilding the 200-room list (202 rooms shown) with the open timeline
   updating. Decided overnight, review: the pass criterion for "holds at least 60 fps" is a mean
   of 60 over a 10 s window; scrolling is recorded as not measured rather than substituted.
-- Both windows read exactly 60.0 fps because the frame rate is capped by presentation, not by
-  the app: `MESA_VK_WSI_PRESENT_MODE=immediate` did not uncap it under XWayland here, so these
-  runs show no headroom. The 1% worst frame is 18.6 ms (idle) and 18.0 ms (traffic), and the
-  worst single frame 24.7 ms, so a few frames in a hundred miss a 16.67 ms deadline. Frame time
+- Both windows read exactly 60.0 fps because the frame rate is capped by presentation (probably a 60 Hz
+  display; `MESA_VK_WSI_PRESENT_MODE=immediate` did not uncap it under XWayland, cause not checked), so
+  these runs show no headroom. The 1% worst frame is 18.6 ms (idle) and 18.0 ms (traffic), and the
+  worst single frame 24.7 ms, so more than 1% of frames miss a 16.67 ms deadline. Frame time
   on an uncapped present path, and a real scroll, are still to measure; the headset rate
   (SC-007's second half) is not part of this task.
 - SC-004 fails in the app today, in a way the measurement isolates. Session A turns on recovery
