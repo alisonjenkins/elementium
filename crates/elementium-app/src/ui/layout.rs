@@ -42,13 +42,13 @@ pub const TIMELINE: PanelSpec = PanelSpec {
 pub const VERIFICATION: PanelSpec = PanelSpec {
     pixels: UVec2::new(800, 800),
     world: Vec2::new(0.9, 0.9),
-    transform: Transform::from_xyz(-0.2, -0.1, 0.4),
+    transform: Transform::from_xyz(-0.5, -0.1, OVERLAY_Z),
 };
 
 pub const RECOVERY: PanelSpec = PanelSpec {
     pixels: UVec2::new(800, 800),
     world: Vec2::new(0.9, 0.9),
-    transform: Transform::from_xyz(0.3, -0.1, 0.45),
+    transform: Transform::from_xyz(0.5, -0.1, OVERLAY_Z),
 };
 
 /// Whether two panels' rectangles share any area when seen from the camera. Panels facing
@@ -71,6 +71,7 @@ pub fn fits_in_view(spec: &PanelSpec, aspect: f32) -> bool {
     min.x >= -half_width && max.x <= half_width && min.y >= -half_height && max.y <= half_height
 }
 
+#[allow(clippy::arithmetic_side_effects, reason = "f32 geometry has no overflow to guard")]
 fn bounds(spec: &PanelSpec) -> (Vec2, Vec2) {
     let centre = spec.transform.translation.truncate();
     let half = spec.world / 2.0;

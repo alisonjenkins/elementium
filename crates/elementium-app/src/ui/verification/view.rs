@@ -6,13 +6,10 @@ use bevy::ui::UiTargetCamera;
 use super::{VerificationSelection, view_model};
 use crate::client_bridge::{AuthState, VerificationFlow};
 use crate::ui::focus::OpenPanels;
+use crate::ui::layout;
 use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel};
 
-const PANEL: PanelSpec = PanelSpec {
-    pixels: UVec2::new(800, 800),
-    world: Vec2::new(0.9, 0.9),
-    transform: Transform::from_xyz(-0.2, -0.1, 0.4),
-};
+const PANEL: PanelSpec = layout::VERIFICATION;
 
 const TITLE_FONT: f32 = 34.0;
 const BODY_FONT: f32 = 26.0;

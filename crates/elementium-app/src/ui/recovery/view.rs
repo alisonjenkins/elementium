@@ -11,14 +11,11 @@ use bevy::ui_widgets::TextInput;
 use super::{RecoveryInput, RecoverySelection, view_model};
 use crate::client_bridge::{AuthState, RecoveryFlow};
 use crate::ui::focus::OpenPanels;
+use crate::ui::layout;
 use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel};
 use crate::ui::sign_in::mask;
 
-const PANEL: PanelSpec = PanelSpec {
-    pixels: UVec2::new(800, 800),
-    world: Vec2::new(0.9, 0.9),
-    transform: Transform::from_xyz(0.3, -0.1, 0.45),
-};
+const PANEL: PanelSpec = layout::RECOVERY;
 
 const TITLE_FONT: f32 = 34.0;
 const BODY_FONT: f32 = 26.0;
