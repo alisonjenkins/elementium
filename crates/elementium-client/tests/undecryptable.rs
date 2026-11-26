@@ -8,7 +8,7 @@
 //! crypto stack. The "key arrives" step is therefore covered as the mapping of a decrypted
 //! item plus the in-place `Set` of the same item id, not as a decryption.
 
-#![allow(clippy::expect_used)]
+#![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 mod common;
 
@@ -17,13 +17,11 @@ use elementium_client::{
     Decryption, ItemContent, ListDiff, TimelineHandle, Trust, UtdReason, apply_diffs, map_content,
     map_utd_reason,
 };
-use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk::ruma::{room_id, user_id};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
+use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
-use matrix_sdk_ui::timeline::{
-    EncryptedMessage, MsgLikeContent, MsgLikeKind, TimelineItemContent,
-};
+use matrix_sdk_ui::timeline::{EncryptedMessage, MsgLikeContent, TimelineItemContent};
 
 fn utd_content(cause: UtdCause) -> TimelineItemContent {
     TimelineItemContent::MsgLike(MsgLikeContent::unable_to_decrypt(
@@ -153,6 +151,7 @@ fn key_arrival_updates_the_same_item_and_no_other() {
 async fn synced_undecryptable_event_is_marked_and_its_neighbour_is_not() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
+    client.event_cache().subscribe().expect("event cache");
     let room_id = room_id!("!room:example.org");
     let alice = user_id!("@alice:example.org");
     let f = EventFactory::new().room(room_id).sender(alice);
@@ -161,7 +160,10 @@ async fn synced_undecryptable_event_is_marked_and_its_neighbour_is_not() {
             &client,
             JoinedRoomBuilder::new(room_id)
                 .add_state_event(f.room_encryption())
-                .add_timeline_event(f.text_msg("hello").event_id(matrix_sdk::ruma::event_id!("$a")))
+                .add_timeline_event(
+                    f.text_msg("hello")
+                        .event_id(matrix_sdk::ruma::event_id!("$a")),
+                )
                 .add_timeline_event(
                     f.encrypted("ciphertext", "senderkey", "DEVICE", "SESSION")
                         .event_id(matrix_sdk::ruma::event_id!("$b")),
@@ -183,7 +185,11 @@ async fn synced_undecryptable_event_is_marked_and_its_neighbour_is_not() {
             _ => None,
         })
         .collect();
-    assert_eq!(events.len(), 2, "one text and one undecryptable: {events:?}");
+    assert_eq!(
+        events.len(),
+        2,
+        "one text and one undecryptable: {events:?}"
+    );
     assert!(matches!(
         events[0].decryption,
         Decryption::Plain | Decryption::Decrypted { .. }
@@ -192,7 +198,6 @@ async fn synced_undecryptable_event_is_marked_and_its_neighbour_is_not() {
         events[1].decryption,
         Decryption::UnableToDecrypt { .. }
     ));
-    let _ = MsgLikeKind::Redacted;
 }
 
 fn is_utd(item: &elementium_client::TimelineItem) -> bool {

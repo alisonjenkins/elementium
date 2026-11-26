@@ -1,7 +1,7 @@
 #![recursion_limit = "256"]
 //! Timeline mapping, diff application, local echo and sent state.
 
-#![allow(clippy::expect_used)]
+#![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 mod common;
 
@@ -79,8 +79,14 @@ fn sdk_diffs_convert_one_to_one() {
             ListDiff::Append { values: vec![1, 2] },
         ),
         (VectorDiff::Clear, ListDiff::Clear),
-        (VectorDiff::PushFront { value: 1 }, ListDiff::PushFront { value: 1 }),
-        (VectorDiff::PushBack { value: 1 }, ListDiff::PushBack { value: 1 }),
+        (
+            VectorDiff::PushFront { value: 1 },
+            ListDiff::PushFront { value: 1 },
+        ),
+        (
+            VectorDiff::PushBack { value: 1 },
+            ListDiff::PushBack { value: 1 },
+        ),
         (VectorDiff::PopFront, ListDiff::PopFront),
         (VectorDiff::PopBack, ListDiff::PopBack),
         (
@@ -91,11 +97,17 @@ fn sdk_diffs_convert_one_to_one() {
             VectorDiff::Set { index: 2, value: 7 },
             ListDiff::Set { index: 2, value: 7 },
         ),
-        (VectorDiff::Remove { index: 3 }, ListDiff::Remove { index: 3 }),
-        (VectorDiff::Truncate { length: 4 }, ListDiff::Truncate { length: 4 }),
+        (
+            VectorDiff::Remove { index: 3 },
+            ListDiff::Remove { index: 3 },
+        ),
+        (
+            VectorDiff::Truncate { length: 4 },
+            ListDiff::Truncate { length: 4 },
+        ),
         (
             VectorDiff::Reset {
-                values: [9].into_iter().collect(),
+                values: std::iter::once(9).collect(),
             },
             ListDiff::Reset { values: vec![9] },
         ),
@@ -111,7 +123,10 @@ fn applying_every_diff_kind_matches_the_obvious_result() {
     let steps: [(ListDiff<i32>, Vec<i32>); 10] = [
         (ListDiff::PushBack { value: 4 }, vec![1, 2, 3, 4]),
         (ListDiff::PushFront { value: 0 }, vec![0, 1, 2, 3, 4]),
-        (ListDiff::Insert { index: 2, value: 9 }, vec![0, 1, 9, 2, 3, 4]),
+        (
+            ListDiff::Insert { index: 2, value: 9 },
+            vec![0, 1, 9, 2, 3, 4],
+        ),
         (ListDiff::Set { index: 0, value: 5 }, vec![5, 1, 9, 2, 3, 4]),
         (ListDiff::Remove { index: 1 }, vec![5, 9, 2, 3, 4]),
         (ListDiff::PopFront, vec![9, 2, 3, 4]),
@@ -148,6 +163,7 @@ fn out_of_range_diffs_are_errors_not_panics() {
 async fn live_timeline_maps_text_and_keeps_order() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
+    client.event_cache().subscribe().expect("event cache");
     let room_id = room_id!("!room:example.org");
     let alice = user_id!("@alice:example.org");
     let f = EventFactory::new().room(room_id).sender(alice);
@@ -206,11 +222,7 @@ async fn sent_message_is_a_local_echo_then_sent_under_one_item_id() {
     let room_id = room_id!("!room:example.org");
     let room = server.sync_joined_room(&client, room_id).await;
     server.mock_room_state_encryption().plain().mount().await;
-    server
-        .mock_room_send()
-        .ok(event_id!("$sent"))
-        .mount()
-        .await;
+    server.mock_room_send().ok(event_id!("$sent")).mount().await;
 
     let mut handle = TimelineHandle::open(&room).await.expect("opens");
     let mut mirror = ListMirror::default();
@@ -225,7 +237,11 @@ async fn sent_message_is_a_local_echo_then_sent_under_one_item_id() {
                 if e.content == ItemContent::Text { body: "hello there".into() })
         }) {
             echo_id.get_or_insert_with(|| item.id.clone());
-            assert_eq!(Some(&item.id), echo_id.as_ref(), "the item id never changes");
+            assert_eq!(
+                Some(&item.id),
+                echo_id.as_ref(),
+                "the item id never changes"
+            );
             last_state = event(item).send_state.clone();
             if last_state == Some(SendState::Sent) {
                 assert_eq!(

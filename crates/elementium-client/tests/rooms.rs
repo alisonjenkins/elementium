@@ -1,4 +1,5 @@
 #![recursion_limit = "256"]
+#![allow(clippy::panic)]
 //! Room-summary and sync-state mapping.
 //!
 //! Not covered: the live room list over sliding sync, which the mock server does not serve.

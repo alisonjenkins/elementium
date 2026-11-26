@@ -1,5 +1,5 @@
 //! Helpers shared by the timeline tests.
-#![allow(dead_code, clippy::expect_used)]
+#![allow(dead_code, clippy::expect_used, clippy::panic)]
 
 use std::time::Duration;
 
