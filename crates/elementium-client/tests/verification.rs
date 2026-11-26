@@ -66,14 +66,17 @@ fn finished_request_is_done() {
 #[test]
 fn confirmed_and_done_sas_map_directly() {
     assert_eq!(
-        mapping::sas_state(&SasState::Confirmed),
+        mapping::sas_state(&SasState::Confirmed, None),
         VerificationState::Confirmed
     );
     assert_eq!(
-        mapping::sas_state(&SasState::Done {
-            verified_devices: Vec::new(),
-            verified_identities: Vec::new(),
-        }),
+        mapping::sas_state(
+            &SasState::Done {
+                verified_devices: Vec::new(),
+                verified_identities: Vec::new(),
+            },
+            None
+        ),
         VerificationState::Done
     );
 }
@@ -122,7 +125,10 @@ fn seven_emoji_become_symbol_description_pairs() {
     let pairs = mapping::emoji_pairs(&seven);
     assert_eq!(pairs.len(), 7);
     assert_eq!(pairs.first(), Some(&("🐶".to_owned(), "Dog".to_owned())));
-    assert_eq!(pairs.last(), Some(&("🐘".to_owned(), "Elephant".to_owned())));
+    assert_eq!(
+        pairs.last(),
+        Some(&("🐘".to_owned(), "Elephant".to_owned()))
+    );
 }
 
 #[test]
@@ -157,8 +163,13 @@ async fn requesting_an_unknown_device_names_it() {
 async fn request_then_cancel_reports_requested_then_cancelled() {
     let server = MatrixMockServer::new().await;
     server.mock_crypto_endpoints_preset().await;
-    server.mock_send_to_device().ok().mount().await;
     let (alice, _bob) = server.set_up_alice_and_bob_for_encryption().await;
+    server
+        .mock_send_to_device()
+        .expect_any_access_token()
+        .ok()
+        .mount()
+        .await;
 
     let handle = VerificationHandle::request_device(&alice, "@bob:example.org", "B0B0B0B0B")
         .await
@@ -169,8 +180,15 @@ async fn request_then_cancel_reports_requested_then_cancelled() {
     handle.cancel().await.expect("cancel");
     let cancelled = states.next().await;
     assert!(
-        matches!(&cancelled, Some(VerificationState::Cancelled { by_us: true, .. })),
+        matches!(
+            &cancelled,
+            Some(VerificationState::Cancelled { by_us: true, .. })
+        ),
         "got {cancelled:?}"
     );
-    assert_eq!(states.next().await, None, "the stream ends after a terminal state");
+    assert_eq!(
+        states.next().await,
+        None,
+        "the stream ends after a terminal state"
+    );
 }
