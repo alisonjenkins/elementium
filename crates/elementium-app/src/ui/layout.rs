@@ -71,7 +71,10 @@ pub fn fits_in_view(spec: &PanelSpec, aspect: f32) -> bool {
     min.x >= -half_width && max.x <= half_width && min.y >= -half_height && max.y <= half_height
 }
 
-#[allow(clippy::arithmetic_side_effects, reason = "f32 geometry has no overflow to guard")]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
 fn bounds(spec: &PanelSpec) -> (Vec2, Vec2) {
     let centre = spec.transform.translation.truncate();
     let half = spec.world / 2.0;

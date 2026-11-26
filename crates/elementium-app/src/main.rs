@@ -1,10 +1,8 @@
 //! Elementium app entry point.
 
 use std::num::NonZeroU8;
-use std::sync::Arc;
 
 use bevy::prelude::*;
-use elementium_app::client_bridge::ClientHandle;
 use elementium_app::platform::{PlatformBackends, show_startup_dialog};
 use elementium_app::ui::startup_error::check_gpu;
 use elementium_app::{assembly, platform};
@@ -30,8 +28,8 @@ fn main() -> AppExit {
     }
 
     let backends = PlatformBackends::builder().build();
-    let port = match assembly::real_port(backends.secrets) {
-        Ok(port) => port,
+    let handle = match platform::real_client_handle(backends.secrets) {
+        Ok(handle) => handle,
         Err(error) => {
             tracing::error!(%error, "cannot start");
             explain(
@@ -50,11 +48,7 @@ fn main() -> AppExit {
             elementium_app::share::SharePlugin,
             elementium_app::xr::XrPlugin,
         ));
-    assembly::build(
-        &mut app,
-        ClientHandle::new(Arc::new(port)),
-        logging.diagnostics(),
-    );
+    assembly::build(&mut app, handle, logging.diagnostics());
     let exit = app.run();
 
     // Dropping flushes the log file's background writer.

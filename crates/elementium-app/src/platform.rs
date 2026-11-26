@@ -477,6 +477,28 @@ pub fn default_plugins(logging: &Logging) -> PluginGroupBuilder {
     DefaultPlugins.build()
 }
 
+/// The real Matrix client as the UI's handle, over this target's secret store.
+///
+/// The browser build cannot hold it yet: the SDK's client is not `Send`, which Bevy's
+/// resources require, so it reports [`SetupError::BrowserNotReady`] and the app says so.
+///
+/// # Errors
+/// [`SetupError`] when the target lacks a secret store or data directory, or is the browser.
+pub fn real_client_handle(
+    secrets: Option<Box<dyn SecretStore>>,
+) -> Result<crate::client_bridge::ClientHandle, crate::assembly::SetupError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::assembly::real_port(secrets)
+            .map(|port| crate::client_bridge::ClientHandle::new(std::sync::Arc::new(port)))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = secrets;
+        Err(crate::assembly::SetupError::BrowserNotReady)
+    }
+}
+
 /// A command that shows a message dialog, as data so the choice can be tested.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DialogCommand {

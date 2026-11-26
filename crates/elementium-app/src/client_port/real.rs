@@ -520,7 +520,7 @@ fn map_timeline(operation: &'static str, room_id: &str, error: &TimelineError) -
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
