@@ -296,11 +296,17 @@ impl ClientPort for RealPort {
     ) -> BoxFuture<'static, Result<OpenedRoom, ClientPortError>> {
         let inner = Arc::clone(&self.inner);
         Box::pin(async move {
-            let signed_in = inner
+            let (signed_in, sync) = inner
                 .live()
                 .as_ref()
-                .map(|live| live.signed_in.clone())
+                .map(|live| (live.signed_in.clone(), Arc::clone(&live.sync)))
                 .ok_or(ClientPortError::NotSignedIn)?;
+            sync.subscribe_room(&room_id)
+                .await
+                .map_err(|error| ClientPortError::Failed {
+                    operation: "Subscribing to the room",
+                    source: cause(&error),
+                })?;
             let handle = TimelineHandle::open_by_id(&signed_in, &room_id, &signed_in.session_id)
                 .await
                 .map_err(|error| map_timeline("Opening the room", &room_id, &error))?;
