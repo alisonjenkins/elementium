@@ -177,7 +177,7 @@ receive, verify against a second session, restore from the recovery key.
 - [x] T066 [P] [US1] Add a fake of `elementium-client`'s public API behind a `fake` feature in crates/elementium-client/src/fake.rs, so UI tests run without a homeserver and can be told to fail
 - [x] T067 [P] [US1] Test that sign-in, sync and send each open a span with the session's correlation id, and that no event carries message content, in crates/elementium-client/tests/spans.rs
 - [ ] T068 [US1] Write headless Bevy tests for sign-in, opening a room, sending a message and keyboard focus against the client fake, in crates/elementium-app/tests/ui_chat.rs
-- [ ] T069 [P] [US1] Test that "Save diagnostics" writes one 0600 file with the buffered log lines and no token, key or message content, in crates/elementium-app/tests/diagnostics_export.rs
+- [x] T069 [P] [US1] Test that "Save diagnostics" writes one 0600 file with the buffered log lines and no token, key or message content, in crates/elementium-app/tests/diagnostics_export.rs
 
 ### Implementation for User Story 1 — client
 
@@ -200,7 +200,7 @@ receive, verify against a second session, restore from the recovery key.
 - [ ] T083 [P] [US1] Build the recovery and backup UI in crates/elementium-app/src/ui/recovery.rs
 - [ ] T084 [US1] Add keyboard focus and navigation for every US1 action (FR-005) in crates/elementium-app/src/ui/focus.rs
 - [ ] T085 [P] [US1] Show a "no usable GPU" explanation instead of a blank window in crates/elementium-app/src/ui/startup_error.rs
-- [ ] T086 [US1] Add the "Save diagnostics" action (FR-026) in crates/elementium-app/src/ui/save_diagnostics.rs, writing through crates/elementium-app/src/diagnostics_export.rs
+- [x] T086 [US1] Add the "Save diagnostics" action (FR-026) in crates/elementium-app/src/ui/save_diagnostics.rs, writing through crates/elementium-app/src/diagnostics_export.rs
 - [ ] T087 [US1] Add a test control interface, behind a `test-control` feature, that lets the harness sign in, open a room and read state, in crates/elementium-app/src/test_control.rs
 
 ### Checks for User Story 1
