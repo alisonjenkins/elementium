@@ -10,8 +10,6 @@
 //! transparent and shows bullets beside it. The widget's own buffer is Bevy's, and
 //! clearing it does not overwrite its old bytes; that is a known limit.
 
-#![allow(dead_code)] // red stub: systems are added in the next commit
-
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::text::EditableText;
@@ -90,7 +88,15 @@ pub struct SignInPlugin;
 impl Plugin for SignInPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<SubmitSignIn>()
-            .init_resource::<SignInFormError>();
+            .init_resource::<SignInFormError>()
+            .add_systems(
+                Update,
+                (
+                    enter_submits.run_if(resource_exists::<ButtonInput<KeyCode>>),
+                    submit_sign_in,
+                )
+                    .chain(),
+            );
     }
 }
 
