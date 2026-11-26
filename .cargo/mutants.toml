@@ -13,6 +13,13 @@ exclude_re = [
     # from_env only reads the process environment, which a test cannot set (set_var is unsafe
     # and unsafe code is denied). The parsing it hands the value to is tested through `parse`.
     "replace from_env -> Result<Option<FakeCamera>, FakeCameraError> with Ok\\(None\\)",
+
+    # elementium-app
+    # `main` is the binary entry point. Its body is the whole Bevy app (window, GPU, audio, the
+    # UI plugin) run to completion, so replacing it with a default exit value can only be seen by
+    # launching the real app. The logic it calls (init_logging, default_plugins) is tested in
+    # tests/init_logging.rs.
+    "src/main\\.rs:[0-9:]+: replace main -> AppExit with Default::default\\(\\)",
 ]
 
 # Files that are never mutated.
