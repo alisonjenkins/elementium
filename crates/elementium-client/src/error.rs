@@ -141,3 +141,52 @@ pub enum RecoveryRestoreError {
         source: matrix_sdk::encryption::recovery::RecoveryError,
     },
 }
+
+/// Why a list of diffs could not be applied to a local copy of the list.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ListDiffError {
+    #[error("diff `{op}` at index {index} is out of range for a list of {len} items")]
+    OutOfRange {
+        op: &'static str,
+        index: usize,
+        len: usize,
+    },
+}
+
+/// Why the sync service or the room list could not be started.
+#[derive(Debug, thiserror::Error)]
+pub enum SyncError {
+    #[error("building the sync service")]
+    Build {
+        #[source]
+        source: matrix_sdk_ui::sync_service::Error,
+    },
+    #[error("opening the room list")]
+    RoomList {
+        #[source]
+        source: matrix_sdk_ui::room_list_service::Error,
+    },
+}
+
+/// Why a room's timeline could not be opened, paged or written to.
+#[derive(Debug, thiserror::Error)]
+pub enum TimelineError {
+    #[error("opening the timeline of {room_id}")]
+    Open {
+        room_id: String,
+        #[source]
+        source: matrix_sdk_ui::timeline::Error,
+    },
+    #[error("paginating the timeline of {room_id}")]
+    Paginate {
+        room_id: String,
+        #[source]
+        source: matrix_sdk_ui::timeline::Error,
+    },
+    #[error("sending a message to {room_id}")]
+    Send {
+        room_id: String,
+        #[source]
+        source: matrix_sdk_ui::timeline::Error,
+    },
+}
