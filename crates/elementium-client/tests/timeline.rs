@@ -1,0 +1,279 @@
+#![recursion_limit = "256"]
+//! Timeline mapping, diff application, local echo and sent state.
+
+#![allow(clippy::expect_used)]
+
+mod common;
+
+use std::sync::Arc;
+
+use common::{event, next_batch, text_item};
+use elementium_client::{
+    Decryption, EventRef, ItemBody, ItemContent, ListDiff, ListDiffError, ListMirror, SendState,
+    TimelineHandle, TimelineItem, Trust, apply_diffs, map_content, map_send_state, map_trust,
+};
+use matrix_sdk::ruma::{event_id, room_id, user_id};
+use matrix_sdk::test_utils::mocks::MatrixMockServer;
+use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+use matrix_sdk_ui::eyeball_im::VectorDiff;
+use matrix_sdk_ui::timeline::{EventSendState, TimelineEventShieldState, TimelineItemContent};
+
+#[test]
+fn send_state_maps_each_sdk_state() {
+    assert_eq!(
+        map_send_state(&EventSendState::NotSentYet { progress: None }),
+        SendState::Sending
+    );
+    assert_eq!(
+        map_send_state(&EventSendState::Sent {
+            event_id: event_id!("$e").to_owned()
+        }),
+        SendState::Sent
+    );
+    let error = matrix_sdk::Error::UnknownError("boom".into());
+    let SendState::Failed { error } = map_send_state(&EventSendState::SendingFailed {
+        error: Arc::new(error),
+        is_recoverable: false,
+    }) else {
+        panic!("a failed send must map to Failed");
+    };
+    assert!(error.contains("boom"), "the error text is kept: {error}");
+}
+
+#[test]
+fn shield_states_map_to_trust() {
+    assert_eq!(map_trust(TimelineEventShieldState::None), Trust::Trusted);
+    assert_eq!(
+        map_trust(TimelineEventShieldState::Grey {
+            code: matrix_sdk_ui::timeline::TimelineEventShieldStateCode::UnknownDevice
+        }),
+        Trust::Unverified
+    );
+    assert_eq!(
+        map_trust(TimelineEventShieldState::Red {
+            code: matrix_sdk_ui::timeline::TimelineEventShieldStateCode::VerificationViolation
+        }),
+        Trust::Warning
+    );
+}
+
+#[test]
+fn unsupported_content_names_its_event_type() {
+    let (content, decryption) = map_content(&TimelineItemContent::CallInvite, None);
+    assert_eq!(
+        content,
+        ItemContent::Unsupported {
+            event_type: "m.call.invite".into()
+        }
+    );
+    assert_eq!(decryption, Decryption::Plain);
+}
+
+#[test]
+fn sdk_diffs_convert_one_to_one() {
+    let cases = [
+        (
+            VectorDiff::Append {
+                values: [1, 2].into_iter().collect(),
+            },
+            ListDiff::Append { values: vec![1, 2] },
+        ),
+        (VectorDiff::Clear, ListDiff::Clear),
+        (VectorDiff::PushFront { value: 1 }, ListDiff::PushFront { value: 1 }),
+        (VectorDiff::PushBack { value: 1 }, ListDiff::PushBack { value: 1 }),
+        (VectorDiff::PopFront, ListDiff::PopFront),
+        (VectorDiff::PopBack, ListDiff::PopBack),
+        (
+            VectorDiff::Insert { index: 2, value: 7 },
+            ListDiff::Insert { index: 2, value: 7 },
+        ),
+        (
+            VectorDiff::Set { index: 2, value: 7 },
+            ListDiff::Set { index: 2, value: 7 },
+        ),
+        (VectorDiff::Remove { index: 3 }, ListDiff::Remove { index: 3 }),
+        (VectorDiff::Truncate { length: 4 }, ListDiff::Truncate { length: 4 }),
+        (
+            VectorDiff::Reset {
+                values: [9].into_iter().collect(),
+            },
+            ListDiff::Reset { values: vec![9] },
+        ),
+    ];
+    for (sdk, ours) in cases {
+        assert_eq!(ListDiff::from(sdk.clone()), ours, "{sdk:?}");
+    }
+}
+
+#[test]
+fn applying_every_diff_kind_matches_the_obvious_result() {
+    let mut list = vec![1, 2, 3];
+    let steps: [(ListDiff<i32>, Vec<i32>); 10] = [
+        (ListDiff::PushBack { value: 4 }, vec![1, 2, 3, 4]),
+        (ListDiff::PushFront { value: 0 }, vec![0, 1, 2, 3, 4]),
+        (ListDiff::Insert { index: 2, value: 9 }, vec![0, 1, 9, 2, 3, 4]),
+        (ListDiff::Set { index: 0, value: 5 }, vec![5, 1, 9, 2, 3, 4]),
+        (ListDiff::Remove { index: 1 }, vec![5, 9, 2, 3, 4]),
+        (ListDiff::PopFront, vec![9, 2, 3, 4]),
+        (ListDiff::PopBack, vec![9, 2, 3]),
+        (ListDiff::Append { values: vec![7, 8] }, vec![9, 2, 3, 7, 8]),
+        (ListDiff::Truncate { length: 2 }, vec![9, 2]),
+        (ListDiff::Reset { values: vec![1] }, vec![1]),
+    ];
+    for (diff, expected) in steps {
+        apply_diffs(&mut list, [diff.clone()]).expect("in range");
+        assert_eq!(list, expected, "after {diff:?}");
+    }
+    apply_diffs(&mut list, [ListDiff::Clear]).expect("clear");
+    assert!(list.is_empty());
+}
+
+#[test]
+fn out_of_range_diffs_are_errors_not_panics() {
+    let mut list = vec![1];
+    assert_eq!(
+        apply_diffs(&mut list, [ListDiff::Set { index: 1, value: 2 }]),
+        Err(ListDiffError::OutOfRange {
+            op: "set",
+            index: 1,
+            len: 1
+        })
+    );
+    assert!(apply_diffs(&mut list, [ListDiff::Remove { index: 5 }]).is_err());
+    assert!(apply_diffs(&mut list, [ListDiff::Insert { index: 2, value: 0 }]).is_err());
+    assert_eq!(list, vec![1], "a failed diff changes nothing");
+}
+
+#[tokio::test]
+async fn live_timeline_maps_text_and_keeps_order() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!room:example.org");
+    let alice = user_id!("@alice:example.org");
+    let f = EventFactory::new().room(room_id).sender(alice);
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(f.text_msg("one").event_id(event_id!("$1")))
+                .add_timeline_event(f.notice("two").event_id(event_id!("$2")))
+                .add_timeline_event(f.emote("three").event_id(event_id!("$3"))),
+        )
+        .await;
+    let mut handle = TimelineHandle::open(&room).await.expect("opens");
+    let mut items: Vec<TimelineItem> = Vec::new();
+    let contents = |items: &[TimelineItem]| -> Vec<ItemContent> {
+        items
+            .iter()
+            .filter_map(|i| match &i.body {
+                ItemBody::Event(e) => Some(e.content.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    while contents(&items).len() < 3 {
+        apply_diffs(&mut items, next_batch(&mut handle.updates).await).expect("fits");
+    }
+    assert_eq!(
+        contents(&items),
+        vec![
+            ItemContent::Text { body: "one".into() },
+            ItemContent::Notice { body: "two".into() },
+            ItemContent::Emote {
+                body: "three".into()
+            },
+        ]
+    );
+    let first = items.iter().find_map(|i| match &i.body {
+        ItemBody::Event(e) => Some(e),
+        _ => None,
+    });
+    let first = first.expect("an event");
+    assert_eq!(
+        first.event_ref,
+        EventRef::Remote {
+            event_id: "$1".into()
+        }
+    );
+    assert_eq!(first.sender.user_id, "@alice:example.org");
+    assert_eq!(first.decryption, Decryption::Plain);
+}
+
+#[tokio::test]
+async fn sent_message_is_a_local_echo_then_sent_under_one_item_id() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!room:example.org");
+    let room = server.sync_joined_room(&client, room_id).await;
+    server.mock_room_state_encryption().plain().mount().await;
+    server
+        .mock_room_send()
+        .ok(event_id!("$sent"))
+        .mount()
+        .await;
+
+    let mut handle = TimelineHandle::open(&room).await.expect("opens");
+    let mut mirror = ListMirror::default();
+    handle.send_text("hello there").await.expect("queued");
+
+    let mut echo_id: Option<String> = None;
+    let mut last_state = None;
+    for _ in 0..500 {
+        mirror.sync(&mut handle.updates).expect("fits");
+        if let Some(item) = mirror.items().iter().find(|i| {
+            matches!(&i.body, ItemBody::Event(e)
+                if e.content == ItemContent::Text { body: "hello there".into() })
+        }) {
+            echo_id.get_or_insert_with(|| item.id.clone());
+            assert_eq!(Some(&item.id), echo_id.as_ref(), "the item id never changes");
+            last_state = event(item).send_state.clone();
+            if last_state == Some(SendState::Sent) {
+                assert_eq!(
+                    event(item).event_ref,
+                    EventRef::Remote {
+                        event_id: "$sent".into()
+                    }
+                );
+                return;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the message never reached Sent; last state {last_state:?}");
+}
+
+#[tokio::test]
+async fn refused_send_ends_failed_on_the_same_item() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!room:example.org");
+    let room = server.sync_joined_room(&client, room_id).await;
+    server.mock_room_state_encryption().plain().mount().await;
+    server.mock_room_send().error_too_large().mount().await;
+
+    let mut handle = TimelineHandle::open(&room).await.expect("opens");
+    let mut mirror = ListMirror::default();
+    handle.send_text("too big").await.expect("queued");
+
+    for _ in 0..500 {
+        mirror.sync(&mut handle.updates).expect("fits");
+        let failed = mirror.items().iter().find_map(|i| match &i.body {
+            ItemBody::Event(e) => match &e.send_state {
+                Some(SendState::Failed { error }) => Some(error.clone()),
+                _ => None,
+            },
+            _ => None,
+        });
+        if let Some(error) = failed {
+            assert!(!error.is_empty());
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the refused message never showed Failed");
+}
+
+#[test]
+fn text_item_helper_is_plain() {
+    assert_eq!(event(&text_item("x", "y")).decryption, Decryption::Plain);
+}

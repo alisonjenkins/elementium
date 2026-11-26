@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Matrix client layer over `matrix-sdk`.
 //!
 //! The same builder on both targets; only where the store lives differs: a `SQLite` file
@@ -5,10 +6,26 @@
 
 use matrix_sdk::Client;
 
+mod diff;
 mod error;
+mod rooms;
+mod timeline;
 mod session;
 
-pub use error::{ClientError, SessionRestoreError, SessionSaveError, SessionSignOutError};
+pub use diff::{ListDiff, ListMirror, ListUpdates, apply_diffs};
+pub use error::{
+    ClientError, ListDiffError, SessionRestoreError, SessionSaveError, SessionSignOutError,
+    SyncError, TimelineError,
+};
+pub use rooms::{
+    Membership, RoomListUpdates, RoomSummary, SyncHandle, SyncStatus, UnreadCounts, map_membership,
+    map_sync_state,
+};
+pub use timeline::{
+    Decryption, EventItem, EventRef, ItemBody, ItemContent, SendState, Sender, TimelineHandle,
+    TimelineItem, Trust, UtdReason, map_content, map_send_state, map_timeline_item, map_trust,
+    map_utd_reason,
+};
 pub use session::{AccountSession, AuthKind, SessionMeta, SessionSecrets};
 
 /// Where the client keeps its state.

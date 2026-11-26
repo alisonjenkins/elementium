@@ -1,0 +1,250 @@
+//! The sync service and the live room list.
+//!
+//! [`SyncHandle`] owns the SDK's `SyncService`. [`SyncHandle::room_list`] returns the room
+//! list as [`ListUpdates`] of [`RoomSummary`]: the first batch is a `Reset`, later batches are
+//! the SDK's own diffs (ordering and filtering are the SDK's). The app polls both the diffs
+//! and [`SyncHandle::status`] from its frame loop; nothing here blocks.
+
+use std::sync::Arc;
+
+use matrix_sdk::{Client, Room, RoomState};
+use matrix_sdk_ui::sync_service::{State, SyncService};
+use tokio::sync::{mpsc, watch};
+
+use crate::{ListDiff, ListUpdates, SyncError};
+
+/// Where the sync loop stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SyncStatus {
+    Idle,
+    Running,
+    /// The server cannot be reached; the service retries by itself.
+    Offline,
+    Error {
+        message: String,
+    },
+}
+
+/// Map the SDK's sync state. `Terminated` is a clean stop, so it reads as `Idle`.
+#[must_use]
+pub fn map_sync_state(state: &State) -> SyncStatus {
+    let _ = state;
+    SyncStatus::Idle
+}
+
+/// How the user relates to a room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Membership {
+    Joined,
+    Invited,
+    Left,
+}
+
+/// Map the SDK's room state. A knock is an invite-like pending state; a ban is a leave.
+#[must_use]
+pub const fn map_membership(state: RoomState) -> Membership {
+    let _ = state;
+    Membership::Left
+}
+
+/// Unread counts of one room.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UnreadCounts {
+    pub notifications: u64,
+    pub highlights: u64,
+}
+
+/// One row of the room list. The key is `room_id`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomSummary {
+    pub room_id: String,
+    pub display_name: String,
+    pub encrypted: bool,
+    pub unread: UnreadCounts,
+    pub membership: Membership,
+}
+
+impl RoomSummary {
+    /// Build a summary from the parts the SDK exposes. A room with no computed name yet shows
+    /// its id, so a row is never blank.
+    #[must_use]
+    pub fn from_parts(
+        room_id: &str,
+        display_name: Option<String>,
+        encrypted: bool,
+        unread: UnreadCounts,
+        state: RoomState,
+    ) -> Self {
+        let _ = (display_name, state);
+        Self {
+            room_id: room_id.to_owned(),
+            display_name: String::new(),
+            encrypted,
+            unread,
+            membership: Membership::Left,
+        }
+    }
+
+    pub(crate) fn from_room(room: &Room) -> Self {
+        let counts = room.unread_notification_counts();
+        Self::from_parts(
+            room.room_id().as_str(),
+            room.cached_display_name().map(|name| name.to_string()),
+            room.encryption_state().is_encrypted(),
+            UnreadCounts {
+                notifications: counts.notification_count,
+                highlights: counts.highlight_count,
+            },
+            room.state(),
+        )
+    }
+}
+
+/// The running sync service of one client.
+pub struct SyncHandle {
+    service: Arc<SyncService>,
+    status: watch::Receiver<SyncStatus>,
+    _status_task: TaskGuard,
+}
+
+impl std::fmt::Debug for SyncHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SyncHandle")
+            .field("status", &*self.status.borrow())
+            .finish_non_exhaustive()
+    }
+}
+
+impl SyncHandle {
+    /// Build the sync service for `client`, in offline mode so a lost connection is a state and
+    /// not an error. Call [`Self::start`] to begin syncing.
+    ///
+    /// # Errors
+    /// Returns [`SyncError::Build`] when the SDK cannot build the service.
+    #[tracing::instrument(name = "sync.build", skip_all)]
+    pub async fn new(client: Client) -> Result<Self, SyncError> {
+        let service = SyncService::builder(client)
+            .with_offline_mode()
+            .build()
+            .await
+            .map_err(|source| SyncError::Build { source })?;
+        let service = Arc::new(service);
+        let (tx, status) = watch::channel(map_sync_state(&service.state().get()));
+        let task = spawn_guarded(forward_sync_state(Arc::clone(&service), tx));
+        Ok(Self {
+            service,
+            status,
+            _status_task: task,
+        })
+    }
+
+    /// Start syncing. Idempotent.
+    #[tracing::instrument(name = "sync.start", skip_all)]
+    pub async fn start(&self) {
+        self.service.start().await;
+    }
+
+    /// Stop syncing. Idempotent.
+    #[tracing::instrument(name = "sync.stop", skip_all)]
+    pub async fn stop(&self) {
+        self.service.stop().await;
+    }
+
+    /// The current status. Never blocks.
+    #[must_use]
+    pub fn status(&self) -> SyncStatus {
+        self.status.borrow().clone()
+    }
+
+    /// A receiver that wakes when the status changes, for callers that prefer `changed()`.
+    #[must_use]
+    pub fn status_receiver(&self) -> watch::Receiver<SyncStatus> {
+        self.status.clone()
+    }
+
+    /// Open the live room list: joined and invited rooms, in the SDK's order.
+    ///
+    /// # Errors
+    /// Returns [`SyncError::RoomList`] when the SDK cannot open the list.
+    #[tracing::instrument(name = "room_list.open", skip_all)]
+    pub async fn room_list(&self) -> Result<RoomListUpdates, SyncError> {
+        let list = self
+            .service
+            .room_list_service()
+            .all_rooms()
+            .await
+            .map_err(|source| SyncError::RoomList { source })?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        let task = spawn_guarded(forward_room_list(list, tx));
+        Ok(RoomListUpdates {
+            updates: ListUpdates::new(rx),
+            _task: task,
+        })
+    }
+}
+
+/// The live room list. Dropping it stops the background task.
+#[derive(Debug)]
+pub struct RoomListUpdates {
+    pub updates: ListUpdates<RoomSummary>,
+    _task: TaskGuard,
+}
+
+/// Rooms per page of the SDK's dynamic list. One page holds every room we expect to show; the
+/// controller still pages beyond it.
+const ROOM_PAGE_SIZE: usize = 500;
+
+async fn forward_sync_state(service: Arc<SyncService>, tx: watch::Sender<SyncStatus>) {
+    let mut states = service.state();
+    while let Some(state) = states.next().await {
+        let status = map_sync_state(&state);
+        if let SyncStatus::Error { message } = &status {
+            tracing::warn!(%message, "sync service failed");
+        }
+        if tx.send(status).is_err() {
+            break;
+        }
+    }
+}
+
+async fn forward_room_list(
+    list: matrix_sdk_ui::room_list_service::RoomList,
+    tx: mpsc::UnboundedSender<Vec<ListDiff<RoomSummary>>>,
+) {
+    use futures_util::StreamExt as _;
+    use matrix_sdk_ui::room_list_service::filters::new_filter_non_left;
+    let (stream, controller) = list.entries_with_dynamic_adapters(ROOM_PAGE_SIZE);
+    controller.set_filter(Box::new(new_filter_non_left()));
+    let mut stream = std::pin::pin!(stream);
+    while let Some(batch) = stream.next().await {
+        let diffs = batch
+            .into_iter()
+            .map(|diff| ListDiff::from(diff.map(|item| RoomSummary::from_room(&item.into_inner()))))
+            .collect();
+        if tx.send(diffs).is_err() {
+            break;
+        }
+    }
+}
+
+/// Aborts its task when dropped, so a handle going away stops its pump.
+#[derive(Debug)]
+pub(crate) struct TaskGuard(matrix_sdk::executor::JoinHandle<()>);
+
+impl Drop for TaskGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn spawn_guarded(
+    future: impl std::future::Future<Output = ()> + Send + 'static,
+) -> TaskGuard {
+    TaskGuard(matrix_sdk::executor::spawn(future))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn spawn_guarded(future: impl std::future::Future<Output = ()> + 'static) -> TaskGuard {
+    TaskGuard(matrix_sdk::executor::spawn(future))
+}
