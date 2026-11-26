@@ -14,7 +14,7 @@ use elementium_client::{
     TimelineHandle, TimelineItem, Trust, apply_diffs, map_content, map_send_state, map_trust,
 };
 use matrix_sdk::ruma::{event_id, room_id, user_id};
-use matrix_sdk::test_utils::mocks::MatrixMockServer;
+use matrix_sdk::test_utils::mocks::{MatrixMockServer, RoomMessagesResponseTemplate};
 use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
 use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::{EventSendState, TimelineEventShieldState, TimelineItemContent};
@@ -212,6 +212,85 @@ async fn a_known_sender_profile_gives_the_display_name() {
             .collect();
     }
     assert_eq!(names, vec![Some("Alice Example".to_owned())]);
+}
+
+/// Open a timeline on a room whose history continues before the synced events, so paginating
+/// back must ask the homeserver; `page` is what it answers.
+async fn paginate_with(page: RoomMessagesResponseTemplate) -> bool {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    client.event_cache().subscribe().expect("event cache");
+    let room_id = room_id!("!room:example.org");
+    let f = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@alice:example.org"));
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .set_timeline_limited()
+                .set_timeline_prev_batch("t1")
+                .add_timeline_event(f.text_msg("recent").event_id(event_id!("$2"))),
+        )
+        .await;
+    server.mock_room_messages().ok(page).mount().await;
+    let handle = TimelineHandle::open(&room, &CorrelationId::new())
+        .await
+        .expect("opens");
+    handle.paginate_back(10).await.expect("paginates")
+}
+
+#[tokio::test]
+async fn paginating_back_reports_when_the_start_of_the_room_is_reached() {
+    let f = EventFactory::new()
+        .room(room_id!("!room:example.org"))
+        .sender(user_id!("@alice:example.org"));
+    let older = f
+        .text_msg("older")
+        .event_id(event_id!("$1"))
+        .into_raw_timeline();
+    let page = RoomMessagesResponseTemplate::default().events(vec![older]);
+    assert!(
+        paginate_with(page).await,
+        "no end token means the start was reached"
+    );
+}
+
+#[tokio::test]
+async fn paginating_back_reports_when_there_is_more_history() {
+    let f = EventFactory::new()
+        .room(room_id!("!room:example.org"))
+        .sender(user_id!("@alice:example.org"));
+    let older = f
+        .text_msg("older")
+        .event_id(event_id!("$1"))
+        .into_raw_timeline();
+    let page = RoomMessagesResponseTemplate::default()
+        .events(vec![older])
+        .end_token("t0");
+    assert!(
+        !paginate_with(page).await,
+        "an end token means there is more"
+    );
+}
+
+#[tokio::test]
+async fn debug_names_the_room_and_the_session() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    client.event_cache().subscribe().expect("event cache");
+    let room = server
+        .sync_joined_room(&client, room_id!("!room:example.org"))
+        .await;
+    let id = CorrelationId::new();
+    let handle = TimelineHandle::open(&room, &id).await.expect("opens");
+    let shown = format!("{handle:?}");
+    assert!(shown.contains("TimelineHandle"), "{shown}");
+    assert!(shown.contains("!room:example.org"), "{shown}");
+    assert!(shown.contains(&id.to_string()), "{shown}");
+    let sender = format!("{:?}", handle.sender());
+    assert!(sender.contains("TimelineSender"), "{sender}");
+    assert!(sender.contains("!room:example.org"), "{sender}");
 }
 
 #[tokio::test]
