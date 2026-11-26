@@ -9,8 +9,6 @@
 //! The system that takes it owns it, moves it into the future, and the port drops (and so
 //! zeroes) it as soon as the client has it.
 
-#![allow(dead_code)] // red stub: systems are added in the next commit
-
 use std::sync::Arc;
 
 use bevy::prelude::*;
@@ -100,7 +98,18 @@ impl Plugin for ClientBridgePlugin {
             .init_resource::<AuthState>()
             .init_resource::<SignInError>()
             .init_resource::<RoomsState>()
-            .init_resource::<RoomOpenState>();
+            .init_resource::<RoomOpenState>()
+            .add_systems(
+                Update,
+                (
+                    handle_sign_in,
+                    handle_restore,
+                    load_room_list,
+                    poll_room_list,
+                    handle_open_room,
+                )
+                    .chain(),
+            );
     }
 }
 
@@ -216,7 +225,7 @@ fn handle_open_room(
         move |result, world: &mut World| {
             // A newer request may have replaced this one while it ran.
             let current = matches!(
-                &*world.resource::<RoomOpenState>(),
+                world.resource::<RoomOpenState>(),
                 RoomOpenState::Opening { room_id: id } if *id == room_id
             );
             if !current {
