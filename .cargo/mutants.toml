@@ -63,6 +63,13 @@ exclude_re = [
     # shows up only as a timeout (reproduced: the single counter test hangs under it). The code as
     # written has no loop here.
     "replace CodecFactory::with_probe -> Self with Default::default\\(\\)",
+    # NegotiatedEncoder::encode_mjpeg forwards to the wrapped encoder, and only the VA-API H.264
+    # encoder ever answers Some (it can hand a JPEG to the GPU). The VP8 encoder, the only one a
+    # test can build without opening a VA display (real hardware, banned in tests), answers None,
+    # so the `None` mutant is the same behaviour there. The Some(..) mutants are killed by
+    # the_vp8_encoder_declines_a_jpeg_so_the_caller_decodes_it. Anchored to the line so those stay
+    # live. Decided overnight, review.
+    "video\\.rs:399:9: replace <impl VideoEncoder for NegotiatedEncoder>::encode_mjpeg -> Option<Result<Vec<EncodedFrame>, CodecError>> with None",
 
     # elementium-media
     # device_names reads the cpal host. For VideoInput it returns an empty list without touching
