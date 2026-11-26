@@ -19,6 +19,9 @@ tracing-subscriber = { workspace = true }
 zeroize = "1"
 # Polls the verification state stream without blocking (client_port/real.rs).
 futures-util = { workspace = true }
+# Hands a test-control reply from the Bevy side back to the socket task (test_control.rs).
+futures-channel = "0.3"
+serde = { workspace = true }
 
 # The examples that decode video use the codec crate, which links C libraries that do not
 # exist for wasm; the wasm build of spike_timeline must not pull them in.
@@ -69,6 +72,9 @@ dev = ["bevy/dynamic_linking"]
 # The in-memory client stand-in (`elementium-client`'s `fake`) and the app-side port over it,
 # for headless UI tests. Never on by default, so none of it ships in a release.
 fake = ["elementium-client/fake"]
+# A TCP control interface for an external test harness (test_control.rs). Off unless this
+# feature is built in and ELEMENTIUM_TEST_CONTROL_ADDR is set; never in a release build.
+test-control = []
 
 [lints]
 workspace = true
@@ -84,3 +90,7 @@ required-features = ["fake"]
 [[test]]
 name = "app_assembly"
 required-features = ["fake"]
+
+[[test]]
+name = "test_control"
+required-features = ["fake", "test-control"]

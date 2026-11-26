@@ -9,13 +9,14 @@
 //! the browser.
 
 use std::future::Future;
+use std::net::SocketAddr;
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use bevy::prelude::*;
 use elementium_platform::MaybeSend;
 
-use crate::platform::Executor;
+use crate::platform::{Executor, LineHandler};
 
 /// Runs on the Bevy side with the finished future's result.
 type Completion = Box<dyn FnOnce(&mut World) + Send>;
@@ -63,6 +64,19 @@ impl AsyncBridge {
             drop(sender.send(completion));
         };
         self.executor.spawn(task);
+    }
+
+    /// Listen on `addr` for newline-delimited requests, answered by `handler` on the executor.
+    /// Returns the address bound.
+    ///
+    /// # Errors
+    /// The address could not be bound, or this target cannot listen.
+    pub fn serve_lines(
+        &self,
+        addr: SocketAddr,
+        handler: LineHandler,
+    ) -> std::io::Result<SocketAddr> {
+        self.executor.serve_lines(addr, handler)
     }
 
     fn drain(&self) -> Vec<Completion> {

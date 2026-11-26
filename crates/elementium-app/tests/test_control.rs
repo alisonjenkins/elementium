@@ -1,0 +1,580 @@
+//! The test control interface (T087), headless against the client fake: request parsing, each
+//! command's effect on the app's state, the state snapshot, and one round trip over TCP.
+#![cfg(not(target_arch = "wasm32"))]
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use bevy::prelude::*;
+use elementium_app::client_bridge::{
+    AuthState, ClientHandle, OutgoingState, RoomOpenState, TimelineState,
+};
+use elementium_app::client_port::FakePort;
+use elementium_app::runtime::RuntimePlugin;
+use elementium_app::test_control::{
+    ADDR_ENV, Command, ConfigError, ControlError, Reply, StateSnapshot, TOKEN_ENV,
+    TestControlConfig, TestControlEndpoint, TestControlPlugin, parse_request, render, snapshot,
+    submit,
+};
+use elementium_app::ui::ChatLogicPlugin;
+use elementium_app::ui::room_list::RoomSelection;
+use elementium_client::fake::{FakeClient, Operation};
+use elementium_client::{Membership, RoomSummary, UnreadCounts};
+use futures_channel::oneshot;
+use serde_json::{Value, json};
+
+const USER: &str = "@tester1:example.org";
+const PASSWORD: &str = "correct horse battery staple";
+const TOKEN: &str = "t0ken-for-tests";
+const ROOM: &str = "!a:example.org";
+
+fn room(id: &str, name: &str, unread: u64) -> RoomSummary {
+    RoomSummary {
+        room_id: id.to_owned(),
+        display_name: name.to_owned(),
+        encrypted: true,
+        unread: UnreadCounts {
+            notifications: unread,
+            highlights: 0,
+        },
+        membership: Membership::Joined,
+    }
+}
+
+fn fake() -> FakeClient {
+    FakeClient::new()
+        .with_account(USER, PASSWORD)
+        .with_room(room(ROOM, "General", 0), vec![])
+        .with_room(room("!b:example.org", "Releases", 3), vec![])
+}
+
+fn config() -> TestControlConfig {
+    TestControlConfig::new("127.0.0.1:0", TOKEN.to_owned()).unwrap()
+}
+
+fn app_over(client: &FakeClient) -> App {
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        RuntimePlugin,
+        ChatLogicPlugin,
+        TestControlPlugin::new(config()),
+    ))
+    .insert_resource(ClientHandle::new(Arc::new(FakePort::new(client.clone()))));
+    app
+}
+
+/// Update until `done` holds, at most five seconds, so a broken test fails instead of hanging.
+fn run_until(app: &mut App, done: impl Fn(&World) -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done(app.world()) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        app.update();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    true
+}
+
+/// Apply `command` and update until it is answered.
+fn run(app: &mut App, command: Command) -> Reply {
+    let mut answer = submit(app.world_mut(), command);
+    let mut reply = None;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while reply.is_none() && Instant::now() < deadline {
+        app.update();
+        reply = answer.try_recv().unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    reply.expect("the command was not answered in time")
+}
+
+fn parse(line: &str) -> Result<Command, ControlError> {
+    parse_request(line, TOKEN)
+}
+
+fn sign_in_line() -> String {
+    json!({"token": TOKEN, "cmd": "sign_in", "homeserver": "https://example.org",
+           "user": USER, "password": PASSWORD})
+    .to_string()
+}
+
+fn signed_in_app(client: &FakeClient) -> App {
+    let mut app = app_over(client);
+    app.update();
+    let command = parse(&sign_in_line()).unwrap();
+    run(&mut app, command).unwrap();
+    assert!(run_until(&mut app, |w| w
+        .resource::<elementium_app::client_bridge::RoomsState>()
+        .loaded));
+    app
+}
+
+fn open_command(room_id: &str) -> Command {
+    parse(&json!({"token": TOKEN, "cmd": "open_room", "room_id": room_id}).to_string()).unwrap()
+}
+
+// ---- configuration ------------------------------------------------------------------------
+
+#[test]
+fn a_non_loopback_address_is_refused() {
+    for addr in [
+        "0.0.0.0:47123",
+        "192.168.1.5:47123",
+        "[::]:47123",
+        "8.8.8.8:1",
+    ] {
+        let error = TestControlConfig::new(addr, TOKEN.to_owned()).unwrap_err();
+        assert!(matches!(error, ConfigError::NotLoopback { .. }), "{addr}");
+    }
+}
+
+#[test]
+fn loopback_addresses_are_accepted() {
+    for addr in ["127.0.0.1:47123", "127.0.0.9:1", "[::1]:47123"] {
+        assert!(
+            TestControlConfig::new(addr, TOKEN.to_owned()).is_ok(),
+            "{addr}"
+        );
+    }
+}
+
+#[test]
+fn a_bad_address_or_missing_token_is_refused() {
+    assert_eq!(
+        TestControlConfig::new("localhost", TOKEN.to_owned()).unwrap_err(),
+        ConfigError::BadAddress
+    );
+    assert_eq!(
+        TestControlConfig::new("127.0.0.1:1", String::new()).unwrap_err(),
+        ConfigError::MissingToken
+    );
+}
+
+#[test]
+fn the_environment_decides_whether_it_is_on() {
+    let none = TestControlConfig::from_lookup(|_| None).unwrap();
+    assert!(none.is_none());
+
+    let only_addr = |name: &str| (name == ADDR_ENV).then(|| "127.0.0.1:47123".to_owned());
+    assert_eq!(
+        TestControlConfig::from_lookup(only_addr).unwrap_err(),
+        ConfigError::MissingToken
+    );
+
+    let both = |name: &str| match name {
+        ADDR_ENV => Some("127.0.0.1:47123".to_owned()),
+        TOKEN_ENV => Some(TOKEN.to_owned()),
+        _ => None,
+    };
+    let config = TestControlConfig::from_lookup(both).unwrap().unwrap();
+    assert_eq!(config.addr().port(), 47123);
+}
+
+#[test]
+fn the_token_is_not_in_debug_output() {
+    assert!(!format!("{:?}", config()).contains(TOKEN));
+}
+
+// ---- parsing ------------------------------------------------------------------------------
+
+#[test]
+fn a_wrong_or_missing_token_is_refused_before_anything_else() {
+    let wrong = json!({"token": "nope", "cmd": "state"}).to_string();
+    assert_eq!(parse(&wrong).unwrap_err(), ControlError::BadToken);
+    let missing = json!({"cmd": "state"}).to_string();
+    assert_eq!(parse(&missing).unwrap_err(), ControlError::BadToken);
+    // A bad token on an unknown command still reports the token, not the command.
+    let both = json!({"token": "nope", "cmd": "frobnicate"}).to_string();
+    assert_eq!(parse(&both).unwrap_err(), ControlError::BadToken);
+}
+
+#[test]
+fn an_unknown_command_is_named_in_the_error() {
+    let line = json!({"token": TOKEN, "cmd": "frobnicate"}).to_string();
+    assert_eq!(
+        parse(&line).unwrap_err(),
+        ControlError::UnknownCommand {
+            cmd: "frobnicate".to_owned()
+        }
+    );
+    let none = json!({"token": TOKEN}).to_string();
+    assert!(matches!(
+        parse(&none).unwrap_err(),
+        ControlError::UnknownCommand { .. }
+    ));
+}
+
+#[test]
+fn malformed_input_reports_a_position_and_never_echoes_the_input() {
+    for line in ["not json", "[1,2]", r#"{"token":"x"#, r#""hunter2-secret""#] {
+        let error = parse(line).unwrap_err();
+        assert!(matches!(error, ControlError::Malformed { .. }), "{line}");
+        assert!(!error.to_string().contains("hunter2"));
+    }
+    let wrong_type = json!({"token": TOKEN, "cmd": "sign_in", "homeserver": "h",
+                            "user": "u", "password": 12345})
+    .to_string();
+    assert!(matches!(
+        parse(&wrong_type).unwrap_err(),
+        ControlError::Malformed { .. }
+    ));
+}
+
+#[test]
+fn missing_or_empty_fields_are_named() {
+    let no_password = json!({"token": TOKEN, "cmd": "sign_in", "homeserver": "h", "user": "u",
+                             "password": ""})
+    .to_string();
+    assert!(matches!(
+        parse(&no_password).unwrap_err(),
+        ControlError::Form(_)
+    ));
+    let no_field = json!({"token": TOKEN, "cmd": "open_room"}).to_string();
+    assert!(matches!(
+        parse(&no_field).unwrap_err(),
+        ControlError::Malformed { .. }
+    ));
+    let blank_room = json!({"token": TOKEN, "cmd": "open_room", "room_id": "  "}).to_string();
+    assert_eq!(
+        parse(&blank_room).unwrap_err(),
+        ControlError::EmptyField { field: "room_id" }
+    );
+    let blank_body =
+        json!({"token": TOKEN, "cmd": "send_text", "room_id": ROOM, "body": " \n"}).to_string();
+    assert_eq!(
+        parse(&blank_body).unwrap_err(),
+        ControlError::EmptyField { field: "body" }
+    );
+}
+
+#[test]
+fn valid_requests_parse_and_the_password_stays_out_of_debug_output() {
+    let command = parse(&sign_in_line()).unwrap();
+    assert!(!format!("{command:?}").contains(PASSWORD));
+    assert!(matches!(command, Command::SignIn(_)));
+
+    assert!(matches!(
+        parse(&json!({"token": TOKEN, "cmd": "state"}).to_string()).unwrap(),
+        Command::State
+    ));
+    let send =
+        json!({"token": TOKEN, "cmd": "send_text", "room_id": ROOM, "body": "  hi  "}).to_string();
+    match parse(&send).unwrap() {
+        Command::SendText { room_id, body } => {
+            assert_eq!(room_id, ROOM);
+            assert_eq!(body, "hi");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn replies_render_as_one_json_line() {
+    let ok: Value = serde_json::from_str(&render(&Ok(json!({"user_id": "@a:b"})))).unwrap();
+    assert_eq!(ok, json!({"ok": true, "user_id": "@a:b"}));
+    let bare: Value = serde_json::from_str(&render(&Ok(json!({})))).unwrap();
+    assert_eq!(bare, json!({"ok": true}));
+    let line = render(&Err(ControlError::BadToken));
+    assert!(!line.contains('\n'));
+    let error: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(error["ok"], json!(false));
+    assert_eq!(error["error"], json!("the token is missing or wrong"));
+}
+
+// ---- commands change the app's state ------------------------------------------------------
+
+#[test]
+fn sign_in_signs_the_app_in_and_answers_with_the_user() {
+    let client = fake();
+    let mut app = app_over(&client);
+    app.update();
+
+    let reply = run(&mut app, parse(&sign_in_line()).unwrap()).unwrap();
+
+    assert_eq!(reply, json!({"user_id": USER}));
+    assert!(matches!(
+        app.world().resource::<AuthState>(),
+        AuthState::SignedIn(info) if info.user_id == USER
+    ));
+}
+
+#[test]
+fn a_rejected_sign_in_answers_with_the_error_text() {
+    let client = fake();
+    let mut app = app_over(&client);
+    app.update();
+    let line = json!({"token": TOKEN, "cmd": "sign_in", "homeserver": "h", "user": USER,
+                      "password": "hunter2-nope"})
+    .to_string();
+
+    let error = run(&mut app, parse(&line).unwrap()).unwrap_err();
+
+    assert!(matches!(error, ControlError::SignIn(_)), "{error}");
+    assert!(!error.to_string().contains("hunter2"));
+    assert!(matches!(
+        app.world().resource::<AuthState>(),
+        AuthState::SignedOut
+    ));
+}
+
+#[test]
+fn signing_in_twice_or_commanding_while_signed_out_is_an_error() {
+    let client = fake();
+    let mut app = app_over(&client);
+    app.update();
+    assert_eq!(
+        run(&mut app, open_command(ROOM)).unwrap_err(),
+        ControlError::NotSignedIn
+    );
+
+    run(&mut app, parse(&sign_in_line()).unwrap()).unwrap();
+    assert_eq!(
+        run(&mut app, parse(&sign_in_line()).unwrap()).unwrap_err(),
+        ControlError::AlreadySignedIn
+    );
+}
+
+#[test]
+fn open_room_opens_it_and_selects_it_in_the_room_list() {
+    let mut app = signed_in_app(&fake());
+
+    let reply = run(&mut app, open_command(ROOM)).unwrap();
+
+    assert_eq!(reply, json!({"room_id": ROOM}));
+    assert!(matches!(
+        app.world().resource::<RoomOpenState>(),
+        RoomOpenState::Open(open) if open.room_id == ROOM
+    ));
+    assert_eq!(
+        app.world().resource::<RoomSelection>().room_id.as_deref(),
+        Some(ROOM)
+    );
+}
+
+#[test]
+fn opening_a_missing_room_answers_with_the_failure() {
+    let mut app = signed_in_app(&fake());
+
+    let error = run(&mut app, open_command("!nowhere:example.org")).unwrap_err();
+
+    assert!(matches!(error, ControlError::OpenRoom { .. }), "{error}");
+}
+
+#[test]
+fn send_text_sends_to_the_open_room_and_shows_in_the_timeline() {
+    let mut app = signed_in_app(&fake());
+    run(&mut app, open_command(ROOM)).unwrap();
+    let send =
+        json!({"token": TOKEN, "cmd": "send_text", "room_id": ROOM, "body": "hello"}).to_string();
+
+    run(&mut app, parse(&send).unwrap()).unwrap();
+
+    assert_eq!(app.world().resource::<OutgoingState>().sent, 1);
+    assert!(run_until(&mut app, |w| !w
+        .resource::<TimelineState>()
+        .items
+        .is_empty()));
+    let state = snapshot(app.world());
+    assert_eq!(state.timeline.len(), 1);
+    assert_eq!(state.timeline[0].body, "hello");
+}
+
+#[test]
+fn send_text_to_a_room_that_is_not_open_is_an_error() {
+    let mut app = signed_in_app(&fake());
+    run(&mut app, open_command(ROOM)).unwrap();
+    let send =
+        json!({"token": TOKEN, "cmd": "send_text", "room_id": "!b:example.org", "body": "x"})
+            .to_string();
+
+    let error = run(&mut app, parse(&send).unwrap()).unwrap_err();
+
+    assert!(matches!(error, ControlError::RoomNotOpen { .. }));
+    assert_eq!(app.world().resource::<OutgoingState>().sent, 0);
+}
+
+#[test]
+fn a_failed_send_answers_with_the_error() {
+    let client = fake();
+    let mut app = signed_in_app(&client);
+    run(&mut app, open_command(ROOM)).unwrap();
+    client.fail_next(Operation::SendMessage, "boom");
+    let send =
+        json!({"token": TOKEN, "cmd": "send_text", "room_id": ROOM, "body": "x"}).to_string();
+
+    let error = run(&mut app, parse(&send).unwrap()).unwrap_err();
+
+    assert!(matches!(error, ControlError::Send(_)), "{error}");
+    assert!(!error.to_string().contains("boom"));
+}
+
+// ---- the state snapshot -------------------------------------------------------------------
+
+#[test]
+fn state_before_sign_in_says_signed_out() {
+    let mut app = app_over(&fake());
+    app.update();
+
+    let state = snapshot(app.world());
+
+    assert!(!state.signed_in);
+    assert_eq!(state.user_id, None);
+    assert_eq!(state.auth, "signed_out");
+    assert_eq!(state.sync, "not_started");
+    assert!(state.rooms.is_empty());
+    assert_eq!(state.open_room, None);
+    assert_eq!(state.open_state, "idle");
+    assert_eq!(state.focus, "Homeserver");
+}
+
+#[test]
+fn state_after_open_and_send_lists_rooms_timeline_and_focus() {
+    let mut app = signed_in_app(&fake());
+    run(&mut app, open_command(ROOM)).unwrap();
+    let send =
+        json!({"token": TOKEN, "cmd": "send_text", "room_id": ROOM, "body": "hello"}).to_string();
+    run(&mut app, parse(&send).unwrap()).unwrap();
+    assert!(run_until(&mut app, |w| !w
+        .resource::<TimelineState>()
+        .items
+        .is_empty()));
+
+    let reply = run(&mut app, Command::State).unwrap();
+    let state: Value = reply;
+
+    assert_eq!(state["signed_in"], json!(true));
+    assert_eq!(state["user_id"], json!(USER));
+    assert_eq!(state["auth"], json!("signed_in"));
+    assert_eq!(state["sync"], json!("ready"));
+    assert_eq!(
+        state["rooms"],
+        json!([
+            {"id": ROOM, "name": "General", "unread": 0},
+            {"id": "!b:example.org", "name": "Releases", "unread": 3},
+        ])
+    );
+    assert_eq!(state["open_room"], json!(ROOM));
+    assert_eq!(state["open_state"], json!("open"));
+    assert_eq!(
+        state["timeline"],
+        json!([{"sender": USER, "body": "hello"}]),
+        "a local echo has no event id, so the field is left out"
+    );
+    assert_eq!(state["focus"], json!("Homeserver"));
+    assert_eq!(state["encryption"]["verification"], Value::Null);
+}
+
+#[test]
+fn state_reports_encryption_and_verification_as_names() {
+    use elementium_client::{
+        BackupStatus, EncryptionStatus, OlderHistory, RecoveryStatus, VerificationState,
+    };
+    let client = fake();
+    client.set_encryption_status(EncryptionStatus {
+        recovery: RecoveryStatus::Incomplete,
+        backup: BackupStatus::Enabled { version: None },
+        older_history: OlderHistory::NeedsKey,
+    });
+    client.set_verification_state(VerificationState::Waiting);
+    let mut app = signed_in_app(&client);
+    app.world_mut()
+        .write_message(elementium_app::client_bridge::RefreshEncryptionRequested);
+    assert!(run_until(&mut app, |w| w
+        .resource::<elementium_app::client_bridge::RecoveryFlow>()
+        .status
+        .is_some()));
+
+    let state: StateSnapshot = snapshot(app.world());
+
+    assert_eq!(state.encryption.recovery, Some("incomplete"));
+    assert_eq!(state.encryption.backup, Some("enabled"));
+    assert_eq!(state.encryption.older_history, Some("needs_key"));
+}
+
+// ---- one round trip over TCP --------------------------------------------------------------
+
+fn ask(reader: &mut BufReader<TcpStream>, stream: &mut TcpStream, request: &Value) -> Value {
+    writeln!(stream, "{request}").unwrap();
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+#[test]
+fn a_harness_signs_in_opens_a_room_sends_and_reads_state_over_tcp() {
+    let mut app = app_over(&fake());
+    app.update();
+    let addr = app.world().resource::<TestControlEndpoint>().0;
+    assert!(addr.ip().is_loopback());
+    assert_ne!(addr.port(), 0);
+
+    let (done, finished) = mpsc::channel();
+    let harness = std::thread::spawn(move || {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut ask = |request: Value| ask(&mut reader, &mut stream, &request);
+
+        let refused = ask(json!({"token": "wrong", "cmd": "state"}));
+        let signed_in = ask(json!({"token": TOKEN, "cmd": "sign_in",
+            "homeserver": "https://example.org", "user": USER, "password": PASSWORD}));
+        let opened = ask(json!({"token": TOKEN, "cmd": "open_room", "room_id": ROOM}));
+        let sent =
+            ask(json!({"token": TOKEN, "cmd": "send_text", "room_id": ROOM, "body": "over tcp"}));
+        let state = ask(json!({"token": TOKEN, "cmd": "state"}));
+        done.send((refused, signed_in, opened, sent, state))
+            .unwrap();
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let replies = loop {
+        app.update();
+        if let Ok(replies) = finished.try_recv() {
+            break replies;
+        }
+        assert!(Instant::now() < deadline, "the harness did not finish");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    harness.join().unwrap();
+
+    let (refused, signed_in, opened, sent, state) = replies;
+    assert_eq!(
+        refused,
+        json!({"ok": false, "error": "the token is missing or wrong"})
+    );
+    assert_eq!(signed_in, json!({"ok": true, "user_id": USER}));
+    assert_eq!(opened, json!({"ok": true, "room_id": ROOM}));
+    assert_eq!(sent, json!({"ok": true}));
+    assert_eq!(state["ok"], json!(true));
+    assert_eq!(state["open_room"], json!(ROOM));
+    assert_eq!(state["rooms"][0]["name"], json!("General"));
+    assert!(!state.to_string().contains(PASSWORD));
+}
+
+#[test]
+fn the_plugin_without_configuration_listens_on_nothing() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, RuntimePlugin, TestControlPlugin::default()));
+    app.update();
+    assert!(app.world().get_resource::<TestControlEndpoint>().is_none());
+}
+
+// Keep `oneshot` in the public contract of `submit`.
+#[allow(dead_code)]
+fn submit_returns_a_oneshot(world: &mut World) -> oneshot::Receiver<Reply> {
+    submit(world, Command::State)
+}
