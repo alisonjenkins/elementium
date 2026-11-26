@@ -92,6 +92,71 @@ pub enum PasswordSignInError {
     },
 }
 
+/// A failure inside the callback that opens the browser.
+pub type OpenBrowserError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Why an OIDC or SSO sign-in failed.
+#[derive(Debug, thiserror::Error)]
+pub enum OAuthSignInError {
+    /// A browser build has no loopback listener to receive the redirect.
+    #[error("OIDC sign-in with a loopback redirect is not available in the browser build")]
+    Unsupported,
+    #[error("drawing a random passphrase for the local store")]
+    Passphrase {
+        #[source]
+        source: getrandom::Error,
+    },
+    #[error("opening the client for {homeserver}")]
+    Client {
+        homeserver: String,
+        #[source]
+        source: ClientError,
+    },
+    #[error("{value} is not a valid client URI")]
+    ClientUri {
+        value: String,
+        #[source]
+        source: url::ParseError,
+    },
+    #[error("listening on the loopback interface for the redirect")]
+    Listen {
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("preparing the authorization request to {homeserver}")]
+    Authorize {
+        homeserver: String,
+        #[source]
+        source: matrix_sdk::authentication::oauth::OAuthError,
+    },
+    #[error("opening the authorization page in a browser")]
+    OpenBrowser {
+        #[source]
+        source: OpenBrowserError,
+    },
+    #[error("no redirect arrived within {after:?}")]
+    Timeout { after: std::time::Duration },
+    #[error("receiving the redirect on the loopback interface")]
+    Redirect {
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("finishing the sign-in at {homeserver}")]
+    Finish {
+        homeserver: String,
+        #[source]
+        source: matrix_sdk::Error,
+    },
+    #[error("the sign-in at {homeserver} left the client without a session")]
+    NoSession { homeserver: String },
+    #[error("keeping the session of {user_id} in the secret store")]
+    Save {
+        user_id: String,
+        #[source]
+        source: SessionSaveError,
+    },
+}
+
 /// Why a session could not be saved.
 #[derive(Debug, thiserror::Error)]
 pub enum SessionSaveError {

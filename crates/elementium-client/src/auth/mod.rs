@@ -1,7 +1,9 @@
 //! Signing in and out.
 
+pub mod oauth;
 pub mod password;
 
+pub use oauth::{OAuthSignInRequest, sign_in_with_oauth};
 pub use password::{PasswordCredentials, sign_in_with_password};
 
 /// 256 bits: the size of the key the store's passphrase stands in for.

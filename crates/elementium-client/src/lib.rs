@@ -9,9 +9,9 @@ pub mod auth;
 mod error;
 mod session;
 
-pub use auth::{PasswordCredentials, sign_in_with_password};
+pub use auth::{OAuthSignInRequest, PasswordCredentials, sign_in_with_oauth, sign_in_with_password};
 pub use error::{
-    ClientError, PasswordSignInError, SessionRestoreError, SessionSaveError, SessionSignOutError,
+    ClientError, OAuthSignInError, OpenBrowserError, PasswordSignInError, SessionRestoreError, SessionSaveError, SessionSignOutError,
 };
 pub use session::{AccountSession, AuthKind, SessionMeta, SessionSecrets, SignedIn};
 
