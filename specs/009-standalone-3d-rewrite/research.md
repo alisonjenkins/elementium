@@ -819,9 +819,20 @@ miss a signal the log has.
   left out. Timeouts are reported apart.
 - Target: at least 80% caught per core and boundary crate.
 
-**Open**: cargo-mutants runs host tests, so wasm-only code in elementium-web is not covered.
-The phase 1 setup task decides how it is tested (host-buildable logic, or exclusion with a
-reason).
+**Wasm-only code** (decided overnight, review): cargo-mutants builds and tests on the host,
+so code under `cfg(target_arch = "wasm32")` is never mutated. There is no elementium-web
+crate; the browser build is elementium-app and elementium-client compiled for
+wasm32-unknown-unknown. The rule is:
+
+- Logic lives in code that builds on both targets and is mutation-tested on the host.
+- Wasm-only branches stay thin glue (store choice, `js` executor, browser APIs) with no
+  decisions of their own.
+- That glue is covered by `cargo check --target wasm32-unknown-unknown` and, once the
+  browser story lands, by its browser end-to-end tests, not by cargo-mutants.
+- No `exclude_re` entry is needed for it: host builds never contain it.
+
+Running cargo-mutants against wasm-bindgen-test in a headless browser was rejected: it
+multiplies run time by the browser start-up per mutant, and the glue has little to mutate.
 
 **Baseline** (existing crates on this branch, 2026-11-25, `-j 4 --timeout 120`):
 
@@ -845,6 +856,25 @@ reason).
 
 These figures are the starting point. Each story's mutation task records the new figures
 here.
+
+**Phase 1** (in-diff against `main`, 2026-11-26, `-j 1 --timeout 180`, first run before any
+survivor work):
+
+| Crate | Caught | Missed | Unviable | Timeout | Caught % |
+|---|---:|---:|---:|---:|---:|
+| elementium-platform | 60 | 8 | 215 | 0 | 88.2 |
+| elementium-observability-test | 10 | 0 | 4 | 0 | 100.0 |
+| elementium-keyring | 12 | 10 | 21 | 0 | 54.5 |
+| elementium-client | 18 | 23 | 33 | 4 | 43.9 |
+| elementium-codec | 16 | 5 | 14 | 1 | 76.2 |
+| elementium-media | 10 | 16 | 41 | 0 | 38.5 |
+| elementium-screen | 17 | 13 | 42 | 0 | 56.7 |
+| elementium-webrtc | 3 | 17 | 22 | 0 | 15.0 |
+| elementium-app | 21 | 5 | 16 | 2 | 80.8 |
+
+Survivors were then killed with tests, or excluded in .cargo/mutants.toml with a reason
+(11 entries: app 1, keyring 1, webrtc 1, codec 2, media 3, screen 3). elementium-client's
+survivors are not yet worked. A confirming in-diff rerun records the after figures below.
 
 ## R15. Protocol versions targeted (constitution VII)
 
