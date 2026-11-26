@@ -17,6 +17,7 @@
 //! | `open_room` | `room_id`                             | `room_id`, once the room is open |
 //! | `send_text` | `room_id` (the open room), `body`     | nothing more, once the client accepted it |
 //! | `state`     | none                                  | a [`StateSnapshot`] |
+//! | `frames`    | `clear` (bool, default false)         | [`FrameStats`] of the frames since the last clear |
 //!
 //! A reply is `{"ok":true,...}` or `{"ok":false,"error":"<text>"}`. A command that waits
 //! (sign in, open, send) gives up after [`COMMAND_TIMEOUT`] with an error reply.
@@ -31,6 +32,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
 use elementium_client::{
     BackupStatus, ItemBody, ItemContent, OlderHistory, RecoveryStatus, VerificationState,
@@ -197,9 +199,18 @@ impl From<FormError> for ControlError {
 #[derive(Debug)]
 pub enum Command {
     SignIn(PasswordSignIn),
-    OpenRoom { room_id: String },
-    SendText { room_id: String, body: String },
+    OpenRoom {
+        room_id: String,
+    },
+    SendText {
+        room_id: String,
+        body: String,
+    },
     State,
+    /// Frame-time statistics; `clear` starts a new window after reading.
+    Frames {
+        clear: bool,
+    },
 }
 
 impl Command {
@@ -209,6 +220,7 @@ impl Command {
             Self::OpenRoom { .. } => "open_room",
             Self::SendText { .. } => "send_text",
             Self::State => "state",
+            Self::Frames { .. } => "frames",
         }
     }
 }
@@ -240,6 +252,12 @@ struct OpenRoomBody {
 struct SendTextBody {
     room_id: String,
     body: String,
+}
+
+#[derive(Deserialize)]
+struct FramesBody {
+    #[serde(default)]
+    clear: bool,
 }
 
 fn malformed(error: &serde_json::Error) -> ControlError {
@@ -292,6 +310,10 @@ pub fn parse_request(line: &str, token: &str) -> Result<Command, ControlError> {
             Ok(Command::SendText { room_id, body })
         }
         Some("state") => Ok(Command::State),
+        Some("frames") => {
+            let FramesBody { clear } = serde_json::from_str(line).map_err(|e| malformed(&e))?;
+            Ok(Command::Frames { clear })
+        }
         other => Err(ControlError::UnknownCommand {
             cmd: other
                 .unwrap_or_default()
@@ -513,6 +535,68 @@ pub fn snapshot(world: &World) -> StateSnapshot {
     }
 }
 
+/// Frame times kept for [`Command::Frames`]. At 60 frames a second that is over 16 minutes; an
+/// uncapped run fills it sooner, and `frames` equal to this means the window was truncated.
+pub const FRAME_HISTORY: usize = 60_000;
+
+/// Frame-time statistics over a window, in milliseconds (`fps_*` in frames a second).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FrameStats {
+    pub frames: usize,
+    pub mean_ms: f64,
+    pub median_ms: f64,
+    pub p99_ms: f64,
+    pub max_ms: f64,
+    /// 1000 over the mean frame time: frames per second over the window.
+    pub fps_mean: f64,
+    /// 1000 over the longest frame: the instantaneous rate at its worst.
+    pub fps_worst: f64,
+}
+
+fn fps_of(ms: f64) -> f64 {
+    if ms > 0.0 { 1000.0 / ms } else { 0.0 }
+}
+
+/// Statistics of frame times in milliseconds, in any order; all zero for an empty window.
+#[must_use]
+pub fn frame_stats(samples_ms: &[f64]) -> FrameStats {
+    let mut sorted: Vec<f64> = samples_ms
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .collect();
+    sorted.sort_by(f64::total_cmp);
+    let frames = sorted.len();
+    if frames == 0 {
+        return FrameStats {
+            frames: 0,
+            mean_ms: 0.0,
+            median_ms: 0.0,
+            p99_ms: 0.0,
+            max_ms: 0.0,
+            fps_mean: 0.0,
+            fps_worst: 0.0,
+        };
+    }
+    // Nearest rank: the smallest value with at least `percent` of the window at or below it.
+    let at = |percent: usize| {
+        let rank = frames.saturating_mul(percent).div_ceil(100).max(1);
+        sorted.get(rank.saturating_sub(1)).copied().unwrap_or(0.0)
+    };
+    let count = f64::from(u32::try_from(frames).unwrap_or(u32::MAX));
+    let mean_ms = sorted.iter().sum::<f64>() / count;
+    let max_ms = sorted.last().copied().unwrap_or(0.0);
+    FrameStats {
+        frames,
+        mean_ms,
+        median_ms: at(50),
+        p99_ms: at(99),
+        max_ms,
+        fps_mean: fps_of(mean_ms),
+        fps_worst: fps_of(max_ms),
+    }
+}
+
 /// A request waiting for the app to answer it.
 struct Pending {
     command: Command,
@@ -597,6 +681,21 @@ fn start(world: &mut World, command: Command) -> Result<Started, ControlError> {
         Command::State => Ok(Started::Done(
             serde_json::to_value(snapshot(world)).unwrap_or(Value::Null),
         )),
+        Command::Frames { clear } => {
+            let mut store = world.resource_mut::<DiagnosticsStore>();
+            let samples: Vec<f64> = store
+                .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
+                .map(|diagnostic| diagnostic.values().copied().collect())
+                .unwrap_or_default();
+            if clear
+                && let Some(diagnostic) = store.get_mut(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
+            {
+                diagnostic.clear_history();
+            }
+            Ok(Started::Done(
+                serde_json::to_value(frame_stats(&samples)).unwrap_or(Value::Null),
+            ))
+        }
         Command::SignIn(request) => {
             if signing_in {
                 return Err(ControlError::AlreadySigningIn);
@@ -829,6 +928,9 @@ impl Plugin for TestControlPlugin {
         };
         // The resources the commands read and write exist even if the plugin that owns them
         // is added later; initialising them twice is harmless.
+        if !app.is_plugin_added::<FrameTimeDiagnosticsPlugin>() {
+            app.add_plugins(FrameTimeDiagnosticsPlugin::new(FRAME_HISTORY));
+        }
         app.init_resource::<AuthState>()
             .init_resource::<SignInError>()
             .init_resource::<RoomsState>()

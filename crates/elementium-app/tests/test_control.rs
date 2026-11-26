@@ -23,8 +23,8 @@ use elementium_app::client_port::FakePort;
 use elementium_app::runtime::RuntimePlugin;
 use elementium_app::test_control::{
     ADDR_ENV, Command, ConfigError, ControlError, Reply, StateSnapshot, TOKEN_ENV,
-    TestControlConfig, TestControlEndpoint, TestControlPlugin, parse_request, render, snapshot,
-    submit,
+    TestControlConfig, TestControlEndpoint, TestControlPlugin, frame_stats, parse_request, render,
+    snapshot, submit,
 };
 use elementium_app::ui::ChatLogicPlugin;
 use elementium_app::ui::room_list::RoomSelection;
@@ -291,6 +291,56 @@ fn replies_render_as_one_json_line() {
     let error: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(error["ok"], json!(false));
     assert_eq!(error["error"], json!("the token is missing or wrong"));
+}
+
+// ---- frame times --------------------------------------------------------------------------
+
+#[test]
+fn frames_parses_with_clear_defaulting_to_false() {
+    let plain = parse(&json!({"token": TOKEN, "cmd": "frames"}).to_string()).unwrap();
+    assert!(matches!(plain, Command::Frames { clear: false }));
+    let clearing =
+        parse(&json!({"token": TOKEN, "cmd": "frames", "clear": true}).to_string()).unwrap();
+    assert!(matches!(clearing, Command::Frames { clear: true }));
+}
+
+#[test]
+fn frame_stats_uses_nearest_rank_and_ignores_order() {
+    // 1..=100 ms reversed: median is the 50th value, p99 the 99th, mean 50.5.
+    let mut samples: Vec<f64> = (1..=100).map(f64::from).collect();
+    samples.reverse();
+    let stats = frame_stats(&samples);
+    assert_eq!(stats.frames, 100);
+    assert!((stats.mean_ms - 50.5).abs() < 1e-9);
+    assert!((stats.median_ms - 50.0).abs() < 1e-9);
+    assert!((stats.p99_ms - 99.0).abs() < 1e-9);
+    assert!((stats.max_ms - 100.0).abs() < 1e-9);
+    assert!((stats.fps_worst - 10.0).abs() < 1e-9);
+    assert!((stats.fps_mean - 1000.0 / 50.5).abs() < 1e-9);
+}
+
+#[test]
+fn frame_stats_of_nothing_is_zero_and_skips_non_finite_values() {
+    assert_eq!(frame_stats(&[]).frames, 0);
+    assert!(frame_stats(&[]).fps_mean.abs() < f64::EPSILON);
+    let stats = frame_stats(&[f64::NAN, 16.0, f64::INFINITY]);
+    assert_eq!(stats.frames, 1);
+    assert!((stats.max_ms - 16.0).abs() < 1e-9);
+}
+
+#[test]
+fn frames_reports_the_app_frames_and_clear_starts_a_new_window() {
+    let mut app = app_over(&fake());
+    for _ in 0..5 {
+        app.update();
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    let first = run(&mut app, Command::Frames { clear: true }).unwrap();
+    assert!(first["frames"].as_u64().unwrap() >= 4, "{first}");
+    assert!(first["max_ms"].as_f64().unwrap() > 0.0);
+    // The clear emptied the window; only this command's own frames can be in the next one.
+    let second = run(&mut app, Command::Frames { clear: false }).unwrap();
+    assert!(second["frames"].as_u64().unwrap() <= 3, "{second}");
 }
 
 // ---- commands change the app's state ------------------------------------------------------
