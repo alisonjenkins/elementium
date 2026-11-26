@@ -4,6 +4,10 @@
 # here. Every exclusion carries a comment above it saying why the mutant cannot or need
 # not be caught. An exclusion without a reason is a test gap, not a decision.
 
+# The workspace denies unused imports and variables, so a mutant that stubs a body would not
+# compile and be counted unviable instead of tested. Capping lints to warnings tests it.
+cap_lints = true
+
 # Regexes matched against the mutant's name, e.g. "replace foo -> bool with true".
 exclude_re = [
     # from_env only reads the process environment, which a test cannot set (set_var is unsafe
