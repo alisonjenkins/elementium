@@ -2,5 +2,7 @@
 //! `specs/009-standalone-3d-rewrite/contracts/matrixrtc-wire.md`.
 
 pub mod http;
+pub mod membership;
+pub mod membership_send;
 pub mod namespace;
 pub mod sfu_grant;
