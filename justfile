@@ -299,18 +299,26 @@ fmt-check:
     cargo fmt --all -- --check
 
 # A missed mutant needs a better test, or an entry in .cargo/mutants.toml with a
-# comment giving the reason (constitution III). Fast: run it before a change lands.
-# Mutation-test the code changed since a base branch
-mutants-diff base="main":
+# comment giving the reason (constitution III). Run it before a change lands and at each
+# story checkpoint. It mutates lines changed since the last mutation-clean commit
+# (.cargo/mutants-clean), plus whole source files whose tests changed.
+# Mutation-test what changed since the last clean commit, or since a given base
+mutants-diff base="":
+    scripts/mutants-changed.sh {{base}}
+
+# Run after a mutants-diff run with no missed mutants, then commit .cargo/mutants-clean.
+# Record HEAD as the last mutation-clean commit
+mutants-mark-clean:
     #!/usr/bin/env bash
     set -euo pipefail
-    diff="$(mktemp)"
-    trap 'rm -f "$diff"' EXIT
-    # --no-ext-diff: an external diff tool (difftastic) writes a format cargo-mutants cannot read.
-    git diff --no-ext-diff "{{base}}..." > "$diff"
-    cargo mutants --in-diff "$diff"
+    if [[ -n "$(git status --porcelain -- '*.rs')" ]]; then
+        echo "uncommitted Rust changes: commit them first, so the marker names the tested code" >&2
+        exit 1
+    fi
+    git rev-parse HEAD > .cargo/mutants-clean
+    echo "marked $(cat .cargo/mutants-clean) mutation-clean"
 
-# Run at each story checkpoint, and record the caught percentage per crate.
+# Full run: only for a crate never mutation-tested before, or to set a baseline.
 # elementium-app's UI and bridge tests need its fake port, so its run turns those features on.
 # Mutation-test a whole crate, or the workspace when none is given
 mutants crate="":
