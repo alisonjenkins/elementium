@@ -4533,11 +4533,14 @@ dependencies = [
 name = "elementium-matrixrtc"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "rand 0.8.8",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]
