@@ -111,6 +111,10 @@ pub struct OutgoingState {
     pub error: Option<ClientPortError>,
 }
 
+/// The bridge's systems. Anything that reads the state they write runs after this set.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BridgeSet;
+
 /// Registers the messages, state and systems. Needs [`ClientHandle`] and the
 /// [`RuntimePlugin`](crate::runtime::RuntimePlugin).
 #[derive(Debug, Default, Clone, Copy)]
@@ -140,7 +144,8 @@ impl Plugin for ClientBridgePlugin {
                     poll_timeline,
                     handle_send_message,
                 )
-                    .chain(),
+                    .chain()
+                    .in_set(BridgeSet),
             );
     }
 }
