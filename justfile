@@ -311,9 +311,10 @@ mutants-diff base="main":
     cargo mutants --in-diff "$diff"
 
 # Run at each story checkpoint, and record the caught percentage per crate.
+# elementium-app's UI and bridge tests need its fake port, so its run turns those features on.
 # Mutation-test a whole crate, or the workspace when none is given
 mutants crate="":
-    cargo mutants {{ if crate == "" { "--workspace" } else { "-p " + crate } }}
+    cargo mutants {{ if crate == "" { "--workspace" } else { "-p " + crate } }} {{ if crate == "elementium-app" { "--features fake,test-control" } else { "" } }}
 
 # Install frontend dependencies
 frontend-install:
