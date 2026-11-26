@@ -13,6 +13,9 @@
 //! Back-ends are Linux-only today; every other target gets `None` until its back-end exists.
 
 use std::future::Future;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::Arc;
 
 use bevy::app::PluginGroupBuilder;
 use bevy::prelude::*;
@@ -323,6 +326,98 @@ impl Executor {
         }
         #[cfg(target_arch = "wasm32")]
         wasm_bindgen_futures::spawn_local(task);
+    }
+}
+
+/// What a line server answers with: the reply line (without its newline) for a request line.
+pub type LineHandler =
+    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = String> + Send>> + Send + Sync>;
+
+/// The longest request line a line server accepts. A longer one closes the connection.
+pub const MAX_LINE_BYTES: u64 = 64 * 1024;
+
+impl Executor {
+    /// Listen on `addr` and answer every newline-terminated request line with `handler`'s
+    /// reply line, one request and one reply at a time per connection. Returns the address
+    /// bound, which differs from `addr` when its port is 0.
+    ///
+    /// # Errors
+    /// The address could not be bound, or this target cannot listen (the browser build).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn serve_lines(
+        &self,
+        addr: SocketAddr,
+        handler: LineHandler,
+    ) -> std::io::Result<SocketAddr> {
+        let runtime = self.runtime.as_ref().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotConnected, "the executor has stopped")
+        })?;
+        let listener = std::net::TcpListener::bind(addr)?;
+        listener.set_nonblocking(true)?;
+        let bound = listener.local_addr()?;
+        let _enter = runtime.enter();
+        let listener = tokio::net::TcpListener::from_std(listener)?;
+        runtime.spawn(async move {
+            loop {
+                match listener.accept().await {
+                    Ok((stream, _peer)) => {
+                        tokio::spawn(serve_connection(stream, Arc::clone(&handler)));
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "line server stopped accepting");
+                        return;
+                    }
+                }
+            }
+        });
+        Ok(bound)
+    }
+
+    /// Listen on `addr`.
+    ///
+    /// # Errors
+    /// Always: the browser cannot listen on a socket.
+    #[cfg(target_arch = "wasm32")]
+    pub fn serve_lines(
+        &self,
+        addr: SocketAddr,
+        handler: LineHandler,
+    ) -> std::io::Result<SocketAddr> {
+        drop((addr, handler));
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "the browser build cannot listen on a socket",
+        ))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn serve_connection(stream: tokio::net::TcpStream, handler: LineHandler) {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use zeroize::Zeroize;
+
+    let (read, mut write) = stream.into_split();
+    let mut reader = BufReader::new(read);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let read = (&mut reader)
+            .take(MAX_LINE_BYTES.saturating_add(1))
+            .read_until(b'\n', &mut buf)
+            .await;
+        let Ok(count) = read else { break };
+        let ended = buf.ends_with(b"\n");
+        if count == 0 || (!ended && u64::try_from(count).is_ok_and(|n| n > MAX_LINE_BYTES)) {
+            break;
+        }
+        let line = String::from_utf8_lossy(buf.strip_suffix(b"\n").unwrap_or(&buf)).into_owned();
+        // The line may carry a password; do not leave it in the reused buffer.
+        buf.zeroize();
+        let mut reply = handler(line).await;
+        reply.push('\n');
+        if write.write_all(reply.as_bytes()).await.is_err() {
+            break;
+        }
     }
 }
 
