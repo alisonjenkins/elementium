@@ -311,6 +311,14 @@ pub enum SyncError {
 /// Why a room's timeline could not be opened, paged or written to.
 #[derive(Debug, thiserror::Error)]
 pub enum TimelineError {
+    #[error("{room_id} is not a room id")]
+    InvalidRoomId {
+        room_id: String,
+        #[source]
+        source: matrix_sdk::ruma::IdParseError,
+    },
+    #[error("this account has no room {room_id}")]
+    UnknownRoom { room_id: String },
     #[error("opening the timeline of {room_id}")]
     Open {
         room_id: String,

@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use common::{event, next_batch, text_item};
 use elementium_client::{
-    Decryption, EventRef, ItemBody, ItemContent, ListDiff, ListDiffError, ListMirror, SendState,
+    AccountSession, AuthKind, CorrelationId, Decryption, EventRef, ItemBody, ItemContent, ListDiff,
+    ListDiffError, ListMirror, SendState, SessionMeta, SessionSecrets, SignedIn, TimelineError,
     TimelineHandle, TimelineItem, Trust, apply_diffs, map_content, map_send_state, map_trust,
 };
 use matrix_sdk::ruma::{event_id, room_id, user_id};
@@ -293,6 +294,93 @@ async fn refused_send_ends_failed_on_the_same_item() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     panic!("the refused message never showed Failed");
+}
+
+fn signed_in(client: matrix_sdk::Client) -> SignedIn {
+    SignedIn {
+        session: AccountSession::new(
+            SessionMeta {
+                user_id: "@me:example.org".into(),
+                device_id: "DEVICE".into(),
+                homeserver: "https://example.org".into(),
+                auth_kind: AuthKind::Password,
+                oauth_client_id: None,
+            },
+            SessionSecrets {
+                access_token: "token".into(),
+                refresh_token: None,
+                store_passphrase: Vec::new(),
+            },
+        ),
+        client,
+        session_id: CorrelationId::new(),
+    }
+}
+
+#[tokio::test]
+async fn open_by_id_opens_a_joined_room_and_sends() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    client.event_cache().subscribe().expect("event cache");
+    let room_id = room_id!("!room:example.org");
+    let f = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@alice:example.org"));
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(f.text_msg("hi").event_id(event_id!("$1"))),
+        )
+        .await;
+    server.mock_room_state_encryption().plain().mount().await;
+    server.mock_room_send().ok(event_id!("$sent")).mount().await;
+    let account = signed_in(client);
+
+    let mut handle = TimelineHandle::open_by_id(&account, room_id.as_str(), &account.session_id)
+        .await
+        .expect("opens by id");
+    handle.send_text("yo").await.expect("queued");
+    let mut mirror = ListMirror::default();
+    for _ in 0..500 {
+        mirror.sync(&mut handle.updates).expect("fits");
+        let bodies: Vec<_> = mirror
+            .items()
+            .iter()
+            .filter_map(|i| match &i.body {
+                ItemBody::Event(e) => Some(e.content.clone()),
+                _ => None,
+            })
+            .collect();
+        if bodies.len() == 2 {
+            assert_eq!(bodies[0], ItemContent::Text { body: "hi".into() });
+            assert_eq!(bodies[1], ItemContent::Text { body: "yo".into() });
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the timeline never showed both messages");
+}
+
+#[tokio::test]
+async fn open_by_id_names_a_missing_room_and_a_bad_id() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let account = signed_in(client);
+    let missing = TimelineHandle::open_by_id(&account, "!nope:example.org", &account.session_id)
+        .await
+        .expect_err("no such room");
+    assert!(
+        matches!(&missing, TimelineError::UnknownRoom { room_id } if room_id == "!nope:example.org"),
+        "{missing:?}"
+    );
+    let bad = TimelineHandle::open_by_id(&account, "not a room id", &account.session_id)
+        .await
+        .expect_err("not an id");
+    assert!(
+        matches!(bad, TimelineError::InvalidRoomId { .. }),
+        "{bad:?}"
+    );
 }
 
 #[test]

@@ -18,7 +18,7 @@ use matrix_sdk_ui::timeline::{
 use tokio::sync::mpsc;
 
 use crate::rooms::{TaskGuard, spawn_guarded};
-use crate::{CorrelationId, ListDiff, ListUpdates, TimelineError};
+use crate::{CorrelationId, ListDiff, ListUpdates, SignedIn, TimelineError};
 
 /// One entry of a room's timeline. `id` is stable for the life of the item.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -321,6 +321,22 @@ impl TimelineHandle {
             session_id: session_id.clone(),
             updates: ListUpdates::new(rx),
             _task: task,
+        })
+    }
+
+    /// Open the live timeline of the room `room_id` of `signed_in`'s account.
+    ///
+    /// # Errors
+    /// [`TimelineError::InvalidRoomId`], [`TimelineError::UnknownRoom`] when the account has no
+    /// such room, or [`TimelineError::Open`].
+    pub async fn open_by_id(
+        signed_in: &SignedIn,
+        room_id: &str,
+        session_id: &CorrelationId,
+    ) -> Result<Self, TimelineError> {
+        let _ = (signed_in, session_id);
+        Err(TimelineError::UnknownRoom {
+            room_id: room_id.to_owned(),
         })
     }
 
