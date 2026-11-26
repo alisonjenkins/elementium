@@ -13,6 +13,26 @@ exclude_re = [
     # from_env only reads the process environment, which a test cannot set (set_var is unsafe
     # and unsafe code is denied). The parsing it hands the value to is tested through `parse`.
     "replace from_env -> Result<Option<FakeCamera>, FakeCameraError> with Ok\\(None\\)",
+
+    # elementium-webrtc
+    # Drop for LiveKitMediaSession: the only effect of this mutant is that the room is not
+    # disconnected gracefully, so the SFU sees a closed socket instead of a leave. Observing that
+    # needs a joined LiveKitRoom, which exists only after LiveKitRoom::connect succeeds against an
+    # SFU. The offline room tests need a running livekit-server (they are #[ignore]).
+    "replace <impl Drop for LiveKitMediaSession>::drop with \\(\\)",
+
+    # elementium-codec
+    # The guard in create_encoder picks between falling back to software and returning the
+    # hardware start error. Reaching it needs NegotiatedEncoder::new to fail on a hardware plan.
+    # For H.264 that opens a VA display, which is real hardware and banned in tests. For VP8 the
+    # constructor is the same libvpx path with or without a hardware plan, so both arms return the
+    # same error. The policy itself, can_fall_back_to_software, is tested directly.
+    "replace match guard can_fall_back_to_software\\(codec\\) with (true|false)",
+    # CodecFactory::with_probe -> Default::default(): Default is new(), and new() calls with_probe,
+    # so the mutant recurses forever. Every factory test hangs instead of failing, so the mutant
+    # shows up only as a timeout (reproduced: the single counter test hangs under it). The code as
+    # written has no loop here.
+    "replace CodecFactory::with_probe -> Self with Default::default\\(\\)",
 ]
 
 # Files that are never mutated.
