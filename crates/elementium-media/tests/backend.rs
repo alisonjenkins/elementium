@@ -13,13 +13,14 @@
 
 use std::error::Error as _;
 
+use elementium_media::camera::PipewireCameraBackend;
 use elementium_media::camera::{
     camera_devices_from_sources, camera_error_from_pipewire, resolve_camera_node,
 };
-use elementium_media::device_enumeration::audio_devices_from_names;
+use elementium_media::device_enumeration::{CpalAudioDevices, audio_devices_from_names};
 use elementium_media::device_holders::DeviceHolder;
 use elementium_media::pipewire_nodes::{PipewireError, PipewireVideoSource};
-use elementium_platform::CameraError;
+use elementium_platform::{AudioDevices, CameraBackend, CameraError};
 use elementium_types::{MediaDevice, MediaDeviceKind};
 
 fn camera(node_id: u32, description: &str) -> PipewireVideoSource {
@@ -76,6 +77,21 @@ fn unnamed_speaker_is_listed_under_a_label_built_from_its_position() {
 #[test]
 fn no_audio_devices_is_an_empty_list() {
     assert!(audio_devices_from_names(MediaDeviceKind::AudioInput, &[]).is_empty());
+}
+
+#[test]
+fn the_pipewire_camera_backend_reports_cameras_available() {
+    // Reporting is a constant: PipeWire is only asked when listing or starting.
+    assert!(PipewireCameraBackend.capabilities().available);
+}
+
+#[test]
+fn the_cpal_audio_backend_offers_input_and_output_but_not_output_choice() {
+    // The output player has no device parameter, so `select_output` must stay false.
+    let caps = CpalAudioDevices.capabilities();
+    assert!(caps.input);
+    assert!(caps.output);
+    assert!(!caps.select_output);
 }
 
 #[test]

@@ -47,6 +47,28 @@ exclude_re = [
     # shows up only as a timeout (reproduced: the single counter test hangs under it). The code as
     # written has no loop here.
     "replace CodecFactory::with_probe -> Self with Default::default\\(\\)",
+
+    # elementium-media
+    # device_names reads the cpal host. For VideoInput it returns an empty list without touching
+    # the host, so this mutant (also an empty list) is equivalent there. For the audio kinds, an
+    # empty list needs a host with no devices, which a test cannot arrange without real hardware.
+    "replace device_names -> Result<Vec<Option<String>>, cpal::DevicesError> with Ok\\(vec!\\[\\]\\)",
+    # list_audio_devices only maps device_names through audio_devices_from_names, so this mutant
+    # (an empty list) is equivalent for VideoInput. For the audio kinds it needs a cpal host
+    # with no devices, which is real hardware state.
+    "replace list_audio_devices -> Result<Vec<MediaDevice>, cpal::DevicesError> with Ok\\(vec!\\[\\]\\)",
+
+    # elementium-screen
+    # request_screencast_node awaits the XDG ScreenCast portal over D-Bus and the user's picker.
+    # A test would have to open a real portal dialog, so these stubs cannot be reached in CI.
+    "replace request_screencast_node -> Result<u32, CaptureStartError> with Ok\\([01]\\)",
+    # WaylandCapturer::start requests a portal session before it starts PipeWire capture. The
+    # path needs the D-Bus portal and a live compositor, so the stub cannot be reached in CI.
+    "replace <impl ScreenCapturer for WaylandCapturer>::start -> Result<\\(\\), CaptureStartError> with Ok\\(\\(\\)\\)",
+    # X11Capturer::sources enumerates monitors and windows from a live X server through xcap. Its
+    # empty-list outcome is the Wayland-session answer, and the other outcome depends on whether
+    # the host has an X display, so no test can fix the answer without changing the environment.
+    "replace <impl ScreenCapturer for X11Capturer>::sources -> Result<Vec<CaptureSource>, PickError> with Ok\\(vec!\\[\\]\\)",
 ]
 
 # Files that are never mutated.
