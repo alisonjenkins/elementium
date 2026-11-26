@@ -145,3 +145,58 @@ async fn room_list_publishes_the_joined_rooms() {
     let ids: Vec<&str> = mirror.items().iter().map(|r| r.room_id.as_str()).collect();
     assert_eq!(ids, vec!["!room:example.org"]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn subscribing_a_room_asks_the_server_for_its_timeline() {
+    use matrix_sdk::ruma::api::client::sync::sync_events::v5;
+
+    let server = MatrixMockServer::new().await;
+    server
+        .mock_versions()
+        .with_simplified_sliding_sync()
+        .ok()
+        .mount()
+        .await;
+    server
+        .mock_sliding_sync()
+        .ok(v5::Response::new("0".to_owned()))
+        .mount()
+        .await;
+    let client = server.client_builder().build().await;
+    let handle = SyncHandle::new(client, &CorrelationId::new())
+        .await
+        .expect("builds");
+    handle.start().await;
+    let room = room_id!("!open:example.org");
+    handle
+        .subscribe_room(room.as_str())
+        .await
+        .expect("subscribes");
+
+    // The mock answers at once, so the request log grows fast: scan each request only once.
+    let mut subscribed = false;
+    let mut scanned = 0;
+    for _ in 0..40 {
+        let requests = server
+            .server()
+            .received_requests()
+            .await
+            .expect("requests are recorded");
+        subscribed = requests.iter().skip(scanned).any(|request| {
+            serde_json::from_slice::<serde_json::Value>(&request.body)
+                .ok()
+                .and_then(|body| body.get("room_subscriptions")?.get(room.as_str()).cloned())
+                .is_some()
+        });
+        scanned = requests.len();
+        if subscribed {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    handle.stop().await;
+    assert!(
+        subscribed,
+        "no sliding sync request subscribed to the open room"
+    );
+}
