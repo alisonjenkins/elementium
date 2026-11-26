@@ -2,6 +2,7 @@
 
 pub mod call;
 pub mod diagnostics_buffer;
+pub mod diagnostics_export;
 pub mod logging;
 pub mod platform;
 pub mod runtime;
