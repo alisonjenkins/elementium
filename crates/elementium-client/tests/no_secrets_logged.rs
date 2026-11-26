@@ -4,17 +4,18 @@
 //! `tracing` event and span captured (all levels, every thread, the SDK's own included), then
 //! searches everything captured for each secret.
 //!
-//! The recovery key belongs to the recovery module, which does not exist yet; its secrets are
-//! added to `secrets()` when it does.
+//! The recovery key is driven through restore, setup and reset against a bare mock client; the
+//! calls fail, but they still log, which is what is searched.
 
 #![allow(clippy::expect_used)]
 #![cfg(not(target_arch = "wasm32"))]
 
 mod homeserver;
 
+use elementium_client::recovery;
 use elementium_client::{
-    OAuthSignInRequest, PasswordCredentials, SignedIn, sign_in_with_oauth, sign_in_with_password,
-    sign_out,
+    CorrelationId, OAuthSignInRequest, PasswordCredentials, RecoveryKey, SignedIn,
+    sign_in_with_oauth, sign_in_with_password, sign_out,
 };
 use elementium_observability_test::LogCapture;
 use elementium_platform::fake::FakeSecretStore;
@@ -28,6 +29,7 @@ const PASSWORD_ACCESS: &str = "syt_LEAKCHECK_password_access";
 const OAUTH_ACCESS: &str = "syt_LEAKCHECK_oauth_access";
 const OAUTH_REFRESH: &str = "syr_LEAKCHECK_oauth_refresh";
 const AUTH_CODE: &str = "authcode-LEAKCHECK-9f3a";
+const RECOVERY_KEY: &str = "EsLK LEAK CHECK 7Q2z wJ4n 9xVb";
 
 fn secrets() -> Vec<&'static str> {
     vec![
@@ -36,6 +38,7 @@ fn secrets() -> Vec<&'static str> {
         OAUTH_ACCESS,
         OAUTH_REFRESH,
         AUTH_CODE,
+        RECOVERY_KEY,
     ]
 }
 
@@ -159,8 +162,22 @@ async fn sign_in_restore_and_sign_out_log_no_secret() {
     .expect("oauth sign-in");
     assert_eq!(signed_in.session.secrets.access_token, OAUTH_ACCESS);
 
+    // Recovery: the key is typed by the user, so it reaches the client as a `RecoveryKey`.
+    let recovery_server = MatrixMockServer::new().await;
+    let recovery_client = recovery_server.client_builder().build().await;
+    let key = RecoveryKey::new(RECOVERY_KEY.to_owned());
+    let id = CorrelationId::new();
+    let _ = recovery::restore(&recovery_client, &id, &key).await;
+    let _ = recovery::setup(&recovery_client, &id, Some(&key)).await;
+    let _ = recovery::reset(&recovery_client, &id, Some(&key)).await;
+
     let text = captured_text(&capture);
-    for name in ["sign_in_password", "sign_in_oauth", "sign_out"] {
+    for name in [
+        "sign_in_password",
+        "sign_in_oauth",
+        "sign_out",
+        "recovery.restore",
+    ] {
         assert!(
             capture.find_span(name).is_some(),
             "span {name} was captured, so the search below is not vacuous"
