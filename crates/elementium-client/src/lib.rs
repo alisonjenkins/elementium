@@ -9,8 +9,8 @@ use matrix_sdk::Client;
 mod diff;
 mod error;
 mod rooms;
-mod timeline;
 mod session;
+mod timeline;
 
 pub use diff::{ListDiff, ListMirror, ListUpdates, apply_diffs};
 pub use error::{
@@ -21,12 +21,12 @@ pub use rooms::{
     Membership, RoomListUpdates, RoomSummary, SyncHandle, SyncStatus, UnreadCounts, map_membership,
     map_sync_state,
 };
+pub use session::{AccountSession, AuthKind, SessionMeta, SessionSecrets};
 pub use timeline::{
     Decryption, EventItem, EventRef, ItemBody, ItemContent, SendState, Sender, TimelineHandle,
     TimelineItem, Trust, UtdReason, map_content, map_send_state, map_timeline_item, map_trust,
     map_utd_reason,
 };
-pub use session::{AccountSession, AuthKind, SessionMeta, SessionSecrets};
 
 /// Where the client keeps its state.
 #[cfg(not(target_arch = "wasm32"))]

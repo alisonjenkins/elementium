@@ -78,7 +78,9 @@ pub fn apply_diffs<T>(
                 list.insert(index, value);
             }
             ListDiff::Set { index, value } => {
-                let slot = list.get_mut(index).ok_or_else(|| out_of_range("set", index))?;
+                let slot = list
+                    .get_mut(index)
+                    .ok_or_else(|| out_of_range("set", index))?;
                 *slot = value;
             }
             ListDiff::Remove { index } => {
