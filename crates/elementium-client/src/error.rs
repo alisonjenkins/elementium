@@ -306,6 +306,12 @@ pub enum SyncError {
         #[source]
         source: matrix_sdk_ui::room_list_service::Error,
     },
+    #[error("subscribing to room {room_id}: not a room id")]
+    InvalidRoomId {
+        room_id: String,
+        #[source]
+        source: matrix_sdk::ruma::IdParseError,
+    },
 }
 
 /// Why a room's timeline could not be opened, paged or written to.

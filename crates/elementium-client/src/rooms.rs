@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use matrix_sdk::ruma::RoomId;
 use matrix_sdk::{Client, Room, RoomState};
 use matrix_sdk_ui::sync_service::{State, SyncService};
 use tokio::sync::{mpsc, watch};
@@ -171,6 +172,25 @@ impl SyncHandle {
     #[must_use]
     pub fn status_receiver(&self) -> watch::Receiver<SyncStatus> {
         self.status.clone()
+    }
+
+    /// Ask the server for the live timeline of `room_id`. The room list only fetches the latest
+    /// event of each room, so an open room needs its own subscription to receive new messages.
+    /// Idempotent.
+    ///
+    /// # Errors
+    /// Returns [`SyncError::InvalidRoomId`] when `room_id` is not a room id.
+    #[tracing::instrument(name = "room_list.subscribe_room", skip(self), fields(session_id = %self.session_id))]
+    pub async fn subscribe_room(&self, room_id: &str) -> Result<(), SyncError> {
+        let id = RoomId::parse(room_id).map_err(|source| SyncError::InvalidRoomId {
+            room_id: room_id.to_owned(),
+            source,
+        })?;
+        self.service
+            .room_list_service()
+            .set_room_subscriptions(&[&*id])
+            .await;
+        Ok(())
     }
 
     /// Open the live room list: joined and invited rooms, in the SDK's order.
