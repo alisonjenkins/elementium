@@ -52,10 +52,11 @@ where
 
     let created_store = crate::auth::store_is_new(store);
     let session_id = crate::CorrelationId::new();
-    let result = native::sign_in(request, open_browser, secrets, store, session_id)
+    let result = native::sign_in(request, open_browser, secrets, store, session_id.clone())
         .instrument(tracing::info_span!(
             "sign_in_oauth",
-            homeserver = request.homeserver
+            homeserver = request.homeserver,
+            session_id = %session_id
         ))
         .await;
     if result.is_err() && created_store {

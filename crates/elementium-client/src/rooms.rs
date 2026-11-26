@@ -131,7 +131,7 @@ impl SyncHandle {
     ///
     /// # Errors
     /// Returns [`SyncError::Build`] when the SDK cannot build the service.
-    #[tracing::instrument(name = "sync.build", skip_all)]
+    #[tracing::instrument(name = "sync.build", skip_all, fields(session_id = %session_id))]
     pub async fn new(client: Client, session_id: &CorrelationId) -> Result<Self, SyncError> {
         let service = SyncService::builder(client)
             .with_offline_mode()
@@ -150,13 +150,13 @@ impl SyncHandle {
     }
 
     /// Start syncing. Idempotent.
-    #[tracing::instrument(name = "sync.start", skip_all)]
+    #[tracing::instrument(name = "sync.start", skip_all, fields(session_id = %self.session_id))]
     pub async fn start(&self) {
         self.service.start().await;
     }
 
     /// Stop syncing. Idempotent.
-    #[tracing::instrument(name = "sync.stop", skip_all)]
+    #[tracing::instrument(name = "sync.stop", skip_all, fields(session_id = %self.session_id))]
     pub async fn stop(&self) {
         self.service.stop().await;
     }
@@ -177,7 +177,7 @@ impl SyncHandle {
     ///
     /// # Errors
     /// Returns [`SyncError::RoomList`] when the SDK cannot open the list.
-    #[tracing::instrument(name = "room_list.open", skip_all)]
+    #[tracing::instrument(name = "room_list.open", skip_all, fields(session_id = %self.session_id))]
     pub async fn room_list(&self) -> Result<RoomListUpdates, SyncError> {
         let list = self
             .service

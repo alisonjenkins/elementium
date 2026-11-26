@@ -64,7 +64,8 @@ pub async fn sign_in_with_password(
     )
     .instrument(tracing::info_span!(
         "sign_in_password",
-        homeserver = credentials.homeserver
+        homeserver = credentials.homeserver,
+        session_id = %session_id
     ))
     .await;
     if result.is_err() && created_store {

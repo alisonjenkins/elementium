@@ -301,7 +301,7 @@ impl TimelineHandle {
     ///
     /// # Errors
     /// Returns [`TimelineError::Open`] when the SDK cannot build the timeline.
-    #[tracing::instrument(name = "timeline.open", skip_all, fields(room_id = %room.room_id()))]
+    #[tracing::instrument(name = "timeline.open", skip_all, fields(room_id = %room.room_id(), session_id = %session_id))]
     pub async fn open(room: &Room, session_id: &CorrelationId) -> Result<Self, TimelineError> {
         let room_id = room.room_id().to_string();
         let timeline = room
@@ -328,7 +328,7 @@ impl TimelineHandle {
     ///
     /// # Errors
     /// Returns [`TimelineError::Paginate`] when the request fails.
-    #[tracing::instrument(name = "timeline.paginate_back", skip(self), fields(room_id = %self.room_id))]
+    #[tracing::instrument(name = "timeline.paginate_back", skip(self), fields(room_id = %self.room_id, session_id = %self.session_id))]
     pub async fn paginate_back(&self, events: u16) -> Result<bool, TimelineError> {
         self.timeline
             .paginate_backwards(events)
@@ -344,7 +344,7 @@ impl TimelineHandle {
     ///
     /// # Errors
     /// Returns [`TimelineError::Send`] when the message cannot even be queued.
-    #[tracing::instrument(name = "timeline.send", skip_all, fields(room_id = %self.room_id))]
+    #[tracing::instrument(name = "timeline.send", skip_all, fields(room_id = %self.room_id, session_id = %self.session_id))]
     pub async fn send_text(&self, body: &str) -> Result<(), TimelineError> {
         let content = RoomMessageEventContent::text_plain(body);
         self.timeline

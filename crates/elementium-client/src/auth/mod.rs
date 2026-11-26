@@ -42,7 +42,9 @@ pub async fn sign_out(
     store: &StoreLocation,
 ) -> Result<(), SignOutError> {
     let SignedIn {
-        session, client, ..
+        session,
+        client,
+        session_id,
     } = signed_in;
     async {
         log_out_best_effort(&client, "signing out locally anyway").await;
@@ -62,7 +64,7 @@ pub async fn sign_out(
             (Ok(()), wipe) => wipe,
         }
     }
-    .instrument(tracing::info_span!("sign_out"))
+    .instrument(tracing::info_span!("sign_out", session_id = %session_id))
     .await
 }
 

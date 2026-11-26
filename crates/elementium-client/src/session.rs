@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use tracing::Instrument;
+
 use elementium_platform::{SecretDeleteError, SecretGetError, SecretStore, SecretValue};
 use serde::{Deserialize, Serialize};
 
@@ -225,12 +227,18 @@ impl SignedIn {
         secrets: &dyn SecretStore,
         store: &crate::StoreLocation,
     ) -> Result<Self, SessionRestoreError> {
-        let session = AccountSession::restore(meta, secrets).await?;
-        let client = session.restore_client(store).await?;
-        Ok(Self {
-            session,
-            client,
-            session_id: CorrelationId::new(),
-        })
+        let session_id = CorrelationId::new();
+        let span = tracing::info_span!("session.restore", session_id = %session_id);
+        async {
+            let session = AccountSession::restore(meta, secrets).await?;
+            let client = session.restore_client(store).await?;
+            Ok(Self {
+                session,
+                client,
+                session_id,
+            })
+        }
+        .instrument(span)
+        .await
     }
 }
