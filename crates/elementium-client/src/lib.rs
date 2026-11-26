@@ -9,6 +9,8 @@ use matrix_sdk::Client;
 pub mod auth;
 mod diff;
 mod error;
+#[cfg(feature = "fake")]
+pub mod fake;
 pub mod recovery;
 mod rooms;
 mod session;
