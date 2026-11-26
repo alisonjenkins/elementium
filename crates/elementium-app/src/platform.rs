@@ -17,7 +17,7 @@ use std::future::Future;
 use bevy::app::PluginGroupBuilder;
 use bevy::prelude::*;
 use elementium_platform::{
-    AudioDevices, CallMediaBackend, CameraBackend, ScreenCaptureBackend, SecretStore,
+    AudioDevices, CallMediaBackend, CameraBackend, MaybeSend, ScreenCaptureBackend, SecretStore,
     ShareAudioBackend, VideoDecoderFactory, VideoEncoderFactory,
 };
 use elementium_types::CorrelationId;
@@ -316,7 +316,7 @@ impl Executor {
     }
 
     /// Run `task` to completion in the background.
-    pub fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+    pub fn spawn(&self, task: impl Future<Output = ()> + MaybeSend + 'static) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(runtime) = &self.runtime {
             runtime.spawn(task);

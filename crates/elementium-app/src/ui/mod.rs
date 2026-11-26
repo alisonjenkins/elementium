@@ -2,8 +2,36 @@
 
 use bevy::prelude::*;
 
+pub mod panel;
+pub mod room_list;
 pub mod save_diagnostics;
+pub mod sign_in;
 pub mod startup_error;
+
+use crate::client_bridge::ClientBridgePlugin;
+use room_list::{RoomListPlugin, RoomListViewPlugin};
+use sign_in::{SignInPlugin, SignInViewPlugin};
+
+/// The chat screens' logic: the client bridge, the sign-in form and the room list, with no
+/// rendering. Headless tests add this; it needs a `ClientHandle` and the `RuntimePlugin`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ChatLogicPlugin;
+
+impl Plugin for ChatLogicPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins((ClientBridgePlugin, SignInPlugin, RoomListPlugin));
+    }
+}
+
+/// The chat screens' views on texture-backed panels. Needs the render plugins.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ChatViewPlugin;
+
+impl Plugin for ChatViewPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins((SignInViewPlugin, RoomListViewPlugin));
+    }
+}
 
 /// Window clear colour.
 pub const BACKGROUND: Color = Color::srgb(0.08, 0.08, 0.12);

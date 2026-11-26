@@ -13,6 +13,7 @@ use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use bevy::prelude::*;
+use elementium_platform::MaybeSend;
 
 use crate::platform::Executor;
 
@@ -51,7 +52,7 @@ impl AsyncBridge {
     pub fn spawn<T, F>(&self, future: F, on_done: impl FnOnce(T, &mut World) + Send + 'static)
     where
         T: Send + 'static,
-        F: Future<Output = T> + Send + 'static,
+        F: Future<Output = T> + MaybeSend + 'static,
     {
         let sender = self.sender.clone();
         let task = async move {

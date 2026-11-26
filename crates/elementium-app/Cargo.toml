@@ -7,12 +7,15 @@ description = "Standalone 3D Matrix client on Bevy (spec 009)"
 
 [dependencies]
 bevy = "=0.20.1"
+elementium-client = { path = "../elementium-client" }
 elementium-platform = { workspace = true }
 elementium-types = { workspace = true }
 regex = "1"
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+# Clears the typed password once it has been handed to the client (constitution IV).
+zeroize = "1"
 
 # The examples that decode video use the codec crate, which links C libraries that do not
 # exist for wasm; the wasm build of spike_timeline must not pull them in.
@@ -60,6 +63,13 @@ bevy = { version = "=0.20.1", features = ["webgpu"] }
 # Dev loop only (R12): links Bevy as a dylib so a rebuild does not relink it. Never in
 # release, wasm or aarch64 builds; `just check-release-static` enforces that.
 dev = ["bevy/dynamic_linking"]
+# The in-memory client stand-in (`elementium-client`'s `fake`) and the app-side port over it,
+# for headless UI tests. Never on by default, so none of it ships in a release.
+fake = ["elementium-client/fake"]
 
 [lints]
 workspace = true
+
+[[test]]
+name = "ui_chat"
+required-features = ["fake"]
