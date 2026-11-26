@@ -235,3 +235,16 @@ fn xr_reports_its_configured_caps() {
     fake.caps = XrCaps { immersive: true };
     assert_eq!(XrRuntime::capabilities(&fake), XrCaps { immersive: true });
 }
+
+#[test]
+fn capture_handle_stop_reports_a_failing_backend() {
+    let handle = CaptureHandle::new(|| {
+        Err(CaptureStopError::Backend {
+            source: "boom".into(),
+        })
+    });
+    assert!(
+        matches!(handle.stop(), Err(CaptureStopError::Backend { .. })),
+        "stop hid the backend failure"
+    );
+}

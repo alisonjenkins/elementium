@@ -396,3 +396,13 @@ fn xr_refuses_and_delivers_events() {
     let ended = block_on(fake.end_session());
     assert!(matches!(ended, Err(XrError::NotRunning)), "got {ended:?}");
 }
+
+#[test]
+fn connected_fake_session_reports_connected_state() {
+    let fake = FakeCallMedia::default();
+    let session = block_on(fake.connect(grant())).ok().unwrap();
+    assert_eq!(
+        session.stats().call.state,
+        elementium_platform::call_media::CallState::Connected
+    );
+}
