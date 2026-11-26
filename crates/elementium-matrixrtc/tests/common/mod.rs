@@ -10,6 +10,7 @@
 )]
 
 use elementium_matrixrtc::http::{HttpError, HttpPort, HttpRequest, HttpResponse};
+use elementium_matrixrtc::to_device::{ToDeviceError, ToDeviceMessage, ToDevicePort};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -65,6 +66,37 @@ impl FakePort {
 
     pub fn recorded(&self) -> Vec<HttpRequest> {
         self.requests.lock().unwrap().clone()
+    }
+}
+
+/// Records every to-device message; devices listed in `fail_for` are refused.
+pub struct FakeToDevice {
+    pub messages: Mutex<Vec<ToDeviceMessage>>,
+    pub fail_for: Vec<String>,
+}
+
+impl FakeToDevice {
+    pub fn new(fail_for: &[&str]) -> Self {
+        Self {
+            messages: Mutex::new(Vec::new()),
+            fail_for: fail_for.iter().map(|s| (*s).to_string()).collect(),
+        }
+    }
+
+    pub fn recorded(&self) -> Vec<ToDeviceMessage> {
+        self.messages.lock().unwrap().clone()
+    }
+}
+
+impl ToDevicePort for FakeToDevice {
+    async fn send(&self, message: ToDeviceMessage) -> Result<(), ToDeviceError> {
+        if self.fail_for.contains(&message.device_id) {
+            return Err(ToDeviceError {
+                reason: "no olm session".into(),
+            });
+        }
+        self.messages.lock().unwrap().push(message);
+        Ok(())
     }
 }
 
