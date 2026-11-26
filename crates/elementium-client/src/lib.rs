@@ -75,10 +75,13 @@ pub async fn build_client(
 /// (SC-004). `OneShot` downloads every backed-up room key as soon as the backup key arrives, from
 /// secret storage or from `m.secret.send`; the timeline then redecrypts on the keys received.
 /// The cost is one request for the whole backup, so a very large account restores slowly.
+///
+/// Cross-signing is bootstrapped at sign-in when the account has none. Without it recovery setup
+/// stores no cross-signing secrets, and a restoring session's recovery state stays "incomplete".
 #[must_use]
 pub(crate) const fn encryption_settings() -> EncryptionSettings {
     EncryptionSettings {
-        auto_enable_cross_signing: false,
+        auto_enable_cross_signing: true,
         backup_download_strategy: BackupDownloadStrategy::OneShot,
         auto_enable_backups: false,
     }
@@ -117,6 +120,11 @@ mod tests {
     /// SC-004: with the SDK default a restored session never downloads the backup's room keys.
     /// The behaviour itself (all 20 events readable) is measured by `test-env/measure-us1.py`;
     /// the mock server cannot serve a real encrypted backup, so this pins the setting.
+    #[test]
+    fn clients_bootstrap_cross_signing_so_recovery_can_complete() {
+        assert!(encryption_settings().auto_enable_cross_signing);
+    }
+
     #[test]
     fn clients_download_every_backed_up_room_key_once_the_backup_key_arrives() {
         assert_eq!(
