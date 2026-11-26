@@ -116,3 +116,7 @@ impl Drop for LineWriter {
         self.store();
     }
 }
+
+#[cfg(test)]
+#[path = "diagnostics_buffer_tests.rs"]
+mod tests;

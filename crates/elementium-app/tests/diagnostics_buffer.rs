@@ -1,11 +1,30 @@
 //! FR-026: "Save diagnostics" reads the last N redacted log lines from memory.
 
+#![allow(clippy::panic)]
+
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
+
 use elementium_app::diagnostics_buffer::{DiagnosticsBuffer, layer};
 use tracing_subscriber::prelude::*;
 
-fn run_with<F: FnOnce()>(buffer: &DiagnosticsBuffer, f: F) {
-    let subscriber = tracing_subscriber::registry().with(layer(buffer));
-    tracing::subscriber::with_default(subscriber, f);
+/// Runs `f` on a worker thread and waits a bounded time for it. A `push` that loops forever
+/// (an eviction bound broken by a mutant) then fails the test instead of hanging the run.
+fn run_with<F: FnOnce() + Send + 'static>(buffer: &DiagnosticsBuffer, f: F) {
+    let worker_buffer = buffer.clone();
+    let (done, finished) = mpsc::channel();
+    std::thread::spawn(move || {
+        let subscriber = tracing_subscriber::registry().with(layer(&worker_buffer));
+        tracing::subscriber::with_default(subscriber, f);
+        let _ = done.send(());
+    });
+    match finished.recv_timeout(Duration::from_secs(10)) {
+        Ok(()) => {}
+        Err(RecvTimeoutError::Timeout) => {
+            panic!("logging did not return within 10 s: DiagnosticsBuffer::push is looping")
+        }
+        Err(RecvTimeoutError::Disconnected) => panic!("logging thread panicked"),
+    }
 }
 
 #[test]
