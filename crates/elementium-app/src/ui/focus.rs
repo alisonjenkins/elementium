@@ -116,7 +116,13 @@ pub fn stops_with(signed_in: bool, room_open: bool, panels: OpenPanels) -> Vec<F
 /// that is not a stop now starts at the first (or last) one.
 #[must_use]
 pub fn step(current: FocusStop, signed_in: bool, room_open: bool, backwards: bool) -> FocusStop {
-    step_with(current, signed_in, room_open, OpenPanels::default(), backwards)
+    step_with(
+        current,
+        signed_in,
+        room_open,
+        OpenPanels::default(),
+        backwards,
+    )
 }
 
 /// [`step`] over [`stops_with`].
@@ -192,7 +198,7 @@ fn ctrl(keys: &ButtonInput<KeyCode>) -> bool {
 }
 
 // Bevy systems take their parameters by value.
-#[allow(clippy::needless_pass_by_value)]
+#[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)]
 fn update_focus(
     keys: Res<ButtonInput<KeyCode>>,
     auth: Res<AuthState>,
@@ -219,7 +225,11 @@ fn update_focus(
                 .map(|(_, field)| FocusStop::of_field(*field))
                 .ok()
                 .or_else(|| composers.contains(entity).then_some(FocusStop::Composer))
-                .or_else(|| recovery_inputs.contains(entity).then_some(FocusStop::Recovery))
+                .or_else(|| {
+                    recovery_inputs
+                        .contains(entity)
+                        .then_some(FocusStop::Recovery)
+                })
         });
         if let Some(clicked) = clicked {
             stop = clicked;

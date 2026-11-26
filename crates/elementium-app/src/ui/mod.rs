@@ -16,11 +16,11 @@ pub mod verification;
 use crate::client_bridge::{ClientBridgePlugin, EncryptionBridgePlugin};
 use composer::ComposerPlugin;
 use focus::FocusPlugin;
-use recovery::RecoveryPlugin;
+use recovery::{RecoveryPlugin, RecoveryViewPlugin};
 use room_list::{RoomListPlugin, RoomListViewPlugin};
 use sign_in::{SignInPlugin, SignInViewPlugin};
 use timeline::{TimelineLogicPlugin, TimelineViewPlugin};
-use verification::VerificationPlugin;
+use verification::{VerificationPlugin, VerificationViewPlugin};
 
 /// The chat screens' logic: the client bridge, the focus model, the sign-in form, the room
 /// list, the timeline and the composer, with no rendering.
@@ -51,7 +51,13 @@ pub struct ChatViewPlugin;
 
 impl Plugin for ChatViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((SignInViewPlugin, RoomListViewPlugin, TimelineViewPlugin));
+        app.add_plugins((
+            SignInViewPlugin,
+            RoomListViewPlugin,
+            TimelineViewPlugin,
+            VerificationViewPlugin,
+            RecoveryViewPlugin,
+        ));
     }
 }
 

@@ -41,7 +41,7 @@ fn fake() -> FakeClient {
         .with_recovery_key(KEY)
 }
 
-fn status(
+const fn status(
     recovery: RecoveryStatus,
     backup: BackupStatus,
     older_history: OlderHistory,
@@ -70,11 +70,12 @@ fn signed_in_app(client: &FakeClient) -> App {
     app.add_plugins((MinimalPlugins, RuntimePlugin, ChatLogicPlugin))
         .insert_resource(ClientHandle::new(Arc::new(FakePort::new(client.clone()))))
         .init_resource::<ButtonInput<KeyCode>>();
-    app.world_mut().write_message(SignInRequested(PasswordSignIn {
-        homeserver: "https://example.org".to_owned(),
-        username: USER.to_owned(),
-        password: Password::new(PASSWORD.to_owned()),
-    }));
+    app.world_mut()
+        .write_message(SignInRequested(PasswordSignIn {
+            homeserver: "https://example.org".to_owned(),
+            username: USER.to_owned(),
+            password: Password::new(PASSWORD.to_owned()),
+        }));
     // The first status read lands too, so a test can set the status before this or after.
     assert!(run_until(&mut app, |w| w
         .resource::<RecoveryFlow>()
@@ -171,7 +172,11 @@ fn an_incoming_request_names_the_user_and_offers_accept() {
             VerificationAction::Close
         ]
     );
-    assert!(view.lines.iter().any(|line| line.contains("@bob:example.org")));
+    assert!(
+        view.lines
+            .iter()
+            .any(|line| line.contains("@bob:example.org"))
+    );
 }
 
 #[test]
@@ -190,7 +195,11 @@ fn emoji_are_listed_and_a_mismatch_is_the_first_choice() {
             VerificationAction::Close
         ]
     );
-    assert!(view.lines.iter().any(|line| line.contains("S3") && line.contains("Name3")));
+    assert!(
+        view.lines
+            .iter()
+            .any(|line| line.contains("S3") && line.contains("Name3"))
+    );
 }
 
 #[test]
@@ -237,6 +246,8 @@ fn an_incoming_request_opens_the_panel_and_the_keyboard_walks_it_to_done() {
     client.receive_verification_request("@bob:example.org");
 
     wait_for_state(&mut app, |s| *s == VerificationState::Requested);
+    // The panel opens on the frame after the request is seen.
+    app.update();
     assert!(app.world().resource::<OpenPanels>().verification);
     assert_eq!(stop(&app), FocusStop::Verification);
     assert_eq!(actions(&app)[0], VerificationAction::Accept);
@@ -246,7 +257,9 @@ fn an_incoming_request_opens_the_panel_and_the_keyboard_walks_it_to_done() {
     assert_eq!(actions(&app)[0], VerificationAction::CompareEmoji);
 
     tap(&mut app, &[KeyCode::Enter]);
-    wait_for_state(&mut app, |s| matches!(s, VerificationState::ShowingEmoji(_)));
+    wait_for_state(&mut app, |s| {
+        matches!(s, VerificationState::ShowingEmoji(_))
+    });
 
     // Enter on the first choice would be "they differ"; the user has to move to "match".
     tap(&mut app, &[KeyCode::ArrowDown]);
@@ -263,11 +276,15 @@ fn enter_on_the_default_emoji_choice_cancels() {
     tap(&mut app, &[KeyCode::Enter]);
     wait_for_state(&mut app, |s| matches!(s, VerificationState::Ready { .. }));
     tap(&mut app, &[KeyCode::Enter]);
-    wait_for_state(&mut app, |s| matches!(s, VerificationState::ShowingEmoji(_)));
+    wait_for_state(&mut app, |s| {
+        matches!(s, VerificationState::ShowingEmoji(_))
+    });
 
     tap(&mut app, &[KeyCode::Enter]);
 
-    wait_for_state(&mut app, |s| matches!(s, VerificationState::Cancelled { .. }));
+    wait_for_state(&mut app, |s| {
+        matches!(s, VerificationState::Cancelled { .. })
+    });
 }
 
 #[test]
@@ -309,7 +326,10 @@ fn a_failed_start_is_shown_as_text_and_nothing_is_stuck() {
     assert!(!flow.starting && flow.session.is_none());
     let text = flow.error.as_ref().map(ToString::to_string).unwrap();
     assert!(text.contains("failed"), "{text}");
-    assert!(!text.contains("no other sessions"), "the cause stays in the log");
+    assert!(
+        !text.contains("no other sessions"),
+        "the cause stays in the log"
+    );
 }
 
 #[test]
@@ -333,7 +353,8 @@ fn tab_reaches_each_open_panel_and_only_open_ones() {
 
     tap(&mut app, &OPEN_VERIFICATION);
     tap(&mut app, &OPEN_RECOVERY);
-    app.world_mut().spawn((RecoveryInput, EditableText::new("")));
+    app.world_mut()
+        .spawn((RecoveryInput, EditableText::new("")));
     tap(&mut app, &[KeyCode::Escape]);
     assert_eq!(stop(&app), FocusStop::RoomList);
 
@@ -424,7 +445,7 @@ fn set_status(client: &FakeClient, status: EncryptionStatus) {
     client.set_encryption_status(status);
 }
 
-fn app_with_status(client: &FakeClient, wanted: EncryptionStatus) -> (App, Entity) {
+fn app_with_status(client: &FakeClient, wanted: &EncryptionStatus) -> (App, Entity) {
     let mut app = signed_in_app(client);
     set_status(client, wanted.clone());
     app.world_mut()
@@ -433,7 +454,7 @@ fn app_with_status(client: &FakeClient, wanted: EncryptionStatus) -> (App, Entit
         .resource::<RecoveryFlow>()
         .status
         .as_ref()
-        == Some(&wanted)));
+        == Some(wanted)));
     let input = app
         .world_mut()
         .spawn((RecoveryInput, EditableText::new("")))
@@ -458,7 +479,7 @@ fn type_into(app: &mut App, input: Entity, text: &str) {
         .insert(EditableText::new(text));
 }
 
-fn disabled() -> EncryptionStatus {
+const fn disabled() -> EncryptionStatus {
     status(
         RecoveryStatus::Disabled,
         BackupStatus::Disabled,
@@ -466,7 +487,7 @@ fn disabled() -> EncryptionStatus {
     )
 }
 
-fn incomplete() -> EncryptionStatus {
+const fn incomplete() -> EncryptionStatus {
     status(
         RecoveryStatus::Incomplete,
         BackupStatus::Disabled,
@@ -477,7 +498,7 @@ fn incomplete() -> EncryptionStatus {
 #[test]
 fn setup_shows_the_key_once_and_dismissing_it_drops_it() {
     let client = fake();
-    let (mut app, _) = app_with_status(&client, disabled());
+    let (mut app, _) = app_with_status(&client, &disabled());
     assert_eq!(recovery_actions(&app)[0], RecoveryAction::SetUp);
 
     tap(&mut app, &[KeyCode::Enter]);
@@ -504,7 +525,7 @@ fn setup_shows_the_key_once_and_dismissing_it_drops_it() {
 #[test]
 fn restore_takes_the_typed_key_clears_the_field_and_unlocks_history() {
     let client = fake();
-    let (mut app, input) = app_with_status(&client, incomplete());
+    let (mut app, input) = app_with_status(&client, &incomplete());
     type_into(&mut app, input, KEY);
     assert_eq!(recovery_actions(&app)[0], RecoveryAction::Restore);
 
@@ -524,7 +545,7 @@ fn restore_takes_the_typed_key_clears_the_field_and_unlocks_history() {
 #[test]
 fn a_wrong_key_is_reported_as_text_and_the_field_is_still_cleared() {
     let client = fake();
-    let (mut app, input) = app_with_status(&client, incomplete());
+    let (mut app, input) = app_with_status(&client, &incomplete());
     type_into(&mut app, input, "not the key");
 
     tap(&mut app, &[KeyCode::Enter]);
@@ -534,7 +555,10 @@ fn a_wrong_key_is_reported_as_text_and_the_field_is_still_cleared() {
         .error
         .is_some()));
     let flow = app.world().resource::<RecoveryFlow>();
-    assert!(matches!(flow.error, Some(ClientPortError::InvalidRecoveryKey)));
+    assert!(matches!(
+        flow.error,
+        Some(ClientPortError::InvalidRecoveryKey)
+    ));
     assert_eq!(flow.restored, 0);
     assert_eq!(input_text(&mut app), "");
 }
@@ -542,7 +566,7 @@ fn a_wrong_key_is_reported_as_text_and_the_field_is_still_cleared() {
 #[test]
 fn restoring_with_nothing_typed_says_what_is_missing() {
     let client = fake();
-    let (mut app, _) = app_with_status(&client, incomplete());
+    let (mut app, _) = app_with_status(&client, &incomplete());
 
     tap(&mut app, &[KeyCode::Enter]);
 
@@ -557,7 +581,7 @@ fn restoring_with_nothing_typed_says_what_is_missing() {
 #[test]
 fn the_passphrase_for_setup_is_cleared_once_handed_over() {
     let client = fake();
-    let (mut app, input) = app_with_status(&client, disabled());
+    let (mut app, input) = app_with_status(&client, &disabled());
     type_into(&mut app, input, "a passphrase");
 
     tap(&mut app, &[KeyCode::Enter]);

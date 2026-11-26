@@ -65,7 +65,7 @@ fn map_error(operation: &'static str, error: FakeError) -> ClientPortError {
         FakeError::InvalidRecoveryKey => ClientPortError::InvalidRecoveryKey,
         FakeError::BackupExists => ClientPortError::BackupExists,
         FakeError::NoVerification => ClientPortError::NoVerification,
-        other => ClientPortError::Failed {
+        other @ FakeError::Scripted { .. } => ClientPortError::Failed {
             operation,
             source: Box::new(other),
         },
@@ -256,7 +256,10 @@ impl ClientPort for FakePort {
         })
     }
 
-    fn restore_recovery(&self, key: RecoveryKey) -> BoxFuture<'static, Result<(), ClientPortError>> {
+    fn restore_recovery(
+        &self,
+        key: RecoveryKey,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
         let client = self.client.clone();
         Box::pin(async move {
             client

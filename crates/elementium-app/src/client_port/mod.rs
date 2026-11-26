@@ -236,5 +236,6 @@ pub trait ClientPort: MaybeSend + MaybeSync {
     ) -> BoxFuture<'static, Result<RecoveryKey, ClientPortError>>;
 
     /// Restore secrets and room keys from a recovery key or the passphrase set with it.
-    fn restore_recovery(&self, key: RecoveryKey) -> BoxFuture<'static, Result<(), ClientPortError>>;
+    fn restore_recovery(&self, key: RecoveryKey)
+    -> BoxFuture<'static, Result<(), ClientPortError>>;
 }

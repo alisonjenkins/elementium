@@ -9,11 +9,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use futures_util::{FutureExt, StreamExt};
 
 use elementium_client::{
-    EncryptionStatus, RecoveryKey, RecoveryRestoreError, RecoverySetupError, StateStream,
-    IncomingRequests, VerificationHandle, recovery, verification,
-    ListDiff, PasswordCredentials, PasswordSignInError, RoomListUpdates, RoomSummary, SessionMeta,
-    SessionRestoreError, SignedIn, StoreLocation, SyncHandle, TimelineError, TimelineHandle,
-    TimelineSender, sign_in_with_password,
+    EncryptionStatus, IncomingRequests, ListDiff, PasswordCredentials, PasswordSignInError,
+    RecoveryKey, RecoveryRestoreError, RecoverySetupError, RoomListUpdates, RoomSummary,
+    SessionMeta, SessionRestoreError, SignedIn, StateStream, StoreLocation, SyncHandle,
+    TimelineError, TimelineHandle, TimelineSender, VerificationHandle, recovery,
+    sign_in_with_password, verification,
 };
 use elementium_platform::{BoxFuture, SecretStore};
 
@@ -348,6 +348,10 @@ impl ClientPort for RealPort {
         })
     }
 
+    #[allow(
+        clippy::significant_drop_tightening,
+        reason = "the returned update borrows nothing; the guard guards all the fields it reads"
+    )]
     fn poll_verification(&self) -> Option<VerificationUpdate> {
         let mut guard = self.inner.live();
         let live = guard.as_mut()?;
@@ -394,19 +398,26 @@ impl ClientPort for RealPort {
         let inner = Arc::clone(&self.inner);
         Box::pin(async move {
             let signed_in = inner.signed_in()?;
-            recovery::setup(&signed_in.client, &signed_in.session_id, passphrase.as_ref())
-                .await
-                .map_err(|error| match error {
-                    RecoverySetupError::BackupExists => ClientPortError::BackupExists,
-                    other @ RecoverySetupError::Setup { .. } => ClientPortError::Failed {
-                        operation: "Setting up the key backup",
-                        source: cause(&other),
-                    },
-                })
+            recovery::setup(
+                &signed_in.client,
+                &signed_in.session_id,
+                passphrase.as_ref(),
+            )
+            .await
+            .map_err(|error| match error {
+                RecoverySetupError::BackupExists => ClientPortError::BackupExists,
+                other @ RecoverySetupError::Setup { .. } => ClientPortError::Failed {
+                    operation: "Setting up the key backup",
+                    source: cause(&other),
+                },
+            })
         })
     }
 
-    fn restore_recovery(&self, key: RecoveryKey) -> BoxFuture<'static, Result<(), ClientPortError>> {
+    fn restore_recovery(
+        &self,
+        key: RecoveryKey,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
         let inner = Arc::clone(&self.inner);
         Box::pin(async move {
             let signed_in = inner.signed_in()?;
