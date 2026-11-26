@@ -343,20 +343,16 @@ impl Drop for Executor {
 pub fn probe_gpu() -> GpuProbe {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let instance = wgpu::Instance::new(
-            wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
-        );
-        match bevy::tasks::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-        {
-            Ok(adapter) => {
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        bevy::tasks::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .map_or(GpuProbe::NotFound, |adapter| {
                 let info = adapter.get_info();
                 GpuProbe::Found {
                     adapter_name: info.name,
                     software: info.device_type == wgpu::DeviceType::Cpu,
                 }
-            }
-            Err(_) => GpuProbe::NotFound,
-        }
+            })
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -407,6 +403,24 @@ const DIAGNOSTICS_LINES: usize = 2_000;
 pub struct Logging {
     #[cfg(not(target_arch = "wasm32"))]
     tracing: Option<tracing_setup::Tracing>,
+}
+
+impl Logging {
+    /// The recent redacted log lines, for "Save diagnostics". `None` when the app runs on
+    /// Bevy's own logger, which keeps no buffer.
+    #[must_use]
+    pub fn diagnostics(&self) -> Option<crate::diagnostics_buffer::DiagnosticsBuffer> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.tracing
+                .as_ref()
+                .map(|tracing| tracing.diagnostics().clone())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            None
+        }
+    }
 }
 
 /// Install the redacting subscriber before Bevy starts, so nothing logs unredacted.

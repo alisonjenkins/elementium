@@ -3,6 +3,7 @@
 use std::num::NonZeroU8;
 
 use bevy::prelude::*;
+use elementium_app::ui::save_diagnostics::SaveDiagnosticsPlugin;
 use elementium_app::ui::startup_error::check_gpu;
 use elementium_app::{platform, ui};
 
@@ -18,16 +19,19 @@ fn main() -> AppExit {
         return AppExit::Error(NonZeroU8::MIN);
     }
 
-    let exit = App::new()
-        .add_plugins(platform::default_plugins(&logging))
+    let mut app = App::new();
+    app.add_plugins(platform::default_plugins(&logging))
         .add_plugins((
             elementium_app::runtime::RuntimePlugin,
             elementium_app::call::CallPlugin,
             elementium_app::share::SharePlugin,
             elementium_app::xr::XrPlugin,
         ))
-        .add_plugins(ui::plugin)
-        .run();
+        .add_plugins(ui::plugin);
+    if let Some(buffer) = logging.diagnostics() {
+        app.add_plugins(SaveDiagnosticsPlugin::new(buffer));
+    }
+    let exit = app.run();
 
     // Dropping flushes the log file's background writer.
     drop(logging);
