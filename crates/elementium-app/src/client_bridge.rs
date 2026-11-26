@@ -158,6 +158,7 @@ impl Plugin for ClientBridgePlugin {
                 Update,
                 (
                     handle_sign_in,
+                    handle_sso_sign_in,
                     handle_restore,
                     load_room_list,
                     poll_room_list,
@@ -210,18 +211,55 @@ fn handle_sign_in(
 
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
-#[tracing::instrument(name = "client_bridge.restore", skip_all)]
-fn handle_restore(
-    mut requests: MessageReader<RestoreRequested>,
+#[tracing::instrument(name = "client_bridge.sso_sign_in", skip_all)]
+fn handle_sso_sign_in(
+    mut requests: MessageReader<SsoSignInRequested>,
     mut auth: ResMut<AuthState>,
     client: Res<ClientHandle>,
     bridge: Res<AsyncBridge>,
 ) {
-    if requests.read().count() == 0 || !matches!(*auth, AuthState::SignedOut) {
+    for SsoSignInRequested(request) in requests.read() {
+        // One attempt at a time: the first browser window is the one the user is in.
+        if matches!(*auth, AuthState::SigningIn) {
+            continue;
+        }
+        *auth = AuthState::SigningIn;
+        bridge.spawn(client.0.sign_in_sso(request.clone()), finish_sign_in);
+    }
+}
+
+/// A restore that finds nothing saved is the first launch, not a failure to report.
+fn finish_auto_restore(result: Result<AccountInfo, ClientPortError>, world: &mut World) {
+    match result {
+        Err(ClientPortError::NoSavedSession) => {
+            tracing::info!("no saved session; showing the sign-in panel");
+            *world.resource_mut::<AuthState>() = AuthState::SignedOut;
+        }
+        other => finish_sign_in(other, world),
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+#[tracing::instrument(name = "client_bridge.restore", skip_all)]
+fn handle_restore(
+    mut requests: MessageReader<RestoreRequested>,
+    mut automatic: MessageReader<AutoRestoreRequested>,
+    mut auth: ResMut<AuthState>,
+    client: Res<ClientHandle>,
+    bridge: Res<AsyncBridge>,
+) {
+    let asked = requests.read().count() > 0;
+    let started = automatic.read().count() > 0;
+    if !(asked || started) || !matches!(*auth, AuthState::SignedOut) {
         return;
     }
     *auth = AuthState::SigningIn;
-    bridge.spawn(client.0.restore_session(), finish_sign_in);
+    if asked {
+        bridge.spawn(client.0.restore_session(), finish_sign_in);
+    } else {
+        bridge.spawn(client.0.restore_session(), finish_auto_restore);
+    }
 }
 
 // Bevy systems take their parameters by value.
