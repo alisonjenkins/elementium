@@ -35,7 +35,7 @@ async fn oauth_homeserver() -> MatrixMockServer {
     server
 }
 
-fn request(homeserver: &str) -> OAuthSignInRequest<'_> {
+const fn request(homeserver: &str) -> OAuthSignInRequest<'_> {
     OAuthSignInRequest {
         homeserver,
         client_name: "Elementium",
@@ -50,14 +50,16 @@ async fn get(target: &Url) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port))
         .await
         .expect("connect to the loopback listener");
-    let path_and_query = match target.query() {
-        Some(query) => format!("{}?{query}", target.path()),
-        None => target.path().to_owned(),
-    };
+    let path_and_query = target.query().map_or_else(
+        || target.path().to_owned(),
+        |query| format!("{}?{query}", target.path()),
+    );
     stream
         .write_all(
-            format!("GET {path_and_query} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
-                .as_bytes(),
+            format!(
+                "GET {path_and_query} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
         )
         .await
         .expect("write");
@@ -114,7 +116,11 @@ async fn consent_in_the_browser_signs_in_and_saves_a_restorable_session() {
         .await
         .expect("sign in");
 
-    let redirect = seen.lock().expect("lock").clone().expect("browser was opened");
+    let redirect = seen
+        .lock()
+        .expect("lock")
+        .clone()
+        .expect("browser was opened");
     assert_eq!(redirect.host_str(), Some("127.0.0.1"), "loopback redirect");
     assert_ne!(redirect.port(), Some(0));
 
@@ -181,7 +187,10 @@ async fn a_denied_consent_fails_and_leaves_nothing_behind() {
         .await
         .expect_err("denied");
 
-    assert!(matches!(err, OAuthSignInError::Finish { .. }), "got {err:?}");
+    assert!(
+        matches!(err, OAuthSignInError::Finish { .. }),
+        "got {err:?}"
+    );
     assert!(!store.exists());
     let missing = AccountSession::restore(
         elementium_client::SessionMeta {
@@ -194,7 +203,10 @@ async fn a_denied_consent_fails_and_leaves_nothing_behind() {
         &secrets,
     )
     .await;
-    assert!(matches!(missing, Err(SessionRestoreError::SecretMissing { .. })));
+    assert!(matches!(
+        missing,
+        Err(SessionRestoreError::SecretMissing { .. })
+    ));
 }
 
 #[tokio::test]
@@ -211,7 +223,10 @@ async fn no_redirect_in_time_is_a_timeout() {
         .await
         .expect_err("nobody consents");
 
-    assert!(matches!(err, OAuthSignInError::Timeout { .. }), "got {err:?}");
+    assert!(
+        matches!(err, OAuthSignInError::Timeout { .. }),
+        "got {err:?}"
+    );
     assert!(!store.exists());
 }
 
@@ -230,7 +245,10 @@ async fn a_browser_that_cannot_be_opened_is_reported_with_its_cause() {
     .await
     .expect_err("open fails");
 
-    assert!(matches!(err, OAuthSignInError::OpenBrowser { .. }), "got {err:?}");
+    assert!(
+        matches!(err, OAuthSignInError::OpenBrowser { .. }),
+        "got {err:?}"
+    );
     assert!(
         std::error::Error::source(&err)
             .is_some_and(|source| source.to_string().contains("no browser installed"))
@@ -245,9 +263,8 @@ async fn an_unsaveable_session_is_an_error_and_cleans_up() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = dir.path().join("store");
 
-    let open = browser(|redirect, state| {
-        vec![with_query(redirect, &format!("code=42&state={state}"))]
-    });
+    let open =
+        browser(|redirect, state| vec![with_query(redirect, &format!("code=42&state={state}"))]);
     let err = sign_in_with_oauth(&request(&server.uri()), open, &secrets, &store)
         .await
         .expect_err("store is locked");

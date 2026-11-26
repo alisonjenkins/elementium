@@ -41,7 +41,7 @@ pub enum SessionRestoreError {
     Client {
         user_id: String,
         #[source]
-        source: ClientError,
+        source: Box<ClientError>,
     },
     #[error("the homeserver session of {user_id} could not be restored into the client")]
     Session {
@@ -69,7 +69,7 @@ pub enum PasswordSignInError {
     Client {
         homeserver: String,
         #[source]
-        source: ClientError,
+        source: Box<ClientError>,
     },
     /// The homeserver refused the username or password.
     #[error("{homeserver} refused the username or password")]
@@ -110,7 +110,7 @@ pub enum OAuthSignInError {
     Client {
         homeserver: String,
         #[source]
-        source: ClientError,
+        source: Box<ClientError>,
     },
     #[error("{value} is not a valid client URI")]
     ClientUri {

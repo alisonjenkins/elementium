@@ -19,6 +19,8 @@ use elementium_client::{
 use elementium_observability_test::LogCapture;
 use elementium_platform::fake::FakeSecretStore;
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
+use std::fmt::Write;
+
 use url::Url;
 
 const PASSWORD: &str = "pw-LEAKCHECK-correct-horse";
@@ -70,7 +72,11 @@ fn browser(authorization_url: &Url) {
     redirect.set_query(Some(&format!("code={AUTH_CODE}&state={}", query("state"))));
     tokio::spawn(async move {
         let port = redirect.port().expect("port");
-        let target = format!("{}?{}", redirect.path(), redirect.query().unwrap_or_default());
+        let target = format!(
+            "{}?{}",
+            redirect.path(),
+            redirect.query().unwrap_or_default()
+        );
         let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
             .expect("connect");
@@ -160,9 +166,7 @@ async fn sign_in_restore_and_sign_out_log_no_secret() {
             "span {name} was captured, so the search below is not vacuous"
         );
     }
-    let passphrases = [
-        &signed_in.session.secrets.store_passphrase,
-    ];
+    let passphrases = [&signed_in.session.secrets.store_passphrase];
     for secret in secrets() {
         assert!(
             !text.iter().any(|line| line.contains(secret)),
@@ -172,7 +176,10 @@ async fn sign_in_restore_and_sign_out_log_no_secret() {
         );
     }
     for passphrase in passphrases {
-        let hex: String = passphrase.iter().map(|b| format!("{b:02x}")).collect();
+        let hex = passphrase.iter().fold(String::new(), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        });
         assert!(!text.iter().any(|line| line.contains(&hex)));
     }
 }

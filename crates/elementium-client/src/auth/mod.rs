@@ -124,10 +124,10 @@ pub(crate) const fn store_is_new(_store: &crate::StoreLocation) -> bool {
 /// Remove a store that a failed sign-in created. The caller drops its client first.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn discard_new_store(store: &crate::StoreLocation) {
-    if let Err(error) = std::fs::remove_dir_all(store) {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            tracing::warn!(%error, "could not remove the store of a failed sign-in");
-        }
+    if let Err(error) = std::fs::remove_dir_all(store)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, "could not remove the store of a failed sign-in");
     }
 }
 

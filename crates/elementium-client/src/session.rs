@@ -157,7 +157,7 @@ impl AccountSession {
         .await
         .map_err(|source| SessionRestoreError::Client {
             user_id: user_id.clone(),
-            source,
+            source: Box::new(source),
         })?;
         client
             .restore_session(auth)
@@ -202,8 +202,14 @@ impl AccountSession {
 }
 
 /// The store passphrase as the text matrix-sdk takes: lowercase hex of the stored bytes.
-pub(crate) fn passphrase_text(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+pub fn passphrase_text(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        // Writing to a String cannot fail.
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
 }
 
 impl SignedIn {

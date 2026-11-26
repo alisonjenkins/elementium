@@ -6,8 +6,8 @@
 mod common;
 
 use elementium_client::{
-    AccountSession, PasswordCredentials, SessionRestoreError, SignOutError, SignedIn, sign_in_with_password,
-    sign_out,
+    AccountSession, PasswordCredentials, SessionRestoreError, SignOutError, SignedIn,
+    sign_in_with_password, sign_out,
 };
 use elementium_platform::SecretDeleteError;
 use elementium_platform::fake::FakeSecretStore;
@@ -46,7 +46,10 @@ async fn sign_out_logs_out_clears_the_secret_and_wipes_the_store() {
     sign_out(session, &secrets, &store).await.expect("sign out");
 
     let restore = AccountSession::restore(meta, &secrets).await;
-    assert!(matches!(restore, Err(SessionRestoreError::SecretMissing { .. })));
+    assert!(matches!(
+        restore,
+        Err(SessionRestoreError::SecretMissing { .. })
+    ));
     assert!(!store.exists(), "the local store directory is gone");
 }
 
@@ -60,7 +63,9 @@ async fn a_homeserver_that_refuses_the_logout_does_not_keep_the_session_alive_lo
     let session = signed_in(&server, &secrets, &store).await;
     let meta = session.session.meta.clone();
 
-    sign_out(session, &secrets, &store).await.expect("sign out anyway");
+    sign_out(session, &secrets, &store)
+        .await
+        .expect("sign out anyway");
 
     assert!(matches!(
         AccountSession::restore(meta, &secrets).await,
@@ -84,5 +89,8 @@ async fn a_secret_store_that_refuses_the_delete_is_reported_but_the_store_is_sti
         .expect_err("store is locked");
 
     assert!(matches!(err, SignOutError::Secret { .. }), "got {err:?}");
-    assert!(!store.exists(), "without its passphrase the store is wiped anyway");
+    assert!(
+        !store.exists(),
+        "without its passphrase the store is wiped anyway"
+    );
 }

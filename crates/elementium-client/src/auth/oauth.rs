@@ -95,9 +95,7 @@ mod native {
     use crate::auth::{log_out_best_effort, new_store_passphrase};
     use crate::error::{OAuthSignInError, OpenBrowserError};
     use crate::session::passphrase_text;
-    use crate::{
-        AccountSession, AuthKind, SessionMeta, SessionSecrets, SignedIn, StoreLocation,
-    };
+    use crate::{AccountSession, AuthKind, SessionMeta, SessionSecrets, SignedIn, StoreLocation};
 
     pub(super) async fn sign_in<F>(
         request: &OAuthSignInRequest<'_>,
@@ -114,8 +112,8 @@ mod native {
                 value: request.client_uri.to_owned(),
                 source,
             })?;
-        let store_passphrase = new_store_passphrase()
-            .map_err(|source| OAuthSignInError::Passphrase { source })?;
+        let store_passphrase =
+            new_store_passphrase().map_err(|source| OAuthSignInError::Passphrase { source })?;
         let listener = Loopback::bind()
             .await
             .map_err(|source| OAuthSignInError::Listen { source })?;
@@ -129,7 +127,7 @@ mod native {
         .await
         .map_err(|source| OAuthSignInError::Client {
             homeserver: homeserver.to_owned(),
-            source,
+            source: Box::new(source),
         })?;
 
         // The port is only known now, so each sign-in registers its own client.

@@ -88,7 +88,7 @@ async fn sign_in(
     .await
     .map_err(|source| PasswordSignInError::Client {
         homeserver: homeserver.to_owned(),
-        source,
+        source: Box::new(source),
     })?;
 
     // No refresh token is requested: a refreshed token would have to be written back to the

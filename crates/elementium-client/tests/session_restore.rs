@@ -59,10 +59,18 @@ async fn saved_session_restores_into_a_client_that_authenticates_without_a_passw
     assert_eq!(signed_in.session, original);
     assert!(signed_in.client.is_active(), "client holds a session");
     assert_eq!(
-        signed_in.client.user_id().map(ToString::to_string).as_deref(),
+        signed_in
+            .client
+            .user_id()
+            .map(ToString::to_string)
+            .as_deref(),
         Some("@alice:example.org")
     );
-    let whoami = signed_in.client.whoami().await.expect("whoami with the stored token");
+    let whoami = signed_in
+        .client
+        .whoami()
+        .await
+        .expect("whoami with the stored token");
     assert_eq!(whoami.user_id.as_str(), "@alice:example.org");
 }
 
@@ -73,8 +81,18 @@ async fn the_store_is_opened_under_the_saved_passphrase() {
     let dir = tempfile::tempdir().expect("tempdir");
     let location = dir.path().to_path_buf();
 
-    drop(original.restore_client(&location).await.expect("first restore"));
-    drop(original.restore_client(&location).await.expect("second restore, same passphrase"));
+    drop(
+        original
+            .restore_client(&location)
+            .await
+            .expect("first restore"),
+    );
+    drop(
+        original
+            .restore_client(&location)
+            .await
+            .expect("second restore, same passphrase"),
+    );
 
     let mut other = original;
     other.secrets.store_passphrase = vec![0xCD; 32];
@@ -82,7 +100,10 @@ async fn the_store_is_opened_under_the_saved_passphrase() {
         .restore_client(&location)
         .await
         .expect_err("a different passphrase cannot open the store");
-    assert!(matches!(err, SessionRestoreError::Client { .. }), "got {err:?}");
+    assert!(
+        matches!(err, SessionRestoreError::Client { .. }),
+        "got {err:?}"
+    );
 }
 
 #[tokio::test]
@@ -120,5 +141,8 @@ async fn a_missing_secret_is_secret_missing() {
     )
     .await
     .expect_err("nothing stored");
-    assert!(matches!(err, SessionRestoreError::SecretMissing { .. }), "got {err:?}");
+    assert!(
+        matches!(err, SessionRestoreError::SecretMissing { .. }),
+        "got {err:?}"
+    );
 }

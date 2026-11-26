@@ -20,14 +20,14 @@ const REQUEST_LINE_LIMIT: usize = 8192;
 const DONE_PAGE: &str = "<!doctype html><meta charset=\"utf-8\"><title>Signed in</title>\
 <p>You are signed in. You can close this window and return to the app.</p>";
 
-pub(crate) struct Loopback {
+pub struct Loopback {
     listener: TcpListener,
     redirect_uri: Url,
 }
 
 impl Loopback {
     /// Listen on an OS-chosen port of the IPv4 loopback interface only.
-    pub(crate) async fn bind() -> std::io::Result<Self> {
+    pub async fn bind() -> std::io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let port = listener.local_addr()?.port();
         let redirect_uri = Url::parse(&format!("http://127.0.0.1:{port}{CALLBACK_PATH}"))
@@ -39,7 +39,7 @@ impl Loopback {
     }
 
     /// The URI to register and to send as `redirect_uri`.
-    pub(crate) fn redirect_uri(&self) -> Url {
+    pub fn redirect_uri(&self) -> Url {
         self.redirect_uri.clone()
     }
 
@@ -47,7 +47,7 @@ impl Loopback {
     ///
     /// Other requests (a favicon, a stray page, a wrong state) get a 404 and are ignored, so
     /// they can neither end the wait nor complete the sign-in.
-    pub(crate) async fn accept_redirect(self, expected_state: &str) -> std::io::Result<Url> {
+    pub async fn accept_redirect(self, expected_state: &str) -> std::io::Result<Url> {
         let (sender, mut receiver) = mpsc::channel::<Url>(1);
         let mut handlers = JoinSet::new();
         loop {
@@ -67,7 +67,12 @@ impl Loopback {
     }
 }
 
-async fn handle(mut stream: TcpStream, base: Url, expected_state: String, sender: mpsc::Sender<Url>) {
+async fn handle(
+    mut stream: TcpStream,
+    base: Url,
+    expected_state: String,
+    sender: mpsc::Sender<Url>,
+) {
     let Ok(Some(target)) = tokio::time::timeout(REQUEST_LINE_TIMEOUT, read_target(&mut stream))
         .await
         .unwrap_or(Ok(None))
