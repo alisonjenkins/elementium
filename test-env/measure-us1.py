@@ -331,6 +331,8 @@ def main():
     ap.add_argument("--binary", default=str(ROOT / "target/release/elementium-app"))
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--rooms", type=int, default=200)
+    ap.add_argument("--only", default="fresh,restore,message",
+                    help="comma list of checks to run: fresh, restore, message")
     ap.add_argument("--keep-stack", action="store_true", help="leave docker compose running")
     args = ap.parse_args()
 
@@ -357,12 +359,15 @@ def main():
         room = live_room(p1, p2)
 
         overhead = state_round_trip(binary, work)
-        fresh = fresh_sign_in(binary, work, creds, args.rooms, args.runs)
-        try:
-            rest, gap = restored(binary, work, creds, args.rooms, args.runs)
-        except RuntimeError as err:
-            rest, gap = [], f"seed failed: {err}"
-        msg = message_latency(binary, work, creds, p2, room, args.runs)
+        want = set(args.only.split(","))
+        fresh = fresh_sign_in(binary, work, creds, args.rooms, args.runs) if "fresh" in want else []
+        rest, gap = [], "not run"
+        if "restore" in want:
+            try:
+                rest, gap = restored(binary, work, creds, args.rooms, args.runs)
+            except RuntimeError as err:
+                rest, gap = [], f"seed failed: {err}"
+        msg = message_latency(binary, work, creds, p2, room, args.runs) if "message" in want else []
 
         result = {
             "measured_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
