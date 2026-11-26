@@ -11,7 +11,10 @@
 
 use std::fmt;
 
-use elementium_client::{CorrelationId, ListDiff, RoomSummary, TimelineItem};
+use elementium_client::{
+    CorrelationId, EncryptionStatus, ListDiff, RecoveryKey, RoomSummary, TimelineItem,
+    VerificationState,
+};
 use elementium_platform::{BoxError, BoxFuture, MaybeSend, MaybeSync};
 use zeroize::Zeroizing;
 
@@ -80,6 +83,34 @@ pub struct TimelineUpdate {
     pub diffs: Vec<ListDiff<TimelineItem>>,
 }
 
+/// A step the user takes in a verification flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerificationCommand {
+    /// Accept a request the other side made.
+    Accept,
+    /// Compare emoji.
+    StartSas,
+    /// The emoji match.
+    Confirm,
+    /// The emoji differ.
+    Mismatch,
+    Cancel,
+}
+
+/// What [`ClientPort::poll_verification`] reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerificationUpdate {
+    /// A flow began: we started it, or the other side did. States of the flow follow.
+    Began {
+        /// Empty for self-verification, where the other side is our own other session.
+        other_user_id: String,
+        we_started: bool,
+        is_self: bool,
+    },
+    /// The running flow moved to this state.
+    State(VerificationState),
+}
+
 /// Why a request to the client failed, in words the UI can show. The cause stays in
 /// `source` for the log; it is never put on screen.
 #[derive(Debug, thiserror::Error)]
@@ -99,6 +130,16 @@ pub enum ClientPortError {
         #[source]
         source: BoxError,
     },
+    #[error("The recovery key or passphrase is not valid.")]
+    InvalidRecoveryKey,
+    #[error("This account has no recovery key set up yet.")]
+    NoRecovery,
+    #[error("A key backup already exists on your server. Restore from its recovery key instead.")]
+    BackupExists,
+    #[error("Enter your recovery key or passphrase first.")]
+    EmptyRecoveryKey,
+    #[error("There is no verification to do that on.")]
+    NoVerification,
     #[error("Sign in first.")]
     NotSignedIn,
     #[error("There is no room {room_id}.")]
@@ -168,4 +209,33 @@ pub trait ClientPort: MaybeSend + MaybeSync {
         room_id: String,
         body: String,
     ) -> BoxFuture<'static, Result<(), ClientPortError>>;
+
+    /// Read whether recovery and key backup are set up and whether older history can be read.
+    fn encryption_status(&self) -> BoxFuture<'static, Result<EncryptionStatus, ClientPortError>>;
+
+    /// Ask this account's other sessions to verify this one. The flow shows up through
+    /// [`Self::poll_verification`].
+    fn start_verification(&self) -> BoxFuture<'static, Result<(), ClientPortError>>;
+
+    /// Take a step in the running verification. The new state shows up through
+    /// [`Self::poll_verification`].
+    fn verification_command(
+        &self,
+        command: VerificationCommand,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>>;
+
+    /// The next change to the running verification, or a request that arrived from another
+    /// session or user, or `None` when nothing is waiting. Never blocks.
+    fn poll_verification(&self) -> Option<VerificationUpdate>;
+
+    /// Turn on recovery and key backup, optionally protected by a passphrase. The returned
+    /// key is the only copy; the caller shows it once.
+    fn setup_recovery(
+        &self,
+        passphrase: Option<RecoveryKey>,
+    ) -> BoxFuture<'static, Result<RecoveryKey, ClientPortError>>;
+
+    /// Restore secrets and room keys from a recovery key or the passphrase set with it.
+    fn restore_recovery(&self, key: RecoveryKey)
+    -> BoxFuture<'static, Result<(), ClientPortError>>;
 }

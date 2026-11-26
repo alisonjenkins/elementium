@@ -4,10 +4,15 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use elementium_client::fake::{FakeClient, FakeError, FakeSession};
-use elementium_client::{ListDiff, RoomSummary, TimelineItem};
+use elementium_client::{
+    EncryptionStatus, ListDiff, RecoveryKey, RoomSummary, TimelineItem, VerificationState,
+};
 use elementium_platform::BoxFuture;
 
-use super::{AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, TimelineUpdate};
+use super::{
+    AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, TimelineUpdate,
+    VerificationCommand, VerificationUpdate,
+};
 
 /// A [`ClientPort`] that drives a [`FakeClient`]. Cheap to clone; clones share state, so a
 /// test keeps one to script failures while the app holds another.
@@ -16,6 +21,7 @@ pub struct FakePort {
     client: FakeClient,
     diffs: Arc<Mutex<VecDeque<Vec<ListDiff<RoomSummary>>>>>,
     timeline: Arc<Mutex<OpenTimeline>>,
+    verification: Arc<Mutex<VecDeque<VerificationUpdate>>>,
 }
 
 /// The open room and the diffs not yet polled.
@@ -32,6 +38,7 @@ impl FakePort {
             client,
             diffs: Arc::default(),
             timeline: Arc::default(),
+            verification: Arc::default(),
         }
     }
 
@@ -55,7 +62,10 @@ fn map_error(operation: &'static str, error: FakeError) -> ClientPortError {
         FakeError::NothingToRestore => ClientPortError::NoSavedSession,
         FakeError::SignedOut { .. } => ClientPortError::NotSignedIn,
         FakeError::UnknownRoom { room_id } => ClientPortError::UnknownRoom { room_id },
-        other => ClientPortError::Failed {
+        FakeError::InvalidRecoveryKey => ClientPortError::InvalidRecoveryKey,
+        FakeError::BackupExists => ClientPortError::BackupExists,
+        FakeError::NoVerification => ClientPortError::NoVerification,
+        other @ FakeError::Scripted { .. } => ClientPortError::Failed {
             operation,
             source: Box::new(other),
         },
@@ -167,5 +177,104 @@ impl ClientPort for FakePort {
             }
             Ok(())
         })
+    }
+
+    fn encryption_status(&self) -> BoxFuture<'static, Result<EncryptionStatus, ClientPortError>> {
+        let client = self.client.clone();
+        Box::pin(async move {
+            client
+                .encryption_status()
+                .await
+                .map_err(|error| map_error("Reading the encryption status", error))
+        })
+    }
+
+    fn start_verification(&self) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let client = self.client.clone();
+        let port = self.clone();
+        Box::pin(async move {
+            let state = client
+                .start_verification()
+                .await
+                .map_err(|error| map_error("Starting verification", error))?;
+            port.push_verification(VerificationUpdate::Began {
+                other_user_id: String::new(),
+                we_started: true,
+                is_self: true,
+            });
+            port.push_verification(VerificationUpdate::State(state));
+            Ok(())
+        })
+    }
+
+    fn verification_command(
+        &self,
+        command: VerificationCommand,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let client = self.client.clone();
+        let port = self.clone();
+        Box::pin(async move {
+            let state = match command {
+                VerificationCommand::Accept => client.accept_verification().await,
+                VerificationCommand::StartSas => client.start_sas().await,
+                VerificationCommand::Confirm => client.confirm_verification().await,
+                VerificationCommand::Mismatch => client.mismatch_verification().await,
+                VerificationCommand::Cancel => client.cancel_verification().await,
+            }
+            .map_err(|error| map_error("Verifying", error))?;
+            port.push_verification(VerificationUpdate::State(state));
+            Ok(())
+        })
+    }
+
+    fn poll_verification(&self) -> Option<VerificationUpdate> {
+        if let Some(other_user_id) = self.client.take_incoming_verification() {
+            self.push_verification(VerificationUpdate::Began {
+                other_user_id,
+                we_started: false,
+                is_self: false,
+            });
+            self.push_verification(VerificationUpdate::State(VerificationState::Requested));
+        }
+        self.verification
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+    }
+
+    fn setup_recovery(
+        &self,
+        passphrase: Option<RecoveryKey>,
+    ) -> BoxFuture<'static, Result<RecoveryKey, ClientPortError>> {
+        let client = self.client.clone();
+        Box::pin(async move {
+            client
+                .setup_recovery(passphrase.as_ref().map(RecoveryKey::expose))
+                .await
+                .map(RecoveryKey::new)
+                .map_err(|error| map_error("Setting up the key backup", error))
+        })
+    }
+
+    fn restore_recovery(
+        &self,
+        key: RecoveryKey,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let client = self.client.clone();
+        Box::pin(async move {
+            client
+                .recover(key.expose())
+                .await
+                .map_err(|error| map_error("Restoring from the recovery key", error))
+        })
+    }
+}
+
+impl FakePort {
+    fn push_verification(&self, update: VerificationUpdate) {
+        self.verification
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back(update);
     }
 }

@@ -17,6 +17,14 @@ use elementium_client::{RoomSummary, TimelineItem, apply_diffs};
 use crate::client_port::{AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn};
 use crate::runtime::AsyncBridge;
 
+mod encryption;
+
+pub use encryption::{
+    EncryptionBridgePlugin, RecoveryBusy, RecoveryFlow, RefreshEncryptionRequested,
+    RestoreRecoveryRequested, SetupRecoveryRequested, StartVerificationRequested,
+    VerificationCommandRequested, VerificationFlow, VerificationSession,
+};
+
 /// The port the app talks to. `Send + Sync` because Bevy stores resources across threads.
 #[derive(Resource, Clone)]
 pub struct ClientHandle(Arc<dyn ClientPort + Send + Sync>);

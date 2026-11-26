@@ -13,6 +13,7 @@ use bevy::prelude::*;
 
 use crate::client_bridge::{AuthState, BridgeSet, RoomOpenState};
 use crate::ui::composer::ComposerInput;
+use crate::ui::recovery::RecoveryInput;
 use crate::ui::save_diagnostics::SaveDiagnostics;
 use crate::ui::sign_in::SignInField;
 
@@ -25,6 +26,10 @@ pub enum FocusStop {
     RoomList,
     Timeline,
     Composer,
+    /// The verification panel, while it is open.
+    Verification,
+    /// The recovery panel, while it is open: its text field has the keyboard.
+    Recovery,
 }
 
 impl FocusStop {
@@ -39,7 +44,11 @@ impl FocusStop {
             Self::Homeserver => Some(SignInField::Homeserver),
             Self::Username => Some(SignInField::Username),
             Self::Password => Some(SignInField::Password),
-            Self::RoomList | Self::Timeline | Self::Composer => None,
+            Self::RoomList
+            | Self::Timeline
+            | Self::Composer
+            | Self::Verification
+            | Self::Recovery => None,
         }
     }
 
@@ -70,6 +79,13 @@ impl Default for UiFocus {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FocusSet;
 
+/// Which of the optional panels are open. An open panel is a stop; a closed one is not.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct OpenPanels {
+    pub verification: bool,
+    pub recovery: bool,
+}
+
 /// The stops Tab walks, in order. The timeline and the composer exist once a room is open.
 #[must_use]
 pub const fn stops(signed_in: bool, room_open: bool) -> &'static [FocusStop] {
@@ -81,11 +97,44 @@ pub const fn stops(signed_in: bool, room_open: bool) -> &'static [FocusStop] {
     }
 }
 
+/// [`stops`] plus the open panels, which only exist while signed in.
+#[must_use]
+pub fn stops_with(signed_in: bool, room_open: bool, panels: OpenPanels) -> Vec<FocusStop> {
+    let mut all = stops(signed_in, room_open).to_vec();
+    if signed_in {
+        if panels.verification {
+            all.push(FocusStop::Verification);
+        }
+        if panels.recovery {
+            all.push(FocusStop::Recovery);
+        }
+    }
+    all
+}
+
 /// The stop after `current` (or before it, when `backwards`), wrapping around. A `current`
 /// that is not a stop now starts at the first (or last) one.
 #[must_use]
 pub fn step(current: FocusStop, signed_in: bool, room_open: bool, backwards: bool) -> FocusStop {
-    let all = stops(signed_in, room_open);
+    step_with(
+        current,
+        signed_in,
+        room_open,
+        OpenPanels::default(),
+        backwards,
+    )
+}
+
+/// [`step`] over [`stops_with`].
+#[must_use]
+pub fn step_with(
+    current: FocusStop,
+    signed_in: bool,
+    room_open: bool,
+    panels: OpenPanels,
+    backwards: bool,
+) -> FocusStop {
+    let all = stops_with(signed_in, room_open, panels);
     let last = all.len().saturating_sub(1);
     let index = all.iter().position(|stop| *stop == current);
     let next = match (index, backwards) {
@@ -101,7 +150,18 @@ pub fn step(current: FocusStop, signed_in: bool, room_open: bool, backwards: boo
 /// The stop `current` must give way to when the screen changed under it, or `current`.
 #[must_use]
 pub fn settle(current: FocusStop, signed_in: bool, room_open: bool) -> FocusStop {
-    if stops(signed_in, room_open).contains(&current) {
+    settle_with(current, signed_in, room_open, OpenPanels::default())
+}
+
+/// [`settle`] over [`stops_with`].
+#[must_use]
+pub fn settle_with(
+    current: FocusStop,
+    signed_in: bool,
+    room_open: bool,
+    panels: OpenPanels,
+) -> FocusStop {
+    if stops_with(signed_in, room_open, panels).contains(&current) {
         current
     } else if signed_in {
         FocusStop::RoomList
@@ -117,6 +177,7 @@ pub struct FocusPlugin;
 impl Plugin for FocusPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<UiFocus>()
+            .init_resource::<OpenPanels>()
             .init_resource::<InputFocus>()
             .add_message::<SaveDiagnostics>()
             .add_systems(
@@ -137,15 +198,17 @@ fn ctrl(keys: &ButtonInput<KeyCode>) -> bool {
 }
 
 // Bevy systems take their parameters by value.
-#[allow(clippy::needless_pass_by_value)]
+#[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)]
 fn update_focus(
     keys: Res<ButtonInput<KeyCode>>,
     auth: Res<AuthState>,
     open: Res<RoomOpenState>,
+    panels: Res<OpenPanels>,
     mut ui: ResMut<UiFocus>,
     mut input: ResMut<InputFocus>,
     fields: Query<(Entity, &SignInField)>,
     composers: Query<Entity, With<ComposerInput>>,
+    recovery_inputs: Query<Entity, With<RecoveryInput>>,
 ) {
     let signed_in = matches!(*auth, AuthState::SignedIn(_));
     let room_open = matches!(*open, RoomOpenState::Open(_));
@@ -162,6 +225,11 @@ fn update_focus(
                 .map(|(_, field)| FocusStop::of_field(*field))
                 .ok()
                 .or_else(|| composers.contains(entity).then_some(FocusStop::Composer))
+                .or_else(|| {
+                    recovery_inputs
+                        .contains(entity)
+                        .then_some(FocusStop::Recovery)
+                })
         });
         if let Some(clicked) = clicked {
             stop = clicked;
@@ -169,10 +237,11 @@ fn update_focus(
     }
     let mut moved = false;
     if tab {
-        stop = step(
-            settle(stop, signed_in, room_open),
+        stop = step_with(
+            settle_with(stop, signed_in, room_open, *panels),
             signed_in,
             room_open,
+            *panels,
             shift(&keys),
         );
         moved = true;
@@ -180,7 +249,7 @@ fn update_focus(
         stop = FocusStop::RoomList;
         moved = true;
     }
-    stop = settle(stop, signed_in, room_open);
+    stop = settle_with(stop, signed_in, room_open, *panels);
     moved |= stop != ui.stop;
     if stop != ui.stop {
         ui.stop = stop;
@@ -190,6 +259,7 @@ fn update_focus(
     }
     let target = match stop {
         FocusStop::Composer => composers.iter().next(),
+        FocusStop::Recovery => recovery_inputs.iter().next(),
         _ => stop.sign_in_field().and_then(|wanted| {
             fields
                 .iter()

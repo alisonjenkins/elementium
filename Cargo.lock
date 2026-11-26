@@ -4428,6 +4428,7 @@ dependencies = [
  "elementium-screen",
  "elementium-types",
  "elementium-webrtc",
+ "futures-util",
  "log",
  "openxr",
  "regex",

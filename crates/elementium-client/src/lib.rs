@@ -38,7 +38,7 @@ pub use timeline::{
     TimelineItem, TimelineSender, Trust, UtdReason, map_content, map_send_state, map_timeline_item,
     map_trust, map_utd_reason,
 };
-pub use verification::{StateStream, VerificationHandle, VerificationState};
+pub use verification::{IncomingRequests, StateStream, VerificationHandle, VerificationState};
 
 /// Where the client keeps its state.
 #[cfg(not(target_arch = "wasm32"))]
