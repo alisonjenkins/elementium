@@ -272,6 +272,7 @@ pub(crate) fn secrets_file_path() -> Result<PathBuf> {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -322,5 +323,104 @@ mod tests {
         )?;
 
         Ok(())
+    }
+
+    fn unsafe_reason(result: &Result<()>) -> Option<&'static str> {
+        match result {
+            Err(SecretStoreError::UnsafePath { reason, .. }) => Some(*reason),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_missing_path_is_safe_because_it_will_be_created() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("absent.enc");
+        assert!(ensure_safe_secrets_path(&missing).is_ok());
+    }
+
+    #[test]
+    fn a_regular_file_owned_by_us_is_safe() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("secrets.enc");
+        fs::write(&path, b"data").expect("write");
+        assert!(ensure_safe_secrets_path(&path).is_ok());
+    }
+
+    #[test]
+    fn a_directory_at_the_path_is_refused_as_not_a_regular_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            unsafe_reason(&ensure_safe_secrets_path(dir.path())),
+            Some("it is not a regular file")
+        );
+    }
+
+    #[test]
+    fn a_path_under_a_regular_file_is_an_io_error_not_a_pass() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let blocker = dir.path().join("blocker");
+        fs::write(&blocker, b"not a directory").expect("write");
+        let beneath = blocker.join("secrets.enc");
+        let result = ensure_safe_secrets_path(&beneath);
+        assert!(
+            matches!(result, Err(SecretStoreError::Io(_))),
+            "a metadata error other than NotFound must surface, got {result:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_at_the_path_is_refused_and_not_followed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("target.enc");
+        fs::write(&target, b"data").expect("write");
+        let link = dir.path().join("secrets.enc");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        assert_eq!(
+            unsafe_reason(&ensure_safe_secrets_path(&link)),
+            Some("it is a symlink")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_owned_by_another_user_is_refused_and_root_owned_is_not_ours() {
+        // `/` is owned by root. Only a non-root test run can see it as foreign; a root run
+        // owns it, so the assertion is skipped there rather than made to fail.
+        let euid = rustix::process::geteuid().as_raw();
+        if euid == 0 {
+            return;
+        }
+        let meta = fs::metadata("/").expect("stat /");
+        assert!(!owned_by_current_user(&meta), "root's / read as ours");
+        assert_eq!(
+            unsafe_reason(&ensure_safe_secrets_path(Path::new("/"))),
+            Some("it is not a regular file"),
+            "/ is a directory, so the type check fires before ownership"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_we_created_is_owned_by_the_current_user() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("ours.enc");
+        fs::write(&path, b"data").expect("write");
+        let meta = fs::symlink_metadata(&path).expect("stat");
+        assert!(owned_by_current_user(&meta));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn set_owner_only_restricts_the_file_to_mode_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("loose.enc");
+        fs::write(&path, b"data").expect("write");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod");
+        set_owner_only(&path).expect("set_owner_only");
+        let mode = fs::metadata(&path).expect("stat").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }
