@@ -8,8 +8,8 @@
 use std::sync::Arc;
 
 use matrix_sdk::Room;
+use matrix_sdk::ruma::events::room::message::{MessageType, RoomMessageEventContent};
 use matrix_sdk_base::crypto::types::events::UtdCause;
-use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
 use matrix_sdk_ui::timeline::{
     EncryptedMessage, EventSendState, EventTimelineItem, MsgLikeKind, RoomExt as _, Timeline,
     TimelineDetails, TimelineEventItemId, TimelineEventShieldState, TimelineItemContent,
@@ -62,11 +62,19 @@ pub struct Sender {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ItemContent {
-    Text { body: String },
-    Notice { body: String },
-    Emote { body: String },
+    Text {
+        body: String,
+    },
+    Notice {
+        body: String,
+    },
+    Emote {
+        body: String,
+    },
     /// Shown as a one-line placeholder naming the type.
-    Unsupported { event_type: String },
+    Unsupported {
+        event_type: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,22 +118,60 @@ pub enum SendState {
 /// Map the SDK's send state of a local echo.
 #[must_use]
 pub fn map_send_state(state: &EventSendState) -> SendState {
-    let _ = state;
-    SendState::Sent
+    match state {
+        EventSendState::NotSentYet { .. } => SendState::Sending,
+        EventSendState::SendingFailed { error, .. } => SendState::Failed {
+            error: error.to_string(),
+        },
+        EventSendState::Sent { .. } => SendState::Sent,
+    }
 }
 
 /// Map the SDK's shield state to a trust level.
 #[must_use]
 pub const fn map_trust(shield: TimelineEventShieldState) -> Trust {
-    let _ = shield;
-    Trust::Warning
+    match shield {
+        TimelineEventShieldState::None => Trust::Trusted,
+        TimelineEventShieldState::Grey { .. } => Trust::Unverified,
+        TimelineEventShieldState::Red { .. } => Trust::Warning,
+    }
 }
 
 /// Map the SDK's best guess at why an event is undecryptable.
 #[must_use]
 pub const fn map_utd_reason(cause: UtdCause) -> UtdReason {
-    let _ = cause;
-    UtdReason::MissingKey
+    match cause {
+        UtdCause::Unknown => UtdReason::MissingKey,
+        UtdCause::SentBeforeWeJoined => UtdReason::SentBeforeJoined,
+        UtdCause::VerificationViolation => UtdReason::VerificationViolation,
+        UtdCause::UnsignedDevice => UtdReason::UnsignedDevice,
+        UtdCause::UnknownDevice => UtdReason::UnknownDevice,
+        UtdCause::HistoricalMessageAndBackupIsDisabled => UtdReason::HistoricalNoBackup,
+        UtdCause::WithheldForUnverifiedOrInsecureDevice => UtdReason::WithheldUnverifiedDevice,
+        UtdCause::WithheldBySender => UtdReason::WithheldBySender,
+        UtdCause::HistoricalMessageAndDeviceIsUnverified => UtdReason::HistoricalUnverifiedDevice,
+    }
+}
+
+fn unsupported(event_type: impl Into<String>) -> ItemContent {
+    ItemContent::Unsupported {
+        event_type: event_type.into(),
+    }
+}
+
+fn map_message(msgtype: &MessageType) -> ItemContent {
+    match msgtype {
+        MessageType::Text(text) => ItemContent::Text {
+            body: text.body.clone(),
+        },
+        MessageType::Notice(notice) => ItemContent::Notice {
+            body: notice.body.clone(),
+        },
+        MessageType::Emote(emote) => ItemContent::Emote {
+            body: emote.body.clone(),
+        },
+        other => unsupported(other.msgtype()),
+    }
 }
 
 /// Map an item's content. `trust` is `Some` when the SDK holds encryption info for the event,
@@ -135,45 +181,99 @@ pub fn map_content(
     content: &TimelineItemContent,
     trust: Option<Trust>,
 ) -> (ItemContent, Decryption) {
-    let _ = (content, trust);
-    (
-        ItemContent::Unsupported {
-            event_type: String::new(),
+    let decryption = trust.map_or(Decryption::Plain, |trust| Decryption::Decrypted { trust });
+    match content {
+        TimelineItemContent::MsgLike(msg) => match &msg.kind {
+            MsgLikeKind::Message(message) => (map_message(message.msgtype()), decryption),
+            MsgLikeKind::UnableToDecrypt(encrypted) => {
+                let reason = match encrypted {
+                    EncryptedMessage::MegolmV1AesSha2 { cause, .. } => map_utd_reason(*cause),
+                    EncryptedMessage::OlmV1Curve25519AesSha2 { .. } | EncryptedMessage::Unknown => {
+                        UtdReason::MissingKey
+                    }
+                };
+                (
+                    unsupported("m.room.encrypted"),
+                    Decryption::UnableToDecrypt { reason },
+                )
+            }
+            MsgLikeKind::Sticker(_) => (unsupported("m.sticker"), decryption),
+            MsgLikeKind::Poll(_) => (unsupported("m.poll.start"), decryption),
+            MsgLikeKind::Redacted => (unsupported("redacted"), decryption),
+            MsgLikeKind::Other(other) => (unsupported(other.event_type().to_string()), decryption),
+            MsgLikeKind::LiveLocation(_) => (unsupported("m.beacon_info"), decryption),
         },
-        Decryption::Plain,
-    )
+        TimelineItemContent::MembershipChange(_) | TimelineItemContent::ProfileChange(_) => {
+            (unsupported("m.room.member"), decryption)
+        }
+        TimelineItemContent::OtherState(state) => (
+            unsupported(state.content().event_type().to_string()),
+            decryption,
+        ),
+        TimelineItemContent::FailedToParseMessageLike { event_type, .. } => {
+            (unsupported(event_type.to_string()), decryption)
+        }
+        TimelineItemContent::FailedToParseState { event_type, .. } => {
+            (unsupported(event_type.to_string()), decryption)
+        }
+        TimelineItemContent::CallInvite => (unsupported("m.call.invite"), decryption),
+        TimelineItemContent::RtcNotification { .. } => {
+            (unsupported("m.rtc.notification"), decryption)
+        }
+    }
 }
 
-/// Map one SDK timeline item.
+/// Map one SDK timeline item. The id is the SDK's unique id, which stays the same when a local
+/// echo becomes the remote event and when an undecryptable event is decrypted.
 #[must_use]
 pub fn map_timeline_item(item: &matrix_sdk_ui::timeline::TimelineItem) -> TimelineItem {
-    let _ = (item, map_event_item);
+    let body = match item.kind() {
+        TimelineItemKind::Event(event) => ItemBody::Event(Box::new(map_event_item(event))),
+        TimelineItemKind::Virtual(VirtualTimelineItem::DateDivider(timestamp)) => {
+            ItemBody::DateDivider {
+                timestamp_ms: u64::from(timestamp.0),
+            }
+        }
+        TimelineItemKind::Virtual(VirtualTimelineItem::ReadMarker) => ItemBody::ReadMarker,
+        TimelineItemKind::Virtual(VirtualTimelineItem::TimelineStart) => ItemBody::TimelineStart,
+    };
     TimelineItem {
-        id: String::new(),
-        body: ItemBody::ReadMarker,
+        id: item.unique_id().0.clone(),
+        body,
     }
 }
 
 fn map_event_item(item: &EventTimelineItem) -> EventItem {
-    let _ = (item, TimelineDetails::<()>::Unavailable, TimelineEventItemId::TransactionId);
-    unreachable_stub()
-}
-
-fn unreachable_stub() -> EventItem {
+    let event_ref = match item.identifier() {
+        TimelineEventItemId::EventId(event_id) => EventRef::Remote {
+            event_id: event_id.to_string(),
+        },
+        TimelineEventItemId::TransactionId(transaction_id) => EventRef::LocalEcho {
+            transaction_id: transaction_id.to_string(),
+        },
+    };
+    let display_name = match item.sender_profile() {
+        TimelineDetails::Ready(profile) => profile.display_name.clone(),
+        _ => None,
+    };
+    let trust = item
+        .encryption_info()
+        .map(|_| map_trust(item.get_shield(false)));
+    let (content, decryption) = map_content(item.content(), trust);
+    // Our own remote events carry no SDK send state; they were accepted by definition.
+    let send_state = item
+        .is_own()
+        .then(|| item.send_state().map_or(SendState::Sent, map_send_state));
     EventItem {
-        event_ref: EventRef::Remote {
-            event_id: String::new(),
-        },
+        event_ref,
         sender: Sender {
-            user_id: String::new(),
-            display_name: None,
+            user_id: item.sender().to_string(),
+            display_name,
         },
-        timestamp_ms: 0,
-        content: ItemContent::Unsupported {
-            event_type: String::new(),
-        },
-        decryption: Decryption::Plain,
-        send_state: None,
+        timestamp_ms: u64::from(item.timestamp().0),
+        content,
+        decryption,
+        send_state,
     }
 }
 
@@ -258,7 +358,9 @@ impl TimelineHandle {
 async fn forward_timeline(
     items: matrix_sdk_ui::eyeball_im::Vector<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
     stream: impl futures_util::Stream<
-        Item = Vec<matrix_sdk_ui::eyeball_im::VectorDiff<Arc<matrix_sdk_ui::timeline::TimelineItem>>>,
+        Item = Vec<
+            matrix_sdk_ui::eyeball_im::VectorDiff<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
+        >,
     >,
     tx: mpsc::UnboundedSender<Vec<ListDiff<TimelineItem>>>,
 ) {
@@ -280,13 +382,3 @@ async fn forward_timeline(
         }
     }
 }
-
-// Silence unused imports until the mapping is written.
-const _: fn() = || {
-    let _ = (
-        None::<&EncryptedMessage>,
-        None::<&MsgLikeKind>,
-        None::<&TimelineItemKind>,
-        None::<&VirtualTimelineItem>,
-    );
-};
