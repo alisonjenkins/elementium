@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use matrix_sdk::Room;
+use matrix_sdk::ruma::RoomId;
 use matrix_sdk::ruma::events::room::message::{MessageType, RoomMessageEventContent};
 use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk_ui::timeline::{
@@ -334,10 +335,17 @@ impl TimelineHandle {
         room_id: &str,
         session_id: &CorrelationId,
     ) -> Result<Self, TimelineError> {
-        let _ = (signed_in, session_id);
-        Err(TimelineError::UnknownRoom {
+        let id = RoomId::parse(room_id).map_err(|source| TimelineError::InvalidRoomId {
             room_id: room_id.to_owned(),
-        })
+            source,
+        })?;
+        let room = signed_in
+            .client
+            .get_room(&id)
+            .ok_or_else(|| TimelineError::UnknownRoom {
+                room_id: room_id.to_owned(),
+            })?;
+        Self::open(&room, session_id).await
     }
 
     /// Load up to `events` older events. Returns `true` when the start of the room is reached.
