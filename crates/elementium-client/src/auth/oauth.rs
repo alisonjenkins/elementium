@@ -84,7 +84,6 @@ where
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use elementium_platform::SecretStore;
-    use matrix_sdk::Client;
     use matrix_sdk::authentication::oauth::registration::{
         ApplicationType, ClientMetadata, Localized, OAuthGrantType,
     };
@@ -93,7 +92,7 @@ mod native {
 
     use super::OAuthSignInRequest;
     use crate::auth::loopback::Loopback;
-    use crate::auth::new_store_passphrase;
+    use crate::auth::{log_out_best_effort, new_store_passphrase};
     use crate::error::{OAuthSignInError, OpenBrowserError};
     use crate::session::passphrase_text;
     use crate::{
@@ -195,7 +194,7 @@ mod native {
         tracing::info!(user_id = %session.meta.user_id, device_id = %session.meta.device_id, "signed in");
 
         if let Err(source) = session.save(secrets).await {
-            log_out_unsaved_device(&client).await;
+            log_out_best_effort(&client, "the new device stays on the account").await;
             drop(client);
             return Err(OAuthSignInError::Save {
                 user_id: session.meta.user_id,
@@ -227,13 +226,6 @@ mod native {
             }),
             Ok(Err(source)) => Err(OAuthSignInError::Redirect { source }),
             Ok(Ok(url)) => Ok(url),
-        }
-    }
-
-    /// The new device is useless without its saved secret, so do not leave it on the account.
-    async fn log_out_unsaved_device(client: &Client) {
-        if let Err(error) = client.oauth().logout().await {
-            tracing::warn!(%error, "could not log out a device whose session was not saved");
         }
     }
 }

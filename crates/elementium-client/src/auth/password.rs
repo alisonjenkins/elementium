@@ -3,11 +3,10 @@
 use std::fmt;
 
 use elementium_platform::SecretStore;
-use matrix_sdk::Client;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use tracing::Instrument;
 
-use crate::auth::{discard_new_store, new_store_passphrase, store_is_new};
+use crate::auth::{discard_new_store, log_out_best_effort, new_store_passphrase, store_is_new};
 use crate::error::PasswordSignInError;
 use crate::session::passphrase_text;
 use crate::{AccountSession, AuthKind, SessionMeta, SessionSecrets, SignedIn, StoreLocation};
@@ -131,7 +130,7 @@ async fn sign_in(
     tracing::info!(user_id = %session.meta.user_id, device_id = %session.meta.device_id, "signed in");
 
     if let Err(source) = session.save(secrets).await {
-        log_out_unsaved_device(&client).await;
+        log_out_best_effort(&client, "the new device stays on the account").await;
         drop(client);
         return Err(PasswordSignInError::Save {
             user_id: session.meta.user_id,
@@ -139,11 +138,4 @@ async fn sign_in(
         });
     }
     Ok(SignedIn { session, client })
-}
-
-/// The new device is useless without its saved secret, so do not leave it on the account.
-async fn log_out_unsaved_device(client: &Client) {
-    if let Err(error) = client.matrix_auth().logout().await {
-        tracing::warn!(%error, "could not log out a device whose session was not saved");
-    }
 }
