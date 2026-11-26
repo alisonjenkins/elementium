@@ -271,12 +271,20 @@ test-crate crate:
     cargo test -p {{crate}}
 
 # Check all code compiles, and that a release build of the app stays statically linked
-check: check-release-static
+check: check-release-static check-no-platform-cfg check-crate-boundaries
     cargo check --workspace
 
 # Fail if the release app links the Bevy dylib (the `dev` feature must never ship)
 check-release-static:
     ./scripts/check-release-static.sh
+
+# Fail if a platform cfg appears in elementium-app outside platform.rs (constitution VI)
+check-no-platform-cfg:
+    ./scripts/check-no-platform-cfg.sh
+
+# Fail if bevy leaks out of elementium-app or elementium-app depends on matrix-sdk (constitution VI)
+check-crate-boundaries:
+    ./scripts/check-crate-boundaries.sh
 
 # Run clippy lints
 lint:
