@@ -297,6 +297,12 @@ def message_latency(binary, work, creds, p2, room, n):
         app.cmd("sign_in", homeserver=HS, user=creds["user"], password=creds["password"])
         if wait_rooms(app, 1, ROOM_LIST_WAIT) is None:
             raise RuntimeError("room list never loaded")
+        # The list can hold other rooms before the one under test has synced in.
+        deadline = time.monotonic() + ROOM_LIST_WAIT
+        while all(r.get("id") != room for r in app.state()["rooms"]):
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"room {room} never reached the room list")
+            time.sleep(POLL)
         app.cmd("open_room", room_id=room)
         for i in range(n):
             body = f"sc003 probe {i} {secrets.token_hex(4)}"
