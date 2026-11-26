@@ -16,6 +16,8 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 # Clears the typed password once it has been handed to the client (constitution IV).
 zeroize = "1"
+# Polls the verification state stream without blocking (client_port/real.rs).
+futures-util = { workspace = true }
 
 # The examples that decode video use the codec crate, which links C libraries that do not
 # exist for wasm; the wasm build of spike_timeline must not pull them in.

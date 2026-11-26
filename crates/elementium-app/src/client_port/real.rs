@@ -3,9 +3,14 @@
 //! The `SignedIn` account, the sync service and the room-list stream stay inside this type;
 //! only plain data leaves it.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use futures_util::{FutureExt, StreamExt};
+
 use elementium_client::{
+    EncryptionStatus, RecoveryKey, RecoveryRestoreError, RecoverySetupError, StateStream,
+    IncomingRequests, VerificationHandle, recovery, verification,
     ListDiff, PasswordCredentials, PasswordSignInError, RoomListUpdates, RoomSummary, SessionMeta,
     SessionRestoreError, SignedIn, StoreLocation, SyncHandle, TimelineError, TimelineHandle,
     TimelineSender, sign_in_with_password,
@@ -13,7 +18,8 @@ use elementium_client::{
 use elementium_platform::{BoxFuture, SecretStore};
 
 use super::{
-    AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, TimelineUpdate, cause,
+    AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, TimelineUpdate,
+    VerificationCommand, VerificationUpdate, cause,
 };
 
 /// What [`RealPort`] needs from the platform.
@@ -41,6 +47,9 @@ struct Live {
     sync: Arc<SyncHandle>,
     rooms: Option<RoomListUpdates>,
     timeline: Option<OpenTimeline>,
+    verification: Option<ActiveVerification>,
+    incoming: IncomingRequests,
+    pending: VecDeque<VerificationUpdate>,
 }
 
 struct Inner {
@@ -77,6 +86,14 @@ impl Inner {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The signed-in account, cloned out so a future can use it without the lock.
+    fn signed_in(&self) -> Result<SignedIn, ClientPortError> {
+        self.live()
+            .as_ref()
+            .map(|live| live.signed_in.clone())
+            .ok_or(ClientPortError::NotSignedIn)
+    }
+
     /// Start syncing for `signed_in` and keep it as the live session.
     async fn go_live(&self, signed_in: SignedIn) -> Result<AccountInfo, ClientPortError> {
         let info = AccountInfo {
@@ -90,10 +107,14 @@ impl Inner {
                 source: cause(&source),
             })?;
         sync.start().await;
+        let incoming = verification::incoming_requests(&signed_in.client, &signed_in.session_id);
         *self.live() = Some(Live {
             signed_in,
             sync: Arc::new(sync),
             rooms: None,
+            verification: None,
+            incoming,
+            pending: VecDeque::new(),
             timeline: None,
         });
         Ok(info)
@@ -263,6 +284,150 @@ impl ClientPort for RealPort {
                 .map_err(|error| map_timeline("Sending the message", &room_id, &error))
         })
     }
+
+    fn encryption_status(&self) -> BoxFuture<'static, Result<EncryptionStatus, ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let signed_in = inner.signed_in()?;
+            Ok(recovery::status(&signed_in.client, &signed_in.session_id).await)
+        })
+    }
+
+    fn start_verification(&self) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let signed_in = inner.signed_in()?;
+            let own = signed_in.session.meta.user_id.clone();
+            let handle =
+                VerificationHandle::request_user(&signed_in.client, &signed_in.session_id, &own)
+                    .await
+                    .map_err(|error| ClientPortError::Failed {
+                        operation: "Starting verification",
+                        source: cause(&error),
+                    })?;
+            if let Some(live) = inner.live().as_mut() {
+                live.pending.push_back(VerificationUpdate::Began {
+                    other_user_id: String::new(),
+                    we_started: true,
+                    is_self: true,
+                });
+                live.verification = Some(ActiveVerification {
+                    states: handle.states(),
+                    handle,
+                });
+            }
+            Ok(())
+        })
+    }
+
+    fn verification_command(
+        &self,
+        command: VerificationCommand,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let handle = inner
+                .live()
+                .as_ref()
+                .ok_or(ClientPortError::NotSignedIn)?
+                .verification
+                .as_ref()
+                .map(|active| active.handle.clone())
+                .ok_or(ClientPortError::NoVerification)?;
+            let done = match command {
+                VerificationCommand::Accept => handle.accept().await,
+                VerificationCommand::StartSas => handle.start_sas().await,
+                VerificationCommand::Confirm => handle.confirm().await,
+                VerificationCommand::Mismatch => handle.mismatch().await,
+                VerificationCommand::Cancel => handle.cancel().await,
+            };
+            done.map_err(|error| ClientPortError::Failed {
+                operation: "Verifying",
+                source: cause(&error),
+            })
+        })
+    }
+
+    fn poll_verification(&self) -> Option<VerificationUpdate> {
+        let mut guard = self.inner.live();
+        let live = guard.as_mut()?;
+        if let Some(update) = live.pending.pop_front() {
+            return Some(update);
+        }
+        if let Ok(handle) = live.incoming.try_recv() {
+            // A flow that is still running keeps the screen; the newer request is dropped.
+            if live.verification.is_some() {
+                tracing::info!("verification request ignored: another flow is running");
+            } else {
+                let update = VerificationUpdate::Began {
+                    other_user_id: handle.other_user_id(),
+                    we_started: handle.we_started(),
+                    is_self: handle.is_self_verification(),
+                };
+                live.verification = Some(ActiveVerification {
+                    states: handle.states(),
+                    handle,
+                });
+                return Some(update);
+            }
+        }
+        let active = live.verification.as_mut()?;
+        match active.states.next().now_or_never() {
+            Some(Some(state)) => {
+                if state.is_terminal() {
+                    live.verification = None;
+                }
+                Some(VerificationUpdate::State(state))
+            }
+            Some(None) => {
+                live.verification = None;
+                None
+            }
+            None => None,
+        }
+    }
+
+    fn setup_recovery(
+        &self,
+        passphrase: Option<RecoveryKey>,
+    ) -> BoxFuture<'static, Result<RecoveryKey, ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let signed_in = inner.signed_in()?;
+            recovery::setup(&signed_in.client, &signed_in.session_id, passphrase.as_ref())
+                .await
+                .map_err(|error| match error {
+                    RecoverySetupError::BackupExists => ClientPortError::BackupExists,
+                    other @ RecoverySetupError::Setup { .. } => ClientPortError::Failed {
+                        operation: "Setting up the key backup",
+                        source: cause(&other),
+                    },
+                })
+        })
+    }
+
+    fn restore_recovery(&self, key: RecoveryKey) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let signed_in = inner.signed_in()?;
+            recovery::restore(&signed_in.client, &signed_in.session_id, &key)
+                .await
+                .map_err(|error| match error {
+                    RecoveryRestoreError::InvalidKey => ClientPortError::InvalidRecoveryKey,
+                    RecoveryRestoreError::NoRecovery => ClientPortError::NoRecovery,
+                    other @ RecoveryRestoreError::Restore { .. } => ClientPortError::Failed {
+                        operation: "Restoring from the recovery key",
+                        source: cause(&other),
+                    },
+                })
+        })
+    }
+}
+
+/// The verification in progress and the stream of its states.
+struct ActiveVerification {
+    handle: VerificationHandle,
+    states: StateStream,
 }
 
 fn map_timeline(operation: &'static str, room_id: &str, error: &TimelineError) -> ClientPortError {
