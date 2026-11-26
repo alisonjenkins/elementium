@@ -7,10 +7,16 @@
 #
 # Prints a JSON blob the harness consumes: user ids, access tokens, device ids and
 # the room id.
+#
+# ROOMS=<n> (off by default) also tops tester1 up to n joined rooms, for the room-list
+# timing checks. It counts what tester1 has already joined and creates only the shortfall,
+# so a re-run adds nothing; the output then carries a "joined_rooms" count.
 set -euo pipefail
 
 HS="${HS:-http://localhost:8008}"
 COUNT="${COUNT:-3}"
+ROOMS="${ROOMS:-0}"
+ROOM_PARALLEL="${ROOM_PARALLEL:-8}"
 
 register() {
   local user="$1" pass="$2" body
@@ -71,16 +77,40 @@ for u in "${USERS[@]:1}"; do
     -H "Authorization: Bearer $(token_of "$u")"
 done
 
-python3 - "$ROOM" "${USERS[@]}" <<'PY'
-import sys, json
+joined_count() {
+  curl -s "$HS/_matrix/client/v3/joined_rooms" -H "Authorization: Bearer $OWNER_TOKEN" \
+    | python3 -c 'import sys,json; print(len(json.load(sys.stdin)["joined_rooms"]))'
+}
+
+JOINED=""
+if [[ "$ROOMS" =~ ^[0-9]+$ && "$ROOMS" -gt 0 ]]; then
+  have=$(joined_count)
+  need=$((ROOMS - have))
+  if [[ "$need" -gt 0 ]]; then
+    echo "creating $need rooms ($have already joined, target $ROOMS)" >&2
+    export HS OWNER_TOKEN
+    seq 1 "$need" | xargs -P "$ROOM_PARALLEL" -I{} sh -c \
+      'curl -sf -o /dev/null -X POST "$HS/_matrix/client/v3/createRoom" \
+         -H "Authorization: Bearer $OWNER_TOKEN" -H "Content-Type: application/json" \
+         -d "{\"preset\":\"private_chat\",\"name\":\"Timing room {}\"}" \
+       || { echo "createRoom {} failed" >&2; exit 255; }'
+  fi
+  JOINED=$(joined_count)
+fi
+
+JOINED="$JOINED" python3 - "$ROOM" "${USERS[@]}" <<'PY'
+import os, sys, json
 room = sys.argv[1]
 users = [json.loads(u) for u in sys.argv[2:]]
-print(json.dumps({
+out = {
     "homeserver": "http://localhost:8008",
     "room_id": room,
     "participants": [
         {"user_id": u["user_id"], "access_token": u["access_token"], "device_id": u["device_id"]}
         for u in users
     ],
-}, indent=2))
+}
+if os.environ.get("JOINED"):
+    out["joined_rooms"] = int(os.environ["JOINED"])
+print(json.dumps(out, indent=2))
 PY
