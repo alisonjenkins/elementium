@@ -6,6 +6,5 @@ pub mod logging;
 pub mod platform;
 pub mod runtime;
 pub mod share;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod tracing_setup;
+pub use platform::tracing_setup;
 pub mod xr;

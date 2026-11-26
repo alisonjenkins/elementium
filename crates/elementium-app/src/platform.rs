@@ -1,24 +1,38 @@
 //! The one place the app chooses between platforms (constitution VI).
 //!
-//! Every `cfg(target_os)` and `cfg(target_arch)` in this crate belongs in this file;
-//! `scripts/check-no-platform-cfg.sh` fails if one appears elsewhere.
+//! Every `cfg(target_os)` and `cfg(target_arch)` in this crate lives in this file;
+//! `scripts/check-no-platform-cfg.sh` fails the build if one appears elsewhere. The rest of
+//! the app calls the cfg-free types and functions here:
 //!
-//! [`PlatformBackends`] builds the platform back-ends for the target, each wrapped in
-//! [`Traced`], and leaves a field `None` where the target has none. Callers read
-//! capabilities, never the OS.
+//! - [`PlatformBackends`] builds the platform back-ends for the target, each wrapped in
+//!   [`Traced`](elementium_platform::Traced), and leaves a field `None` where the target has none. Callers read
+//!   capabilities, never the OS.
+//! - [`Executor`] runs the futures the Bevy side hands to the async bridge.
+//! - [`init_logging`] and [`default_plugins`] set up the log sink and Bevy's plugin set.
 //!
 //! Back-ends are Linux-only today; every other target gets `None` until its back-end exists.
 
+use std::future::Future;
+
+use bevy::app::PluginGroupBuilder;
+use bevy::prelude::*;
 use elementium_platform::{
     AudioDevices, CallMediaBackend, CameraBackend, ScreenCaptureBackend, SecretStore,
-    ShareAudioBackend, Traced, VideoDecoderFactory, VideoEncoderFactory,
+    ShareAudioBackend, VideoDecoderFactory, VideoEncoderFactory,
 };
 use elementium_types::CorrelationId;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "tracing_setup.rs"]
+pub mod tracing_setup;
+/// The browser build logs to the console, so it has no file subscriber to configure.
+#[cfg(target_arch = "wasm32")]
+pub mod tracing_setup {}
 
 /// The platform back-ends the app uses, chosen once at startup.
 ///
 /// A `None` field means this target has no such back-end. Each present back-end is wrapped
-/// in [`Traced`], so every call opens a span carrying the builder's correlation id.
+/// in [`Traced`](elementium_platform::Traced), so every call opens a span carrying the builder's correlation id.
 pub struct PlatformBackends {
     pub screen: Option<Box<dyn ScreenCaptureBackend>>,
     pub share_audio: Option<Box<dyn ShareAudioBackend>>,
@@ -72,6 +86,7 @@ fn build_backends(id: &CorrelationId, secret_passphrase: Option<String>) -> Plat
     use elementium_codec::CodecFactory;
     use elementium_media::camera::PipewireCameraBackend;
     use elementium_media::device_enumeration::CpalAudioDevices;
+    use elementium_platform::Traced;
     use elementium_screen::share::PipewireShareAudio;
     use elementium_screen::wayland::WaylandScreenBackend;
     use elementium_screen::x11::X11ScreenBackend;
@@ -248,6 +263,127 @@ mod lazy_secrets {
             })
         }
     }
+}
+
+/// Runs the futures the async bridge is given.
+///
+/// Native builds own a tokio runtime; the browser build has no tokio and runs each future
+/// on the page's event loop.
+#[derive(Debug)]
+pub struct Executor {
+    #[cfg(not(target_arch = "wasm32"))]
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+impl Executor {
+    /// Start the executor.
+    ///
+    /// # Errors
+    /// Returns an error if the operating system refuses the runtime's threads.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn new() -> std::io::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .thread_name("elementium-async")
+            .enable_all()
+            .build()?;
+        Ok(Self {
+            runtime: Some(runtime),
+        })
+    }
+
+    /// Start the executor.
+    ///
+    /// # Errors
+    /// Never fails in the browser; the signature matches the native one.
+    #[cfg(target_arch = "wasm32")]
+    #[allow(clippy::unnecessary_wraps)]
+    pub fn new() -> std::io::Result<Self> {
+        Ok(Self {})
+    }
+
+    /// Run `task` to completion in the background.
+    pub fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(runtime) = &self.runtime {
+            runtime.spawn(task);
+        }
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(task);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Executor {
+    fn drop(&mut self) {
+        // Do not block app exit on tasks that are still waiting on the network.
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+/// Lines kept for "Save diagnostics" (FR-026).
+#[cfg(not(target_arch = "wasm32"))]
+const DIAGNOSTICS_LINES: usize = 2_000;
+
+/// The log sink the app installed before Bevy started. Dropping it flushes the log file.
+pub struct Logging {
+    #[cfg(not(target_arch = "wasm32"))]
+    tracing: Option<tracing_setup::Tracing>,
+}
+
+/// Install the redacting subscriber before Bevy starts, so nothing logs unredacted.
+///
+/// If it cannot be set up the app runs with Bevy's own logger, which is a degraded state,
+/// not a reason to refuse to start. The browser build always uses Bevy's logger.
+#[must_use]
+pub fn init_logging() -> Logging {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Logging {
+            tracing: init_tracing(),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Logging {}
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn init_tracing() -> Option<tracing_setup::Tracing> {
+    use tracing_setup::{TracingConfig, init};
+
+    let log_path = dirs::data_dir()?
+        .join(elementium_types::product::DATA_DIR_NAME)
+        .join("logs")
+        .join("elementium.log");
+    // `RUST_LOG` overrides the default without a rebuild. Bevy's renderer is chatty below warn.
+    let filter = std::env::var("RUST_LOG").unwrap_or_else(|_| "info,wgpu=warn,naga=warn".into());
+    let config = TracingConfig {
+        log_path,
+        buffer_capacity: DIAGNOSTICS_LINES,
+        filter,
+    };
+    match init(&config) {
+        Ok(tracing) => Some(tracing),
+        Err(error) => {
+            eprintln!("logging disabled, using Bevy's logger: {error}");
+            None
+        }
+    }
+}
+
+/// Bevy's default plugins, without its own logger when [`init_logging`] installed one.
+#[must_use]
+pub fn default_plugins(logging: &Logging) -> PluginGroupBuilder {
+    #[cfg(not(target_arch = "wasm32"))]
+    if logging.tracing.is_some() {
+        return DefaultPlugins.build().disable::<bevy::log::LogPlugin>();
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = logging;
+    DefaultPlugins.build()
 }
 
 #[cfg(all(test, target_os = "linux"))]
