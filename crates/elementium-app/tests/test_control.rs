@@ -129,7 +129,12 @@ fn open_command(room_id: &str) -> Command {
 
 #[test]
 fn a_non_loopback_address_is_refused() {
-    for addr in ["0.0.0.0:47123", "192.168.1.5:47123", "[::]:47123", "8.8.8.8:1"] {
+    for addr in [
+        "0.0.0.0:47123",
+        "192.168.1.5:47123",
+        "[::]:47123",
+        "8.8.8.8:1",
+    ] {
         let error = TestControlConfig::new(addr, TOKEN.to_owned()).unwrap_err();
         assert!(matches!(error, ConfigError::NotLoopback { .. }), "{addr}");
     }
@@ -138,7 +143,10 @@ fn a_non_loopback_address_is_refused() {
 #[test]
 fn loopback_addresses_are_accepted() {
     for addr in ["127.0.0.1:47123", "127.0.0.9:1", "[::1]:47123"] {
-        assert!(TestControlConfig::new(addr, TOKEN.to_owned()).is_ok(), "{addr}");
+        assert!(
+            TestControlConfig::new(addr, TOKEN.to_owned()).is_ok(),
+            "{addr}"
+        );
     }
 }
 
@@ -308,13 +316,13 @@ fn a_rejected_sign_in_answers_with_the_error_text() {
     let mut app = app_over(&client);
     app.update();
     let line = json!({"token": TOKEN, "cmd": "sign_in", "homeserver": "h", "user": USER,
-                      "password": "wrong"})
+                      "password": "hunter2-nope"})
     .to_string();
 
     let error = run(&mut app, parse(&line).unwrap()).unwrap_err();
 
     assert!(matches!(error, ControlError::SignIn(_)), "{error}");
-    assert!(!error.to_string().contains("wrong"));
+    assert!(!error.to_string().contains("hunter2"));
     assert!(matches!(
         app.world().resource::<AuthState>(),
         AuthState::SignedOut
@@ -368,8 +376,8 @@ fn opening_a_missing_room_answers_with_the_failure() {
 fn send_text_sends_to_the_open_room_and_shows_in_the_timeline() {
     let mut app = signed_in_app(&fake());
     run(&mut app, open_command(ROOM)).unwrap();
-    let send = json!({"token": TOKEN, "cmd": "send_text", "room_id": ROOM, "body": "hello"})
-        .to_string();
+    let send =
+        json!({"token": TOKEN, "cmd": "send_text", "room_id": ROOM, "body": "hello"}).to_string();
 
     run(&mut app, parse(&send).unwrap()).unwrap();
 
@@ -528,7 +536,8 @@ fn a_harness_signs_in_opens_a_room_sends_and_reads_state_over_tcp() {
         let sent =
             ask(json!({"token": TOKEN, "cmd": "send_text", "room_id": ROOM, "body": "over tcp"}));
         let state = ask(json!({"token": TOKEN, "cmd": "state"}));
-        done.send((refused, signed_in, opened, sent, state)).unwrap();
+        done.send((refused, signed_in, opened, sent, state))
+            .unwrap();
     });
 
     let deadline = Instant::now() + Duration::from_secs(20);

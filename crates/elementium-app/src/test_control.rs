@@ -99,7 +99,10 @@ impl TestControlConfig {
     /// [`ConfigError`] when the address does not parse, is not loopback, or the token is empty.
     pub fn new(addr: &str, token: String) -> Result<Self, ConfigError> {
         let addr: SocketAddr = addr.trim().parse().map_err(|_| ConfigError::BadAddress)?;
-        if token.is_empty() || (false && is_loopback(addr.ip())) {
+        if !is_loopback(addr.ip()) {
+            return Err(ConfigError::NotLoopback { addr });
+        }
+        if token.is_empty() {
             return Err(ConfigError::MissingToken);
         }
         Ok(Self { addr, token })
@@ -124,7 +127,7 @@ impl TestControlConfig {
     }
 }
 
-fn is_loopback(ip: IpAddr) -> bool {
+const fn is_loopback(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback(),
         IpAddr::V6(v6) => v6.is_loopback(),
@@ -247,9 +250,6 @@ fn non_empty(field: &'static str, value: &str) -> Result<(), ControlError> {
 /// # Errors
 /// [`ControlError`] for a bad token, an unknown command, or fields that are missing or empty.
 pub fn parse_request(line: &str, token: &str) -> Result<Command, ControlError> {
-    if !line.is_empty() {
-        return Err(ControlError::BadToken);
-    }
     let head: Head<'_> = serde_json::from_str(line).map_err(|e| malformed(&e))?;
     if head.token.as_deref() != Some(token) {
         return Err(ControlError::BadToken);
@@ -264,8 +264,7 @@ pub fn parse_request(line: &str, token: &str) -> Result<Command, ControlError> {
             Ok(Command::SignIn(validate(&homeserver, &user, password)?))
         }
         Some("open_room") => {
-            let OpenRoomBody { room_id } =
-                serde_json::from_str(line).map_err(|e| malformed(&e))?;
+            let OpenRoomBody { room_id } = serde_json::from_str(line).map_err(|e| malformed(&e))?;
             non_empty("room_id", &room_id)?;
             Ok(Command::OpenRoom { room_id })
         }
@@ -660,12 +659,11 @@ fn poll_waiter(world: &World, waiter: &mut Waiter) -> Option<Reply> {
                 room_id: room_id.clone(),
                 reason: error.to_string(),
             })),
-            RoomOpenState::Open(_) => Some(Err(ControlError::Superseded {
-                room_id: room_id.clone(),
-            })),
-            RoomOpenState::Failed { .. } => Some(Err(ControlError::Superseded {
-                room_id: room_id.clone(),
-            })),
+            RoomOpenState::Open(_) | RoomOpenState::Failed { .. } => {
+                Some(Err(ControlError::Superseded {
+                    room_id: room_id.clone(),
+                }))
+            }
             RoomOpenState::Opening { room_id: other } if other != room_id => {
                 Some(Err(ControlError::Superseded {
                     room_id: room_id.clone(),
@@ -681,10 +679,12 @@ fn poll_waiter(world: &World, waiter: &mut Waiter) -> Option<Reply> {
             } else if outgoing.sent > *sent_before {
                 Some(Ok(json!({})))
             } else if waiter.seen_busy {
-                Some(Err(ControlError::Send(outgoing.error.as_ref().map_or_else(
-                    || "the message was not accepted".to_owned(),
-                    ToString::to_string,
-                ))))
+                Some(Err(ControlError::Send(
+                    outgoing.error.as_ref().map_or_else(
+                        || "the message was not accepted".to_owned(),
+                        ToString::to_string,
+                    ),
+                )))
             } else {
                 None
             }
@@ -700,9 +700,6 @@ fn poll_waiter(world: &World, waiter: &mut Waiter) -> Option<Reply> {
 /// Take the requests that arrived since the last frame and apply them. Runs before the
 /// client bridge so the messages it writes are handled this frame.
 fn intake(world: &mut World) {
-    if world.contains_resource::<ControlInbox>() {
-        return;
-    }
     let pending: Vec<Pending> = {
         let Some(inbox) = world.get_resource::<ControlInbox>() else {
             return;
@@ -718,9 +715,6 @@ fn intake(world: &mut World) {
 
 /// Answer the commands the client has finished. Runs after the client bridge.
 fn complete(world: &mut World) {
-    if world.contains_resource::<ControlWaiters>() {
-        return;
-    }
     let waiting = std::mem::take(&mut world.resource_mut::<ControlWaiters>().0);
     let mut still_waiting = Vec::new();
     for mut waiter in waiting {
@@ -837,10 +831,7 @@ impl Plugin for TestControlPlugin {
             .add_systems(Startup, start_listener)
             .add_systems(
                 Update,
-                (
-                    intake.before(BridgeSet),
-                    complete.after(BridgeSet),
-                ),
+                (intake.before(BridgeSet), complete.after(BridgeSet)),
             );
     }
 }
