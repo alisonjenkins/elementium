@@ -40,6 +40,18 @@ pub async fn refusing_homeserver() -> MatrixMockServer {
     server
 }
 
+/// A homeserver whose logout endpoint fails.
+pub async fn failing_logout(server: &MatrixMockServer) {
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/logout"))
+        .respond_with(ResponseTemplate::new(500).set_body_json(json!({
+            "errcode": "M_UNKNOWN",
+            "error": "boom",
+        })))
+        .mount(server.server())
+        .await;
+}
+
 /// Expect exactly `times` logout requests on `server`.
 pub async fn expect_logouts(server: &MatrixMockServer, times: u64) {
     Mock::given(method("POST"))

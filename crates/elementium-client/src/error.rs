@@ -179,6 +179,21 @@ pub enum SessionSaveError {
     },
 }
 
+/// Why a sign-out did not finish cleanly. Every step is still attempted.
+#[derive(Debug, thiserror::Error)]
+pub enum SignOutError {
+    #[error("clearing the session from the secret store")]
+    Secret {
+        #[source]
+        source: SessionSignOutError,
+    },
+    #[error("wiping the local store")]
+    Wipe {
+        #[source]
+        source: std::io::Error,
+    },
+}
+
 /// Why a session could not be signed out.
 #[derive(Debug, thiserror::Error)]
 pub enum SessionSignOutError {

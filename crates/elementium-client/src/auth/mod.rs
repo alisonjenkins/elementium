@@ -5,8 +5,25 @@ mod loopback;
 pub mod oauth;
 pub mod password;
 
+use elementium_platform::SecretStore;
+
+use crate::{SignOutError, SignedIn, StoreLocation};
+
 pub use oauth::{OAuthSignInRequest, sign_in_with_oauth};
 pub use password::{PasswordCredentials, sign_in_with_password};
+
+/// Sign out. STUB.
+///
+/// # Errors
+/// [`SignOutError`].
+#[allow(clippy::unused_async)]
+pub async fn sign_out(
+    _signed_in: SignedIn,
+    _secrets: &dyn SecretStore,
+    _store: &StoreLocation,
+) -> Result<(), SignOutError> {
+    Ok(())
+}
 
 /// 256 bits: the size of the key the store's passphrase stands in for.
 const STORE_PASSPHRASE_BYTES: usize = 32;
