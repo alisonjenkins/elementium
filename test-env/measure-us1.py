@@ -453,17 +453,23 @@ def sign_in_with_room(app, user, password, room):
     app.cmd("open_room", room_id=room)
 
 
-def readable(state):
-    """(events the app shows as readable, events it shows as undecryptable)."""
-    kinds = [e.get("decryption") for e in state["timeline"]]
-    return sum(k in ("plain", "decrypted") for k in kinds), sum(k == "utd" for k in kinds)
+def readable(state, prefix=""):
+    """(events the app shows as readable, events it shows as undecryptable).
+
+    `prefix` limits the readable count to messages whose body starts with it: the timeline also
+    holds state events (membership, encryption) that are readable without any key.
+    """
+    ev = state["timeline"]
+    ok = sum(e.get("decryption") in ("plain", "decrypted") and e.get("body", "").startswith(prefix)
+             for e in ev)
+    return ok, sum(e.get("decryption") == "utd" for e in ev)
 
 
-def wait_readable(app, want, limit):
+def wait_readable(app, want, limit, prefix=""):
     """Seconds until `want` events are readable in the open timeline (None if never), and counts."""
     t0 = time.monotonic()
     while True:
-        ok, bad = readable(app.state())
+        ok, bad = readable(app.state(), prefix)
         if ok >= want or time.monotonic() - t0 > limit:
             return (time.monotonic() - t0 if ok >= want else None), ok, bad
         time.sleep(0.25)
@@ -495,6 +501,9 @@ def fresh_user(prefix):
             "access_token": body["access_token"]}
 
 
+SC004_PREFIX = "sc004 message"
+
+
 def sc004(binary, work):
     """History written by two accounts, read by a new session of the first after a restore.
 
@@ -515,32 +524,32 @@ def sc004(binary, work):
         sign_in_with_room(c, p3["name"], p3["password"], room)
         a.cmd("setup_recovery", passphrase=RECOVERY_PASSPHRASE)
         for i in range(SC004_MESSAGES):
-            (a if i % 2 == 0 else c).cmd("send_text", room_id=room, body=f"sc004 message {i}")
-        wait_readable(a, SC004_MESSAGES, 60)
+            (a if i % 2 == 0 else c).cmd("send_text", room_id=room, body=f"{SC004_PREFIX} {i}")
+        wait_readable(a, SC004_MESSAGES, 60, SC004_PREFIX)
         # Key backup uploads run in the background; give them time to land before B asks.
         time.sleep(10)
-        a_ok, a_bad = readable(a.state())  # the final count: the wait above stops at the first 20
+        a_ok, a_bad = readable(a.state(), SC004_PREFIX)  # the final count: the wait above stops at the first 20
         log(event="session_a", readable=a_ok, unreadable=a_bad)
         backed_up = backed_up_sessions(p2, room)
         log(event="server_backup", sessions=backed_up)
         b = App(binary, roots["b"], "b")
         sign_in_with_room(b, p2["name"], p2["password"], room)
         time.sleep(5)
-        _, b_before, b_bad_before = wait_readable(b, a_ok, 5)
+        _, b_before, b_bad_before = wait_readable(b, a_ok, 5, SC004_PREFIX)
         log(event="session_b_before", readable=b_before, unreadable=b_bad_before)
         t0 = time.monotonic()
         b.cmd("restore_recovery", passphrase=RECOVERY_PASSPHRASE)
         restore_s = time.monotonic() - t0
-        seen_s, b_after, b_bad_after = wait_readable(b, a_ok, SC004_RESTORE_WAIT)
+        seen_s, b_after, b_bad_after = wait_readable(b, a_ok, SC004_RESTORE_WAIT, SC004_PREFIX)
         reopened = False
         if seen_s is None:
             # The timeline may not re-decrypt in place; opening the room again is what a user does.
             b.cmd("open_room", room_id=room)
             reopened = True
-            seen_s, b_after, b_bad_after = wait_readable(b, a_ok, SC004_RESTORE_WAIT)
+            seen_s, b_after, b_bad_after = wait_readable(b, a_ok, SC004_RESTORE_WAIT, SC004_PREFIX)
         enc = b.state()["encryption"]
         time.sleep(10)
-        late_ok, _ = readable(b.state())
+        late_ok, _ = readable(b.state(), SC004_PREFIX)
     finally:
         for app in (a, b, c):
             if app:
