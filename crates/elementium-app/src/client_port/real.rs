@@ -234,10 +234,9 @@ impl ClientPort for RealPort {
         let mut live = self.inner.live();
         let open = live.as_mut()?.timeline.as_mut()?;
         let diffs = open.handle.updates.try_next()?;
-        Some(TimelineUpdate {
-            room_id: open.room_id.clone(),
-            diffs,
-        })
+        let room_id = open.room_id.clone();
+        drop(live);
+        Some(TimelineUpdate { room_id, diffs })
     }
 
     fn send_text(
@@ -247,14 +246,14 @@ impl ClientPort for RealPort {
     ) -> BoxFuture<'static, Result<(), ClientPortError>> {
         let inner = Arc::clone(&self.inner);
         Box::pin(async move {
-            let sender = {
-                let live = inner.live();
-                let live = live.as_ref().ok_or(ClientPortError::NotSignedIn)?;
-                live.timeline
-                    .as_ref()
-                    .filter(|open| open.room_id == room_id)
-                    .map(|open| open.sender.clone())
-            };
+            let sender = inner
+                .live()
+                .as_ref()
+                .ok_or(ClientPortError::NotSignedIn)?
+                .timeline
+                .as_ref()
+                .filter(|open| open.room_id == room_id)
+                .map(|open| open.sender.clone());
             let sender = sender.ok_or_else(|| ClientPortError::UnknownRoom {
                 room_id: room_id.clone(),
             })?;

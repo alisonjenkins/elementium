@@ -133,9 +133,10 @@ impl ClientPort for FakePort {
     }
 
     fn poll_timeline(&self) -> Option<TimelineUpdate> {
-        let mut open = self.timeline.lock().unwrap_or_else(PoisonError::into_inner);
-        let diffs = open.diffs.pop_front()?;
-        let room_id = open.room_id.clone()?;
+        let (diffs, room_id) = {
+            let mut open = self.timeline.lock().unwrap_or_else(PoisonError::into_inner);
+            (open.diffs.pop_front()?, open.room_id.clone()?)
+        };
         Some(TimelineUpdate { room_id, diffs })
     }
 
@@ -156,11 +157,13 @@ impl ClientPort for FakePort {
                 .open_timeline(&room_id)
                 .await
                 .map_err(|error| map_error("Sending the message", error))?;
-            let mut open = timeline.lock().unwrap_or_else(PoisonError::into_inner);
-            if open.room_id.as_deref() == Some(room_id.as_str())
-                && let Some(value) = items.last().cloned()
             {
-                open.diffs.push_back(vec![ListDiff::PushBack { value }]);
+                let mut open = timeline.lock().unwrap_or_else(PoisonError::into_inner);
+                if open.room_id.as_deref() == Some(room_id.as_str())
+                    && let Some(value) = items.last().cloned()
+                {
+                    open.diffs.push_back(vec![ListDiff::PushBack { value }]);
+                }
             }
             Ok(())
         })
