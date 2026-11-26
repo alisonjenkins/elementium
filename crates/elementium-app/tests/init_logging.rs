@@ -1,7 +1,7 @@
 //! `init_logging` installs the redacting subscriber, which turns Bevy's own logger off. The
 //! subscriber writes under the user's data directory and installs a process-global dispatcher,
 //! so the check runs in a child process whose data directory is a tempdir. Linux only: there
-//! `XDG_DATA_HOME` redirects `dirs::data_dir` without `unsafe` set_var.
+//! `XDG_DATA_HOME` redirects `dirs::data_dir` without `unsafe` `set_var`.
 #![cfg(target_os = "linux")]
 // A test that cannot set itself up should stop loudly.
 #![allow(clippy::expect_used, clippy::panic)]
