@@ -1,5 +1,16 @@
 <!--
 Sync Impact Report
+- Version: 1.6.0 -> 1.7.0 (MINOR: III's mutation-testing rule materially changed; no
+  principle added or removed)
+- Modified: III. Tests Come First And Must Be Shown To Fail (after a crate's first full
+  run, mutation runs cover only code and tests changed since the last mutation-clean
+  commit, recorded in .cargo/mutants-clean; per-checkpoint full-crate runs dropped)
+- Templates: plan-template.md OK; spec-template.md OK; tasks-template.md OK
+- Propagated: spec 009 quickstart.md §8, research.md R14, tasks.md (checkpoint tasks),
+  justfile (mutants-diff, mutants-mark-clean), scripts/mutants-changed.sh
+- Deferred: none
+
+Previous report (1.5.0 -> 1.6.0)
 - Version: 1.5.0 -> 1.6.0 (MINOR: new principle VII added; no principle removed or redefined)
 - Added: VII. Speak The Current Protocol; Extend It Only On Purpose (latest stable Matrix
   spec and MatrixRTC/LiveKit MSC revisions, interop as the yardstick, namespaced optional
@@ -164,10 +175,14 @@ A test that has never failed proves nothing about the code it claims to cover.
   Principle VI fakes, not its internals, so a refactor that keeps behaviour keeps the tests
   green.
 - **Mutation testing proves the tests can fail.** A green suite says nothing until its
-  tests are shown to catch broken code. Run cargo-mutants on changed code before a change
-  lands (`just mutants-diff`), and on each touched crate at every story checkpoint
-  (`just mutants`). A mutant that survives in new or changed code is killed by a better
-  test, or is listed in `.cargo/mutants.toml` with a comment giving the reason. Core and
+  tests are shown to catch broken code. Each crate gets one full run (`just mutants`).
+  After that, a mutant caught once stays caught while neither its code nor its tests
+  change, so later runs, before a change lands and at every story checkpoint, mutate only
+  what changed since the last mutation-clean commit (`just mutants-diff`): changed lines,
+  plus whole source files whose tests changed. A run with no survivors moves that commit
+  forward (`just mutants-mark-clean`, recorded in `.cargo/mutants-clean`). A mutant that
+  survives in new or changed code is killed by a better test, or is listed in
+  `.cargo/mutants.toml` with a comment giving the reason. Core and
   boundary crates (types, platform, client, MatrixRTC, E2EE, secret storage, call media)
   aim for at least 80% of viable mutants caught, per crate. The feature's research.md
   records the measured figure for each crate, starting from the baseline.
@@ -293,4 +308,4 @@ written after it was paid for, except VI and VII, which were adopted ahead of th
 rewrite (spec 009) at the maintainer's request, so the rewrite does not have to pay for them
 first.
 
-**Version**: 1.6.0 | **Ratified**: 2026-08-09 | **Last Amended**: 2026-11-25
+**Version**: 1.7.0 | **Ratified**: 2026-08-09 | **Last Amended**: 2026-11-26
