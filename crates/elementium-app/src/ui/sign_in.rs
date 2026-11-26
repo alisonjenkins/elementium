@@ -1,0 +1,149 @@
+//! The sign-in panel: homeserver, user name and password fields (T078).
+//!
+//! The logic ([`SignInPlugin`]) works on plain components and messages, so tests drive it
+//! without a window. The view ([`SignInViewPlugin`]) builds the fields as Bevy `EditableText`
+//! widgets on a texture-backed panel.
+//!
+//! The password never leaves memory it owns: [`submit_sign_in`] moves it into a
+//! [`SignInRequested`] (whose `Debug` hides it) and clears the field in the same frame. Bevy's
+//! text widget has no password mode, so the view draws the password field's text
+//! transparent and shows bullets beside it. The widget's own buffer is Bevy's, and
+//! clearing it does not overwrite its old bytes; that is a known limit.
+
+#![allow(dead_code)] // red stub: systems are added in the next commit
+
+use bevy::input_focus::InputFocus;
+use bevy::prelude::*;
+use bevy::text::EditableText;
+
+use crate::client_bridge::{AuthState, SignInRequested};
+use crate::client_port::{Password, PasswordSignIn};
+
+
+/// Which field an `EditableText` is.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignInField {
+    Homeserver,
+    Username,
+    Password,
+}
+
+/// Ask for the form to be submitted: the button, or Enter in a field.
+#[derive(Message, Debug, Clone, Copy, Default)]
+pub struct SubmitSignIn;
+
+/// What is missing from the form. Shown as text under it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum FormError {
+    #[error("Enter the address of your Matrix server.")]
+    MissingHomeserver,
+    #[error("Enter your user name.")]
+    MissingUsername,
+    #[error("Enter your password.")]
+    MissingPassword,
+}
+
+/// The form's own problem with the latest submit, if any. Sign-in failures are in
+/// [`SignInError`].
+#[derive(Resource, Debug, Default)]
+pub struct SignInFormError(pub Option<FormError>);
+
+/// Check the form and build the request. The first missing field is reported.
+///
+/// # Errors
+/// [`FormError`] naming the first empty field.
+pub fn validate(
+    homeserver: &str,
+    username: &str,
+    password: String,
+) -> Result<PasswordSignIn, FormError> {
+    // Wrap the password first so every early return below zeroes it.
+    let password = Password::new(password);
+    let homeserver = homeserver.trim();
+    let username = username.trim();
+    if homeserver.is_empty() {
+        return Err(FormError::MissingHomeserver);
+    }
+    if username.is_empty() {
+        return Err(FormError::MissingUsername);
+    }
+    if password.is_empty() {
+        return Err(FormError::MissingPassword);
+    }
+    Ok(PasswordSignIn {
+        homeserver: homeserver.to_owned(),
+        username: username.to_owned(),
+        password,
+    })
+}
+
+/// The text shown in place of a password of `chars` characters.
+#[must_use]
+pub fn mask(chars: usize) -> String {
+    "\u{2022}".repeat(chars)
+}
+
+/// The form logic: submit handling. No rendering.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SignInPlugin;
+
+impl Plugin for SignInPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_message::<SubmitSignIn>()
+            .init_resource::<SignInFormError>();
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn enter_submits(
+    keys: Res<ButtonInput<KeyCode>>,
+    focus: Option<Res<InputFocus>>,
+    fields: Query<(), With<SignInField>>,
+    mut submit: MessageWriter<SubmitSignIn>,
+) {
+    let in_form = focus
+        .and_then(|focus| focus.get())
+        .is_some_and(|entity| fields.contains(entity));
+    if in_form && keys.just_pressed(KeyCode::Enter) {
+        submit.write(SubmitSignIn);
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+#[tracing::instrument(name = "sign_in.submit", skip_all)]
+fn submit_sign_in(
+    mut submits: MessageReader<SubmitSignIn>,
+    mut fields: Query<(&SignInField, &mut EditableText)>,
+    auth: Res<AuthState>,
+    mut requests: MessageWriter<SignInRequested>,
+    mut form_error: ResMut<SignInFormError>,
+) {
+    if submits.read().count() == 0 || matches!(*auth, AuthState::SigningIn) {
+        return;
+    }
+    let mut homeserver = String::new();
+    let mut username = String::new();
+    let mut password = String::new();
+    for (field, input) in &fields {
+        match field {
+            SignInField::Homeserver => homeserver = input.value().to_string(),
+            SignInField::Username => username = input.value().to_string(),
+            SignInField::Password => password = input.value().to_string(),
+        }
+    }
+    match validate(&homeserver, &username, password) {
+        Ok(request) => {
+            form_error.0 = None;
+            requests.write(SignInRequested(request));
+            // Handed over: the field no longer holds it.
+            for (field, mut input) in &mut fields {
+                if *field == SignInField::Password {
+                    input.clear();
+                }
+            }
+        }
+        Err(error) => form_error.0 = Some(error),
+    }
+}

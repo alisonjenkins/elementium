@@ -1,6 +1,7 @@
 //! Library half of the Elementium app: the parts that tests drive without starting Bevy.
 
 pub mod call;
+pub mod client_bridge;
 pub mod client_port;
 pub mod diagnostics_buffer;
 pub mod diagnostics_export;

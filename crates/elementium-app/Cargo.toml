@@ -69,3 +69,7 @@ fake = ["elementium-client/fake"]
 
 [lints]
 workspace = true
+
+[[test]]
+name = "ui_chat"
+required-features = ["fake"]
