@@ -117,7 +117,7 @@ passed its gate.
 
 ### Platform traits (contracts/platform-traits.md)
 
-- [ ] T031 Set up mutation testing for the new crates: run `just mutants-diff` on a branch that touches crates/elementium-platform, set timeouts and any per-crate test options in .cargo/mutants.toml, and decide how wasm-only code in crates/elementium-web is mutation-tested (cargo-mutants runs host tests); record the decision in research R14
+- [x] T031 Set up mutation testing for the new crates: run `just mutants-diff` on a branch that touches crates/elementium-platform, set timeouts and any per-crate test options in .cargo/mutants.toml, and decide how wasm-only code in crates/elementium-web is mutation-tested (cargo-mutants runs host tests); record the decision in research R14
 - [x] T032 Create crates/elementium-platform/Cargo.toml and crates/elementium-platform/src/lib.rs with the `MaybeSend` alias in crates/elementium-platform/src/maybe_send.rs (`Send` on native, not on wasm), and add the crate to `members` in Cargo.toml
 - [x] T033 [P] Define the product name once in crates/elementium-types/src/product.rs: display name (`Photon`), reverse-DNS app id (`com.alisonjenkins.photon`), data-directory name and keyring service name (both the app id), each a `const`. Window titles, the OpenXR application name, the desktop file, the user agent and storage paths read these; nothing else spells the name (constitution VI, plan risk 8). Crate names stay as they are
 - [x] T034 [P] Define `ScreenCaptureBackend`, `ScreenCaptureCaps` and its error enum (with `Cancelled` and `PermissionDenied`) in crates/elementium-platform/src/screen.rs
