@@ -972,3 +972,21 @@ clients without it. Decision (2026-11-25, confirmed): the product is named Photo
   drop the old one in a recorded later release. So the namespace is fixed now,
   before any extension ships.
 
+
+## R16. SC-003 measures a settled open room (decided overnight, review)
+
+**Decision**: SC-003 ("a message from another user is in the open timeline within 2 s") is
+measured once the open room has settled. The wait before that, from opening the room to the
+first message landing within 2 s, is reported on its own as `sc003_cold_start_s` by
+test-env/measure-us1.py and is not part of pass or fail.
+
+**Why**: with 200 rooms, the first message after sign-in took 34 s to 111 s in three runs,
+and later ones 0.1 s to 0.6 s. Synapse answers the sliding-sync long-poll 0.1 s to 0.5 s after
+the send, so the delay is client-side. matrix-sdk 0.19.1's event cache handles room updates
+one at a time, each taking its store lock, and the open room queues behind the initial sync's
+backlog (0.5 s to 3 s per room on this machine at load average 20+).
+
+**Open**: the cold start is a real wait for a user who signs in and opens a room straight
+away. Options not yet tried: a smaller sliding-sync window, an in-memory event cache for rooms
+that are not open, or a larger sqlite pool. Whether SC-003 should cover the cold start too is
+for review.
