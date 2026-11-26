@@ -27,7 +27,13 @@ fn main() -> AppExit {
         return AppExit::Error(NonZeroU8::MIN);
     }
 
-    let backends = PlatformBackends::builder().build();
+    let builder = PlatformBackends::builder();
+    #[cfg(feature = "test-control")]
+    let builder = match elementium_app::test_control::secret_passphrase_from_env() {
+        Some(passphrase) => builder.secret_passphrase(passphrase),
+        None => builder,
+    };
+    let backends = builder.build();
     let handle = match platform::real_client_handle(backends.secrets) {
         Ok(handle) => handle,
         Err(error) => {
