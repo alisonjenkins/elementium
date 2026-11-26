@@ -11,7 +11,7 @@ use matrix_sdk::{Client, Room, RoomState};
 use matrix_sdk_ui::sync_service::{State, SyncService};
 use tokio::sync::{mpsc, watch};
 
-use crate::{ListDiff, ListUpdates, SyncError};
+use crate::{CorrelationId, ListDiff, ListUpdates, SyncError};
 
 /// Where the sync loop stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,25 +112,27 @@ impl RoomSummary {
 pub struct SyncHandle {
     service: Arc<SyncService>,
     status: watch::Receiver<SyncStatus>,
+    session_id: CorrelationId,
     _status_task: TaskGuard,
 }
 
 impl std::fmt::Debug for SyncHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SyncHandle")
+            .field("session_id", &self.session_id)
             .field("status", &*self.status.borrow())
             .finish_non_exhaustive()
     }
 }
 
 impl SyncHandle {
-    /// Build the sync service for `client`, in offline mode so a lost connection is a state and
+    /// Build the sync service for `client`, whose spans carry `session_id`, in offline mode so a lost connection is a state and
     /// not an error. Call [`Self::start`] to begin syncing.
     ///
     /// # Errors
     /// Returns [`SyncError::Build`] when the SDK cannot build the service.
     #[tracing::instrument(name = "sync.build", skip_all)]
-    pub async fn new(client: Client) -> Result<Self, SyncError> {
+    pub async fn new(client: Client, session_id: &CorrelationId) -> Result<Self, SyncError> {
         let service = SyncService::builder(client)
             .with_offline_mode()
             .build()
@@ -142,6 +144,7 @@ impl SyncHandle {
         Ok(Self {
             service,
             status,
+            session_id: session_id.clone(),
             _status_task: task,
         })
     }

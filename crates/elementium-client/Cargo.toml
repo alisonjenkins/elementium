@@ -7,6 +7,7 @@ description = "Matrix client layer over matrix-sdk: SQLite store natively, Index
 
 [dependencies]
 elementium-platform = { workspace = true }
+elementium-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

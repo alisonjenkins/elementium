@@ -51,7 +51,8 @@ where
     use tracing::Instrument;
 
     let created_store = crate::auth::store_is_new(store);
-    let result = native::sign_in(request, open_browser, secrets, store)
+    let session_id = crate::CorrelationId::new();
+    let result = native::sign_in(request, open_browser, secrets, store, session_id)
         .instrument(tracing::info_span!(
             "sign_in_oauth",
             homeserver = request.homeserver
@@ -95,13 +96,17 @@ mod native {
     use crate::auth::{log_out_best_effort, new_store_passphrase};
     use crate::error::{OAuthSignInError, OpenBrowserError};
     use crate::session::passphrase_text;
-    use crate::{AccountSession, AuthKind, SessionMeta, SessionSecrets, SignedIn, StoreLocation};
+    use crate::{
+        AccountSession, AuthKind, CorrelationId, SessionMeta, SessionSecrets, SignedIn,
+        StoreLocation,
+    };
 
     pub(super) async fn sign_in<F>(
         request: &OAuthSignInRequest<'_>,
         open_browser: F,
         secrets: &dyn SecretStore,
         store: &StoreLocation,
+        session_id: CorrelationId,
     ) -> Result<SignedIn, OAuthSignInError>
     where
         F: FnOnce(Url) -> Result<(), OpenBrowserError>,
@@ -199,7 +204,11 @@ mod native {
                 source,
             });
         }
-        Ok(SignedIn { session, client })
+        Ok(SignedIn {
+            session,
+            client,
+            session_id,
+        })
     }
 
     async fn wait_for_redirect<F>(

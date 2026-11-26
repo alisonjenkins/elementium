@@ -41,7 +41,9 @@ pub async fn sign_out(
     secrets: &dyn SecretStore,
     store: &StoreLocation,
 ) -> Result<(), SignOutError> {
-    let SignedIn { session, client } = signed_in;
+    let SignedIn {
+        session, client, ..
+    } = signed_in;
     async {
         log_out_best_effort(&client, "signing out locally anyway").await;
         drop(client);

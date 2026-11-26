@@ -9,7 +9,9 @@ use tracing::Instrument;
 use crate::auth::{discard_new_store, log_out_best_effort, new_store_passphrase, store_is_new};
 use crate::error::PasswordSignInError;
 use crate::session::passphrase_text;
-use crate::{AccountSession, AuthKind, SessionMeta, SessionSecrets, SignedIn, StoreLocation};
+use crate::{
+    AccountSession, AuthKind, CorrelationId, SessionMeta, SessionSecrets, SignedIn, StoreLocation,
+};
 
 /// What the user typed. `Debug` hides the password.
 #[derive(Clone, Copy)]
@@ -52,12 +54,19 @@ pub async fn sign_in_with_password(
     store: &StoreLocation,
 ) -> Result<SignedIn, PasswordSignInError> {
     let created_store = store_is_new(store);
-    let result = sign_in(credentials, device_display_name, secrets, store)
-        .instrument(tracing::info_span!(
-            "sign_in_password",
-            homeserver = credentials.homeserver
-        ))
-        .await;
+    let session_id = CorrelationId::new();
+    let result = sign_in(
+        credentials,
+        device_display_name,
+        secrets,
+        store,
+        session_id.clone(),
+    )
+    .instrument(tracing::info_span!(
+        "sign_in_password",
+        homeserver = credentials.homeserver
+    ))
+    .await;
     if result.is_err() && created_store {
         discard_new_store(store);
     }
@@ -76,6 +85,7 @@ async fn sign_in(
     device_display_name: &str,
     secrets: &dyn SecretStore,
     store: &StoreLocation,
+    session_id: CorrelationId,
 ) -> Result<SignedIn, PasswordSignInError> {
     let homeserver = credentials.homeserver;
     let store_passphrase =
@@ -137,5 +147,9 @@ async fn sign_in(
             source,
         });
     }
-    Ok(SignedIn { session, client })
+    Ok(SignedIn {
+        session,
+        client,
+        session_id,
+    })
 }

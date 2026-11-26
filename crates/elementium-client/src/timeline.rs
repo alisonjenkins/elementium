@@ -18,7 +18,7 @@ use matrix_sdk_ui::timeline::{
 use tokio::sync::mpsc;
 
 use crate::rooms::{TaskGuard, spawn_guarded};
-use crate::{ListDiff, ListUpdates, TimelineError};
+use crate::{CorrelationId, ListDiff, ListUpdates, TimelineError};
 
 /// One entry of a room's timeline. `id` is stable for the life of the item.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -281,6 +281,7 @@ fn map_event_item(item: &EventTimelineItem) -> EventItem {
 pub struct TimelineHandle {
     timeline: Arc<Timeline>,
     room_id: String,
+    session_id: CorrelationId,
     /// The first batch is a `Reset` with the current items.
     pub updates: ListUpdates<TimelineItem>,
     _task: TaskGuard,
@@ -290,6 +291,7 @@ impl std::fmt::Debug for TimelineHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TimelineHandle")
             .field("room_id", &self.room_id)
+            .field("session_id", &self.session_id)
             .finish_non_exhaustive()
     }
 }
@@ -300,7 +302,7 @@ impl TimelineHandle {
     /// # Errors
     /// Returns [`TimelineError::Open`] when the SDK cannot build the timeline.
     #[tracing::instrument(name = "timeline.open", skip_all, fields(room_id = %room.room_id()))]
-    pub async fn open(room: &Room) -> Result<Self, TimelineError> {
+    pub async fn open(room: &Room, session_id: &CorrelationId) -> Result<Self, TimelineError> {
         let room_id = room.room_id().to_string();
         let timeline = room
             .timeline()
@@ -316,6 +318,7 @@ impl TimelineHandle {
         Ok(Self {
             timeline,
             room_id,
+            session_id: session_id.clone(),
             updates: ListUpdates::new(rx),
             _task: task,
         })

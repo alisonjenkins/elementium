@@ -171,7 +171,9 @@ async fn synced_undecryptable_event_is_marked_and_its_neighbour_is_not() {
         )
         .await;
 
-    let mut handle = TimelineHandle::open(&room).await.expect("timeline opens");
+    let mut handle = TimelineHandle::open(&room, &elementium_client::CorrelationId::new())
+        .await
+        .expect("timeline opens");
     let mut items = Vec::new();
     while !items.iter().any(is_utd) {
         let batch = next_batch(&mut handle.updates).await;
