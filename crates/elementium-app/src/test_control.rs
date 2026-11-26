@@ -35,7 +35,8 @@ use std::time::Duration;
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
 use elementium_client::{
-    BackupStatus, ItemBody, ItemContent, OlderHistory, RecoveryStatus, VerificationState,
+    BackupStatus, Decryption, ItemBody, ItemContent, OlderHistory, RecoveryStatus,
+    VerificationState,
 };
 use futures_channel::oneshot;
 use serde::{Deserialize, Serialize};
@@ -360,6 +361,8 @@ pub struct TimelineEntry {
     pub event_id: Option<String>,
     pub sender: String,
     pub body: String,
+    /// `plain` (not encrypted), `decrypted` or `utd` (unable to decrypt).
+    pub decryption: &'static str,
 }
 
 /// Encryption and verification status as short lowercase names; `None` before first read.
@@ -416,6 +419,16 @@ const fn history_name(history: OlderHistory) -> &'static str {
         OlderHistory::Available => "available",
         OlderHistory::NeedsKey => "needs_key",
         OlderHistory::Unavailable => "unavailable",
+    }
+}
+
+/// The short name of a timeline event's decryption state, as `state` reports it.
+#[must_use]
+pub const fn decryption_name(decryption: &Decryption) -> &'static str {
+    match decryption {
+        Decryption::Plain => "plain",
+        Decryption::Decrypted { .. } => "decrypted",
+        Decryption::UnableToDecrypt { .. } => "utd",
     }
 }
 
@@ -499,6 +512,7 @@ pub fn snapshot(world: &World) -> StateSnapshot {
                         elementium_client::EventRef::LocalEcho { .. } => None,
                     },
                     sender: event.sender.user_id.clone(),
+                    decryption: decryption_name(&event.decryption),
                     body: match &event.content {
                         ItemContent::Text { body }
                         | ItemContent::Notice { body }

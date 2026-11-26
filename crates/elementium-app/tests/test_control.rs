@@ -23,8 +23,8 @@ use elementium_app::client_port::FakePort;
 use elementium_app::runtime::RuntimePlugin;
 use elementium_app::test_control::{
     ADDR_ENV, Command, ConfigError, ControlError, Reply, StateSnapshot, TOKEN_ENV,
-    TestControlConfig, TestControlEndpoint, TestControlPlugin, frame_stats, parse_request, render,
-    snapshot, submit,
+    TestControlConfig, TestControlEndpoint, TestControlPlugin, decryption_name, frame_stats,
+    parse_request, render, snapshot, submit,
 };
 use elementium_app::ui::ChatLogicPlugin;
 use elementium_app::ui::room_list::RoomSelection;
@@ -519,11 +519,29 @@ fn state_after_open_and_send_lists_rooms_timeline_and_focus() {
     assert_eq!(state["open_state"], json!("open"));
     assert_eq!(
         state["timeline"],
-        json!([{"sender": USER, "body": "hello"}]),
+        json!([{"sender": USER, "body": "hello", "decryption": "plain"}]),
         "a local echo has no event id, so the field is left out"
     );
     assert_eq!(state["focus"], json!("Homeserver"));
     assert_eq!(state["encryption"]["verification"], Value::Null);
+}
+
+#[test]
+fn decryption_has_one_short_name_per_state() {
+    use elementium_client::{Decryption, Trust, UtdReason};
+    assert_eq!(decryption_name(&Decryption::Plain), "plain");
+    assert_eq!(
+        decryption_name(&Decryption::Decrypted {
+            trust: Trust::Trusted
+        }),
+        "decrypted"
+    );
+    assert_eq!(
+        decryption_name(&Decryption::UnableToDecrypt {
+            reason: UtdReason::MissingKey
+        }),
+        "utd"
+    );
 }
 
 #[test]
