@@ -197,21 +197,34 @@ The only Element code left in the repository is the far-end test harness.
 cargo-mutants is in the default devshell. It breaks the code on purpose, one change at a
 time, and checks that a test notices.
 
-During normal work, before a change lands, mutate only what changed since `main`:
-
-```bash
-just mutants-diff
-```
-
-At each story checkpoint, run every crate the story touched:
+Each crate gets one full run, the first time it is mutation-tested:
 
 ```bash
 just mutants elementium-matrixrtc
 ```
 
+After that, a mutant caught once stays caught while neither its code nor its tests change.
+So before a change lands, and at each story checkpoint, mutate only what changed since the
+last mutation-clean commit (recorded in `.cargo/mutants-clean`):
+
+```bash
+just mutants-diff
+```
+
+This mutates the changed lines, plus whole source files whose tests changed. Pass a base to
+compare against something else, for example `just mutants-diff main`.
+
+When that run has no missed mutants, move the clean commit forward and commit the marker:
+
+```bash
+just mutants-mark-clean
+git add .cargo/mutants-clean
+```
+
 Read the summary line, for example `109 mutants tested: 14 missed, 67 caught, 28 unviable`.
 Caught percentage is caught ÷ (caught + missed); unviable mutants do not count. Missed
-mutants are listed in `mutants.out/missed.txt`.
+mutants are listed in `mutants.out/missed.txt` (under `mutants.out/changed-<crate>/` and
+`mutants.out/tests-changed-<crate>/` for `just mutants-diff`).
 
 For each missed mutant in new or changed code:
 

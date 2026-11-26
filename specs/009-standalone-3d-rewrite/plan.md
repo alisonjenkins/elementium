@@ -67,8 +67,9 @@ then a ring buffer for "Save diagnostics" (FR-026). No OpenTelemetry yet.
 - Test-first throughout (constitution III): each task's test is written and run red
   before its code.
 - `cargo test` (unit tests and contract-fixture tests).
-- Mutation testing with cargo-mutants (constitution III, R14): `just mutants-diff` on
-  changed code before it lands, `just mutants` per touched crate at each story checkpoint.
+- Mutation testing with cargo-mutants (constitution III, R14): one full `just mutants`
+  run per crate, then `just mutants-diff` on the code and tests changed since the last
+  mutation-clean commit, before a change lands and at each story checkpoint.
   Core and boundary crates aim for 80% of viable mutants caught.
 - Signal tests through `elementium-observability-test`: each span and diagnostics field is
   asserted to be emitted.
@@ -114,7 +115,7 @@ workspace.
 |---|---|---|
 | I. Errors name their cause | Every new trait and crate has its own error enum, one variant per failure, with the source kept (contracts/platform-traits.md rule 1). The existing `ScreenCapturer` returns the shared `ElementiumError`; it is migrated, not copied. Discovery, JWT and membership failures are separate variants (contracts/matrixrtc-wire.md). | Pass |
 | II. Instrumentation distinguishes cause from consequence | Per-stage counters for frames, keyframes, decryption and keys (contracts/call-diagnostics.md). Join sub-steps are reported separately (data-model Call). Ignored membership is counted by reason. Every boundary operation is a span with a correlation id; media health (fps, PLI, jitter, loss, RTT, underruns) is reported per track (FR-025); diagnostics can be exported (FR-026); each signal has an emit test (R13). | Pass |
-| III. Tests come first and must be shown to fail | Every task list section puts tests first, run red. Tests go through the platform fakes. M2 starts with a failing SC-005 test (R5). Each MatrixRTC wire shape becomes a fixture test written before the code. Trait fakes can refuse, as the real implementations can. Every story checkpoint runs cargo-mutants on the crates it touched; survivors are killed or justified in `.cargo/mutants.toml`, and the caught percentage is recorded (R14). | Pass |
+| III. Tests come first and must be shown to fail | Every task list section puts tests first, run red. Tests go through the platform fakes. M2 starts with a failing SC-005 test (R5). Each MatrixRTC wire shape becomes a fixture test written before the code. Trait fakes can refuse, as the real implementations can. Every story checkpoint runs cargo-mutants on the code and tests changed since the last mutation-clean commit; survivors are killed or justified in `.cargo/mutants.toml`, and the caught percentage is recorded (R14). | Pass |
 | IV. Secrets never reach the log | JWT, OpenID token, access tokens, recovery keys, call keys, SDP and message content are never logged, nor written to the diagnostics export. Indices, counts and redacted hosts only. Secrets stay behind `SecretStore`. | Pass |
 | V. Diagnosis precedes the fix | M2 cause chosen only after counters and the failing test exist (R5). MatrixRTC send shapes fixed only after the Element Call wire capture (R3, R15, task 0.3). | Pass |
 | VI. Code stays easy to change | Platform, media, codecs, secrets and XR sit behind `elementium-platform` traits, each with a fake (contracts/platform-traits.md). Platform `cfg` lives only in the `PlatformBackends` builder. matrix-sdk is reached only through `elementium-client`, and only `elementium-app` depends on Bevy. Scripts run by `just check` enforce the `cfg` and crate-boundary rules (T055). Hard-to-reverse choices are recorded in research.md. | Pass |

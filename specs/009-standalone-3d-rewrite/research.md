@@ -806,11 +806,21 @@ miss a signal the log has.
 
 **Decision**: use cargo-mutants 27.1.0, from nixpkgs through the devshell (flake.nix).
 
-- `just mutants-diff` runs `cargo mutants --in-diff` on the branch's diff against `main`.
-  The diff is made with `git diff --no-ext-diff`, because a configured external diff tool
-  (difftastic) would otherwise write a file cargo-mutants cannot read.
 - `just mutants` runs the whole workspace (`--workspace`), and `just mutants <crate>` one
-  crate (`-p`). Each story checkpoint runs it on the crates the story touched.
+  crate (`-p`). Each crate gets one such run, its baseline.
+- After that, `just mutants-diff` (scripts/mutants-changed.sh) is the run before a change
+  lands and at each story checkpoint. It mutates the lines changed since the commit in
+  `.cargo/mutants-clean`, plus whole source files whose tests changed: an integration test
+  `tests/<stem>.rs` maps to `src/<stem>.rs` or `src/<stem>/` (then `src/<a>/<b>.rs` for
+  `a_b`; with no match, the whole crate), and an inline `#[cfg(test)]` module to its own
+  file (the mapping was decided overnight, review). A run with no survivors is followed by
+  `just mutants-mark-clean` and a commit of
+  the marker. A mutant caught once stays caught while neither its code nor its tests
+  change, so repeating full runs only re-tests settled code.
+- Runs go one package at a time: cargo rejects a feature the selected package lacks, and
+  elementium-app's tests need `--features fake,test-control`.
+- Diffs are made with `git diff --no-ext-diff`, because a configured external diff tool
+  (difftastic) would otherwise write a file cargo-mutants cannot read.
 - Settings live in .cargo/mutants.toml. Each `exclude_re` or `exclude_globs` entry needs a
   comment giving its reason. Results go to mutants.out/, which is ignored by git.
 - cargo-mutants copies the tree into `TMPDIR` before each run. Point `TMPDIR` at a disk with
