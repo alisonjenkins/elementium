@@ -487,17 +487,48 @@ pub struct DialogCommand {
 /// The commands to try, in order, to show `title` and `body` in a dialog window. Empty where
 /// this target has none, which leaves the terminal and the log as the only places to say it.
 #[must_use]
-pub fn dialog_commands(_title: &str, _body: &str) -> Vec<DialogCommand> {
-    Vec::new()
+pub fn dialog_commands(title: &str, body: &str) -> Vec<DialogCommand> {
+    #[cfg(target_os = "linux")]
+    {
+        // Each tool gets the text as separate arguments, never through a shell.
+        vec![
+            DialogCommand {
+                program: "zenity",
+                args: vec![
+                    "--error".to_owned(),
+                    "--no-markup".to_owned(),
+                    "--title".to_owned(),
+                    title.to_owned(),
+                    "--text".to_owned(),
+                    body.to_owned(),
+                ],
+            },
+            DialogCommand {
+                program: "kdialog",
+                args: vec![
+                    "--title".to_owned(),
+                    title.to_owned(),
+                    "--error".to_owned(),
+                    body.to_owned(),
+                ],
+            },
+        ]
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (title, body);
+        Vec::new()
+    }
 }
 
 /// Tell the user why the app cannot start, in a window if the system has a way to show one.
 ///
-/// Bevy cannot draw anything without a GPU adapter, so this is the only window the user can
-/// get. Returns whether a dialog was shown; the caller prints to the terminal regardless.
-pub fn show_startup_error(error: &crate::ui::startup_error::StartupError) -> bool {
+/// Without a GPU adapter Bevy cannot draw anything, so a dialog from the system is the only
+/// window the user can get. Returns whether a dialog was shown; the caller prints to the
+/// terminal regardless.
+pub fn show_startup_dialog(title: &str, body: &str) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
-    for command in dialog_commands(error.title(), error.explanation()) {
+    for command in dialog_commands(title, body) {
         match std::process::Command::new(command.program)
             .args(&command.args)
             .status()
@@ -509,7 +540,7 @@ pub fn show_startup_error(error: &crate::ui::startup_error::StartupError) -> boo
         }
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = error;
+    let _ = (title, body);
     false
 }
 
