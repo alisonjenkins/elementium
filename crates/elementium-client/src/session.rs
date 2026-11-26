@@ -5,6 +5,11 @@ use std::fmt;
 use elementium_platform::{SecretDeleteError, SecretGetError, SecretStore, SecretValue};
 use serde::{Deserialize, Serialize};
 
+use matrix_sdk::authentication::matrix::MatrixSession;
+use matrix_sdk::authentication::oauth::{ClientId, OAuthSession, UserSession as OAuthUserSession};
+use matrix_sdk::ruma::{OwnedDeviceId, UserId};
+use matrix_sdk::{AuthSession, Client, SessionTokens};
+
 use crate::{SessionRestoreError, SessionSaveError, SessionSignOutError};
 
 /// Which flow created the session.
@@ -21,6 +26,8 @@ pub struct SessionMeta {
     pub device_id: String,
     pub homeserver: String,
     pub auth_kind: AuthKind,
+    /// The OAuth client id the homeserver issued for this device; needed to restore an OIDC session.
+    pub oauth_client_id: Option<String>,
 }
 
 /// The secret part. Lives only in the `SecretStore`; `Debug` hides it.
@@ -119,5 +126,104 @@ impl AccountSession {
                 source,
             }),
         }
+    }
+}
+
+/// A restored or freshly signed-in account with its live client.
+#[derive(Debug, Clone)]
+pub struct SignedIn {
+    pub session: AccountSession,
+    pub client: Client,
+}
+
+impl AccountSession {
+    /// Open the store under this session's passphrase and restore the homeserver session into a
+    /// fresh client. Makes no request: the client is usable offline until it syncs.
+    ///
+    /// # Errors
+    /// [`SessionRestoreError`].
+    #[tracing::instrument(skip_all, fields(user_id = %self.meta.user_id, homeserver = %self.meta.homeserver))]
+    pub async fn restore_client(
+        &self,
+        store: &crate::StoreLocation,
+    ) -> Result<Client, SessionRestoreError> {
+        let user_id = &self.meta.user_id;
+        let auth = self.auth_session()?;
+        let client = crate::build_client_with_passphrase(
+            &self.meta.homeserver,
+            store,
+            Some(&passphrase_text(&self.secrets.store_passphrase)),
+        )
+        .await
+        .map_err(|source| SessionRestoreError::Client {
+            user_id: user_id.clone(),
+            source: Box::new(source),
+        })?;
+        client
+            .restore_session(auth)
+            .await
+            .map_err(|source| SessionRestoreError::Session {
+                user_id: user_id.clone(),
+                source,
+            })?;
+        tracing::info!("session restored");
+        Ok(client)
+    }
+
+    fn auth_session(&self) -> Result<AuthSession, SessionRestoreError> {
+        let user_id = &self.meta.user_id;
+        let meta = matrix_sdk::SessionMeta {
+            user_id: UserId::parse(user_id).map_err(|source| SessionRestoreError::InvalidId {
+                user_id: user_id.clone(),
+                source,
+            })?,
+            device_id: OwnedDeviceId::from(self.meta.device_id.as_str()),
+        };
+        let tokens = SessionTokens {
+            access_token: self.secrets.access_token.clone(),
+            refresh_token: self.secrets.refresh_token.clone(),
+        };
+        match self.meta.auth_kind {
+            AuthKind::Password => Ok(MatrixSession { meta, tokens }.into()),
+            AuthKind::Oidc => {
+                let client_id = self.meta.oauth_client_id.clone().ok_or_else(|| {
+                    SessionRestoreError::MissingOAuthClientId {
+                        user_id: user_id.clone(),
+                    }
+                })?;
+                Ok(OAuthSession {
+                    client_id: ClientId::new(client_id),
+                    user: OAuthUserSession { meta, tokens },
+                }
+                .into())
+            }
+        }
+    }
+}
+
+/// The store passphrase as the text matrix-sdk takes: lowercase hex of the stored bytes.
+pub fn passphrase_text(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        // Writing to a String cannot fail.
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
+}
+
+impl SignedIn {
+    /// Restore the session of `meta` from `secrets` into a usable client, without a password.
+    ///
+    /// # Errors
+    /// [`SessionRestoreError`].
+    pub async fn restore(
+        meta: SessionMeta,
+        secrets: &dyn SecretStore,
+        store: &crate::StoreLocation,
+    ) -> Result<Self, SessionRestoreError> {
+        let session = AccountSession::restore(meta, secrets).await?;
+        let client = session.restore_client(store).await?;
+        Ok(Self { session, client })
     }
 }

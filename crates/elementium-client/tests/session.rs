@@ -16,6 +16,7 @@ fn session() -> AccountSession {
             device_id: "DEVICE".into(),
             homeserver: "https://matrix.example.org".into(),
             auth_kind: AuthKind::Password,
+            oauth_client_id: None,
         },
         SessionSecrets {
             access_token: "syt_secret_access".into(),
