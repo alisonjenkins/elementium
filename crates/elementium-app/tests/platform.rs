@@ -85,3 +85,13 @@ fn the_secret_store_stays_closed_until_it_has_a_passphrase() {
     );
     assert!(capture.find_span("secret.get").is_some());
 }
+
+#[test]
+fn builder_debug_hides_the_passphrase() {
+    let builder = PlatformBackends::builder().secret_passphrase("hunter2-passphrase".to_owned());
+    let shown = format!("{builder:?}");
+    assert!(
+        !shown.contains("hunter2-passphrase"),
+        "passphrase in Debug: {shown}"
+    );
+}
