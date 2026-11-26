@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 use bevy::prelude::*;
 use bevy::text::EditableText;
 use elementium_app::client_bridge::{
-    AuthState, ClientHandle, OpenRoomRequested, RestoreRequested, RoomOpenState, RoomsState,
-    SignInError, SignInRequested,
+    AuthState, ClientHandle, OpenRoomRequested, OutgoingState, RestoreRequested, RoomOpenState,
+    RoomsState, SendMessageRequested, SignInError, SignInRequested, TimelineState,
 };
 use elementium_app::client_port::{FakePort, Password, PasswordSignIn};
 use elementium_app::runtime::RuntimePlugin;
@@ -24,7 +24,10 @@ use elementium_app::ui::ChatLogicPlugin;
 use elementium_app::ui::room_list::{RoomNav, RoomSelection, moved_to, row_label};
 use elementium_app::ui::sign_in::{FormError, SignInField, SignInFormError, SubmitSignIn};
 use elementium_client::fake::{FakeClient, Operation};
-use elementium_client::{Membership, RoomSummary, UnreadCounts};
+use elementium_client::{
+    Decryption, EventItem, EventRef, ItemBody, ItemContent, Membership, RoomSummary, SendState,
+    Sender, TimelineItem, UnreadCounts,
+};
 
 const USER: &str = "@tester1:example.org";
 const PASSWORD: &str = "correct horse battery staple";
@@ -386,6 +389,130 @@ fn a_missing_field_is_reported_and_nothing_is_sent() {
             AuthState::SignedOut
         ));
     }
+}
+
+// ---- the open room's timeline and sending -------------------------------------------------
+
+fn message(id: &str, from: &str, body: &str) -> TimelineItem {
+    TimelineItem {
+        id: id.to_owned(),
+        body: ItemBody::Event(Box::new(EventItem {
+            event_ref: EventRef::Remote {
+                event_id: format!("${id}"),
+            },
+            sender: Sender {
+                user_id: format!("@{from}:example.org"),
+                display_name: Some(from.to_owned()),
+            },
+            timestamp_ms: 1_700_000_000_000,
+            content: ItemContent::Text {
+                body: body.to_owned(),
+            },
+            decryption: Decryption::Plain,
+            send_state: Some(SendState::Sent),
+        })),
+    }
+}
+
+fn chatty() -> FakeClient {
+    FakeClient::new()
+        .with_account(USER, PASSWORD)
+        .with_room(
+            room("!a:example.org", "General", 0),
+            vec![message("1", "alice", "hello"), message("2", "bob", "hi")],
+        )
+        .with_room(
+            room("!b:example.org", "Releases", 0),
+            vec![message("3", "carol", "shipped")],
+        )
+}
+
+fn open(app: &mut App, room_id: &str) {
+    app.world_mut().write_message(OpenRoomRequested {
+        room_id: room_id.to_owned(),
+    });
+    let wanted = room_id.to_owned();
+    assert!(run_until(app, move |w| {
+        let timeline = w.resource::<TimelineState>();
+        timeline.room_id.as_deref() == Some(wanted.as_str()) && !timeline.items.is_empty()
+    }));
+}
+
+fn bodies(app: &App) -> Vec<String> {
+    app.world()
+        .resource::<TimelineState>()
+        .items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ItemBody::Event(event) => match &event.content {
+                ItemContent::Text { body } => Some(body.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn opening_a_room_loads_its_timeline() {
+    let mut app = signed_in_app(&chatty());
+
+    open(&mut app, "!a:example.org");
+
+    assert_eq!(bodies(&app), ["hello", "hi"]);
+}
+
+#[test]
+fn opening_another_room_replaces_the_timeline() {
+    let mut app = signed_in_app(&chatty());
+    open(&mut app, "!a:example.org");
+
+    open(&mut app, "!b:example.org");
+
+    assert_eq!(bodies(&app), ["shipped"]);
+}
+
+#[test]
+fn a_sent_message_reaches_the_client_and_joins_the_timeline() {
+    let client = chatty();
+    let mut app = signed_in_app(&client);
+    open(&mut app, "!a:example.org");
+
+    app.world_mut().write_message(SendMessageRequested {
+        room_id: "!a:example.org".to_owned(),
+        body: "on my way".to_owned(),
+    });
+
+    assert!(run_until(&mut app, |w| {
+        w.resource::<OutgoingState>().sent == 1 && w.resource::<TimelineState>().items.len() == 3
+    }));
+    assert_eq!(bodies(&app), ["hello", "hi", "on my way"]);
+}
+
+#[test]
+fn a_failed_send_is_shown_as_text_and_counts_as_not_sent() {
+    let client = chatty();
+    let mut app = signed_in_app(&client);
+    open(&mut app, "!a:example.org");
+    client.fail_next(Operation::SendMessage, "secret-internal-detail");
+
+    app.world_mut().write_message(SendMessageRequested {
+        room_id: "!a:example.org".to_owned(),
+        body: "lost".to_owned(),
+    });
+
+    assert!(run_until(&mut app, |w| w
+        .resource::<OutgoingState>()
+        .error
+        .is_some()));
+    let outgoing = app.world().resource::<OutgoingState>();
+    assert_eq!(outgoing.sent, 0);
+    assert!(!outgoing.in_flight);
+    assert_eq!(
+        outgoing.error.as_ref().map(ToString::to_string).as_deref(),
+        Some("Sending the message failed. The log has details.")
+    );
+    assert_eq!(bodies(&app), ["hello", "hi"]);
 }
 
 #[test]

@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use elementium_client::{RoomSummary, apply_diffs};
+use elementium_client::{RoomSummary, TimelineItem, apply_diffs};
 
 use crate::client_port::{AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn};
 use crate::runtime::AsyncBridge;
@@ -40,6 +40,13 @@ pub struct RestoreRequested;
 #[derive(Message, Debug, Clone, PartialEq, Eq)]
 pub struct OpenRoomRequested {
     pub room_id: String,
+}
+
+/// Ask to send a plain-text message to the open room.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct SendMessageRequested {
+    pub room_id: String,
+    pub body: String,
 }
 
 /// Internal: sign-in finished, load the room list.
@@ -84,6 +91,26 @@ pub enum RoomOpenState {
     },
 }
 
+/// The open room's timeline as the UI sees it.
+#[derive(Resource, Debug, Default)]
+pub struct TimelineState {
+    /// The room the items belong to; `None` before any room is opened.
+    pub room_id: Option<String>,
+    pub items: Vec<TimelineItem>,
+    pub error: Option<ClientPortError>,
+}
+
+/// Where sending a message stands. The composer clears its input when `sent` goes up and
+/// shows `error` otherwise.
+#[derive(Resource, Debug, Default)]
+pub struct OutgoingState {
+    pub in_flight: bool,
+    /// How many messages the client has accepted.
+    pub sent: u64,
+    /// Why the latest send failed; cleared when the next one starts.
+    pub error: Option<ClientPortError>,
+}
+
 /// Registers the messages, state and systems. Needs [`ClientHandle`] and the
 /// [`RuntimePlugin`](crate::runtime::RuntimePlugin).
 #[derive(Debug, Default, Clone, Copy)]
@@ -94,11 +121,14 @@ impl Plugin for ClientBridgePlugin {
         app.add_message::<SignInRequested>()
             .add_message::<RestoreRequested>()
             .add_message::<OpenRoomRequested>()
+            .add_message::<SendMessageRequested>()
             .add_message::<LoadRoomList>()
             .init_resource::<AuthState>()
             .init_resource::<SignInError>()
             .init_resource::<RoomsState>()
             .init_resource::<RoomOpenState>()
+            .init_resource::<TimelineState>()
+            .init_resource::<OutgoingState>()
             .add_systems(
                 Update,
                 (
@@ -107,6 +137,8 @@ impl Plugin for ClientBridgePlugin {
                     load_room_list,
                     poll_room_list,
                     handle_open_room,
+                    poll_timeline,
+                    handle_send_message,
                 )
                     .chain(),
             );
@@ -209,6 +241,7 @@ fn poll_room_list(auth: Res<AuthState>, client: Res<ClientHandle>, mut rooms: Re
 fn handle_open_room(
     mut requests: MessageReader<OpenRoomRequested>,
     mut state: ResMut<RoomOpenState>,
+    mut timeline: ResMut<TimelineState>,
     client: Res<ClientHandle>,
     bridge: Res<AsyncBridge>,
 ) {
@@ -217,6 +250,11 @@ fn handle_open_room(
         return;
     };
     let room_id = request.room_id.clone();
+    // The old room's items must not show under the new room's name.
+    *timeline = TimelineState {
+        room_id: Some(room_id.clone()),
+        ..TimelineState::default()
+    };
     *state = RoomOpenState::Opening {
         room_id: room_id.clone(),
     };
@@ -240,4 +278,64 @@ fn handle_open_room(
             };
         },
     );
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn poll_timeline(
+    auth: Res<AuthState>,
+    client: Res<ClientHandle>,
+    mut timeline: ResMut<TimelineState>,
+) {
+    if !matches!(*auth, AuthState::SignedIn(_)) {
+        return;
+    }
+    while let Some(update) = client.0.poll_timeline() {
+        // A batch for a room the user has already left is dropped.
+        if timeline.room_id.as_deref() != Some(update.room_id.as_str()) {
+            continue;
+        }
+        if let Err(error) = apply_diffs(&mut timeline.items, update.diffs) {
+            tracing::warn!(%error, room_id = %update.room_id, "timeline diff did not fit; the timeline may be stale");
+            timeline.error = Some(ClientPortError::Failed {
+                operation: "Updating the timeline",
+                source: Box::new(error),
+            });
+        }
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+#[tracing::instrument(name = "client_bridge.send_message", skip_all)]
+fn handle_send_message(
+    mut requests: MessageReader<SendMessageRequested>,
+    mut outgoing: ResMut<OutgoingState>,
+    client: Res<ClientHandle>,
+    bridge: Res<AsyncBridge>,
+) {
+    for request in requests.read() {
+        // One message at a time keeps the order and lets the composer show one outcome.
+        if outgoing.in_flight {
+            continue;
+        }
+        outgoing.in_flight = true;
+        outgoing.error = None;
+        bridge.spawn(
+            client
+                .0
+                .send_text(request.room_id.clone(), request.body.clone()),
+            |result, world: &mut World| {
+                let mut outgoing = world.resource_mut::<OutgoingState>();
+                outgoing.in_flight = false;
+                match result {
+                    Ok(()) => outgoing.sent = outgoing.sent.saturating_add(1),
+                    Err(error) => {
+                        tracing::warn!(%error, cause = ?std::error::Error::source(&error), "message not sent");
+                        outgoing.error = Some(error);
+                    }
+                }
+            },
+        );
+    }
 }

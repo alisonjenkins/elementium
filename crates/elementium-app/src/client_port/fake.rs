@@ -7,7 +7,7 @@ use elementium_client::fake::{FakeClient, FakeError, FakeSession};
 use elementium_client::{ListDiff, RoomSummary};
 use elementium_platform::BoxFuture;
 
-use super::{AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn};
+use super::{AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, TimelineUpdate};
 
 /// A [`ClientPort`] that drives a [`FakeClient`]. Cheap to clone; clones share state, so a
 /// test keeps one to script failures while the app holds another.
@@ -116,5 +116,17 @@ impl ClientPort for FakePort {
                 .map_err(|error| map_error("Opening the room", error))?;
             Ok(OpenedRoom { room_id })
         })
+    }
+
+    fn poll_timeline(&self) -> Option<TimelineUpdate> {
+        None
+    }
+
+    fn send_text(
+        &self,
+        _room_id: String,
+        _body: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        Box::pin(async { Ok(()) })
     }
 }
