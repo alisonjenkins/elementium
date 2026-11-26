@@ -9,6 +9,8 @@ use matrix_sdk::Client;
 pub mod auth;
 mod diff;
 mod error;
+#[cfg(feature = "fake")]
+pub mod fake;
 pub mod recovery;
 mod rooms;
 mod session;
@@ -19,6 +21,7 @@ pub use auth::{
     OAuthSignInRequest, PasswordCredentials, sign_in_with_oauth, sign_in_with_password, sign_out,
 };
 pub use diff::{ListDiff, ListMirror, ListUpdates, apply_diffs};
+pub use elementium_types::CorrelationId;
 pub use error::{
     ClientError, ListDiffError, OAuthSignInError, OpenBrowserError, PasswordSignInError,
     RecoveryRestoreError, RecoverySetupError, SessionRestoreError, SessionSaveError,

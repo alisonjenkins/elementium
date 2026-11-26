@@ -1,0 +1,176 @@
+//! The fake client: sign-in, restore, sign-out, rooms, timeline, send, encryption state, and
+//! scripted failures.
+
+#![cfg(feature = "fake")]
+#![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+
+use elementium_client::fake::{FakeClient, FakeError, Operation};
+use elementium_client::{
+    AuthKind, ItemBody, ItemContent, Membership, OlderHistory, RecoveryStatus, RoomSummary,
+    SendState, TimelineItem, UnreadCounts, VerificationState,
+};
+
+const ROOM: &str = "!room:example.org";
+
+fn room() -> RoomSummary {
+    RoomSummary {
+        room_id: ROOM.into(),
+        display_name: "Team".into(),
+        encrypted: true,
+        unread: UnreadCounts::default(),
+        membership: Membership::Joined,
+    }
+}
+
+fn client() -> FakeClient {
+    FakeClient::new()
+        .with_account("@alice:example.org", "hunter2")
+        .with_room(room(), Vec::new())
+        .with_recovery_key("the key")
+}
+
+fn bodies(items: &[TimelineItem]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ItemBody::Event(event) => match &event.content {
+                ItemContent::Text { body } => Some(body.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn password_sign_in_needs_the_right_password() {
+    let fake = client();
+    let wrong = fake
+        .sign_in_with_password("@alice:example.org", "nope")
+        .await;
+    assert_eq!(wrong.expect_err("wrong password"), FakeError::Rejected);
+    let session = fake
+        .sign_in_with_password("@alice:example.org", "hunter2")
+        .await
+        .expect("right password");
+    assert_eq!(session.auth_kind, AuthKind::Password);
+    assert_eq!(session.user_id, "@alice:example.org");
+}
+
+#[tokio::test]
+async fn oauth_sign_in_restore_and_sign_out() {
+    let fake = client();
+    assert_eq!(
+        fake.restore().await.expect_err("nothing saved"),
+        FakeError::NothingToRestore
+    );
+    let first = fake.sign_in_with_oauth().await.expect("oauth");
+    assert_eq!(first.auth_kind, AuthKind::Oidc);
+
+    let restored = fake.restore().await.expect("restore");
+    assert_eq!(restored.user_id, first.user_id);
+    assert_ne!(
+        restored.session_id, first.session_id,
+        "restore draws a fresh id"
+    );
+
+    fake.sign_out().await.expect("sign out");
+    assert_eq!(
+        fake.room_list().await.expect_err("signed out"),
+        FakeError::SignedOut {
+            operation: Operation::RoomList
+        }
+    );
+    assert_eq!(
+        fake.restore()
+            .await
+            .expect_err("sign-out forgets the session"),
+        FakeError::NothingToRestore
+    );
+}
+
+#[tokio::test]
+async fn rooms_timeline_and_send() {
+    let fake = client();
+    fake.sign_in_with_oauth().await.expect("sign in");
+    assert_eq!(fake.room_list().await.expect("rooms"), vec![room()]);
+
+    fake.send_message(ROOM, "hello").await.expect("send");
+    let items = fake.open_timeline(ROOM).await.expect("timeline");
+    assert_eq!(bodies(&items), vec!["hello".to_owned()]);
+    let ItemBody::Event(event) = &items[0].body else {
+        panic!("expected an event");
+    };
+    assert_eq!(event.send_state, Some(SendState::Sent));
+
+    assert_eq!(
+        fake.open_timeline("!nope:example.org")
+            .await
+            .expect_err("unknown room"),
+        FakeError::UnknownRoom {
+            room_id: "!nope:example.org".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn recovery_unlocks_older_history_and_a_wrong_key_does_not() {
+    let fake = client();
+    fake.sign_in_with_oauth().await.expect("sign in");
+    assert_eq!(
+        fake.encryption_status().await.expect("status").recovery,
+        RecoveryStatus::Unknown
+    );
+    assert_eq!(
+        fake.recover("wrong").await.expect_err("wrong key"),
+        FakeError::InvalidRecoveryKey
+    );
+    fake.recover("the key").await.expect("right key");
+    let status = fake.encryption_status().await.expect("status");
+    assert_eq!(status.recovery, RecoveryStatus::Enabled);
+    assert_eq!(status.older_history, OlderHistory::Available);
+
+    fake.set_verification_state(VerificationState::Done);
+    assert_eq!(
+        fake.verification_state().await.expect("state"),
+        VerificationState::Done
+    );
+}
+
+#[tokio::test]
+async fn a_scripted_failure_fires_once_or_until_cleared() {
+    let fake = client();
+    fake.sign_in_with_oauth().await.expect("sign in");
+
+    fake.fail_next(Operation::SendMessage, "offline");
+    let scripted = FakeError::Scripted {
+        operation: Operation::SendMessage,
+        message: "offline".into(),
+    };
+    assert_eq!(
+        fake.send_message(ROOM, "a").await.expect_err("fails once"),
+        scripted
+    );
+    fake.send_message(ROOM, "b").await.expect("then works");
+    let items = fake.open_timeline(ROOM).await.expect("timeline");
+    assert_eq!(
+        bodies(&items),
+        vec!["b".to_owned()],
+        "the failed send left nothing"
+    );
+
+    fake.fail_always(Operation::RoomList, "down");
+    assert!(fake.room_list().await.is_err());
+    assert!(fake.room_list().await.is_err());
+    fake.clear_failures();
+    assert!(fake.room_list().await.is_ok());
+}
+
+#[tokio::test]
+async fn a_failed_sign_out_keeps_the_session() {
+    let fake = client();
+    fake.sign_in_with_oauth().await.expect("sign in");
+    fake.fail_next(Operation::SignOut, "server");
+    assert!(fake.sign_out().await.is_err());
+    assert!(fake.room_list().await.is_ok(), "still signed in");
+}

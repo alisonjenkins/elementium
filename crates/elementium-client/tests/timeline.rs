@@ -176,7 +176,9 @@ async fn live_timeline_maps_text_and_keeps_order() {
                 .add_timeline_event(f.emote("three").event_id(event_id!("$3"))),
         )
         .await;
-    let mut handle = TimelineHandle::open(&room).await.expect("opens");
+    let mut handle = TimelineHandle::open(&room, &elementium_client::CorrelationId::new())
+        .await
+        .expect("opens");
     let mut items: Vec<TimelineItem> = Vec::new();
     let contents = |items: &[TimelineItem]| -> Vec<ItemContent> {
         items
@@ -224,7 +226,9 @@ async fn sent_message_is_a_local_echo_then_sent_under_one_item_id() {
     server.mock_room_state_encryption().plain().mount().await;
     server.mock_room_send().ok(event_id!("$sent")).mount().await;
 
-    let mut handle = TimelineHandle::open(&room).await.expect("opens");
+    let mut handle = TimelineHandle::open(&room, &elementium_client::CorrelationId::new())
+        .await
+        .expect("opens");
     let mut mirror = ListMirror::default();
     handle.send_text("hello there").await.expect("queued");
 
@@ -267,7 +271,9 @@ async fn refused_send_ends_failed_on_the_same_item() {
     server.mock_room_state_encryption().plain().mount().await;
     server.mock_room_send().error_too_large().mount().await;
 
-    let mut handle = TimelineHandle::open(&room).await.expect("opens");
+    let mut handle = TimelineHandle::open(&room, &elementium_client::CorrelationId::new())
+        .await
+        .expect("opens");
     let mut mirror = ListMirror::default();
     handle.send_text("too big").await.expect("queued");
 

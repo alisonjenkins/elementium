@@ -1,0 +1,394 @@
+//! An in-memory stand-in for the client API the UI uses, so UI tests need no homeserver.
+//!
+//! Behind the `fake` feature. State lives in memory; any operation can be told to fail, and
+//! then returns a [`FakeError`] instead of the SDK's errors, which cannot be built by hand.
+//! No `matrix-sdk` type appears in this module's public surface.
+
+#![allow(
+    clippy::significant_drop_tightening,
+    reason = "each method holds the one state lock for its whole body, on purpose"
+)]
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use crate::{
+    AuthKind, BackupStatus, CorrelationId, Decryption, EncryptionStatus, EventItem, EventRef,
+    ItemBody, ItemContent, OlderHistory, RecoveryStatus, RoomSummary, SendState, Sender,
+    TimelineItem, VerificationState,
+};
+
+/// An operation of [`FakeClient`] that can be scripted to fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Operation {
+    SignInPassword,
+    SignInOauth,
+    Restore,
+    SignOut,
+    RoomList,
+    OpenTimeline,
+    SendMessage,
+    EncryptionStatus,
+    VerificationState,
+    Recover,
+}
+
+/// Why a [`FakeClient`] operation failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FakeError {
+    #[error("{operation:?} was scripted to fail: {message}")]
+    Scripted {
+        operation: Operation,
+        message: String,
+    },
+    #[error("the username or password is wrong")]
+    Rejected,
+    #[error("{operation:?} needs a signed-in session")]
+    SignedOut { operation: Operation },
+    #[error("there is no saved session to restore")]
+    NothingToRestore,
+    #[error("there is no room {room_id}")]
+    UnknownRoom { room_id: String },
+    #[error("the recovery key or passphrase is not valid")]
+    InvalidRecoveryKey,
+}
+
+/// The signed-in account, as the UI sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FakeSession {
+    pub user_id: String,
+    pub auth_kind: AuthKind,
+    pub session_id: CorrelationId,
+}
+
+struct Failure {
+    message: String,
+    /// `None`: until cleared.
+    remaining: Option<u32>,
+}
+
+struct State {
+    password: Option<(String, String)>,
+    oauth_user: String,
+    session: Option<FakeSession>,
+    saved: Option<FakeSession>,
+    rooms: Vec<RoomSummary>,
+    timelines: HashMap<String, Vec<TimelineItem>>,
+    status: EncryptionStatus,
+    verification: VerificationState,
+    recovery_key: Option<String>,
+    failures: HashMap<Operation, Failure>,
+    next_local: u64,
+}
+
+/// A fake homeserver-backed client. Cheap to clone; clones share one state.
+#[derive(Clone)]
+pub struct FakeClient {
+    state: Arc<Mutex<State>>,
+}
+
+impl fmt::Debug for FakeClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FakeClient").finish_non_exhaustive()
+    }
+}
+
+impl Default for FakeClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FakeClient {
+    /// No account, no rooms; encryption status unknown.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(State {
+                password: None,
+                oauth_user: "@oauth:example.org".to_owned(),
+                session: None,
+                saved: None,
+                rooms: Vec::new(),
+                timelines: HashMap::new(),
+                status: EncryptionStatus {
+                    recovery: RecoveryStatus::Unknown,
+                    backup: BackupStatus::Disabled,
+                    older_history: OlderHistory::Unknown,
+                },
+                verification: VerificationState::Requested,
+                recovery_key: None,
+                failures: HashMap::new(),
+                next_local: 0,
+            })),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Accept this username and password.
+    #[must_use]
+    pub fn with_account(self, user_id: &str, password: &str) -> Self {
+        self.state().password = Some((user_id.to_owned(), password.to_owned()));
+        self
+    }
+
+    /// Add a joined room with these timeline items.
+    #[must_use]
+    pub fn with_room(self, room: RoomSummary, items: Vec<TimelineItem>) -> Self {
+        {
+            let mut state = self.state();
+            state.timelines.insert(room.room_id.clone(), items);
+            state.rooms.push(room);
+        }
+        self
+    }
+
+    /// Accept this recovery key; `recover` with any other text fails.
+    #[must_use]
+    pub fn with_recovery_key(self, key: &str) -> Self {
+        self.state().recovery_key = Some(key.to_owned());
+        self
+    }
+
+    /// Make the next call of `operation` fail with `message`.
+    pub fn fail_next(&self, operation: Operation, message: &str) {
+        self.script(operation, message, Some(1));
+    }
+
+    /// Make every call of `operation` fail with `message` until [`Self::clear_failures`].
+    pub fn fail_always(&self, operation: Operation, message: &str) {
+        self.script(operation, message, None);
+    }
+
+    pub fn clear_failures(&self) {
+        self.state().failures.clear();
+    }
+
+    fn script(&self, operation: Operation, message: &str, remaining: Option<u32>) {
+        self.state().failures.insert(
+            operation,
+            Failure {
+                message: message.to_owned(),
+                remaining,
+            },
+        );
+    }
+
+    pub fn set_encryption_status(&self, status: EncryptionStatus) {
+        self.state().status = status;
+    }
+
+    pub fn set_verification_state(&self, verification: VerificationState) {
+        self.state().verification = verification;
+    }
+
+    fn check(state: &mut State, operation: Operation) -> Result<(), FakeError> {
+        let Some(failure) = state.failures.get_mut(&operation) else {
+            return Ok(());
+        };
+        let message = failure.message.clone();
+        match &mut failure.remaining {
+            Some(1) => {
+                state.failures.remove(&operation);
+            }
+            Some(left) => *left = left.saturating_sub(1),
+            None => {}
+        }
+        Err(FakeError::Scripted { operation, message })
+    }
+
+    fn signed_in(state: &State, operation: Operation) -> Result<&FakeSession, FakeError> {
+        state
+            .session
+            .as_ref()
+            .ok_or(FakeError::SignedOut { operation })
+    }
+
+    fn start_session(state: &mut State, user_id: &str, auth_kind: AuthKind) -> FakeSession {
+        let session = FakeSession {
+            user_id: user_id.to_owned(),
+            auth_kind,
+            session_id: CorrelationId::new(),
+        };
+        state.session = Some(session.clone());
+        state.saved = Some(session.clone());
+        session
+    }
+
+    /// # Errors
+    /// [`FakeError::Rejected`] unless the pair matches [`Self::with_account`].
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn sign_in_with_password(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> Result<FakeSession, FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::SignInPassword)?;
+        let accepted = state
+            .password
+            .as_ref()
+            .is_some_and(|(user, pw)| user == username && pw == password);
+        if !accepted {
+            return Err(FakeError::Rejected);
+        }
+        Ok(Self::start_session(
+            &mut state,
+            username,
+            AuthKind::Password,
+        ))
+    }
+
+    /// The OIDC entry point: the fake signs in at once, as if the browser step succeeded.
+    ///
+    /// # Errors
+    /// [`FakeError::Scripted`] when scripted to fail.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn sign_in_with_oauth(&self) -> Result<FakeSession, FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::SignInOauth)?;
+        let user = state.oauth_user.clone();
+        Ok(Self::start_session(&mut state, &user, AuthKind::Oidc))
+    }
+
+    /// Restore the last signed-in session without a password.
+    ///
+    /// # Errors
+    /// [`FakeError::NothingToRestore`] after sign-out or before any sign-in.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn restore(&self) -> Result<FakeSession, FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::Restore)?;
+        let saved = state.saved.clone().ok_or(FakeError::NothingToRestore)?;
+        let session = FakeSession {
+            session_id: CorrelationId::new(),
+            ..saved
+        };
+        state.session = Some(session.clone());
+        Ok(session)
+    }
+
+    /// End the session and forget the saved one. A failed sign-out leaves the session as is.
+    ///
+    /// # Errors
+    /// [`FakeError::SignedOut`] when nobody is signed in.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn sign_out(&self) -> Result<(), FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::SignOut)?;
+        Self::signed_in(&state, Operation::SignOut)?;
+        state.session = None;
+        state.saved = None;
+        Ok(())
+    }
+
+    /// # Errors
+    /// [`FakeError::SignedOut`] when nobody is signed in.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn room_list(&self) -> Result<Vec<RoomSummary>, FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::RoomList)?;
+        Self::signed_in(&state, Operation::RoomList)?;
+        Ok(state.rooms.clone())
+    }
+
+    /// The items of `room_id`'s timeline, oldest first.
+    ///
+    /// # Errors
+    /// [`FakeError::UnknownRoom`] for a room that was not added.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn open_timeline(&self, room_id: &str) -> Result<Vec<TimelineItem>, FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::OpenTimeline)?;
+        Self::signed_in(&state, Operation::OpenTimeline)?;
+        state
+            .timelines
+            .get(room_id)
+            .cloned()
+            .ok_or_else(|| FakeError::UnknownRoom {
+                room_id: room_id.to_owned(),
+            })
+    }
+
+    /// Append a text message from the signed-in user, already `Sent`.
+    ///
+    /// # Errors
+    /// [`FakeError::UnknownRoom`] for a room that was not added.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn send_message(&self, room_id: &str, body: &str) -> Result<(), FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::SendMessage)?;
+        let user_id = Self::signed_in(&state, Operation::SendMessage)?
+            .user_id
+            .clone();
+        state.next_local = state.next_local.saturating_add(1);
+        let local = format!("local-{}", state.next_local);
+        let item = TimelineItem {
+            id: local.clone(),
+            body: ItemBody::Event(Box::new(EventItem {
+                event_ref: EventRef::LocalEcho {
+                    transaction_id: local,
+                },
+                sender: Sender {
+                    user_id,
+                    display_name: None,
+                },
+                timestamp_ms: 0,
+                content: ItemContent::Text {
+                    body: body.to_owned(),
+                },
+                decryption: Decryption::Plain,
+                send_state: Some(SendState::Sent),
+            })),
+        };
+        state
+            .timelines
+            .get_mut(room_id)
+            .ok_or_else(|| FakeError::UnknownRoom {
+                room_id: room_id.to_owned(),
+            })?
+            .push(item);
+        Ok(())
+    }
+
+    /// # Errors
+    /// [`FakeError::SignedOut`] when nobody is signed in.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn encryption_status(&self) -> Result<EncryptionStatus, FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::EncryptionStatus)?;
+        Self::signed_in(&state, Operation::EncryptionStatus)?;
+        Ok(state.status.clone())
+    }
+
+    /// # Errors
+    /// [`FakeError::SignedOut`] when nobody is signed in.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn verification_state(&self) -> Result<VerificationState, FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::VerificationState)?;
+        Self::signed_in(&state, Operation::VerificationState)?;
+        Ok(state.verification.clone())
+    }
+
+    /// Restore secrets from `key`; on success recovery reads `Enabled` and history `Available`.
+    ///
+    /// # Errors
+    /// [`FakeError::InvalidRecoveryKey`] unless `key` matches [`Self::with_recovery_key`].
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn recover(&self, key: &str) -> Result<(), FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::Recover)?;
+        Self::signed_in(&state, Operation::Recover)?;
+        if state.recovery_key.as_deref() != Some(key) {
+            return Err(FakeError::InvalidRecoveryKey);
+        }
+        state.status.recovery = RecoveryStatus::Enabled;
+        state.status.older_history = OlderHistory::Available;
+        Ok(())
+    }
+}

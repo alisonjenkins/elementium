@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use tracing::Instrument;
+
 use elementium_platform::{SecretDeleteError, SecretGetError, SecretStore, SecretValue};
 use serde::{Deserialize, Serialize};
 
@@ -10,7 +12,7 @@ use matrix_sdk::authentication::oauth::{ClientId, OAuthSession, UserSession as O
 use matrix_sdk::ruma::{OwnedDeviceId, UserId};
 use matrix_sdk::{AuthSession, Client, SessionTokens};
 
-use crate::{SessionRestoreError, SessionSaveError, SessionSignOutError};
+use crate::{CorrelationId, SessionRestoreError, SessionSaveError, SessionSignOutError};
 
 /// Which flow created the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +136,9 @@ impl AccountSession {
 pub struct SignedIn {
     pub session: AccountSession,
     pub client: Client,
+    /// Random per session, drawn at sign-in or restore. Every span of this session carries it
+    /// as `session_id`; it is not derived from the user id or any token.
+    pub session_id: CorrelationId,
 }
 
 impl AccountSession {
@@ -222,8 +227,18 @@ impl SignedIn {
         secrets: &dyn SecretStore,
         store: &crate::StoreLocation,
     ) -> Result<Self, SessionRestoreError> {
-        let session = AccountSession::restore(meta, secrets).await?;
-        let client = session.restore_client(store).await?;
-        Ok(Self { session, client })
+        let session_id = CorrelationId::new();
+        let span = tracing::info_span!("session.restore", session_id = %session_id);
+        async {
+            let session = AccountSession::restore(meta, secrets).await?;
+            let client = session.restore_client(store).await?;
+            Ok(Self {
+                session,
+                client,
+                session_id,
+            })
+        }
+        .instrument(span)
+        .await
     }
 }

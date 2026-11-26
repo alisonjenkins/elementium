@@ -15,7 +15,7 @@ use matrix_sdk::ruma::events::room::message::{MessageType, OriginalSyncRoomMessa
 use matrix_sdk::ruma::{OwnedDeviceId, OwnedUserId};
 use tokio::sync::mpsc;
 
-use crate::VerificationError;
+use crate::{CorrelationId, VerificationError};
 
 /// Where a verification is, as the UI should show it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,6 +175,7 @@ fn boxed<T>(s: impl Stream<Item = T> + 'static) -> Boxed<T> {
 #[derive(Debug, Clone)]
 pub struct VerificationHandle {
     request: VerificationRequest,
+    session_id: CorrelationId,
 }
 
 impl VerificationHandle {
@@ -182,9 +183,10 @@ impl VerificationHandle {
     ///
     /// # Errors
     /// [`VerificationError::UnknownTarget`] when the device's keys are not known.
-    #[tracing::instrument(name = "verification.request_device", skip(client))]
+    #[tracing::instrument(name = "verification.request_device", skip(client, session_id), fields(session_id = %session_id))]
     pub async fn request_device(
         client: &Client,
+        session_id: &CorrelationId,
         user_id: &str,
         device_id: &str,
     ) -> Result<Self, VerificationError> {
@@ -208,7 +210,10 @@ impl VerificationHandle {
             .request_verification()
             .await
             .map_err(|source| VerificationError::Request { target, source })?;
-        Ok(Self { request })
+        Ok(Self {
+            request,
+            session_id: session_id.clone(),
+        })
     }
 
     /// Ask `user_id` to verify. For our own user id this is self-verification: every other
@@ -216,8 +221,12 @@ impl VerificationHandle {
     ///
     /// # Errors
     /// [`VerificationError::UnknownTarget`] when the user's keys are not known.
-    #[tracing::instrument(name = "verification.request_user", skip(client))]
-    pub async fn request_user(client: &Client, user_id: &str) -> Result<Self, VerificationError> {
+    #[tracing::instrument(name = "verification.request_user", skip(client, session_id), fields(session_id = %session_id))]
+    pub async fn request_user(
+        client: &Client,
+        session_id: &CorrelationId,
+        user_id: &str,
+    ) -> Result<Self, VerificationError> {
         let target = user_id.to_owned();
         let Ok(user) = OwnedUserId::try_from(user_id) else {
             return Err(VerificationError::UnknownTarget { target });
@@ -237,16 +246,20 @@ impl VerificationHandle {
             .request_verification()
             .await
             .map_err(|source| VerificationError::RequestUser { target, source })?;
-        Ok(Self { request })
+        Ok(Self {
+            request,
+            session_id: session_id.clone(),
+        })
     }
 
     /// Pick up a request the other side started.
     ///
     /// # Errors
     /// [`VerificationError::UnknownRequest`] when no such request is known.
-    #[tracing::instrument(name = "verification.lookup", skip(client))]
+    #[tracing::instrument(name = "verification.lookup", skip(client, session_id), fields(session_id = %session_id))]
     pub async fn incoming(
         client: &Client,
+        session_id: &CorrelationId,
         user_id: &str,
         flow_id: &str,
     ) -> Result<Self, VerificationError> {
@@ -259,7 +272,10 @@ impl VerificationHandle {
             .encryption()
             .get_verification_request(&user, flow_id)
             .await
-            .map(|request| Self { request })
+            .map(|request| Self {
+                request,
+                session_id: session_id.clone(),
+            })
             .ok_or_else(unknown)
     }
 
@@ -300,7 +316,7 @@ impl VerificationHandle {
     ///
     /// # Errors
     /// See [`VerificationError`].
-    #[tracing::instrument(name = "verification.accept", skip(self))]
+    #[tracing::instrument(name = "verification.accept", skip(self), fields(session_id = %self.session_id))]
     pub async fn accept(&self) -> Result<(), VerificationError> {
         match self.request.state() {
             VerificationRequestState::Requested { .. } => self
@@ -322,7 +338,7 @@ impl VerificationHandle {
     ///
     /// # Errors
     /// [`VerificationError::Unsupported`] when the other side cannot do emoji.
-    #[tracing::instrument(name = "verification.start_sas", skip(self))]
+    #[tracing::instrument(name = "verification.start_sas", skip(self), fields(session_id = %self.session_id))]
     pub async fn start_sas(&self) -> Result<(), VerificationError> {
         match self
             .request
@@ -339,7 +355,7 @@ impl VerificationHandle {
     ///
     /// # Errors
     /// [`VerificationError::Unsupported`] when the other side cannot scan.
-    #[tracing::instrument(name = "verification.show_qr", skip(self))]
+    #[tracing::instrument(name = "verification.show_qr", skip(self), fields(session_id = %self.session_id))]
     pub async fn show_qr(&self) -> Result<(), VerificationError> {
         match self
             .request
@@ -358,7 +374,7 @@ impl VerificationHandle {
     ///
     /// # Errors
     /// [`VerificationError::InvalidQr`] when the bytes are not a verification code.
-    #[tracing::instrument(name = "verification.scan_qr", skip_all)]
+    #[tracing::instrument(name = "verification.scan_qr", skip_all, fields(session_id = %self.session_id))]
     pub async fn scan_qr(&self, bytes: &[u8]) -> Result<(), VerificationError> {
         let data = QrVerificationData::from_bytes(bytes)
             .map_err(|source| VerificationError::InvalidQr { source })?;
@@ -379,7 +395,7 @@ impl VerificationHandle {
     ///
     /// # Errors
     /// See [`VerificationError`].
-    #[tracing::instrument(name = "verification.confirm", skip(self))]
+    #[tracing::instrument(name = "verification.confirm", skip(self), fields(session_id = %self.session_id))]
     pub async fn confirm(&self) -> Result<(), VerificationError> {
         match self.request.state() {
             VerificationRequestState::Transitioned {
@@ -402,7 +418,7 @@ impl VerificationHandle {
     ///
     /// # Errors
     /// See [`VerificationError`].
-    #[tracing::instrument(name = "verification.mismatch", skip(self))]
+    #[tracing::instrument(name = "verification.mismatch", skip(self), fields(session_id = %self.session_id))]
     pub async fn mismatch(&self) -> Result<(), VerificationError> {
         match self.request.state() {
             VerificationRequestState::Transitioned {
@@ -425,7 +441,7 @@ impl VerificationHandle {
     ///
     /// # Errors
     /// See [`VerificationError`].
-    #[tracing::instrument(name = "verification.cancel", skip(self))]
+    #[tracing::instrument(name = "verification.cancel", skip(self), fields(session_id = %self.session_id))]
     pub async fn cancel(&self) -> Result<(), VerificationError> {
         self.request
             .cancel()
@@ -521,15 +537,22 @@ fn inner_states(verification: &Verification) -> Option<Boxed<VerificationState>>
 
 /// Requests the other side starts, as they arrive. Keep the receiver to keep listening.
 #[must_use]
-pub fn incoming_requests(client: &Client) -> mpsc::UnboundedReceiver<VerificationHandle> {
+pub fn incoming_requests(
+    client: &Client,
+    session_id: &CorrelationId,
+) -> mpsc::UnboundedReceiver<VerificationHandle> {
     let (tx, rx) = mpsc::unbounded_channel();
     let to_device_tx = tx.clone();
+    let to_device_session = session_id.clone();
+    let session_id = session_id.clone();
     client.add_event_handler(
         move |event: ToDeviceKeyVerificationRequestEvent, client: Client| {
             let tx = to_device_tx.clone();
+            let session_id = to_device_session.clone();
             async move {
                 forward(
                     &client,
+                    &session_id,
                     &tx,
                     event.sender.as_str(),
                     event.content.transaction_id.as_str(),
@@ -540,9 +563,17 @@ pub fn incoming_requests(client: &Client) -> mpsc::UnboundedReceiver<Verificatio
     );
     client.add_event_handler(move |event: OriginalSyncRoomMessageEvent, client: Client| {
         let tx = tx.clone();
+        let session_id = session_id.clone();
         async move {
             if matches!(event.content.msgtype, MessageType::VerificationRequest(_)) {
-                forward(&client, &tx, event.sender.as_str(), event.event_id.as_str()).await;
+                forward(
+                    &client,
+                    &session_id,
+                    &tx,
+                    event.sender.as_str(),
+                    event.event_id.as_str(),
+                )
+                .await;
             }
         }
     });
@@ -551,11 +582,12 @@ pub fn incoming_requests(client: &Client) -> mpsc::UnboundedReceiver<Verificatio
 
 async fn forward(
     client: &Client,
+    session_id: &CorrelationId,
     tx: &mpsc::UnboundedSender<VerificationHandle>,
     user_id: &str,
     flow_id: &str,
 ) {
-    match VerificationHandle::incoming(client, user_id, flow_id).await {
+    match VerificationHandle::incoming(client, session_id, user_id, flow_id).await {
         Ok(handle) => {
             // The receiver is gone when nobody listens any more; that is not an error.
             let _ = tx.send(handle);
