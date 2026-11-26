@@ -363,8 +363,46 @@ impl TimelineHandle {
             })
     }
 
+    /// A cheap, clonable way to send to this room that does not borrow the handle, for
+    /// callers that keep the handle behind a lock.
+    #[must_use]
+    pub fn sender(&self) -> TimelineSender {
+        TimelineSender {
+            timeline: Arc::clone(&self.timeline),
+            room_id: self.room_id.clone(),
+            session_id: self.session_id.clone(),
+        }
+    }
+
     /// Send a plain-text message. It shows up at once as a local echo whose `send_state`
     /// goes `Sending` then `Sent`, or `Failed`.
+    ///
+    /// # Errors
+    /// Returns [`TimelineError::Send`] when the message cannot even be queued.
+    pub async fn send_text(&self, body: &str) -> Result<(), TimelineError> {
+        self.sender().send_text(body).await
+    }
+}
+
+/// Sends to one room's timeline. Independent of the [`TimelineHandle`] it came from, which can
+/// be dropped first.
+#[derive(Clone)]
+pub struct TimelineSender {
+    timeline: Arc<Timeline>,
+    room_id: String,
+    session_id: CorrelationId,
+}
+
+impl std::fmt::Debug for TimelineSender {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TimelineSender")
+            .field("room_id", &self.room_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TimelineSender {
+    /// Send a plain-text message; see [`TimelineHandle::send_text`].
     ///
     /// # Errors
     /// Returns [`TimelineError::Send`] when the message cannot even be queued.

@@ -35,8 +35,8 @@ pub use rooms::{
 pub use session::{AccountSession, AuthKind, SessionMeta, SessionSecrets, SignedIn};
 pub use timeline::{
     Decryption, EventItem, EventRef, ItemBody, ItemContent, SendState, Sender, TimelineHandle,
-    TimelineItem, Trust, UtdReason, map_content, map_send_state, map_timeline_item, map_trust,
-    map_utd_reason,
+    TimelineItem, TimelineSender, Trust, UtdReason, map_content, map_send_state, map_timeline_item,
+    map_trust, map_utd_reason,
 };
 pub use verification::{StateStream, VerificationHandle, VerificationState};
 
