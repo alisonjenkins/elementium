@@ -12,6 +12,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bevy::input_focus::{FocusCause, InputFocus};
 use bevy::prelude::*;
 use bevy::text::EditableText;
 use elementium_app::client_bridge::{
@@ -21,8 +22,12 @@ use elementium_app::client_bridge::{
 use elementium_app::client_port::{FakePort, Password, PasswordSignIn};
 use elementium_app::runtime::RuntimePlugin;
 use elementium_app::ui::ChatLogicPlugin;
+use elementium_app::ui::composer::{ComposerInput, compose, composer_notice};
+use elementium_app::ui::focus::{FocusStop, UiFocus};
 use elementium_app::ui::room_list::{RoomNav, RoomSelection, moved_to, row_label};
+use elementium_app::ui::save_diagnostics::SaveDiagnostics;
 use elementium_app::ui::sign_in::{FormError, SignInField, SignInFormError, SubmitSignIn};
+use elementium_app::ui::timeline::{self, TimelineView};
 use elementium_client::fake::{FakeClient, Operation};
 use elementium_client::{
     Decryption, EventItem, EventRef, ItemBody, ItemContent, Membership, RoomSummary, SendState,
@@ -513,6 +518,475 @@ fn a_failed_send_is_shown_as_text_and_counts_as_not_sent() {
         Some("Sending the message failed. The log has details.")
     );
     assert_eq!(bodies(&app), ["hello", "hi"]);
+}
+
+// ---- the timeline panel's rows ----------------------------------------------------------
+
+#[test]
+fn rows_read_sender_time_and_body_and_skip_markers() {
+    let mut items = vec![
+        TimelineItem {
+            id: "d".to_owned(),
+            body: ItemBody::DateDivider {
+                timestamp_ms: 1_700_000_000_000,
+            },
+        },
+        message("1", "alice", "hello"),
+    ];
+    let mut mine = message("2", "bob", "sending this");
+    if let ItemBody::Event(event) = &mut mine.body {
+        event.sender.display_name = None;
+        event.send_state = Some(SendState::Sending);
+    }
+    items.push(mine);
+    items.push(TimelineItem {
+        id: "r".to_owned(),
+        body: ItemBody::ReadMarker,
+    });
+
+    let rows = timeline::rows(&items);
+
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        (
+            rows[0].sender.as_str(),
+            rows[0].time.as_str(),
+            rows[0].body.as_str()
+        ),
+        ("alice", "22:13", "hello")
+    );
+    assert_eq!(rows[0].status, None);
+    assert_eq!(rows[1].sender, "@bob:example.org");
+    assert_eq!(rows[1].status, Some("sending"));
+}
+
+#[test]
+fn rows_show_placeholders_for_what_cannot_be_read() {
+    let mut utd = message("1", "alice", "x");
+    let mut deleted = message("2", "alice", "x");
+    let mut sticker = message("3", "alice", "x");
+    let mut emote = message("4", "alice", "waves");
+    for (item, content, decryption) in [
+        (
+            &mut utd,
+            ItemContent::Unsupported {
+                event_type: "m.room.encrypted".to_owned(),
+            },
+            Some(elementium_client::UtdReason::MissingKey),
+        ),
+        (
+            &mut deleted,
+            ItemContent::Unsupported {
+                event_type: "redacted".to_owned(),
+            },
+            None,
+        ),
+        (
+            &mut sticker,
+            ItemContent::Unsupported {
+                event_type: "m.sticker".to_owned(),
+            },
+            None,
+        ),
+        (
+            &mut emote,
+            ItemContent::Emote {
+                body: "waves".to_owned(),
+            },
+            None,
+        ),
+    ] {
+        if let ItemBody::Event(event) = &mut item.body {
+            event.content = content;
+            if let Some(reason) = decryption {
+                event.decryption = Decryption::UnableToDecrypt { reason };
+            }
+        }
+    }
+
+    let bodies: Vec<_> = timeline::rows(&[utd, deleted, sticker, emote])
+        .into_iter()
+        .map(|row| row.body)
+        .collect();
+
+    assert_eq!(
+        bodies,
+        [
+            "Unable to decrypt this message.",
+            "Message deleted.",
+            "[m.sticker is not shown yet]",
+            "* alice waves"
+        ]
+    );
+}
+
+#[test]
+fn times_are_hours_and_minutes_in_utc() {
+    assert_eq!(timeline::format_time(0), "00:00");
+    assert_eq!(timeline::format_time(1_700_000_000_000), "22:13");
+    assert_eq!(timeline::format_time(86_399_999), "23:59");
+    assert_eq!(timeline::format_time(86_400_000), "00:00");
+}
+
+#[test]
+fn the_view_says_what_is_going_on_when_there_are_no_rows() {
+    let rooms = RoomsState::default();
+    let timeline_state = TimelineState::default();
+
+    let idle = timeline::view_model(&RoomOpenState::Idle, &timeline_state, &rooms);
+    assert_eq!(idle.notice.as_deref(), Some("Choose a room to read it."));
+
+    let opening = timeline::view_model(
+        &RoomOpenState::Opening {
+            room_id: "!a:example.org".to_owned(),
+        },
+        &timeline_state,
+        &rooms,
+    );
+    assert_eq!(opening.notice.as_deref(), Some("Loading messages..."));
+    assert_eq!(opening.title, "!a:example.org");
+
+    let empty = timeline::view_model(
+        &RoomOpenState::Open(elementium_app::client_port::OpenedRoom {
+            room_id: "!a:example.org".to_owned(),
+        }),
+        &timeline_state,
+        &rooms,
+    );
+    assert_eq!(empty.notice.as_deref(), Some("No messages yet."));
+}
+
+#[test]
+fn the_view_follows_the_open_room_and_its_name() {
+    let mut app = signed_in_app(&chatty());
+
+    open(&mut app, "!a:example.org");
+    app.update();
+
+    let view = app.world().resource::<TimelineView>();
+    assert_eq!(view.title, "General");
+    assert_eq!(view.notice, None);
+    let shown: Vec<_> = view.rows.iter().map(|row| row.body.as_str()).collect();
+    assert_eq!(shown, ["hello", "hi"]);
+}
+
+// ---- focus --------------------------------------------------------------------------------
+
+fn tap(app: &mut App, keys: &[KeyCode]) {
+    app.init_resource::<ButtonInput<KeyCode>>();
+    {
+        let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        for key in keys {
+            input.press(*key);
+        }
+    }
+    app.update();
+    let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    for key in keys {
+        input.release(*key);
+    }
+    input.clear();
+}
+
+fn stop(app: &App) -> FocusStop {
+    app.world().resource::<UiFocus>().stop
+}
+
+fn focused(app: &App) -> Option<Entity> {
+    app.world().resource::<InputFocus>().get()
+}
+
+fn spawn_composer(app: &mut App, text: &str) -> Entity {
+    app.world_mut()
+        .spawn((ComposerInput, EditableText::new(text)))
+        .id()
+}
+
+fn composer_text(app: &mut App) -> String {
+    let mut query = app.world_mut().query::<(&ComposerInput, &EditableText)>();
+    query
+        .iter(app.world())
+        .next()
+        .map(|(_, input)| input.value().to_string())
+        .expect("a composer")
+}
+
+/// Sign in, open the first room, add a composer and move the focus to it.
+fn app_with_composer_focused(client: &FakeClient, text: &str) -> (App, Entity) {
+    let mut app = signed_in_app(client);
+    open(&mut app, "!a:example.org");
+    let composer = spawn_composer(&mut app, text);
+    tap(&mut app, &[KeyCode::Tab]);
+    tap(&mut app, &[KeyCode::Tab]);
+    assert_eq!(stop(&app), FocusStop::Composer);
+    (app, composer)
+}
+
+fn field_entity(app: &mut App, wanted: SignInField) -> Entity {
+    let mut fields = app.world_mut().query::<(Entity, &SignInField)>();
+    fields
+        .iter(app.world())
+        .find_map(|(entity, kind)| (*kind == wanted).then_some(entity))
+        .expect("field")
+}
+
+#[test]
+fn tab_walks_the_sign_in_fields_and_wraps_both_ways() {
+    let mut app = form_app(&fake(), "https://example.org", USER, PASSWORD);
+    let (server, user, password) = (
+        field_entity(&mut app, SignInField::Homeserver),
+        field_entity(&mut app, SignInField::Username),
+        field_entity(&mut app, SignInField::Password),
+    );
+    assert_eq!(stop(&app), FocusStop::Homeserver);
+
+    tap(&mut app, &[KeyCode::Tab]);
+    assert_eq!(
+        (stop(&app), focused(&app)),
+        (FocusStop::Username, Some(user))
+    );
+    tap(&mut app, &[KeyCode::Tab]);
+    assert_eq!(
+        (stop(&app), focused(&app)),
+        (FocusStop::Password, Some(password))
+    );
+    tap(&mut app, &[KeyCode::Tab]);
+    assert_eq!(
+        (stop(&app), focused(&app)),
+        (FocusStop::Homeserver, Some(server))
+    );
+    tap(&mut app, &[KeyCode::ShiftLeft, KeyCode::Tab]);
+    assert_eq!(
+        (stop(&app), focused(&app)),
+        (FocusStop::Password, Some(password))
+    );
+}
+
+#[test]
+fn clicking_a_field_moves_the_focus_model_to_it() {
+    let mut app = form_app(&fake(), "https://example.org", USER, PASSWORD);
+    let password = field_entity(&mut app, SignInField::Password);
+
+    app.world_mut()
+        .resource_mut::<InputFocus>()
+        .set(password, FocusCause::Navigated);
+    tap(&mut app, &[]);
+
+    assert_eq!(stop(&app), FocusStop::Password);
+}
+
+#[test]
+fn tab_walks_list_timeline_and_composer_once_a_room_is_open() {
+    let mut app = signed_in_app(&chatty());
+    let composer = spawn_composer(&mut app, "");
+    tap(&mut app, &[KeyCode::Tab]);
+    // With no room open the list is the only place there is.
+    assert_eq!(stop(&app), FocusStop::RoomList);
+    assert_eq!(focused(&app), None);
+
+    open(&mut app, "!a:example.org");
+    tap(&mut app, &[KeyCode::Tab]);
+    assert_eq!(stop(&app), FocusStop::Timeline);
+    tap(&mut app, &[KeyCode::Tab]);
+    assert_eq!(
+        (stop(&app), focused(&app)),
+        (FocusStop::Composer, Some(composer))
+    );
+    tap(&mut app, &[KeyCode::Tab]);
+    assert_eq!((stop(&app), focused(&app)), (FocusStop::RoomList, None));
+    tap(&mut app, &[KeyCode::ShiftRight, KeyCode::Tab]);
+    assert_eq!(stop(&app), FocusStop::Composer);
+}
+
+#[test]
+fn escape_returns_to_the_room_list() {
+    let (mut app, _) = app_with_composer_focused(&chatty(), "");
+
+    tap(&mut app, &[KeyCode::Escape]);
+
+    assert_eq!((stop(&app), focused(&app)), (FocusStop::RoomList, None));
+}
+
+#[test]
+fn the_room_list_ignores_arrow_keys_while_the_composer_has_the_focus() {
+    let (mut app, _) = app_with_composer_focused(&chatty(), "");
+
+    tap(&mut app, &[KeyCode::ArrowDown]);
+
+    assert_eq!(app.world().resource::<RoomSelection>().room_id, None);
+}
+
+#[test]
+fn signing_in_moves_the_focus_from_the_form_to_the_room_list() {
+    let app = signed_in_app(&fake());
+    let mut app = app;
+    tap(&mut app, &[]);
+
+    assert_eq!(stop(&app), FocusStop::RoomList);
+}
+
+#[test]
+fn the_pure_focus_order_wraps_and_recovers() {
+    use elementium_app::ui::focus::{settle, step, stops};
+    assert_eq!(stops(false, true).len(), 3);
+    assert_eq!(stops(true, false), [FocusStop::RoomList]);
+    assert_eq!(
+        step(FocusStop::RoomList, true, false, false),
+        FocusStop::RoomList
+    );
+    assert_eq!(
+        step(FocusStop::Composer, true, true, false),
+        FocusStop::RoomList
+    );
+    assert_eq!(
+        step(FocusStop::RoomList, true, true, true),
+        FocusStop::Composer
+    );
+    // A stop from another screen starts the walk at the nearest end.
+    assert_eq!(
+        step(FocusStop::Username, true, true, false),
+        FocusStop::RoomList
+    );
+    assert_eq!(
+        settle(FocusStop::Composer, true, false),
+        FocusStop::RoomList
+    );
+    assert_eq!(
+        settle(FocusStop::Composer, false, false),
+        FocusStop::Homeserver
+    );
+    assert_eq!(settle(FocusStop::Timeline, true, true), FocusStop::Timeline);
+}
+
+// ---- the composer -------------------------------------------------------------------------
+
+#[test]
+fn enter_in_the_composer_sends_clears_the_field_and_shows_the_message() {
+    let client = chatty();
+    let (mut app, _) = app_with_composer_focused(&client, "  on my way \n");
+
+    tap(&mut app, &[KeyCode::Enter]);
+
+    assert!(run_until(&mut app, |w| {
+        w.resource::<OutgoingState>().sent == 1 && w.resource::<TimelineState>().items.len() == 3
+    }));
+    app.update();
+    assert_eq!(bodies(&app), ["hello", "hi", "on my way"]);
+    assert_eq!(composer_text(&mut app), "");
+    let shown = app.world().resource::<TimelineView>();
+    assert_eq!(
+        shown.rows.last().map(|row| row.body.as_str()),
+        Some("on my way")
+    );
+}
+
+#[test]
+fn a_failed_send_keeps_the_text_and_says_why() {
+    let client = chatty();
+    let (mut app, _) = app_with_composer_focused(&client, "keep me");
+    client.fail_next(Operation::SendMessage, "boom");
+
+    tap(&mut app, &[KeyCode::Enter]);
+
+    assert!(run_until(&mut app, |w| w
+        .resource::<OutgoingState>()
+        .error
+        .is_some()));
+    assert_eq!(composer_text(&mut app), "keep me");
+    assert_eq!(
+        composer_notice(app.world().resource::<OutgoingState>()),
+        "Sending the message failed. The log has details."
+    );
+}
+
+#[test]
+fn a_blank_composer_sends_nothing() {
+    let (mut app, _) = app_with_composer_focused(&chatty(), "   ");
+
+    tap(&mut app, &[KeyCode::Enter]);
+    for _ in 0..5 {
+        app.update();
+    }
+
+    let outgoing = app.world().resource::<OutgoingState>();
+    assert_eq!((outgoing.sent, outgoing.in_flight), (0, false));
+    assert_eq!(compose("  \n "), None);
+    assert_eq!(compose(" hi \n").as_deref(), Some("hi"));
+}
+
+#[test]
+fn enter_outside_the_composer_does_not_send() {
+    let (mut app, _) = app_with_composer_focused(&chatty(), "not yet");
+    tap(&mut app, &[KeyCode::Escape]);
+
+    tap(&mut app, &[KeyCode::Enter]);
+    for _ in 0..5 {
+        app.update();
+    }
+
+    assert_eq!(app.world().resource::<OutgoingState>().sent, 0);
+    assert_eq!(composer_text(&mut app), "not yet");
+}
+
+#[test]
+fn shift_enter_does_not_send() {
+    let (mut app, _) = app_with_composer_focused(&chatty(), "line one");
+
+    tap(&mut app, &[KeyCode::ShiftLeft, KeyCode::Enter]);
+    for _ in 0..5 {
+        app.update();
+    }
+
+    let outgoing = app.world().resource::<OutgoingState>();
+    assert_eq!((outgoing.sent, outgoing.in_flight), (0, false));
+}
+
+// ---- shortcuts ----------------------------------------------------------------------------
+
+fn saves_requested(app: &mut App) -> usize {
+    app.world_mut()
+        .resource_mut::<Messages<SaveDiagnostics>>()
+        .drain()
+        .count()
+}
+
+#[test]
+fn ctrl_shift_d_asks_to_save_diagnostics() {
+    let mut app = signed_in_app(&fake());
+
+    tap(
+        &mut app,
+        &[KeyCode::ControlLeft, KeyCode::ShiftLeft, KeyCode::KeyD],
+    );
+
+    assert_eq!(saves_requested(&mut app), 1);
+}
+
+#[test]
+fn d_without_both_modifiers_does_not_save_diagnostics() {
+    let mut app = signed_in_app(&fake());
+
+    tap(&mut app, &[KeyCode::KeyD]);
+    tap(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyD]);
+    tap(&mut app, &[KeyCode::ShiftLeft, KeyCode::KeyD]);
+
+    assert_eq!(saves_requested(&mut app), 0);
+}
+
+#[test]
+fn the_diagnostics_status_reads_as_a_line_of_text() {
+    use elementium_app::ui::save_diagnostics::{
+        SaveDiagnosticsStatus, SaveFailure, diagnostics_text,
+    };
+    assert_eq!(diagnostics_text(&SaveDiagnosticsStatus::Idle), "");
+    assert_eq!(
+        diagnostics_text(&SaveDiagnosticsStatus::Saved("/tmp/d.txt".into())),
+        "Diagnostics saved to /tmp/d.txt"
+    );
+    assert_eq!(
+        diagnostics_text(&SaveDiagnosticsStatus::Failed(SaveFailure::NoDirectory)),
+        "this device has no place to save diagnostics"
+    );
 }
 
 #[test]

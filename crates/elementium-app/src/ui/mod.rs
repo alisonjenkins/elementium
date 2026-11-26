@@ -2,24 +2,39 @@
 
 use bevy::prelude::*;
 
+pub mod composer;
+pub mod focus;
 pub mod panel;
 pub mod room_list;
 pub mod save_diagnostics;
 pub mod sign_in;
 pub mod startup_error;
+pub mod timeline;
 
 use crate::client_bridge::ClientBridgePlugin;
+use composer::ComposerPlugin;
+use focus::FocusPlugin;
 use room_list::{RoomListPlugin, RoomListViewPlugin};
 use sign_in::{SignInPlugin, SignInViewPlugin};
+use timeline::{TimelineLogicPlugin, TimelineViewPlugin};
 
-/// The chat screens' logic: the client bridge, the sign-in form and the room list, with no
-/// rendering. Headless tests add this; it needs a `ClientHandle` and the `RuntimePlugin`.
+/// The chat screens' logic: the client bridge, the focus model, the sign-in form, the room
+/// list, the timeline and the composer, with no rendering.
+///
+/// Headless tests add this; it needs a `ClientHandle` and the `RuntimePlugin`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ChatLogicPlugin;
 
 impl Plugin for ChatLogicPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((ClientBridgePlugin, SignInPlugin, RoomListPlugin));
+        app.add_plugins((
+            ClientBridgePlugin,
+            FocusPlugin,
+            SignInPlugin,
+            RoomListPlugin,
+            TimelineLogicPlugin,
+            ComposerPlugin,
+        ));
     }
 }
 
@@ -29,7 +44,7 @@ pub struct ChatViewPlugin;
 
 impl Plugin for ChatViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((SignInViewPlugin, RoomListViewPlugin));
+        app.add_plugins((SignInViewPlugin, RoomListViewPlugin, TimelineViewPlugin));
     }
 }
 

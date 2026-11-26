@@ -12,12 +12,12 @@
 
 mod view;
 
-use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::text::EditableText;
 
 use crate::client_bridge::{AuthState, SignInRequested};
 use crate::client_port::{Password, PasswordSignIn};
+use crate::ui::focus::{FocusSet, UiFocus};
 
 pub use view::SignInViewPlugin;
 
@@ -98,7 +98,8 @@ impl Plugin for SignInPlugin {
                     enter_submits.run_if(resource_exists::<ButtonInput<KeyCode>>),
                     submit_sign_in,
                 )
-                    .chain(),
+                    .chain()
+                    .after(FocusSet),
             );
     }
 }
@@ -107,14 +108,10 @@ impl Plugin for SignInPlugin {
 #[allow(clippy::needless_pass_by_value)]
 fn enter_submits(
     keys: Res<ButtonInput<KeyCode>>,
-    focus: Option<Res<InputFocus>>,
-    fields: Query<(), With<SignInField>>,
+    focus: Res<UiFocus>,
     mut submit: MessageWriter<SubmitSignIn>,
 ) {
-    let in_form = focus
-        .and_then(|focus| focus.get())
-        .is_some_and(|entity| fields.contains(entity));
-    if in_form && keys.just_pressed(KeyCode::Enter) {
+    if focus.stop.is_sign_in() && keys.just_pressed(KeyCode::Enter) {
         submit.write(SubmitSignIn);
     }
 }

@@ -1,0 +1,183 @@
+//! The timeline panel (T080): who said what, when, for the open room, newest at the bottom.
+//!
+//! [`rows`] and [`view_model`] turn the client's items into plain text rows, with no Bevy in
+//! them, so tests read what the user would read. [`TimelineLogicPlugin`] keeps the
+//! [`TimelineView`] resource current; [`TimelineViewPlugin`] draws it on a texture-backed
+//! panel.
+
+mod view;
+
+use bevy::prelude::*;
+use elementium_client::{Decryption, EventItem, ItemBody, ItemContent, SendState, TimelineItem};
+
+use crate::client_bridge::{BridgeSet, RoomOpenState, RoomsState, TimelineState};
+
+pub use view::TimelineViewPlugin;
+
+/// One line of the conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimelineRow {
+    /// The client's item id; stable while the item goes from local echo to sent.
+    pub id: String,
+    pub sender: String,
+    /// `HH:MM`, UTC.
+    pub time: String,
+    pub body: String,
+    /// "sending" or "not sent" for the user's own messages in flight; `None` otherwise.
+    pub status: Option<&'static str>,
+}
+
+/// What the timeline panel shows.
+#[derive(Resource, Debug, Default, PartialEq, Eq)]
+pub struct TimelineView {
+    /// The room's name; empty when no room is open.
+    pub title: String,
+    /// Oldest first.
+    pub rows: Vec<TimelineRow>,
+    /// Shown in place of the rows when there is something to say: loading, empty, failed.
+    pub notice: Option<String>,
+}
+
+const SECONDS_PER_MINUTE: u64 = 60;
+const SECONDS_PER_HOUR: u64 = 3_600;
+const HOURS_PER_DAY: u64 = 24;
+
+/// `HH:MM` in UTC for a timestamp in milliseconds since the Unix epoch.
+#[must_use]
+pub fn format_time(timestamp_ms: u64) -> String {
+    let seconds = timestamp_ms / 1_000;
+    let hours = seconds / SECONDS_PER_HOUR % HOURS_PER_DAY;
+    let minutes = seconds / SECONDS_PER_MINUTE % SECONDS_PER_MINUTE;
+    format!("{hours:02}:{minutes:02}")
+}
+
+fn sender_name(event: &EventItem) -> String {
+    event
+        .sender
+        .display_name
+        .clone()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| event.sender.user_id.clone())
+}
+
+fn body_text(event: &EventItem, sender: &str) -> String {
+    if matches!(event.decryption, Decryption::UnableToDecrypt { .. }) {
+        return "Unable to decrypt this message.".to_owned();
+    }
+    match &event.content {
+        ItemContent::Text { body } | ItemContent::Notice { body } => body.clone(),
+        ItemContent::Emote { body } => format!("* {sender} {body}"),
+        ItemContent::Unsupported { event_type } if event_type == "redacted" => {
+            "Message deleted.".to_owned()
+        }
+        ItemContent::Unsupported { event_type } => format!("[{event_type} is not shown yet]"),
+    }
+}
+
+const fn status(event: &EventItem) -> Option<&'static str> {
+    match event.send_state {
+        Some(SendState::Sending) => Some("sending"),
+        Some(SendState::Failed { .. }) => Some("not sent"),
+        Some(SendState::Sent) | None => None,
+    }
+}
+
+/// The message rows of `items`, in order. Date dividers, the read marker and the start-of-room
+/// marker are not messages and are left out.
+#[must_use]
+pub fn rows(items: &[TimelineItem]) -> Vec<TimelineRow> {
+    items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ItemBody::Event(event) => {
+                let sender = sender_name(event);
+                Some(TimelineRow {
+                    id: item.id.clone(),
+                    body: body_text(event, &sender),
+                    time: format_time(event.timestamp_ms),
+                    status: status(event),
+                    sender,
+                })
+            }
+            ItemBody::DateDivider { .. } | ItemBody::ReadMarker | ItemBody::TimelineStart => None,
+        })
+        .collect()
+}
+
+/// What to show for the room the user is opening or has open.
+#[must_use]
+pub fn view_model(
+    open: &RoomOpenState,
+    timeline: &TimelineState,
+    rooms: &RoomsState,
+) -> TimelineView {
+    let room_id = match open {
+        RoomOpenState::Idle => {
+            return TimelineView {
+                notice: Some("Choose a room to read it.".to_owned()),
+                ..TimelineView::default()
+            };
+        }
+        RoomOpenState::Opening { room_id }
+        | RoomOpenState::Open(crate::client_port::OpenedRoom { room_id })
+        | RoomOpenState::Failed { room_id, .. } => room_id,
+    };
+    let title = rooms
+        .rooms
+        .iter()
+        .find(|room| room.room_id == *room_id)
+        .map_or_else(|| room_id.clone(), |room| room.display_name.clone());
+    if let RoomOpenState::Failed { error, .. } = open {
+        return TimelineView {
+            title,
+            rows: Vec::new(),
+            notice: Some(error.to_string()),
+        };
+    }
+    let rows = rows(&timeline.items);
+    let notice = timeline.error.as_ref().map_or_else(
+        || {
+            rows.is_empty().then(|| {
+                if matches!(open, RoomOpenState::Open(_)) {
+                    "No messages yet.".to_owned()
+                } else {
+                    "Loading messages...".to_owned()
+                }
+            })
+        },
+        |error| Some(error.to_string()),
+    );
+    TimelineView {
+        title,
+        rows,
+        notice,
+    }
+}
+
+/// Keeps [`TimelineView`] current. No rendering.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TimelineLogicPlugin;
+
+impl Plugin for TimelineLogicPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<TimelineView>()
+            .add_systems(Update, update_view.after(BridgeSet));
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn update_view(
+    open: Res<RoomOpenState>,
+    timeline: Res<TimelineState>,
+    rooms: Res<RoomsState>,
+    mut view: ResMut<TimelineView>,
+) {
+    if !(open.is_changed() || timeline.is_changed() || rooms.is_changed()) {
+        return;
+    }
+    let wanted = view_model(&open, &timeline, &rooms);
+    if *view != wanted {
+        *view = wanted;
+    }
+}

@@ -1,6 +1,6 @@
 //! The view: draws the panel on a texture-backed quad. Needs the render plugins.
 
-use bevy::input_focus::{AutoFocus, InputFocus, tab_navigation::TabIndex};
+use bevy::input_focus::{AutoFocus, InputFocus};
 use bevy::prelude::*;
 use bevy::text::{EditableText, TextCursorStyle};
 use bevy::ui::UiTargetCamera;
@@ -63,7 +63,7 @@ fn font(size: f32) -> TextFont {
     }
 }
 
-fn field(label: &str, kind: SignInField, tab: i32, initial: &str) -> impl Bundle {
+fn field(label: &str, kind: SignInField, initial: &str) -> impl Bundle {
     let masked = kind == SignInField::Password;
     let text_color = if masked {
         // The bullets next to it carry the text; the real characters stay invisible.
@@ -99,7 +99,6 @@ fn field(label: &str, kind: SignInField, tab: i32, initial: &str) -> impl Bundle
                         TextColor(text_color),
                         TextCursorStyle::default(),
                         kind,
-                        TabIndex(tab),
                     ),
                     // Only the password's overlay is ever filled in (with bullets).
                     (
@@ -154,11 +153,10 @@ fn spawn_view(
         root.spawn(field(
             "Server",
             SignInField::Homeserver,
-            0,
             "https://matrix.org",
         ));
-        root.spawn(field("User name", SignInField::Username, 1, ""));
-        root.spawn(field("Password", SignInField::Password, 2, ""));
+        root.spawn(field("User name", SignInField::Username, ""));
+        root.spawn(field("Password", SignInField::Password, ""));
         root.spawn((
             Button,
             Node {
@@ -166,7 +164,6 @@ fn spawn_view(
                 ..default()
             },
             BackgroundColor(Color::srgb(0.2, 0.45, 0.9)),
-            TabIndex(3),
             children![(Text::new("Sign in"), font(30.0))],
         ))
         .observe(|_: On<Activate>, mut submit: MessageWriter<SubmitSignIn>| {
