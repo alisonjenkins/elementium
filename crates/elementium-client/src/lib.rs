@@ -11,12 +11,10 @@ mod session;
 pub mod verification;
 
 pub use error::{
-    ClientError, RecoveryRestoreError, RecoverySetupError, RecoveryStatusError,
-    SessionRestoreError, SessionSaveError, SessionSignOutError, VerificationError,
+    ClientError, RecoveryRestoreError, RecoverySetupError, SessionRestoreError, SessionSaveError,
+    SessionSignOutError, VerificationError,
 };
-pub use recovery::{
-    BackupStatus, EncryptionStatus, OlderHistory, RecoveryKey, RecoveryStatus,
-};
+pub use recovery::{BackupStatus, EncryptionStatus, OlderHistory, RecoveryKey, RecoveryStatus};
 pub use session::{AccountSession, AuthKind, SessionMeta, SessionSecrets};
 pub use verification::{StateStream, VerificationHandle, VerificationState};
 

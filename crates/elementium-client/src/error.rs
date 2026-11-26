@@ -113,16 +113,6 @@ pub enum VerificationError {
     },
 }
 
-/// Why the encryption status could not be read.
-#[derive(Debug, thiserror::Error)]
-pub enum RecoveryStatusError {
-    #[error("reading the key backup state")]
-    Backup {
-        #[source]
-        source: matrix_sdk::Error,
-    },
-}
-
 /// Why recovery could not be set up, reset or disabled.
 #[derive(Debug, thiserror::Error)]
 pub enum RecoverySetupError {
