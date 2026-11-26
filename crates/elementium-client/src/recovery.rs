@@ -7,7 +7,7 @@ use matrix_sdk::encryption::backups::BackupState;
 use matrix_sdk::ruma::api::client::backup::get_latest_backup_info;
 use zeroize::ZeroizeOnDrop;
 
-use crate::{RecoveryRestoreError, RecoverySetupError};
+use crate::{CorrelationId, RecoveryRestoreError, RecoverySetupError};
 
 /// A recovery key, or the passphrase typed in its place. Shown once, never stored or logged:
 /// no `Display`, no `Clone`, a redacting `Debug`, and the text is wiped on drop.
@@ -147,8 +147,8 @@ pub mod mapping {
 }
 
 /// Read the current encryption status.
-#[tracing::instrument(name = "recovery.status", skip_all)]
-pub async fn status(client: &Client) -> EncryptionStatus {
+#[tracing::instrument(name = "recovery.status", skip_all, fields(session_id = %session_id))]
+pub async fn status(client: &Client, session_id: &CorrelationId) -> EncryptionStatus {
     let encryption = client.encryption();
     let recovery = mapping::recovery_status(encryption.recovery().state());
     let backup_state = encryption.backups().state();
@@ -171,16 +171,21 @@ pub async fn status(client: &Client) -> EncryptionStatus {
 }
 
 /// Changes to the status, starting with the current one.
-pub fn status_changes(client: &Client) -> impl Stream<Item = EncryptionStatus> + use<> {
+pub fn status_changes(
+    client: &Client,
+    session_id: &CorrelationId,
+) -> impl Stream<Item = EncryptionStatus> + use<> {
     let encryption = client.encryption();
     let recovery = encryption.recovery().state_stream().map(|_| ());
     let backup = encryption.backups().state_stream().map(|_| ());
     let client = client.clone();
+    let session_id = session_id.clone();
     stream::once(std::future::ready(()))
         .chain(stream::select(recovery, backup))
         .then(move |()| {
             let client = client.clone();
-            async move { status(&client).await }
+            let session_id = session_id.clone();
+            async move { status(&client, &session_id).await }
         })
 }
 
@@ -188,9 +193,10 @@ pub fn status_changes(client: &Client) -> impl Stream<Item = EncryptionStatus> +
 ///
 /// # Errors
 /// See [`RecoverySetupError`].
-#[tracing::instrument(name = "recovery.setup", skip_all)]
+#[tracing::instrument(name = "recovery.setup", skip_all, fields(session_id = %session_id))]
 pub async fn setup(
     client: &Client,
+    session_id: &CorrelationId,
     passphrase: Option<&RecoveryKey>,
 ) -> Result<RecoveryKey, RecoverySetupError> {
     let recovery = client.encryption().recovery();
@@ -209,8 +215,12 @@ pub async fn setup(
 ///
 /// # Errors
 /// See [`RecoveryRestoreError`].
-#[tracing::instrument(name = "recovery.restore", skip_all)]
-pub async fn restore(client: &Client, key: &RecoveryKey) -> Result<(), RecoveryRestoreError> {
+#[tracing::instrument(name = "recovery.restore", skip_all, fields(session_id = %session_id))]
+pub async fn restore(
+    client: &Client,
+    session_id: &CorrelationId,
+    key: &RecoveryKey,
+) -> Result<(), RecoveryRestoreError> {
     client
         .encryption()
         .recovery()
@@ -223,9 +233,10 @@ pub async fn restore(client: &Client, key: &RecoveryKey) -> Result<(), RecoveryR
 ///
 /// # Errors
 /// See [`RecoverySetupError`].
-#[tracing::instrument(name = "recovery.reset", skip_all)]
+#[tracing::instrument(name = "recovery.reset", skip_all, fields(session_id = %session_id))]
 pub async fn reset(
     client: &Client,
+    session_id: &CorrelationId,
     passphrase: Option<&RecoveryKey>,
 ) -> Result<RecoveryKey, RecoverySetupError> {
     let recovery = client.encryption().recovery();

@@ -5,8 +5,8 @@
 
 use elementium_client::recovery::{self, mapping};
 use elementium_client::{
-    BackupStatus, OlderHistory, RecoveryKey, RecoveryRestoreError, RecoverySetupError,
-    RecoveryStatus,
+    BackupStatus, CorrelationId, OlderHistory, RecoveryKey, RecoveryRestoreError,
+    RecoverySetupError, RecoveryStatus,
 };
 use elementium_observability_test::LogCapture;
 use futures_util::StreamExt;
@@ -174,12 +174,12 @@ async fn server_with_secret_storage() -> (MatrixMockServer, matrix_sdk::Client) 
 async fn a_fresh_client_has_no_backup_and_unknown_recovery() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
-    let status = recovery::status(&client).await;
+    let status = recovery::status(&client, &CorrelationId::new()).await;
     assert_eq!(status.recovery, RecoveryStatus::Unknown);
     assert_eq!(status.backup, BackupStatus::Disabled);
     assert_eq!(status.older_history, OlderHistory::Unknown);
 
-    let first = std::pin::pin!(recovery::status_changes(&client))
+    let first = std::pin::pin!(recovery::status_changes(&client, &CorrelationId::new()))
         .next()
         .await;
     assert_eq!(first, Some(status));
@@ -188,9 +188,13 @@ async fn a_fresh_client_has_no_backup_and_unknown_recovery() {
 #[tokio::test]
 async fn text_that_is_neither_key_nor_passphrase_is_an_invalid_key() {
     let (_server, client) = server_with_secret_storage().await;
-    let err = recovery::restore(&client, &RecoveryKey::new("not a key".into()))
-        .await
-        .expect_err("wrong key");
+    let err = recovery::restore(
+        &client,
+        &CorrelationId::new(),
+        &RecoveryKey::new("not a key".into()),
+    )
+    .await
+    .expect_err("wrong key");
     assert!(
         matches!(err, RecoveryRestoreError::InvalidKey),
         "got {err:?}"
@@ -200,9 +204,13 @@ async fn text_that_is_neither_key_nor_passphrase_is_an_invalid_key() {
 #[tokio::test]
 async fn a_valid_key_with_nothing_stored_is_a_restore_error_with_its_source() {
     let (_server, client) = server_with_secret_storage().await;
-    let err = recovery::restore(&client, &RecoveryKey::new(SECRET.to_owned()))
-        .await
-        .expect_err("no secrets in secret storage");
+    let err = recovery::restore(
+        &client,
+        &CorrelationId::new(),
+        &RecoveryKey::new(SECRET.to_owned()),
+    )
+    .await
+    .expect_err("no secrets in secret storage");
     assert!(
         matches!(err, RecoveryRestoreError::Restore { .. }),
         "got {err:?}"
@@ -216,15 +224,21 @@ async fn the_recovery_key_is_never_logged_or_put_in_a_span() {
     let (_server, client) = server_with_secret_storage().await;
 
     let secret = RecoveryKey::new(SECRET.to_owned());
-    let _ = recovery::restore(&client, &secret).await;
-    let _ = recovery::setup(&client, Some(&secret)).await;
-    let _ = recovery::reset(&client, Some(&secret)).await;
+    let id = CorrelationId::new();
+    let _ = recovery::restore(&client, &id, &secret).await;
+    let _ = recovery::setup(&client, &id, Some(&secret)).await;
+    let _ = recovery::reset(&client, &id, Some(&secret)).await;
 
-    let span = capture.find_span("recovery.restore");
-    assert!(
-        span.is_some(),
-        "restore opens a span named for the operation"
-    );
+    for name in ["recovery.restore", "recovery.setup", "recovery.reset"] {
+        let span = capture
+            .spans()
+            .into_iter()
+            .find(|span| span.name == name && span.field("session_id") == Some(id.as_str()));
+        assert!(
+            span.is_some(),
+            "{name} opens a span carrying the session id"
+        );
+    }
 
     for event in capture.events() {
         let all = format!("{} {:?}", event.message().unwrap_or_default(), event.fields);

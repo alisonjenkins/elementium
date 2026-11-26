@@ -3,8 +3,8 @@
 // The workspace's `expect_used` ban is aimed at the shipping paths, not at assertions.
 #![allow(clippy::expect_used)]
 
-use elementium_client::VerificationError;
 use elementium_client::verification::{VerificationHandle, VerificationState, mapping};
+use elementium_client::{CorrelationId, VerificationError};
 use futures_util::StreamExt;
 use matrix_sdk::encryption::verification::{
     Emoji, QrVerificationState, SasState, VerificationRequestState,
@@ -150,9 +150,14 @@ fn only_finished_states_are_terminal() {
 async fn requesting_an_unknown_device_names_it() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
-    let err = VerificationHandle::request_device(&client, "@nobody:example.org", "NODEVICE")
-        .await
-        .expect_err("no such device");
+    let err = VerificationHandle::request_device(
+        &client,
+        &CorrelationId::new(),
+        "@nobody:example.org",
+        "NODEVICE",
+    )
+    .await
+    .expect_err("no such device");
     assert!(
         matches!(&err, VerificationError::UnknownTarget { target } if target.contains("NODEVICE")),
         "got {err:?}"
@@ -171,9 +176,14 @@ async fn request_then_cancel_reports_requested_then_cancelled() {
         .mount()
         .await;
 
-    let handle = VerificationHandle::request_device(&alice, "@bob:example.org", "B0B0B0B0B")
-        .await
-        .expect("request");
+    let handle = VerificationHandle::request_device(
+        &alice,
+        &CorrelationId::new(),
+        "@bob:example.org",
+        "B0B0B0B0B",
+    )
+    .await
+    .expect("request");
     let mut states = handle.states();
     assert_eq!(states.next().await, Some(VerificationState::Requested));
 
