@@ -672,3 +672,125 @@ mod subscriber_offer_error_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod publish_loop_tests {
+    use super::{
+        PcCommand, PublishCounters, WriteKind, log_and_decrypt_event, pc_io_loop,
+        write_encrypted_or_drop,
+    };
+    use crate::e2ee_io::EncryptionPolicy;
+    use crate::peer_connection::{PcEvent, PeerConnectionHandle, create_peer_connection};
+    use elementium_codec::VideoCodec;
+    use elementium_types::{MediaTrackKey, PlaintextMedia, WireMedia};
+    use std::net::UdpSocket;
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::mpsc;
+
+    fn handle() -> PeerConnectionHandle {
+        Arc::new(Mutex::new(create_peer_connection("pc-test".to_owned())))
+    }
+
+    fn video_write_failures(handle: &PeerConnectionHandle) -> u64 {
+        handle
+            .lock()
+            .expect("pc lock")
+            .diagnostics
+            .outbound(MediaTrackKey::camera())
+            .snapshot()
+            .write_failures
+    }
+
+    /// No m-line is negotiated, so the write has nowhere to go: it is offered, refused by the
+    /// connection, and counted as a failed write rather than dropped without trace.
+    #[test]
+    fn a_write_the_connection_refuses_is_counted_as_offered_and_failed() {
+        let handle = handle();
+        let mut counters = PublishCounters::default();
+
+        write_encrypted_or_drop(
+            &handle,
+            None,
+            MediaTrackKey::camera(),
+            PlaintextMedia::from_encoder(vec![0x10; 32]),
+            WriteKind::Video(VideoCodec::Vp8),
+            &mut counters,
+        );
+
+        assert_eq!(counters.offered, 1);
+        assert_eq!(counters.write_failed, 1);
+        assert_eq!(counters.written, 0);
+        assert_eq!(counters.encrypt_dropped, 0);
+        assert!(counters.last_failure.is_some());
+        assert_eq!(video_write_failures(&handle), 1);
+    }
+
+    #[test]
+    fn an_audio_write_the_connection_refuses_is_counted_too() {
+        let handle = handle();
+        let mut counters = PublishCounters::default();
+
+        write_encrypted_or_drop(
+            &handle,
+            None,
+            MediaTrackKey::camera(),
+            PlaintextMedia::from_encoder(vec![0x10; 8]),
+            WriteKind::Audio,
+            &mut counters,
+        );
+
+        assert_eq!((counters.offered, counters.write_failed), (1, 1));
+    }
+
+    #[test]
+    fn inbound_audio_is_counted_and_passed_through_without_e2ee() {
+        let handle = handle();
+        let diagnostics = Arc::clone(&handle.lock().expect("pc lock").diagnostics);
+        let mut count = 0_u64;
+        let event = PcEvent::AudioData {
+            mid: "aud".to_owned(),
+            data: WireMedia::from_network(vec![1, 2, 3]),
+            contiguous: true,
+        };
+
+        let out = log_and_decrypt_event(event, None, &diagnostics, &mut count)
+            .expect("unencrypted audio passes through");
+
+        assert_eq!(count, 1);
+        assert!(
+            matches!(&out, PcEvent::AudioData { mid, contiguous: true, .. } if mid == "aud"),
+            "{out:?}"
+        );
+    }
+
+    /// `pc_io_loop` owns the publisher connection: it must work through its commands and end
+    /// only on `Shutdown`. A body that returns at once would drop every queued frame.
+    #[test]
+    fn the_publisher_loop_works_through_its_commands_and_ends_on_shutdown() {
+        let handle = handle();
+        let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").expect("loopback bind"));
+        let (cmd_tx, cmd_rx) = mpsc::channel::<PcCommand>(4);
+        let (event_tx, _event_rx) = mpsc::channel(4);
+        cmd_tx
+            .try_send(PcCommand::WriteVideo(
+                MediaTrackKey::camera(),
+                PlaintextMedia::from_encoder(vec![0x10; 32]),
+                VideoCodec::Vp8,
+            ))
+            .expect("queue has room");
+        cmd_tx
+            .try_send(PcCommand::Shutdown)
+            .expect("queue has room");
+
+        pc_io_loop(
+            Arc::clone(&handle),
+            socket,
+            Some(cmd_rx),
+            event_tx,
+            EncryptionPolicy::default(),
+        );
+
+        assert_eq!(video_write_failures(&handle), 1);
+    }
+}
