@@ -123,6 +123,11 @@ pub enum OAuthSignInError {
         #[source]
         source: std::io::Error,
     },
+    #[error("encoding the client registration")]
+    Metadata {
+        #[source]
+        source: serde_json::Error,
+    },
     #[error("preparing the authorization request to {homeserver}")]
     Authorize {
         homeserver: String,

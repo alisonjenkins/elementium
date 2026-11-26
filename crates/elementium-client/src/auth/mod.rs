@@ -1,5 +1,7 @@
 //! Signing in and out.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod loopback;
 pub mod oauth;
 pub mod password;
 
