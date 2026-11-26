@@ -57,6 +57,43 @@ pub enum SessionRestoreError {
     },
 }
 
+/// Why a password sign-in failed.
+#[derive(Debug, thiserror::Error)]
+pub enum PasswordSignInError {
+    #[error("drawing a random passphrase for the local store")]
+    Passphrase {
+        #[source]
+        source: getrandom::Error,
+    },
+    #[error("opening the client for {homeserver}")]
+    Client {
+        homeserver: String,
+        #[source]
+        source: ClientError,
+    },
+    /// The homeserver refused the username or password.
+    #[error("{homeserver} refused the username or password")]
+    Rejected {
+        homeserver: String,
+        #[source]
+        source: matrix_sdk::Error,
+    },
+    #[error("signing in to {homeserver}")]
+    Login {
+        homeserver: String,
+        #[source]
+        source: matrix_sdk::Error,
+    },
+    #[error("the homeserver issued no usable session for {user_id}")]
+    NoSession { user_id: String },
+    #[error("keeping the session of {user_id} in the secret store")]
+    Save {
+        user_id: String,
+        #[source]
+        source: SessionSaveError,
+    },
+}
+
 /// Why a session could not be saved.
 #[derive(Debug, thiserror::Error)]
 pub enum SessionSaveError {

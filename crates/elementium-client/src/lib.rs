@@ -5,10 +5,14 @@
 
 use matrix_sdk::Client;
 
+pub mod auth;
 mod error;
 mod session;
 
-pub use error::{ClientError, SessionRestoreError, SessionSaveError, SessionSignOutError};
+pub use auth::{PasswordCredentials, sign_in_with_password};
+pub use error::{
+    ClientError, PasswordSignInError, SessionRestoreError, SessionSaveError, SessionSignOutError,
+};
 pub use session::{AccountSession, AuthKind, SessionMeta, SessionSecrets, SignedIn};
 
 /// Where the client keeps its state.
