@@ -1034,6 +1034,31 @@ fn identity_of(participant: &platform::ParticipantId) -> String {
     format!("{}:{}", participant.user_id, participant.device_id)
 }
 
+/// Whether `key` is sent as a video track, which needs a codec and a size, rather than audio.
+fn publishes_video(key: MediaTrackKey) -> bool {
+    key.kind() == elementium_types::TrackKind::Video
+}
+
+/// The track id for subscribing to `track` of `participant`, or why there is none.
+///
+/// `participants` is the set of `LiveKit` identities the room reports as present.
+fn subscribed_track(
+    participants: &std::collections::HashSet<String>,
+    participant: platform::ParticipantId,
+    track: platform::TrackKind,
+) -> Result<platform::TrackId, platform::SessionError> {
+    let identity = identity_of(&participant);
+    if !participants.contains(&identity) {
+        return Err(platform::SessionError::ParticipantNotFound { participant });
+    }
+    // The room joins with `auto_subscribe=true`, so the SFU already forwards
+    // every track; this names the one the caller wants.
+    Ok(platform::TrackId(format!(
+        "{identity}/{}",
+        track_key(track).cid_suffix()
+    )))
+}
+
 const fn track_key(track: platform::TrackKind) -> MediaTrackKey {
     match track {
         platform::TrackKind::Camera => MediaTrackKey::camera(),
@@ -1095,7 +1120,7 @@ impl platform::MediaSession for LiveKitMediaSession {
             let key = track_key(track);
             let mut state = self.lock()?;
             let room = state.room.as_mut().ok_or(platform::SessionError::Closed)?;
-            let sent = if key.kind() == elementium_types::TrackKind::Video {
+            let sent = if publishes_video(key) {
                 room.publish_video_track(
                     key,
                     DEFAULT_VIDEO_CODEC,
@@ -1149,18 +1174,9 @@ impl platform::MediaSession for LiveKitMediaSession {
                 return Err(platform::SessionError::Closed);
             }
             state.drain_events();
-            let identity = identity_of(&participant);
-            let present = state.participants.contains(&identity);
+            let result = subscribed_track(&state.participants, participant, track);
             drop(state);
-            if !present {
-                return Err(platform::SessionError::ParticipantNotFound { participant });
-            }
-            // The room joins with `auto_subscribe=true`, so the SFU already forwards
-            // every track; this names the one the caller wants.
-            Ok(platform::TrackId(format!(
-                "{identity}/{}",
-                track_key(track).cid_suffix()
-            )))
+            result
         })
     }
 
@@ -1522,5 +1538,269 @@ mod socket_setup_tests {
         let text = err.to_string();
         assert!(text.contains("subscriber"), "{text}");
         assert!(text.contains("local address lookup"), "{text}");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod livekit_session_tests {
+    use super::platform::CallMediaBackend;
+    use super::{
+        LiveKitCallMedia, LiveKitMediaSession, SessionState, identity_of, map_connect_error,
+        platform, publishes_video, subscribed_track,
+    };
+    use crate::error::{SignalingError, SignalingOperation, WebRtcError};
+    use crate::livekit::{RoomEvent, SignalError};
+    use elementium_e2ee::{E2eeContext, E2eeOptions};
+    use elementium_types::MediaTrackKey;
+    use std::collections::{HashMap, HashSet};
+    use std::sync::Mutex;
+    use std::time::Duration;
+    use tokio::sync::mpsc;
+    use tokio_tungstenite::tungstenite::{Error as WsError, http::Response};
+
+    fn participant(user: &str, device: &str) -> platform::ParticipantId {
+        platform::ParticipantId {
+            user_id: user.to_owned(),
+            device_id: device.to_owned(),
+        }
+    }
+
+    fn joined(identity: &str) -> RoomEvent {
+        RoomEvent::ParticipantJoined {
+            room_id: "room".to_owned(),
+            identity: identity.to_owned(),
+            sid: format!("PA_{identity}"),
+            name: identity.to_owned(),
+        }
+    }
+
+    fn left(identity: &str) -> RoomEvent {
+        RoomEvent::ParticipantLeft {
+            room_id: "room".to_owned(),
+            identity: identity.to_owned(),
+            sid: format!("PA_{identity}"),
+        }
+    }
+
+    /// A session with no room, so nothing touches a network, and a sender for its events.
+    fn roomless_session(
+        participants: &[&str],
+    ) -> (mpsc::UnboundedSender<RoomEvent>, LiveKitMediaSession) {
+        let (tx, events) = mpsc::unbounded_channel();
+        let session = LiveKitMediaSession {
+            state: Mutex::new(SessionState {
+                room: None,
+                events,
+                participants: participants.iter().map(|p| (*p).to_owned()).collect(),
+                published: HashMap::new(),
+            }),
+            e2ee: E2eeContext::new(E2eeOptions::default()),
+        };
+        (tx, session)
+    }
+
+    fn handshake_refused(status: u16) -> WebRtcError {
+        let resp = Response::builder()
+            .status(status)
+            .body(None)
+            .expect("a valid response");
+        WebRtcError::Signaling(SignalingError {
+            operation: SignalingOperation::Connect,
+            source: SignalError::Handshake(Box::new(WsError::Http(resp))),
+        })
+    }
+
+    #[test]
+    fn with_e2ee_options_keeps_both_the_timeout_and_the_options() {
+        let options = E2eeOptions {
+            ratchet_window_size: 9,
+            ..E2eeOptions::default()
+        };
+        let media = LiveKitCallMedia::new(Duration::from_millis(7)).with_e2ee_options(options);
+        assert_eq!(media.connect_timeout, Duration::from_millis(7));
+        assert_eq!(media.e2ee.ratchet_window_size, 9);
+    }
+
+    #[test]
+    fn the_livekit_backend_advertises_frame_encryption_and_screen_share() {
+        let caps = LiveKitCallMedia::default().capabilities();
+        assert!(caps.frame_e2ee, "frames are encrypted with the key ring");
+        assert!(caps.screen_share, "LiveKit carries screen share");
+    }
+
+    #[test]
+    fn a_join_timeout_maps_to_timed_out_with_the_url() {
+        let err = map_connect_error("wss://sfu.example", WebRtcError::Timeout("join response"));
+        assert!(
+            matches!(&err, platform::ConnectError::TimedOut { url } if url == "wss://sfu.example"),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn a_refused_token_maps_to_unauthorized_for_401_and_403() {
+        for status in [401, 403] {
+            let err = map_connect_error("wss://sfu.example", handshake_refused(status));
+            assert!(
+                matches!(err, platform::ConnectError::Unauthorized),
+                "status {status} gave {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_http_refusals_are_signalling_failures_not_a_bad_token() {
+        let err = map_connect_error("wss://sfu.example", handshake_refused(500));
+        assert!(
+            matches!(err, platform::ConnectError::Signalling { .. }),
+            "500 is not an auth failure, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn a_transport_failure_maps_to_unreachable_with_the_url() {
+        let err = map_connect_error(
+            "wss://sfu.example",
+            WebRtcError::Signaling(SignalingError {
+                operation: SignalingOperation::Connect,
+                source: SignalError::Handshake(Box::new(WsError::Io(std::io::Error::other(
+                    "connection refused",
+                )))),
+            }),
+        );
+        assert!(
+            matches!(&err, platform::ConnectError::Unreachable { url, .. } if url == "wss://sfu.example"),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn drain_events_tracks_who_is_in_the_room() {
+        let (tx, events) = mpsc::unbounded_channel();
+        let mut state = SessionState {
+            room: None,
+            events,
+            participants: HashSet::new(),
+            published: HashMap::new(),
+        };
+        tx.send(joined("alice:DEV1")).expect("receiver is open");
+        tx.send(joined("bob:DEV2")).expect("receiver is open");
+        state.drain_events();
+        assert_eq!(
+            state.participants,
+            HashSet::from(["alice:DEV1".to_owned(), "bob:DEV2".to_owned()])
+        );
+
+        tx.send(left("alice:DEV1")).expect("receiver is open");
+        tx.send(RoomEvent::TrackUnsubscribed {
+            room_id: "room".to_owned(),
+            participant_sid: "PA_bob".to_owned(),
+            track_sid: "TR_1".to_owned(),
+        })
+        .expect("receiver is open");
+        state.drain_events();
+        assert_eq!(
+            state.participants,
+            HashSet::from(["bob:DEV2".to_owned()]),
+            "a leave removes its participant and other events change nothing"
+        );
+    }
+
+    #[test]
+    fn a_participant_is_keyed_by_user_and_device() {
+        assert_eq!(identity_of(&participant("alice", "DEV1")), "alice:DEV1");
+    }
+
+    #[test]
+    fn publishing_video_is_chosen_by_the_track_kind() {
+        assert!(publishes_video(MediaTrackKey::camera()));
+        assert!(publishes_video(MediaTrackKey::screen_share()));
+        assert!(!publishes_video(MediaTrackKey::microphone()));
+        assert!(!publishes_video(MediaTrackKey::screen_share_audio()));
+    }
+
+    #[test]
+    fn subscribing_names_a_present_participant_and_refuses_an_absent_one() {
+        let present = HashSet::from(["alice:DEV1".to_owned()]);
+        let id = subscribed_track(
+            &present,
+            participant("alice", "DEV1"),
+            platform::TrackKind::Camera,
+        )
+        .expect("alice is in the room");
+        assert_eq!(
+            id,
+            platform::TrackId(format!(
+                "alice:DEV1/{}",
+                MediaTrackKey::camera().cid_suffix()
+            ))
+        );
+
+        let err = subscribed_track(
+            &present,
+            participant("bob", "DEV2"),
+            platform::TrackKind::Microphone,
+        );
+        assert!(
+            matches!(err, Err(platform::SessionError::ParticipantNotFound { .. })),
+            "bob is not in the room"
+        );
+    }
+
+    #[tokio::test]
+    async fn subscribing_to_a_closed_session_is_refused() {
+        let (_tx, session) = roomless_session(&["alice:DEV1"]);
+        let result = platform::MediaSession::subscribe(
+            &session,
+            participant("alice", "DEV1"),
+            platform::TrackKind::Camera,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(platform::SessionError::Closed)),
+            "a session with no room is closed"
+        );
+    }
+
+    #[test]
+    fn an_empty_frame_key_is_rejected_and_a_real_one_is_installed() {
+        let (_tx, session) = roomless_session(&[]);
+        let rejected = platform::MediaSession::set_frame_key(
+            &session,
+            participant("alice", "DEV1"),
+            3,
+            platform::FrameKey::new(Vec::new()),
+        );
+        assert!(
+            matches!(
+                rejected,
+                Err(platform::SessionError::KeyRejected { index: 3 })
+            ),
+            "an empty key must not be installed"
+        );
+        assert!(!session.e2ee.has_encryption_key());
+
+        platform::MediaSession::set_frame_key(
+            &session,
+            participant("alice", "DEV1"),
+            0,
+            platform::FrameKey::new(vec![7; 16]),
+        )
+        .expect("a non-empty key is accepted");
+        assert!(
+            session.e2ee.has_encryption_key(),
+            "an accepted key must reach the key ring"
+        );
+    }
+
+    #[test]
+    fn stats_reports_the_roster_and_says_the_room_has_ended() {
+        let (tx, session) = roomless_session(&["alice:DEV1"]);
+        tx.send(joined("bob:DEV2")).expect("receiver is open");
+        let stats = platform::MediaSession::stats(&session);
+        assert_eq!(stats.call.state, platform::CallState::Ended);
+        assert_eq!(stats.call.participants, 2, "alice plus the joined bob");
+        assert_eq!(stats.call.key_rotations, 0, "counters not wired are zero");
     }
 }
