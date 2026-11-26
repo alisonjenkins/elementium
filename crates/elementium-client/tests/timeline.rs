@@ -174,6 +174,47 @@ fn diffs_at_the_edges_of_the_list_are_applied_or_ignored() {
 }
 
 #[tokio::test]
+async fn a_known_sender_profile_gives_the_display_name() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    client.event_cache().subscribe().expect("event cache");
+    let room_id = room_id!("!room:example.org");
+    let alice = user_id!("@alice:example.org");
+    let f = EventFactory::new().room(room_id).sender(alice);
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_state_event(f.member(alice).display_name("Alice Example"))
+                .add_timeline_event(f.text_msg("hello").event_id(event_id!("$1"))),
+        )
+        .await;
+    let mut handle = TimelineHandle::open(&room, &elementium_client::CorrelationId::new())
+        .await
+        .expect("opens");
+    let mut items: Vec<TimelineItem> = Vec::new();
+    let mut names = Vec::new();
+    while names.is_empty() {
+        apply_diffs(&mut items, next_batch(&mut handle.updates).await).expect("fits");
+        names = items
+            .iter()
+            .filter_map(|i| match &i.body {
+                ItemBody::Event(e)
+                    if e.content
+                        == ItemContent::Text {
+                            body: "hello".into(),
+                        } =>
+                {
+                    Some(e.sender.display_name.clone())
+                }
+                _ => None,
+            })
+            .collect();
+    }
+    assert_eq!(names, vec![Some("Alice Example".to_owned())]);
+}
+
+#[tokio::test]
 async fn live_timeline_maps_text_and_keeps_order() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
