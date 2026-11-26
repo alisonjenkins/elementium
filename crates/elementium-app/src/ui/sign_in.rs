@@ -10,6 +10,8 @@
 //! transparent and shows bullets beside it. The widget's own buffer is Bevy's, and
 //! clearing it does not overwrite its old bytes; that is a known limit.
 
+mod view;
+
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::text::EditableText;
@@ -17,6 +19,7 @@ use bevy::text::EditableText;
 use crate::client_bridge::{AuthState, SignInRequested};
 use crate::client_port::{Password, PasswordSignIn};
 
+pub use view::SignInViewPlugin;
 
 /// Which field an `EditableText` is.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]

@@ -8,6 +8,8 @@
 //! Key handling applies when no text field has input focus. The focus track (T084) decides
 //! how focus moves between panels; until then this is the default.
 
+mod view;
+
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::text::EditableText;
@@ -15,6 +17,7 @@ use elementium_client::RoomSummary;
 
 use crate::client_bridge::{AuthState, OpenRoomRequested, RoomsState};
 
+pub use view::RoomListViewPlugin;
 
 /// A keyboard action on the room list.
 #[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
