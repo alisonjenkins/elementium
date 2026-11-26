@@ -10,18 +10,29 @@ elementium-platform = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+tracing = { workspace = true }
+futures-util = { workspace = true }
+tokio = { version = "1", default-features = false, features = ["sync"] }
 
 # One SDK version, two stores. The default feature set is dropped on both targets because it
 # enables `sqlite` and `native-tls`, neither of which exists on wasm32.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "sqlite", "bundled-sqlite", "rustls-aws-lc-rs"] }
+matrix-sdk-ui = { version = "=0.19.1", default-features = false, features = ["rustls-aws-lc-rs"] }
+matrix-sdk-base = { version = "=0.19.1", default-features = false, features = ["e2e-encryption"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "indexeddb", "js"] }
+matrix-sdk-ui = { version = "=0.19.1", default-features = false, features = ["js"] }
+matrix-sdk-base = { version = "=0.19.1", default-features = false, features = ["e2e-encryption"] }
 
 [dev-dependencies]
 elementium-platform = { workspace = true, features = ["fake"] }
 tokio = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "sqlite", "bundled-sqlite", "rustls-aws-lc-rs", "testing"] }
+matrix-sdk-test = "=0.19.1"
 
 [lints]
 workspace = true
