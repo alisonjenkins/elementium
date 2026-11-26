@@ -36,6 +36,10 @@ exclude_re = [
     "replace <impl Drop for LiveKitMediaSession>::drop with \\(\\)",
 
     # elementium-client
+    # fake.rs (the in-memory FakeClient behind the `fake` feature) is not excluded: its sign-in,
+    # session, room list, timeline and recovery behaviour is what elementium-app's tests rely
+    # on, and tests/fake.rs and tests/fake_verification.rs kill its mutants. Decided overnight,
+    # review.
     # These are the cfg(target_arch = "wasm32") bodies of wipe_store, store_is_new and
     # discard_new_store in auth/mod.rs. They are compiled out on Linux, so cargo-mutants rewrites
     # code the test build never contains and no test can fail. The native bodies are tested in
