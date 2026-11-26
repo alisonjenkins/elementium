@@ -1,9 +1,7 @@
 //! Elementium app entry point.
 
-mod ui;
-
 use bevy::prelude::*;
-use elementium_app::platform;
+use elementium_app::{platform, ui};
 
 fn main() -> AppExit {
     let logging = platform::init_logging();

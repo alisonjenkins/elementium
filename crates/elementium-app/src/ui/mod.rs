@@ -2,6 +2,8 @@
 
 use bevy::prelude::*;
 
+pub mod startup_error;
+
 /// Window clear colour.
 pub const BACKGROUND: Color = Color::srgb(0.08, 0.08, 0.12);
 

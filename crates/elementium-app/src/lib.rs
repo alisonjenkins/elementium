@@ -7,5 +7,6 @@ pub mod logging;
 pub mod platform;
 pub mod runtime;
 pub mod share;
+pub mod ui;
 pub use platform::tracing_setup;
 pub mod xr;
