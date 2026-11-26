@@ -15,7 +15,7 @@ mod view;
 use bevy::prelude::*;
 use bevy::text::EditableText;
 
-use crate::client_bridge::{AuthState, SignInRequested};
+use crate::client_bridge::{AuthState, SignInRequested, SsoSignInRequested};
 use crate::client_port::{Password, PasswordSignIn, SsoSignIn};
 use crate::ui::focus::{FocusSet, UiFocus};
 
@@ -88,8 +88,13 @@ pub fn validate(
 /// # Errors
 /// [`FormError::MissingHomeserver`] when the field is empty.
 pub fn validate_sso(homeserver: &str) -> Result<SsoSignIn, FormError> {
-    let _ = homeserver;
-    Err(FormError::MissingHomeserver)
+    let homeserver = homeserver.trim();
+    if homeserver.is_empty() {
+        return Err(FormError::MissingHomeserver);
+    }
+    Ok(SsoSignIn {
+        homeserver: homeserver.to_owned(),
+    })
 }
 
 /// The text shown in place of a password of `chars` characters.
@@ -112,6 +117,7 @@ impl Plugin for SignInPlugin {
                 (
                     enter_submits.run_if(resource_exists::<ButtonInput<KeyCode>>),
                     submit_sign_in,
+                    submit_sso,
                 )
                     .chain()
                     .after(FocusSet),
@@ -164,6 +170,33 @@ fn submit_sign_in(
                     input.clear();
                 }
             }
+        }
+        Err(error) => form_error.0 = Some(error),
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+#[tracing::instrument(name = "sign_in.submit_sso", skip_all)]
+fn submit_sso(
+    mut submits: MessageReader<SubmitSso>,
+    fields: Query<(&SignInField, &EditableText)>,
+    auth: Res<AuthState>,
+    mut requests: MessageWriter<SsoSignInRequested>,
+    mut form_error: ResMut<SignInFormError>,
+) {
+    if submits.read().count() == 0 || matches!(*auth, AuthState::SigningIn) {
+        return;
+    }
+    let homeserver = fields
+        .iter()
+        .find(|(field, _)| **field == SignInField::Homeserver)
+        .map(|(_, input)| input.value().to_string())
+        .unwrap_or_default();
+    match validate_sso(&homeserver) {
+        Ok(request) => {
+            form_error.0 = None;
+            requests.write(SsoSignInRequested(request));
         }
         Err(error) => form_error.0 = Some(error),
     }
