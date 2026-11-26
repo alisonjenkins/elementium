@@ -160,6 +160,19 @@ fn out_of_range_diffs_are_errors_not_panics() {
     assert_eq!(list, vec![1], "a failed diff changes nothing");
 }
 
+#[test]
+fn diffs_at_the_edges_of_the_list_are_applied_or_ignored() {
+    let mut empty: Vec<i32> = Vec::new();
+    apply_diffs(&mut empty, [ListDiff::PopFront, ListDiff::PopBack]).expect("a no-op");
+    assert!(empty.is_empty());
+
+    let mut list = vec![1, 2];
+    apply_diffs(&mut list, [ListDiff::Insert { index: 2, value: 3 }]).expect("insert at the end");
+    assert_eq!(list, vec![1, 2, 3]);
+    apply_diffs(&mut list, [ListDiff::Remove { index: 2 }]).expect("remove the last");
+    assert_eq!(list, vec![1, 2]);
+}
+
 #[tokio::test]
 async fn live_timeline_maps_text_and_keeps_order() {
     let server = MatrixMockServer::new().await;
