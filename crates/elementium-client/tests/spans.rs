@@ -5,7 +5,7 @@
 //! One process-wide capture serves every test here, so each test looks only at spans whose
 //! `session_id` it drew itself.
 
-#![allow(clippy::expect_used)]
+#![allow(clippy::expect_used, clippy::indexing_slicing)]
 #![cfg(not(target_arch = "wasm32"))]
 
 mod homeserver;
