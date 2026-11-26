@@ -84,8 +84,6 @@ pub enum PasswordSignInError {
         #[source]
         source: matrix_sdk::Error,
     },
-    #[error("the homeserver issued no usable session for {user_id}")]
-    NoSession { user_id: String },
     #[error("keeping the session of {user_id} in the secret store")]
     Save {
         user_id: String,

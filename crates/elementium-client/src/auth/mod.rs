@@ -13,3 +13,29 @@ pub(crate) fn new_store_passphrase() -> Result<Vec<u8>, getrandom::Error> {
     getrandom::getrandom(&mut bytes)?;
     Ok(bytes)
 }
+
+/// Whether `store` does not exist yet, so a failed sign-in may remove what it creates there.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn store_is_new(store: &crate::StoreLocation) -> bool {
+    !store.exists()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) const fn store_is_new(_store: &crate::StoreLocation) -> bool {
+    false
+}
+
+/// Remove a store that a failed sign-in created. The caller drops its client first.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn discard_new_store(store: &crate::StoreLocation) {
+    if let Err(error) = std::fs::remove_dir_all(store) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(%error, "could not remove the store of a failed sign-in");
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn discard_new_store(_store: &crate::StoreLocation) {
+    tracing::warn!("the IndexedDB store of a failed sign-in is left in place");
+}
