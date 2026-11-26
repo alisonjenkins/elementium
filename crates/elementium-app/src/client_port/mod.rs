@@ -61,6 +61,13 @@ pub struct PasswordSignIn {
     pub password: Password,
 }
 
+/// What the sign-in panel hands over for single sign-on: only the server, since the
+/// credentials are typed into the identity provider's own page in the user's browser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SsoSignIn {
+    pub homeserver: String,
+}
+
 /// The signed-in account, as the UI shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountInfo {
@@ -123,6 +130,12 @@ pub enum ClientPortError {
         #[source]
         source: BoxError,
     },
+    #[error("Single sign-on is not available in this build. Sign in with your password.")]
+    SsoUnavailable,
+    #[error("Your web browser could not be opened. Open the sign-in page yourself and try again.")]
+    BrowserNotOpened,
+    #[error("The sign-in in your browser did not finish in time. Try again.")]
+    SsoTimedOut,
     #[error("There is no saved session. Sign in with your password.")]
     NoSavedSession,
     #[error("The saved session could not be read from the system keyring.")]
@@ -181,6 +194,13 @@ pub trait ClientPort: MaybeSend + MaybeSync {
     fn sign_in_password(
         &self,
         request: PasswordSignIn,
+    ) -> BoxFuture<'static, Result<AccountInfo, ClientPortError>>;
+
+    /// Sign in with the homeserver's single sign-on (OIDC): the user's browser opens, and
+    /// this resolves once they finish there or the wait runs out.
+    fn sign_in_sso(
+        &self,
+        request: SsoSignIn,
     ) -> BoxFuture<'static, Result<AccountInfo, ClientPortError>>;
 
     /// Sign in again from the saved session, without a password.

@@ -16,7 +16,7 @@ use bevy::prelude::*;
 use bevy::text::EditableText;
 
 use crate::client_bridge::{AuthState, SignInRequested};
-use crate::client_port::{Password, PasswordSignIn};
+use crate::client_port::{Password, PasswordSignIn, SsoSignIn};
 use crate::ui::focus::{FocusSet, UiFocus};
 
 pub use view::SignInViewPlugin;
@@ -32,6 +32,10 @@ pub enum SignInField {
 /// Ask for the form to be submitted: the button, or Enter in a field.
 #[derive(Message, Debug, Clone, Copy, Default)]
 pub struct SubmitSignIn;
+
+/// Ask to sign in with the server's single sign-on: the button beside the password one.
+#[derive(Message, Debug, Clone, Copy, Default)]
+pub struct SubmitSso;
 
 /// What is missing from the form. Shown as text under it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -78,6 +82,16 @@ pub fn validate(
     })
 }
 
+/// Check the server field and build the single sign-on request. The other fields are not
+/// needed: the user types them into their identity provider's page.
+///
+/// # Errors
+/// [`FormError::MissingHomeserver`] when the field is empty.
+pub fn validate_sso(homeserver: &str) -> Result<SsoSignIn, FormError> {
+    let _ = homeserver;
+    Err(FormError::MissingHomeserver)
+}
+
 /// The text shown in place of a password of `chars` characters.
 #[must_use]
 pub fn mask(chars: usize) -> String {
@@ -91,6 +105,7 @@ pub struct SignInPlugin;
 impl Plugin for SignInPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<SubmitSignIn>()
+            .add_message::<SubmitSso>()
             .init_resource::<SignInFormError>()
             .add_systems(
                 Update,

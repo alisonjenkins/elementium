@@ -1,0 +1,78 @@
+//! Where every panel sits in the scene, as plain data.
+//!
+//! The views take their [`PanelSpec`] from here, so one test can check the screens against
+//! each other instead of each file only knowing its own position.
+//!
+//! Three planes face the camera (looking down -Z from [`CAMERA_Z`]):
+//! - z = 0, signed out: the sign-in panel alone.
+//! - z = 0, signed in: the room list and the timeline, side by side.
+//! - z = [`OVERLAY_Z`]: verification and recovery, in front of the chat when they are on.
+//!
+//! Within a plane no two panels that can be on at the same time overlap. An overlay covers
+//! part of the chat on purpose: it is a step the user must finish or dismiss.
+
+use bevy::prelude::*;
+
+use super::panel::PanelSpec;
+
+/// Distance of the scene camera from the origin.
+pub const CAMERA_Z: f32 = 1.8;
+
+/// The plane the overlays sit on, in front of the chat.
+pub const OVERLAY_Z: f32 = 0.4;
+
+pub const SIGN_IN: PanelSpec = PanelSpec {
+    pixels: UVec2::new(960, 640),
+    world: Vec2::new(1.2, 0.8),
+    transform: Transform::from_xyz(0.0, 0.0, 0.0),
+};
+
+pub const ROOM_LIST: PanelSpec = PanelSpec {
+    pixels: UVec2::new(720, 960),
+    world: Vec2::new(0.9, 1.2),
+    transform: Transform::from_xyz(-0.55, 0.0, 0.0),
+};
+
+pub const TIMELINE: PanelSpec = PanelSpec {
+    pixels: UVec2::new(960, 960),
+    world: Vec2::new(1.1, 1.1),
+    transform: Transform::from_xyz(0.65, 0.0, 0.0),
+};
+
+pub const VERIFICATION: PanelSpec = PanelSpec {
+    pixels: UVec2::new(800, 800),
+    world: Vec2::new(0.9, 0.9),
+    transform: Transform::from_xyz(-0.2, -0.1, 0.4),
+};
+
+pub const RECOVERY: PanelSpec = PanelSpec {
+    pixels: UVec2::new(800, 800),
+    world: Vec2::new(0.9, 0.9),
+    transform: Transform::from_xyz(0.3, -0.1, 0.45),
+};
+
+/// Whether two panels' rectangles share any area when seen from the camera. Panels facing
+/// the camera are axis-aligned, so this is a rectangle test on x and y.
+#[must_use]
+pub fn overlaps(a: &PanelSpec, b: &PanelSpec) -> bool {
+    let (a_min, a_max) = bounds(a);
+    let (b_min, b_max) = bounds(b);
+    a_min.x < b_max.x && b_min.x < a_max.x && a_min.y < b_max.y && b_min.y < a_max.y
+}
+
+/// Whether the whole panel is inside the view of a camera at [`CAMERA_Z`] with Bevy's default
+/// vertical field of view and the given width over height.
+#[must_use]
+pub fn fits_in_view(spec: &PanelSpec, aspect: f32) -> bool {
+    let (min, max) = bounds(spec);
+    let distance = CAMERA_Z - spec.transform.translation.z;
+    let half_height = distance * (PerspectiveProjection::default().fov / 2.0).tan();
+    let half_width = half_height * aspect;
+    min.x >= -half_width && max.x <= half_width && min.y >= -half_height && max.y <= half_height
+}
+
+fn bounds(spec: &PanelSpec) -> (Vec2, Vec2) {
+    let centre = spec.transform.translation.truncate();
+    let half = spec.world / 2.0;
+    (centre - half, centre + half)
+}

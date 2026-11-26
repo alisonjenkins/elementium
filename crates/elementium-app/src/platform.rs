@@ -477,9 +477,116 @@ pub fn default_plugins(logging: &Logging) -> PluginGroupBuilder {
     DefaultPlugins.build()
 }
 
+/// A command that shows a message dialog, as data so the choice can be tested.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialogCommand {
+    pub program: &'static str,
+    pub args: Vec<String>,
+}
+
+/// The commands to try, in order, to show `title` and `body` in a dialog window. Empty where
+/// this target has none, which leaves the terminal and the log as the only places to say it.
+#[must_use]
+pub fn dialog_commands(_title: &str, _body: &str) -> Vec<DialogCommand> {
+    Vec::new()
+}
+
+/// Tell the user why the app cannot start, in a window if the system has a way to show one.
+///
+/// Bevy cannot draw anything without a GPU adapter, so this is the only window the user can
+/// get. Returns whether a dialog was shown; the caller prints to the terminal regardless.
+pub fn show_startup_error(error: &crate::ui::startup_error::StartupError) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    for command in dialog_commands(error.title(), error.explanation()) {
+        match std::process::Command::new(command.program)
+            .args(&command.args)
+            .status()
+        {
+            Ok(_) => return true,
+            Err(source) => {
+                tracing::debug!(program = command.program, %source, "dialog tool not usable");
+            }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = error;
+    false
+}
+
+/// Open `url` in the user's web browser and return without waiting for them.
+///
+/// # Errors
+/// The operating system's error when no opener exists or it fails; targets without one report
+/// [`std::io::ErrorKind::Unsupported`].
+pub fn open_in_browser(url: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    let opener = Some("xdg-open");
+    #[cfg(target_os = "macos")]
+    let opener = Some("open");
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let opener: Option<&str> = None;
+    let Some(program) = opener else {
+        return Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+    };
+    // The URL is one argument, never a shell string.
+    let status = std::process::Command::new(program).arg(url).status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!(
+            "{program} exited with {status}"
+        )))
+    }
+}
+
+/// Where the client keeps its local store, or `None` where the target gives no data directory.
+#[must_use]
+pub fn default_store_location() -> Option<elementium_client::StoreLocation> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        dirs::data_dir().map(|dir| {
+            dir.join(elementium_types::product::DATA_DIR_NAME)
+                .join("store")
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Some(elementium_types::product::DATA_DIR_NAME.to_owned())
+    }
+}
+
+/// The file that keeps the signed-in account's non-secret metadata, or `None` where the
+/// target has no file system to keep it in.
+#[must_use]
+pub fn default_session_meta_path() -> Option<std::path::PathBuf> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        dirs::data_dir().map(|dir| {
+            dir.join(elementium_types::product::DATA_DIR_NAME)
+                .join("session.json")
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::is_wayland_session;
+    use super::{dialog_commands, is_wayland_session};
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn the_dialog_shows_the_title_and_the_whole_explanation_without_a_shell() {
+        let commands = dialog_commands("Title here", "line one\nline two");
+        let first = commands.first().expect("a dialog tool is tried first");
+        assert_eq!(first.program, "zenity");
+        assert!(first.args.iter().any(|arg| arg == "Title here"));
+        assert!(first.args.iter().any(|arg| arg.contains("line two")));
+        let programs: Vec<_> = commands.iter().map(|c| c.program).collect();
+        assert_eq!(programs, ["zenity", "kdialog"]);
+    }
 
     #[test]
     fn a_wayland_session_is_named_by_either_variable() {

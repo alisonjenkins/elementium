@@ -14,7 +14,9 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use elementium_client::{RoomSummary, TimelineItem, apply_diffs};
 
-use crate::client_port::{AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn};
+use crate::client_port::{
+    AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, SsoSignIn,
+};
 use crate::runtime::AsyncBridge;
 
 mod encryption;
@@ -40,9 +42,18 @@ impl ClientHandle {
 #[derive(Message, Debug)]
 pub struct SignInRequested(pub PasswordSignIn);
 
+/// Ask to sign in through the homeserver's single sign-on, in the user's browser.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct SsoSignInRequested(pub SsoSignIn);
+
 /// Ask to sign in from the saved session.
 #[derive(Message, Debug, Clone, Copy, Default)]
 pub struct RestoreRequested;
+
+/// Ask to sign in from the saved session as the app starts. Unlike [`RestoreRequested`],
+/// finding no saved session is the normal first launch, so it is not shown as an error.
+#[derive(Message, Debug, Clone, Copy, Default)]
+pub struct AutoRestoreRequested;
 
 /// Ask to open a room.
 #[derive(Message, Debug, Clone, PartialEq, Eq)]
@@ -131,7 +142,9 @@ pub struct ClientBridgePlugin;
 impl Plugin for ClientBridgePlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<SignInRequested>()
+            .add_message::<SsoSignInRequested>()
             .add_message::<RestoreRequested>()
+            .add_message::<AutoRestoreRequested>()
             .add_message::<OpenRoomRequested>()
             .add_message::<SendMessageRequested>()
             .add_message::<LoadRoomList>()

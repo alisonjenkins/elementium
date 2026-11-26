@@ -4,6 +4,7 @@ use bevy::prelude::*;
 
 pub mod composer;
 pub mod focus;
+pub mod layout;
 pub mod panel;
 pub mod recovery;
 pub mod room_list;

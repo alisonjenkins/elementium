@@ -9,18 +9,25 @@ use std::sync::{Arc, Mutex, PoisonError};
 use futures_util::{FutureExt, StreamExt};
 
 use elementium_client::{
-    EncryptionStatus, IncomingRequests, ListDiff, PasswordCredentials, PasswordSignInError,
-    RecoveryKey, RecoveryRestoreError, RecoverySetupError, RoomListUpdates, RoomSummary,
-    SessionMeta, SessionRestoreError, SignedIn, StateStream, StoreLocation, SyncHandle,
-    TimelineError, TimelineHandle, TimelineSender, VerificationHandle, recovery,
-    sign_in_with_password, verification,
+    EncryptionStatus, IncomingRequests, ListDiff, OAuthSignInError, OAuthSignInRequest,
+    PasswordCredentials, PasswordSignInError, RecoveryKey, RecoveryRestoreError,
+    RecoverySetupError, RoomListUpdates, RoomSummary, SessionMeta, SessionRestoreError, SignedIn,
+    StateStream, StoreLocation, SyncHandle, TimelineError, TimelineHandle, TimelineSender,
+    VerificationHandle, recovery, sign_in_with_oauth, sign_in_with_password, verification,
 };
 use elementium_platform::{BoxFuture, SecretStore};
 
 use super::{
-    AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, TimelineUpdate,
-    VerificationCommand, VerificationUpdate, cause,
+    AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, SsoSignIn,
+    TimelineUpdate, VerificationCommand, VerificationUpdate, cause,
 };
+use crate::session_meta::SessionMetaFile;
+
+/// How long to wait for the user to finish signing in in their browser.
+const SSO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Shown to the user on the homeserver's consent page.
+const CLIENT_URI: &str = "https://github.com/alisonjenkins/elementium";
 
 /// What [`RealPort`] needs from the platform.
 pub struct RealPortConfig {
@@ -30,9 +37,9 @@ pub struct RealPortConfig {
     pub store: StoreLocation,
     /// The device name shown in the user's session list.
     pub device_name: String,
-    /// The session to restore. Nothing persists a [`SessionMeta`] yet, so the caller supplies
-    /// it; `None` makes [`ClientPort::restore_session`] report no saved session.
-    pub saved_session: Option<SessionMeta>,
+    /// Where the signed-in account's [`SessionMeta`] is kept between launches. `None` (a
+    /// target without a file system) means nothing is saved or restored.
+    pub session_file: Option<SessionMetaFile>,
 }
 
 /// The room whose timeline is open. Replacing it drops the old handle and stops its task.
@@ -96,6 +103,12 @@ impl Inner {
 
     /// Start syncing for `signed_in` and keep it as the live session.
     async fn go_live(&self, signed_in: SignedIn) -> Result<AccountInfo, ClientPortError> {
+        if let Some(file) = &self.config.session_file
+            && let Err(error) = file.save(&signed_in.session.meta)
+        {
+            // Signed in, but the next launch will ask for the password again.
+            tracing::warn!(%error, cause = ?std::error::Error::source(&error), "session not saved");
+        }
         let info = AccountInfo {
             user_id: signed_in.session.meta.user_id.clone(),
             session_id: signed_in.session_id.clone(),
@@ -118,6 +131,38 @@ impl Inner {
             timeline: None,
         });
         Ok(info)
+    }
+}
+
+/// The saved session, or why there is none.
+fn saved_meta(file: Option<&SessionMetaFile>) -> Result<SessionMeta, ClientPortError> {
+    let file = file.ok_or(ClientPortError::NoSavedSession)?;
+    file.load()
+        .map_err(|error| ClientPortError::Failed {
+            operation: "Reading the saved session",
+            source: cause(&error),
+        })?
+        .ok_or(ClientPortError::NoSavedSession)
+}
+
+fn map_sso(error: &OAuthSignInError) -> ClientPortError {
+    match error {
+        OAuthSignInError::Unsupported => ClientPortError::SsoUnavailable,
+        OAuthSignInError::OpenBrowser { .. } => ClientPortError::BrowserNotOpened,
+        OAuthSignInError::Timeout { .. } => ClientPortError::SsoTimedOut,
+        OAuthSignInError::Client { homeserver, .. }
+        | OAuthSignInError::Authorize { homeserver, .. }
+        | OAuthSignInError::Finish { homeserver, .. } => ClientPortError::Homeserver {
+            homeserver: homeserver.clone(),
+            source: cause(error),
+        },
+        OAuthSignInError::Save { .. } => ClientPortError::SecretStore {
+            source: cause(error),
+        },
+        _ => ClientPortError::Failed {
+            operation: "Signing in with single sign-on",
+            source: cause(error),
+        },
     }
 }
 
@@ -178,14 +223,34 @@ impl ClientPort for RealPort {
         })
     }
 
+    fn sign_in_sso(
+        &self,
+        request: SsoSignIn,
+    ) -> BoxFuture<'static, Result<AccountInfo, ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let oauth = OAuthSignInRequest {
+                homeserver: &request.homeserver,
+                client_name: elementium_types::product::DISPLAY_NAME,
+                client_uri: CLIENT_URI,
+                timeout: SSO_TIMEOUT,
+            };
+            let signed_in = sign_in_with_oauth(
+                &oauth,
+                |url| crate::platform::open_in_browser(url.as_str()).map_err(Into::into),
+                &*inner.config.secrets,
+                &inner.config.store,
+            )
+            .await
+            .map_err(|error| map_sso(&error))?;
+            inner.go_live(signed_in).await
+        })
+    }
+
     fn restore_session(&self) -> BoxFuture<'static, Result<AccountInfo, ClientPortError>> {
         let inner = Arc::clone(&self.inner);
         Box::pin(async move {
-            let meta = inner
-                .config
-                .saved_session
-                .clone()
-                .ok_or(ClientPortError::NoSavedSession)?;
+            let meta = saved_meta(inner.config.session_file.as_ref())?;
             let signed_in = SignedIn::restore(meta, &*inner.config.secrets, &inner.config.store)
                 .await
                 .map_err(|error| map_restore(&error))?;
@@ -452,5 +517,68 @@ fn map_timeline(operation: &'static str, room_id: &str, error: &TimelineError) -
             operation,
             source: cause(error),
         },
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+    use elementium_client::AuthKind;
+
+    fn meta() -> SessionMeta {
+        SessionMeta {
+            user_id: "@a:example.org".to_owned(),
+            device_id: "D".to_owned(),
+            homeserver: "https://example.org".to_owned(),
+            auth_kind: AuthKind::Password,
+            oauth_client_id: None,
+        }
+    }
+
+    #[test]
+    fn no_file_or_an_empty_file_means_no_saved_session() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = SessionMetaFile::new(dir.path().join("session.json"));
+        assert!(matches!(
+            saved_meta(None),
+            Err(ClientPortError::NoSavedSession)
+        ));
+        assert!(matches!(
+            saved_meta(Some(&file)),
+            Err(ClientPortError::NoSavedSession)
+        ));
+    }
+
+    #[test]
+    fn a_saved_session_is_the_one_restored() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = SessionMetaFile::new(dir.path().join("session.json"));
+        file.save(&meta()).expect("save");
+        assert_eq!(saved_meta(Some(&file)).expect("saved"), meta());
+    }
+
+    #[test]
+    fn a_damaged_file_is_reported_not_treated_as_signed_out() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = SessionMetaFile::new(dir.path().join("session.json"));
+        std::fs::write(file.path(), "garbage").expect("write");
+        assert!(matches!(
+            saved_meta(Some(&file)),
+            Err(ClientPortError::Failed { .. })
+        ));
+    }
+
+    #[test]
+    fn single_sign_on_in_the_browser_build_is_a_typed_not_available() {
+        assert!(matches!(
+            map_sso(&OAuthSignInError::Unsupported),
+            ClientPortError::SsoUnavailable
+        ));
+        assert!(
+            ClientPortError::SsoUnavailable
+                .to_string()
+                .contains("not available in this build")
+        );
     }
 }

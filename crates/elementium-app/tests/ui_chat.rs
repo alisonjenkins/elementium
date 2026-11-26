@@ -26,7 +26,9 @@ use elementium_app::ui::composer::{ComposerInput, compose, composer_notice};
 use elementium_app::ui::focus::{FocusStop, UiFocus};
 use elementium_app::ui::room_list::{RoomNav, RoomSelection, moved_to, row_label};
 use elementium_app::ui::save_diagnostics::SaveDiagnostics;
-use elementium_app::ui::sign_in::{FormError, SignInField, SignInFormError, SubmitSignIn};
+use elementium_app::ui::sign_in::{
+    FormError, SignInField, SignInFormError, SubmitSignIn, SubmitSso,
+};
 use elementium_app::ui::timeline::{self, TimelineView};
 use elementium_client::fake::{FakeClient, Operation};
 use elementium_client::{
@@ -995,4 +997,56 @@ fn the_password_never_appears_in_debug_output() {
     let text = format!("{request:?}");
     assert!(!text.contains(PASSWORD), "{text}");
     assert!(text.contains("redacted"), "{text}");
+}
+
+// ---- single sign-on ---------------------------------------------------------------------
+
+#[test]
+fn single_sign_on_needs_only_the_server_and_signs_in() {
+    let mut app = form_app(&fake(), "https://example.org", "", "");
+
+    app.world_mut().write_message(SubmitSso);
+
+    assert!(run_until(&mut app, |w| w.resource::<RoomsState>().loaded));
+    assert!(matches!(
+        app.world().resource::<AuthState>(),
+        AuthState::SignedIn(info) if info.user_id == "@oauth:example.org"
+    ));
+}
+
+#[test]
+fn single_sign_on_without_a_server_is_reported_and_nothing_is_sent() {
+    let mut app = form_app(&fake(), " ", USER, PASSWORD);
+
+    app.world_mut().write_message(SubmitSso);
+    for _ in 0..5 {
+        app.update();
+    }
+
+    assert_eq!(
+        app.world().resource::<SignInFormError>().0,
+        Some(FormError::MissingHomeserver)
+    );
+    assert!(matches!(
+        app.world().resource::<AuthState>(),
+        AuthState::SignedOut
+    ));
+}
+
+#[test]
+fn a_failed_single_sign_on_is_shown_as_text() {
+    let client = fake();
+    client.fail_next(Operation::SignInOauth, "browser closed");
+    let mut app = form_app(&client, "https://example.org", "", "");
+
+    app.world_mut().write_message(SubmitSso);
+
+    assert!(run_until(&mut app, |w| w
+        .resource::<SignInError>()
+        .0
+        .is_some()));
+    assert!(matches!(
+        app.world().resource::<AuthState>(),
+        AuthState::SignedOut
+    ));
 }
