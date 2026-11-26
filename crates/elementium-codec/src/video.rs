@@ -482,6 +482,7 @@ impl VideoDecoder for NegotiatedDecoder {
 #[cfg(test)]
 #[allow(
     clippy::expect_used,
+    clippy::panic,
     clippy::as_conversions,
     clippy::arithmetic_side_effects,
     clippy::indexing_slicing
@@ -568,6 +569,35 @@ mod tests {
         encoder.request_keyframe();
         drive(&mut encoder, &frame(320, 240));
         assert_eq!(encoder.keyframes_encoded(), 2, "the requested keyframe");
+    }
+
+    /// The software VP8 path has no way to use compressed JPEG bytes, so it must answer `None`
+    /// and leave the caller to decode and call `encode`. `Some(Ok(vec![]))` would instead tell
+    /// the caller the frame was encoded to nothing, and the camera would send no video.
+    #[test]
+    fn the_vp8_encoder_declines_a_jpeg_so_the_caller_decodes_it() {
+        let mut encoder =
+            NegotiatedEncoder::new(VideoCodec::Vp8, config(320, 240)).expect("encoder");
+        assert!(encoder.encode_mjpeg(&[0xFF, 0xD8, 0xFF, 0xD9]).is_none());
+    }
+
+    /// Congestion control retargets the rate through the negotiated wrapper, so the wrapper
+    /// must reach the codec rather than only report success.
+    #[test]
+    fn set_bitrate_retargets_the_wrapped_encoder() {
+        let mut encoder =
+            NegotiatedEncoder::new(VideoCodec::Vp8, config(320, 240)).expect("encoder");
+        let configured = |encoder: &NegotiatedEncoder| {
+            let super::EncoderImpl::Vp8(e) = &encoder.inner else {
+                panic!("a VP8 encoder was asked for");
+            };
+            e.bitrate_kbps()
+        };
+        assert_eq!(configured(&encoder), 500);
+
+        VideoEncoder::set_bitrate(&mut encoder, 900).expect("retarget bitrate");
+
+        assert_eq!(configured(&encoder), 900);
     }
 
     #[test]

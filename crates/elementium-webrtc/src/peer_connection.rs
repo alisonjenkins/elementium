@@ -4025,3 +4025,99 @@ mod request_keyframe_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic, clippy::wildcard_enum_match_arm)]
+mod inbound_event_tests {
+    use super::{PcEvent, create_peer_connection, handle_str0m_event, media_data_event};
+    use elementium_codec::VideoCodec;
+    use std::sync::Arc;
+    use std::time::Instant;
+    use str0m::Event;
+    use str0m::format::{Codec, CodecExtra, CodecSpec, FormatParams, PayloadParams};
+    use str0m::media::{Frequency, MediaData, MediaTime, Mid, Pt};
+    use str0m::rtp::{ExtensionValues, SeqNo};
+
+    fn media_data(codec: Codec, mid: &str, payload: &[u8]) -> MediaData {
+        let pt = Pt::from(100_u8);
+        let spec = CodecSpec {
+            codec,
+            clock_rate: Frequency::NINETY_KHZ,
+            channels: None,
+            format: FormatParams::default(),
+        };
+        MediaData {
+            mid: Mid::from(mid),
+            pt,
+            rid: None,
+            params: PayloadParams::new(pt, None, spec),
+            time: MediaTime::from_90khz(0),
+            network_time: Instant::now(),
+            seq_range: SeqNo::from(1_u64)..=SeqNo::from(1_u64),
+            contiguous: true,
+            data: Arc::from(payload),
+            ext_vals: ExtensionValues::default(),
+            codec_extra: CodecExtra::None,
+            last_sender_info: None,
+            audio_start_of_talk_spurt: false,
+        }
+    }
+
+    #[test]
+    fn an_opus_frame_becomes_audio_data_on_its_mid() {
+        let mut pc = create_peer_connection("pc-test".to_owned());
+        let data = media_data(Codec::Opus, "aud", &[1, 2, 3]);
+
+        let event = media_data_event(&mut pc, &data).expect("opus is forwarded");
+
+        assert!(
+            matches!(&event, PcEvent::AudioData { mid, contiguous: true, .. } if mid == "aud"),
+            "{event:?}"
+        );
+    }
+
+    #[test]
+    fn vp8_and_h264_frames_become_video_data_carrying_their_codec() {
+        let mut pc = create_peer_connection("pc-test".to_owned());
+        for (codec, expected) in [
+            (Codec::Vp8, VideoCodec::Vp8),
+            (Codec::H264, VideoCodec::H264),
+        ] {
+            let event = media_data_event(&mut pc, &media_data(codec, "vid", &[9, 9]))
+                .expect("video is forwarded");
+            assert!(
+                matches!(&event, PcEvent::VideoData { mid, codec, .. } if mid == "vid" && *codec == expected),
+                "{event:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn retransmissions_and_unknown_codecs_are_dropped() {
+        let mut pc = create_peer_connection("pc-test".to_owned());
+        for codec in [Codec::Rtx, Codec::Unknown, Codec::Vp9] {
+            assert!(
+                media_data_event(&mut pc, &media_data(codec, "x", &[1])).is_none(),
+                "{codec:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_connected_event_is_surfaced() {
+        let mut pc = create_peer_connection("pc-test".to_owned());
+        let event = handle_str0m_event(&mut pc, Event::Connected).expect("surfaced");
+        assert!(matches!(event, PcEvent::Connected), "{event:?}");
+    }
+
+    #[test]
+    fn a_media_data_event_is_surfaced_through_the_dispatcher() {
+        let mut pc = create_peer_connection("pc-test".to_owned());
+        let event = Event::MediaData(media_data(Codec::Opus, "aud", &[1]));
+        let surfaced = handle_str0m_event(&mut pc, event).expect("surfaced");
+        assert!(
+            matches!(surfaced, PcEvent::AudioData { .. }),
+            "{surfaced:?}"
+        );
+    }
+}

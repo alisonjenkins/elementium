@@ -63,6 +63,13 @@ exclude_re = [
     # shows up only as a timeout (reproduced: the single counter test hangs under it). The code as
     # written has no loop here.
     "replace CodecFactory::with_probe -> Self with Default::default\\(\\)",
+    # NegotiatedEncoder::encode_mjpeg forwards to the wrapped encoder, and only the VA-API H.264
+    # encoder ever answers Some (it can hand a JPEG to the GPU). The VP8 encoder, the only one a
+    # test can build without opening a VA display (real hardware, banned in tests), answers None,
+    # so the `None` mutant is the same behaviour there. The Some(..) mutants are killed by
+    # the_vp8_encoder_declines_a_jpeg_so_the_caller_decodes_it. Anchored to the line so those stay
+    # live. Decided overnight, review.
+    "video\\.rs:399:9: replace <impl VideoEncoder for NegotiatedEncoder>::encode_mjpeg -> Option<Result<Vec<EncodedFrame>, CodecError>> with None",
 
     # elementium-media
     # device_names reads the cpal host. For VideoInput it returns an empty list without touching
@@ -73,6 +80,12 @@ exclude_re = [
     # (an empty list) is equivalent for VideoInput. For the audio kinds it needs a cpal host
     # with no devices, which is real hardware state.
     "replace list_audio_devices -> Result<Vec<MediaDevice>, cpal::DevicesError> with Ok\\(vec!\\[\\]\\)",
+    # The `==` in start_camera_thread is `end == PumpEnd::Failed`, which only decides whether the
+    # capture thread logs "camera stream failed" as it exits. Reaching it needs PipewireCapturer
+    # to start, which opens a real camera node through PipeWire (banned in tests), and the log
+    # line is the only effect. The pump's own end-reason logic is tested through `pump`. Anchored
+    # to the line so no other mutant of the function is excluded. Decided overnight, review.
+    "camera\\.rs:99:20: replace == with != in start_camera_thread",
 
     # elementium-screen
     # request_screencast_node awaits the XDG ScreenCast portal over D-Bus and the user's picker.
