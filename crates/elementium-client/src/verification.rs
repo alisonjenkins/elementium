@@ -15,6 +15,9 @@ use matrix_sdk::ruma::events::room::message::{MessageType, OriginalSyncRoomMessa
 use matrix_sdk::ruma::{OwnedDeviceId, OwnedUserId};
 use tokio::sync::mpsc;
 
+/// Requests the other side starts, as they arrive.
+pub type IncomingRequests = mpsc::UnboundedReceiver<VerificationHandle>;
+
 use crate::{CorrelationId, VerificationError};
 
 /// Where a verification is, as the UI should show it.
@@ -537,10 +540,7 @@ fn inner_states(verification: &Verification) -> Option<Boxed<VerificationState>>
 
 /// Requests the other side starts, as they arrive. Keep the receiver to keep listening.
 #[must_use]
-pub fn incoming_requests(
-    client: &Client,
-    session_id: &CorrelationId,
-) -> mpsc::UnboundedReceiver<VerificationHandle> {
+pub fn incoming_requests(client: &Client, session_id: &CorrelationId) -> IncomingRequests {
     let (tx, rx) = mpsc::unbounded_channel();
     let to_device_tx = tx.clone();
     let to_device_session = session_id.clone();
