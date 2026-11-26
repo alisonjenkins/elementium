@@ -186,8 +186,8 @@ receive, verify against a second session, restore from the recovery key.
 - [ ] T072 [US1] Implement sign-out, which clears the session from `SecretStore`, in crates/elementium-client/src/auth/mod.rs
 - [ ] T073 [US1] Implement the sync service and live room list in crates/elementium-client/src/rooms.rs
 - [ ] T074 [US1] Implement the live timeline with back-pagination and send, including local echo and sent state, in crates/elementium-client/src/timeline.rs
-- [ ] T075 [P] [US1] Implement self and user verification (emoji and QR) in crates/elementium-client/src/verification.rs
-- [ ] T076 [P] [US1] Implement key backup setup and restore from recovery key or passphrase, including the "older history unavailable" state when the key is lost, in crates/elementium-client/src/recovery.rs
+- [x] T075 [P] [US1] Implement self and user verification (emoji and QR) in crates/elementium-client/src/verification.rs
+- [x] T076 [P] [US1] Implement key backup setup and restore from recovery key or passphrase, including the "older history unavailable" state when the key is lost, in crates/elementium-client/src/recovery.rs
 - [ ] T077 [US1] Instrument auth, sync, timeline, verification and recovery with spans carrying the session's correlation id (constitution II) in crates/elementium-client/src/session.rs
 
 ### Implementation for User Story 1 — 3D interface
