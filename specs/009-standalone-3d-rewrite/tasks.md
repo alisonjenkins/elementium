@@ -201,7 +201,7 @@ receive, verify against a second session, restore from the recovery key.
 - [x] T084 [US1] Add keyboard focus and navigation for every US1 action (FR-005) in crates/elementium-app/src/ui/focus.rs
 - [x] T085 [P] [US1] Show a "no usable GPU" explanation instead of a blank window in crates/elementium-app/src/ui/startup_error.rs
 - [x] T086 [US1] Add the "Save diagnostics" action (FR-026) in crates/elementium-app/src/ui/save_diagnostics.rs, writing through crates/elementium-app/src/diagnostics_export.rs
-- [ ] T087 [US1] Add a test control interface, behind a `test-control` feature, that lets the harness sign in, open a room and read state, in crates/elementium-app/src/test_control.rs
+- [x] T087 [US1] Add a test control interface, behind a `test-control` feature, that lets the harness sign in, open a room and read state, in crates/elementium-app/src/test_control.rs
 
 ### Checks for User Story 1
 
