@@ -6,6 +6,11 @@ license.workspace = true
 description = "Native MatrixRTC signalling: membership, transport discovery, SFU grant, call keys"
 
 [dependencies]
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
 
 [lints]
 workspace = true
