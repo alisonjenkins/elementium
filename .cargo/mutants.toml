@@ -35,6 +35,22 @@ exclude_re = [
     # SFU. The offline room tests need a running livekit-server (they are #[ignore]).
     "replace <impl Drop for LiveKitMediaSession>::drop with \\(\\)",
 
+    # elementium-client
+    # fake.rs (the in-memory FakeClient behind the `fake` feature) is not excluded: its sign-in,
+    # session, room list, timeline and recovery behaviour is what elementium-app's tests rely
+    # on, and tests/fake.rs and tests/fake_verification.rs kill its mutants. Decided overnight,
+    # review.
+    # These are the cfg(target_arch = "wasm32") bodies of wipe_store, store_is_new and
+    # discard_new_store in auth/mod.rs. They are compiled out on Linux, so cargo-mutants rewrites
+    # code the test build never contains and no test can fail. The native bodies are tested in
+    # that file's unit tests. Anchored to the line so the native mutants stay live.
+    "auth/mod\\.rs:83:5: replace wipe_store -> Result<\\(\\), SignOutError> with Ok\\(\\(\\)\\)",
+    "auth/mod\\.rs:125:5: replace store_is_new -> bool with true",
+    "auth/mod\\.rs:140:5: replace discard_new_store with \\(\\)",
+    # The same for the wasm32 body of spawn_guarded in rooms.rs: compiled out here, the native
+    # body is tested in that file's unit tests.
+    "rooms\\.rs:258:5: replace spawn_guarded -> TaskGuard with Default::default\\(\\)",
+
     # elementium-codec
     # The guard in create_encoder picks between falling back to software and returning the
     # hardware start error. Reaching it needs NegotiatedEncoder::new to fail on a hardware plan.

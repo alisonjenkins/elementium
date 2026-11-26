@@ -1,16 +1,20 @@
 #![recursion_limit = "256"]
-#![allow(clippy::panic)]
+#![allow(clippy::panic, clippy::expect_used)]
 //! Room-summary and sync-state mapping.
 //!
 //! Not covered: the live room list over sliding sync, which the mock server does not serve.
 //! `SyncHandle::room_list` is exercised by the quickstart check against a real homeserver.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use elementium_client::{
-    Membership, RoomSummary, SyncStatus, UnreadCounts, map_membership, map_sync_state,
+    CorrelationId, ListMirror, Membership, RoomSummary, SyncHandle, SyncStatus, UnreadCounts,
+    map_membership, map_sync_state,
 };
 use matrix_sdk::RoomState;
+use matrix_sdk::ruma::room_id;
+use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use matrix_sdk_ui::sync_service::{Error, State};
 
 #[test]
@@ -74,4 +78,70 @@ fn sync_states_map_to_our_status() {
         panic!("an SDK error must map to Error");
     };
     assert!(message.contains("supervisor"), "{message}");
+}
+
+async fn until(handle: &SyncHandle, wanted: fn(&SyncStatus) -> bool) -> SyncStatus {
+    let mut changes = handle.status_receiver();
+    let found = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let status = changes.borrow_and_update().clone();
+            if wanted(&status) {
+                return status;
+            }
+            changes.changed().await.expect("the status task is alive");
+        }
+    })
+    .await;
+    found.unwrap_or_else(|_| panic!("status never matched; last was {:?}", handle.status()))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_follows_start_and_stop() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let handle = SyncHandle::new(client, &CorrelationId::new())
+        .await
+        .expect("builds");
+    assert_eq!(handle.status(), SyncStatus::Idle);
+
+    handle.start().await;
+    until(&handle, |status| *status != SyncStatus::Idle).await;
+
+    handle.stop().await;
+    until(&handle, |status| *status == SyncStatus::Idle).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn debug_names_the_session_and_the_status() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let id = CorrelationId::new();
+    let handle = SyncHandle::new(client, &id).await.expect("builds");
+    let shown = format!("{handle:?}");
+    assert!(shown.contains("SyncHandle"), "{shown}");
+    assert!(shown.contains(&id.to_string()), "{shown}");
+    assert!(shown.contains("Idle"), "{shown}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn room_list_publishes_the_joined_rooms() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    server
+        .sync_joined_room(&client, room_id!("!room:example.org"))
+        .await;
+    let handle = SyncHandle::new(client, &CorrelationId::new())
+        .await
+        .expect("builds");
+    let mut list = handle.room_list().await.expect("opens");
+    let mut mirror = ListMirror::default();
+    for _ in 0..500 {
+        mirror.sync(&mut list.updates).expect("fits");
+        if !mirror.items().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let ids: Vec<&str> = mirror.items().iter().map(|r| r.room_id.as_str()).collect();
+    assert_eq!(ids, vec!["!room:example.org"]);
 }

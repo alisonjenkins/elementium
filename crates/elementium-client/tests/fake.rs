@@ -6,8 +6,8 @@
 
 use elementium_client::fake::{FakeClient, FakeError, Operation};
 use elementium_client::{
-    AuthKind, ItemBody, ItemContent, Membership, OlderHistory, RecoveryStatus, RoomSummary,
-    SendState, TimelineItem, UnreadCounts, VerificationState,
+    AuthKind, BackupStatus, EncryptionStatus, ItemBody, ItemContent, Membership, OlderHistory,
+    RecoveryStatus, RoomSummary, SendState, TimelineItem, UnreadCounts, VerificationState,
 };
 
 const ROOM: &str = "!room:example.org";
@@ -173,4 +173,25 @@ async fn a_failed_sign_out_keeps_the_session() {
     fake.fail_next(Operation::SignOut, "server");
     assert!(fake.sign_out().await.is_err());
     assert!(fake.room_list().await.is_ok(), "still signed in");
+}
+
+#[tokio::test]
+async fn a_scripted_encryption_status_is_what_the_client_reports() {
+    let fake = client();
+    fake.sign_in_with_oauth().await.expect("sign in");
+    let scripted = EncryptionStatus {
+        recovery: RecoveryStatus::Incomplete,
+        backup: BackupStatus::Enabled {
+            version: Some("7".into()),
+        },
+        older_history: OlderHistory::Unavailable,
+    };
+    fake.set_encryption_status(scripted.clone());
+    assert_eq!(fake.encryption_status().await.expect("status"), scripted);
+}
+
+#[test]
+fn debug_names_the_type() {
+    let shown = format!("{:?}", client());
+    assert!(shown.contains("FakeClient"), "{shown}");
 }

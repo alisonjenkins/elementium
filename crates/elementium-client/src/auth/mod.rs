@@ -139,3 +139,79 @@ pub(crate) fn discard_new_store(store: &crate::StoreLocation) {
 pub(crate) fn discard_new_store(_store: &crate::StoreLocation) {
     tracing::warn!("the IndexedDB store of a failed sign-in is left in place");
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+// Tests assert with `expect`; panicking on bad setup is the point.
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+    use elementium_observability_test::LogCapture;
+
+    /// A path whose removal fails with something other than `NotFound`: it sits under a file.
+    fn unremovable() -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"x").expect("write");
+        (dir, file.join("store"))
+    }
+
+    fn populated_store() -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = dir.path().join("store");
+        std::fs::create_dir_all(store.join("nested")).expect("mkdir");
+        std::fs::write(store.join("nested").join("db"), b"x").expect("write");
+        (dir, store)
+    }
+
+    #[test]
+    fn wipe_store_removes_the_directory() {
+        let (_dir, store) = populated_store();
+        wipe_store(&store).expect("wiped");
+        assert!(!store.exists());
+    }
+
+    #[test]
+    fn wipe_store_of_a_missing_directory_is_fine() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        wipe_store(&dir.path().join("never-created")).expect("nothing to wipe");
+    }
+
+    #[test]
+    fn wipe_store_reports_a_failure_other_than_not_found() {
+        let (_dir, store) = unremovable();
+        let error = wipe_store(&store).expect_err("cannot remove");
+        assert!(matches!(error, SignOutError::Wipe { .. }), "got {error:?}");
+    }
+
+    #[test]
+    fn a_store_that_exists_is_not_new() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(!store_is_new(&dir.path().to_path_buf()));
+        assert!(store_is_new(&dir.path().join("never-created")));
+    }
+
+    #[test]
+    fn discard_new_store_removes_the_directory() {
+        let (_dir, store) = populated_store();
+        discard_new_store(&store);
+        assert!(!store.exists());
+    }
+
+    #[test]
+    fn discard_new_store_warns_only_when_removal_fails_for_a_real_reason() {
+        let capture = LogCapture::new();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("never-created");
+        capture.run(|| discard_new_store(&missing));
+        assert!(
+            capture.find_event("could not remove the store").is_none(),
+            "a store that is already gone is not worth a warning"
+        );
+        let (_dir, unremovable) = unremovable();
+        capture.run(|| discard_new_store(&unremovable));
+        assert!(
+            capture.find_event("could not remove the store").is_some(),
+            "a store that cannot be removed must be logged"
+        );
+    }
+}
