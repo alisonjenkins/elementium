@@ -38,6 +38,17 @@ pub enum SaveFailure {
     Export(#[from] ExportError),
 }
 
+/// The line the UI shows for `status`: where the file went, or why it was not saved.
+#[must_use]
+pub fn diagnostics_text(status: &SaveDiagnosticsStatus) -> String {
+    match status {
+        SaveDiagnosticsStatus::Idle => String::new(),
+        SaveDiagnosticsStatus::Saved(path) => format!("Diagnostics saved to {}", path.display()),
+        SaveDiagnosticsStatus::Failed(error) => std::error::Error::source(error)
+            .map_or_else(|| error.to_string(), |cause| format!("{error}: {cause}")),
+    }
+}
+
 /// Adds the save message, its status and the system that handles it.
 #[derive(Debug, Clone)]
 pub struct SaveDiagnosticsPlugin {
