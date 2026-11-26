@@ -17,6 +17,9 @@
 //! | `open_room` | `room_id`                             | `room_id`, once the room is open |
 //! | `send_text` | `room_id` (the open room), `body`     | nothing more, once the client accepted it |
 //! | `state`     | none                                  | a [`StateSnapshot`] |
+//! | `setup_recovery` | `passphrase`                    | nothing more, once recovery and key backup are on |
+//! | `restore_recovery` | `passphrase`                   | nothing more, once the secrets are restored |
+//! | `frames`    | `clear` (bool, default false)         | [`FrameStats`] of the frames since the last clear |
 //!
 //! A reply is `{"ok":true,...}` or `{"ok":false,"error":"<text>"}`. A command that waits
 //! (sign in, open, send) gives up after [`COMMAND_TIMEOUT`] with an error reply.
@@ -31,9 +34,11 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
 use elementium_client::{
-    BackupStatus, ItemBody, ItemContent, OlderHistory, RecoveryStatus, VerificationState,
+    BackupStatus, Decryption, ItemBody, ItemContent, OlderHistory, RecoveryKey, RecoveryStatus,
+    VerificationState,
 };
 use futures_channel::oneshot;
 use serde::{Deserialize, Serialize};
@@ -41,9 +46,9 @@ use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
 use crate::client_bridge::{
-    AuthState, BridgeSet, OpenRoomRequested, OutgoingState, RecoveryFlow, RoomOpenState,
-    RoomsState, SendMessageRequested, SignInError, SignInRequested, TimelineState,
-    VerificationFlow,
+    AuthState, BridgeSet, OpenRoomRequested, OutgoingState, RecoveryFlow, RestoreRecoveryRequested,
+    RoomOpenState, RoomsState, SendMessageRequested, SetupRecoveryRequested, SignInError,
+    SignInRequested, TimelineState, VerificationFlow,
 };
 use crate::client_port::PasswordSignIn;
 use crate::platform::LineHandler;
@@ -179,6 +184,10 @@ pub enum ControlError {
     OpenRoom { room_id: String, reason: String },
     #[error("another room was opened before room {room_id} finished opening")]
     Superseded { room_id: String },
+    #[error("recovery is already being set up or restored")]
+    RecoveryBusy,
+    #[error("recovery failed: {0}")]
+    Recovery(String),
     #[error("sending failed: {0}")]
     Send(String),
     #[error("the command {command} did not finish in time")]
@@ -197,9 +206,24 @@ impl From<FormError> for ControlError {
 #[derive(Debug)]
 pub enum Command {
     SignIn(PasswordSignIn),
-    OpenRoom { room_id: String },
-    SendText { room_id: String, body: String },
+    OpenRoom {
+        room_id: String,
+    },
+    SendText {
+        room_id: String,
+        body: String,
+    },
     State,
+    /// Frame-time statistics; `clear` starts a new window after reading.
+    Frames {
+        clear: bool,
+    },
+    SetupRecovery {
+        passphrase: RecoveryKey,
+    },
+    RestoreRecovery {
+        passphrase: RecoveryKey,
+    },
 }
 
 impl Command {
@@ -209,6 +233,9 @@ impl Command {
             Self::OpenRoom { .. } => "open_room",
             Self::SendText { .. } => "send_text",
             Self::State => "state",
+            Self::Frames { .. } => "frames",
+            Self::SetupRecovery { .. } => "setup_recovery",
+            Self::RestoreRecovery { .. } => "restore_recovery",
         }
     }
 }
@@ -240,6 +267,17 @@ struct OpenRoomBody {
 struct SendTextBody {
     room_id: String,
     body: String,
+}
+
+#[derive(Deserialize)]
+struct PassphraseBody {
+    passphrase: String,
+}
+
+#[derive(Deserialize)]
+struct FramesBody {
+    #[serde(default)]
+    clear: bool,
 }
 
 fn malformed(error: &serde_json::Error) -> ControlError {
@@ -292,6 +330,21 @@ pub fn parse_request(line: &str, token: &str) -> Result<Command, ControlError> {
             Ok(Command::SendText { room_id, body })
         }
         Some("state") => Ok(Command::State),
+        Some(name @ ("setup_recovery" | "restore_recovery")) => {
+            let PassphraseBody { passphrase } =
+                serde_json::from_str(line).map_err(|e| malformed(&e))?;
+            non_empty("passphrase", &passphrase)?;
+            let passphrase = RecoveryKey::new(passphrase);
+            Ok(if name == "setup_recovery" {
+                Command::SetupRecovery { passphrase }
+            } else {
+                Command::RestoreRecovery { passphrase }
+            })
+        }
+        Some("frames") => {
+            let FramesBody { clear } = serde_json::from_str(line).map_err(|e| malformed(&e))?;
+            Ok(Command::Frames { clear })
+        }
         other => Err(ControlError::UnknownCommand {
             cmd: other
                 .unwrap_or_default()
@@ -338,6 +391,8 @@ pub struct TimelineEntry {
     pub event_id: Option<String>,
     pub sender: String,
     pub body: String,
+    /// `plain` (not encrypted), `decrypted` or `utd` (unable to decrypt).
+    pub decryption: &'static str,
 }
 
 /// Encryption and verification status as short lowercase names; `None` before first read.
@@ -394,6 +449,16 @@ const fn history_name(history: OlderHistory) -> &'static str {
         OlderHistory::Available => "available",
         OlderHistory::NeedsKey => "needs_key",
         OlderHistory::Unavailable => "unavailable",
+    }
+}
+
+/// The short name of a timeline event's decryption state, as `state` reports it.
+#[must_use]
+pub const fn decryption_name(decryption: &Decryption) -> &'static str {
+    match decryption {
+        Decryption::Plain => "plain",
+        Decryption::Decrypted { .. } => "decrypted",
+        Decryption::UnableToDecrypt { .. } => "utd",
     }
 }
 
@@ -477,6 +542,7 @@ pub fn snapshot(world: &World) -> StateSnapshot {
                         elementium_client::EventRef::LocalEcho { .. } => None,
                     },
                     sender: event.sender.user_id.clone(),
+                    decryption: decryption_name(&event.decryption),
                     body: match &event.content {
                         ItemContent::Text { body }
                         | ItemContent::Notice { body }
@@ -513,6 +579,68 @@ pub fn snapshot(world: &World) -> StateSnapshot {
     }
 }
 
+/// Frame times kept for [`Command::Frames`]. At 60 frames a second that is over 16 minutes; an
+/// uncapped run fills it sooner, and `frames` equal to this means the window was truncated.
+pub const FRAME_HISTORY: usize = 60_000;
+
+/// Frame-time statistics over a window, in milliseconds (`fps_*` in frames a second).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FrameStats {
+    pub frames: usize,
+    pub mean_ms: f64,
+    pub median_ms: f64,
+    pub p99_ms: f64,
+    pub max_ms: f64,
+    /// 1000 over the mean frame time: frames per second over the window.
+    pub fps_mean: f64,
+    /// 1000 over the longest frame: the instantaneous rate at its worst.
+    pub fps_worst: f64,
+}
+
+fn fps_of(ms: f64) -> f64 {
+    if ms > 0.0 { 1000.0 / ms } else { 0.0 }
+}
+
+/// Statistics of frame times in milliseconds, in any order; all zero for an empty window.
+#[must_use]
+pub fn frame_stats(samples_ms: &[f64]) -> FrameStats {
+    let mut sorted: Vec<f64> = samples_ms
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .collect();
+    sorted.sort_by(f64::total_cmp);
+    let frames = sorted.len();
+    if frames == 0 {
+        return FrameStats {
+            frames: 0,
+            mean_ms: 0.0,
+            median_ms: 0.0,
+            p99_ms: 0.0,
+            max_ms: 0.0,
+            fps_mean: 0.0,
+            fps_worst: 0.0,
+        };
+    }
+    // Nearest rank: the smallest value with at least `percent` of the window at or below it.
+    let at = |percent: usize| {
+        let rank = frames.saturating_mul(percent).div_ceil(100).max(1);
+        sorted.get(rank.saturating_sub(1)).copied().unwrap_or(0.0)
+    };
+    let count = f64::from(u32::try_from(frames).unwrap_or(u32::MAX));
+    let mean_ms = sorted.iter().sum::<f64>() / count;
+    let max_ms = sorted.last().copied().unwrap_or(0.0);
+    FrameStats {
+        frames,
+        mean_ms,
+        median_ms: at(50),
+        p99_ms: at(99),
+        max_ms,
+        fps_mean: fps_of(mean_ms),
+        fps_worst: fps_of(max_ms),
+    }
+}
+
 /// A request waiting for the app to answer it.
 struct Pending {
     command: Command,
@@ -522,6 +650,8 @@ struct Pending {
 /// What a waiting command is waiting for.
 enum Wait {
     SignIn,
+    SetupRecovery,
+    RestoreRecovery { restored_before: u64 },
     OpenRoom { room_id: String },
     Send { sent_before: u64 },
 }
@@ -597,6 +727,49 @@ fn start(world: &mut World, command: Command) -> Result<Started, ControlError> {
         Command::State => Ok(Started::Done(
             serde_json::to_value(snapshot(world)).unwrap_or(Value::Null),
         )),
+        Command::Frames { clear } => {
+            let mut store = world.resource_mut::<DiagnosticsStore>();
+            let samples: Vec<f64> = store
+                .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
+                .map(|diagnostic| diagnostic.values().copied().collect())
+                .unwrap_or_default();
+            if clear
+                && let Some(diagnostic) = store.get_mut(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
+            {
+                diagnostic.clear_history();
+            }
+            Ok(Started::Done(
+                serde_json::to_value(frame_stats(&samples)).unwrap_or(Value::Null),
+            ))
+        }
+        Command::SetupRecovery { passphrase } => {
+            if !signed_in {
+                return Err(ControlError::NotSignedIn);
+            }
+            let mut flow = world.resource_mut::<RecoveryFlow>();
+            if flow.busy.is_some() {
+                return Err(ControlError::RecoveryBusy);
+            }
+            flow.new_key = None;
+            flow.error = None;
+            world.write_message(SetupRecoveryRequested {
+                passphrase: Some(passphrase),
+            });
+            Ok(Started::Wait(Wait::SetupRecovery))
+        }
+        Command::RestoreRecovery { passphrase } => {
+            if !signed_in {
+                return Err(ControlError::NotSignedIn);
+            }
+            let mut flow = world.resource_mut::<RecoveryFlow>();
+            if flow.busy.is_some() {
+                return Err(ControlError::RecoveryBusy);
+            }
+            flow.error = None;
+            let restored_before = flow.restored;
+            world.write_message(RestoreRecoveryRequested(passphrase));
+            Ok(Started::Wait(Wait::RestoreRecovery { restored_before }))
+        }
         Command::SignIn(request) => {
             if signing_in {
                 return Err(ControlError::AlreadySigningIn);
@@ -664,6 +837,30 @@ fn poll_waiter(world: &World, waiter: &mut Waiter) -> Option<Reply> {
             ))),
             AuthState::SignedOut => None,
         },
+        Wait::SetupRecovery => {
+            let flow = world.resource::<RecoveryFlow>();
+            if flow.busy.is_some() {
+                None
+            } else if flow.new_key.is_some() {
+                Some(Ok(json!({})))
+            } else {
+                flow.error
+                    .as_ref()
+                    .map(|error| Err(ControlError::Recovery(error.to_string())))
+            }
+        }
+        Wait::RestoreRecovery { restored_before } => {
+            let flow = world.resource::<RecoveryFlow>();
+            if flow.busy.is_some() {
+                None
+            } else if flow.restored > *restored_before {
+                Some(Ok(json!({})))
+            } else {
+                flow.error
+                    .as_ref()
+                    .map(|error| Err(ControlError::Recovery(error.to_string())))
+            }
+        }
         Wait::OpenRoom { room_id } => match world.resource::<RoomOpenState>() {
             RoomOpenState::Open(room) if room.room_id == *room_id => {
                 Some(Ok(json!({ "room_id": room_id })))
@@ -829,6 +1026,9 @@ impl Plugin for TestControlPlugin {
         };
         // The resources the commands read and write exist even if the plugin that owns them
         // is added later; initialising them twice is harmless.
+        if !app.is_plugin_added::<FrameTimeDiagnosticsPlugin>() {
+            app.add_plugins(FrameTimeDiagnosticsPlugin::new(FRAME_HISTORY));
+        }
         app.init_resource::<AuthState>()
             .init_resource::<SignInError>()
             .init_resource::<RoomsState>()

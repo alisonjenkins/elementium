@@ -23,13 +23,13 @@ use elementium_app::client_port::FakePort;
 use elementium_app::runtime::RuntimePlugin;
 use elementium_app::test_control::{
     ADDR_ENV, Command, ConfigError, ControlError, Reply, StateSnapshot, TOKEN_ENV,
-    TestControlConfig, TestControlEndpoint, TestControlPlugin, parse_request, render, snapshot,
-    submit,
+    TestControlConfig, TestControlEndpoint, TestControlPlugin, decryption_name, frame_stats,
+    parse_request, render, snapshot, submit,
 };
 use elementium_app::ui::ChatLogicPlugin;
 use elementium_app::ui::room_list::RoomSelection;
 use elementium_client::fake::{FakeClient, Operation};
-use elementium_client::{Membership, RoomSummary, UnreadCounts};
+use elementium_client::{Membership, RecoveryStatus, RoomSummary, UnreadCounts};
 use futures_channel::oneshot;
 use serde_json::{Value, json};
 
@@ -293,6 +293,56 @@ fn replies_render_as_one_json_line() {
     assert_eq!(error["error"], json!("the token is missing or wrong"));
 }
 
+// ---- frame times --------------------------------------------------------------------------
+
+#[test]
+fn frames_parses_with_clear_defaulting_to_false() {
+    let plain = parse(&json!({"token": TOKEN, "cmd": "frames"}).to_string()).unwrap();
+    assert!(matches!(plain, Command::Frames { clear: false }));
+    let clearing =
+        parse(&json!({"token": TOKEN, "cmd": "frames", "clear": true}).to_string()).unwrap();
+    assert!(matches!(clearing, Command::Frames { clear: true }));
+}
+
+#[test]
+fn frame_stats_uses_nearest_rank_and_ignores_order() {
+    // 1..=100 ms reversed: median is the 50th value, p99 the 99th, mean 50.5.
+    let mut samples: Vec<f64> = (1..=100).map(f64::from).collect();
+    samples.reverse();
+    let stats = frame_stats(&samples);
+    assert_eq!(stats.frames, 100);
+    assert!((stats.mean_ms - 50.5).abs() < 1e-9);
+    assert!((stats.median_ms - 50.0).abs() < 1e-9);
+    assert!((stats.p99_ms - 99.0).abs() < 1e-9);
+    assert!((stats.max_ms - 100.0).abs() < 1e-9);
+    assert!((stats.fps_worst - 10.0).abs() < 1e-9);
+    assert!((stats.fps_mean - 1000.0 / 50.5).abs() < 1e-9);
+}
+
+#[test]
+fn frame_stats_of_nothing_is_zero_and_skips_non_finite_values() {
+    assert_eq!(frame_stats(&[]).frames, 0);
+    assert!(frame_stats(&[]).fps_mean.abs() < f64::EPSILON);
+    let stats = frame_stats(&[f64::NAN, 16.0, f64::INFINITY]);
+    assert_eq!(stats.frames, 1);
+    assert!((stats.max_ms - 16.0).abs() < 1e-9);
+}
+
+#[test]
+fn frames_reports_the_app_frames_and_clear_starts_a_new_window() {
+    let mut app = app_over(&fake());
+    for _ in 0..5 {
+        app.update();
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    let first = run(&mut app, Command::Frames { clear: true }).unwrap();
+    assert!(first["frames"].as_u64().unwrap() >= 4, "{first}");
+    assert!(first["max_ms"].as_f64().unwrap() > 0.0);
+    // The clear emptied the window; only this command's own frames can be in the next one.
+    let second = run(&mut app, Command::Frames { clear: false }).unwrap();
+    assert!(second["frames"].as_u64().unwrap() <= 3, "{second}");
+}
+
 // ---- commands change the app's state ------------------------------------------------------
 
 #[test]
@@ -469,11 +519,109 @@ fn state_after_open_and_send_lists_rooms_timeline_and_focus() {
     assert_eq!(state["open_state"], json!("open"));
     assert_eq!(
         state["timeline"],
-        json!([{"sender": USER, "body": "hello"}]),
+        json!([{"sender": USER, "body": "hello", "decryption": "plain"}]),
         "a local echo has no event id, so the field is left out"
     );
     assert_eq!(state["focus"], json!("Homeserver"));
     assert_eq!(state["encryption"]["verification"], Value::Null);
+}
+
+fn recovery_is(world: &World, want: RecoveryStatus) -> bool {
+    world
+        .resource::<elementium_app::client_bridge::RecoveryFlow>()
+        .status
+        .as_ref()
+        .is_some_and(|status| status.recovery == want)
+}
+
+fn passphrase_line(cmd: &str, passphrase: &str) -> String {
+    json!({"token": TOKEN, "cmd": cmd, "passphrase": passphrase}).to_string()
+}
+
+#[test]
+fn recovery_commands_need_a_passphrase_and_keep_it_out_of_debug_output() {
+    assert!(matches!(
+        parse(&passphrase_line("setup_recovery", " ")),
+        Err(ControlError::EmptyField {
+            field: "passphrase"
+        })
+    ));
+    let setup = parse(&passphrase_line("setup_recovery", "hunter2-secret")).unwrap();
+    assert!(matches!(setup, Command::SetupRecovery { .. }));
+    let restore = parse(&passphrase_line("restore_recovery", "hunter2-secret")).unwrap();
+    assert!(matches!(restore, Command::RestoreRecovery { .. }));
+    assert!(!format!("{setup:?}{restore:?}").contains("hunter2-secret"));
+}
+
+#[test]
+fn setup_recovery_turns_recovery_on_and_a_second_setup_is_refused() {
+    let client = fake();
+    let mut app = signed_in_app(&client);
+
+    let first = parse(&passphrase_line("setup_recovery", "correct passphrase")).unwrap();
+    assert_eq!(run(&mut app, first).unwrap(), json!({}));
+    assert!(run_until(&mut app, |w| recovery_is(
+        w,
+        RecoveryStatus::Enabled
+    )));
+    let state = run(&mut app, Command::State).unwrap();
+    assert_eq!(state["encryption"]["recovery"], json!("enabled"));
+    assert_eq!(state["encryption"]["backup"], json!("enabled"));
+
+    let again = parse(&passphrase_line("setup_recovery", "correct passphrase")).unwrap();
+    let error = run(&mut app, again).unwrap_err();
+    assert!(matches!(error, ControlError::Recovery(_)), "{error}");
+}
+
+#[test]
+fn restore_recovery_restores_with_the_right_key_and_reports_a_wrong_one() {
+    let client = fake().with_recovery_key("the real key");
+    let mut app = signed_in_app(&client);
+
+    let wrong = parse(&passphrase_line("restore_recovery", "not the key")).unwrap();
+    let error = run(&mut app, wrong).unwrap_err();
+    assert!(matches!(error, ControlError::Recovery(_)), "{error}");
+    assert!(!error.to_string().contains("not the key"));
+
+    let right = parse(&passphrase_line("restore_recovery", "the real key")).unwrap();
+    assert_eq!(run(&mut app, right).unwrap(), json!({}));
+    assert!(run_until(&mut app, |w| recovery_is(
+        w,
+        RecoveryStatus::Enabled
+    )));
+    let state = run(&mut app, Command::State).unwrap();
+    assert_eq!(state["encryption"]["older_history"], json!("available"));
+}
+
+#[test]
+fn recovery_commands_before_sign_in_are_refused() {
+    let mut app = app_over(&fake());
+    app.update();
+    let setup = parse(&passphrase_line("setup_recovery", "x")).unwrap();
+    assert_eq!(run(&mut app, setup).unwrap_err(), ControlError::NotSignedIn);
+    let restore = parse(&passphrase_line("restore_recovery", "x")).unwrap();
+    assert_eq!(
+        run(&mut app, restore).unwrap_err(),
+        ControlError::NotSignedIn
+    );
+}
+
+#[test]
+fn decryption_has_one_short_name_per_state() {
+    use elementium_client::{Decryption, Trust, UtdReason};
+    assert_eq!(decryption_name(&Decryption::Plain), "plain");
+    assert_eq!(
+        decryption_name(&Decryption::Decrypted {
+            trust: Trust::Trusted
+        }),
+        "decrypted"
+    );
+    assert_eq!(
+        decryption_name(&Decryption::UnableToDecrypt {
+            reason: UtdReason::MissingKey
+        }),
+        "utd"
+    );
 }
 
 #[test]

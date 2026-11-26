@@ -131,6 +131,11 @@ bounds the polling error.
 | SC-002 fresh sign-in to a 200-room list (sign-in command sent to room list) | under 120 s | 18.9 s | 22.8 s | pass |
 | SC-002 restored session, process start to a 200-room list | within 5 s | 2.0 s | 2.9 s | pass |
 | SC-003 message from a second user, homeserver 200 to the open timeline, open room settled | within 2 s | 0.13 s | 0.35 s | pass |
+| SC-007 frame rate, 200-room list drawn, open room idle (601 frames, 10 s) | at least 60 fps | 16.66 ms (60.0 fps) | 24.69 ms (40.5 fps) | pass at the mean, not a scroll (see findings) |
+| SC-007 frame rate, same view, 8 messages arriving in the open room (603 frames, 10 s) | at least 60 fps | 16.67 ms (60.0 fps) | 24.58 ms (40.7 fps) | pass at the mean, not a scroll (see findings) |
+| SC-007 frame rate while scrolling the room list or timeline | at least 60 fps | not measured: neither view scrolls yet | not measured | not measured |
+| SC-004 events a restored second session reads, of the 20 the first session reads | at least 99% | 3 of 20 (15%), one run | 7 of 20 before restore | fail |
+| SC-004 decryption after verification (the other path) | at least 99% | not measured: the control interface cannot drive the emoji flow | not measured | not measured |
 
 Findings behind the table:
 
@@ -147,6 +152,37 @@ Findings behind the table:
   fallback also wrote a salt different from the one its key came from, so a second launch could not
   decrypt it. The second is fixed (`elementium-keyring`); the first stays, outside test-control
   builds.
+
+Reproduce SC-007 and SC-004 with `nix develop --command python3 test-env/measure-us1.py --only frames,decrypt`
+(release test-control build as above). Measured 2026-11-26 (SC-007 run at 12:43Z) on the same machine
+and build profile, load average 35 at the start (other builds running).
+
+- SC-007 (new `frames` test-control command, Bevy `FrameTimeDiagnosticsPlugin`): the room list
+  and timeline have no scrolling yet. `rebuild_rows` lays out every row and a long list is
+  "windowing, which comes with the focus work", so there is nothing to scroll and the rows above
+  measure drawing and rebuilding the 200-room list (202 rooms shown) with the open timeline
+  updating. Decided overnight, review: the pass criterion for "holds at least 60 fps" is a mean
+  of 60 over a 10 s window; scrolling is recorded as not measured rather than substituted.
+- Both windows read exactly 60.0 fps because the frame rate is capped by presentation (probably a 60 Hz
+  display; `MESA_VK_WSI_PRESENT_MODE=immediate` did not uncap it under XWayland, cause not checked), so
+  these runs show no headroom. The 1% worst frame is 18.6 ms (idle) and 18.0 ms (traffic), and the
+  worst single frame 24.7 ms, so more than 1% of frames miss a 16.67 ms deadline. Frame time
+  on an uncapped present path, and a real scroll, are still to measure; the headset rate
+  (SC-007's second half) is not part of this task.
+- SC-004 fails in the app today, in a way the measurement isolates. Session A turns on recovery
+  behind a passphrase and reads all 20 events. The homeserver's key backup then holds both
+  senders' megolm sessions (2 of 2), and a new session B restoring from the passphrase gets an
+  OK reply in 0.3 to 0.6 s, with `backup` "enabled" and `older_history` "available". B still
+  reads 3 of 20 events after 90 s and after re-opening the room (a first run read 0 of 20), and
+  its `recovery` stays "incomplete". So the keys are on the server and restore reports success,
+  but the timeline does not decrypt from them. The client crate never sets a backup download
+  strategy (no `backup_download_strategy` in `crates`), so the SDK default applies; that is the
+  first thing to check, and it is not diagnosed here. Single run; the 7 readable events before
+  restore, falling to 3 after, are unexplained.
+- SC-004 as measured uses recovery from a passphrase, the "backup restore" half of the criterion;
+  the 20 events are within one initial timeline window, so pagination is not involved. Decided
+  overnight, review: the denominator is the events session A itself reads (all 20), as the
+  criterion words it. Each run registers two fresh accounts because an account holds one key backup.
 
 ## 7. Retirement check (phase 5, SC-001)
 
