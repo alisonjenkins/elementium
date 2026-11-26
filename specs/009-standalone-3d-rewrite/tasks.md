@@ -247,7 +247,7 @@ with continuous far-end video.
 - [x] T178 [P] [US2] Implement the legacy grant path (OpenID `request_token`, then `/sfu/get`) behind the T103 trait in crates/elementium-matrixrtc/src/sfu_grant/legacy.rs
 - [ ] T179 [P] [US2] Implement the delegated grant path (MSC4533 token via the homeserver, MSC4515/MSC4519 discovery, MSC4195 delayed leave) behind the T103 trait in crates/elementium-matrixrtc/src/sfu_grant/delegated.rs
 - [ ] T180 [US2] Implement path selection in crates/elementium-matrixrtc/src/sfu_grant/select.rs: prefer delegated when the homeserver advertises it, fall back to legacy otherwise, and log the path and the reason (constitution II)
-- [ ] T104 [US2] Implement membership read, send, leave and (where supported) delayed leave in crates/elementium-matrixrtc/src/membership.rs
+- [x] T104 [US2] Implement membership read, send, leave and (where supported) delayed leave in crates/elementium-matrixrtc/src/membership.rs
 - [ ] T105 [US2] Implement `CallKeyRing` and encrypted to-device key send and receive in crates/elementium-matrixrtc/src/keys.rs
 - [ ] T106 [US2] Implement the call state machine, including reconnect, in crates/elementium-app/src/call/state.rs
 - [ ] T107 [US2] Wire join, publish, subscribe and leave through `CallMediaBackend` in crates/elementium-app/src/call/session.rs, releasing camera and microphone on leave
