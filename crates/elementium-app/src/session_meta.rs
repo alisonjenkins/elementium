@@ -48,15 +48,37 @@ impl SessionMetaFile {
     /// # Errors
     /// [`SessionMetaError`] when the file exists but cannot be read or parsed.
     pub fn load(&self) -> Result<Option<SessionMeta>, SessionMetaError> {
-        Ok(None)
+        let bytes = match std::fs::read(&self.path) {
+            Ok(bytes) => bytes,
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(source) => return Err(self.io(source)),
+        };
+        serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|source| SessionMetaError::Parse {
+                path: self.path.clone(),
+                source,
+            })
     }
 
     /// Save `meta`, replacing what was there.
     ///
     /// # Errors
     /// [`SessionMetaError`] when the directory or file cannot be written.
-    pub fn save(&self, _meta: &SessionMeta) -> Result<(), SessionMetaError> {
-        Ok(())
+    pub fn save(&self, meta: &SessionMeta) -> Result<(), SessionMetaError> {
+        let json = serde_json::to_vec_pretty(meta).map_err(|source| SessionMetaError::Parse {
+            path: self.path.clone(),
+            source,
+        })?;
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir).map_err(|source| self.io(source))?;
+        }
+        // Write beside the file and rename over it, so a crash never leaves half a file.
+        let mut temporary = self.path.clone().into_os_string();
+        temporary.push(".tmp");
+        let temporary = PathBuf::from(temporary);
+        std::fs::write(&temporary, json).map_err(|source| self.io(source))?;
+        std::fs::rename(&temporary, &self.path).map_err(|source| self.io(source))
     }
 
     /// Forget the saved metadata. Succeeds when there is none.
@@ -64,6 +86,16 @@ impl SessionMetaFile {
     /// # Errors
     /// [`SessionMetaError`] when the file exists and cannot be removed.
     pub fn clear(&self) -> Result<(), SessionMetaError> {
-        Ok(())
+        match std::fs::remove_file(&self.path) {
+            Err(source) if source.kind() != std::io::ErrorKind::NotFound => Err(self.io(source)),
+            _ => Ok(()),
+        }
+    }
+
+    fn io(&self, source: std::io::Error) -> SessionMetaError {
+        SessionMetaError::Io {
+            path: self.path.clone(),
+            source,
+        }
     }
 }
