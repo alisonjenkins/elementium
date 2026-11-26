@@ -176,7 +176,7 @@ receive, verify against a second session, restore from the recovery key.
 - [x] T065 [P] [US1] Test that the password and SSO sign-in paths log no password, token or recovery key, in crates/elementium-client/tests/no_secrets_logged.rs
 - [x] T066 [P] [US1] Add a fake of `elementium-client`'s public API behind a `fake` feature in crates/elementium-client/src/fake.rs, so UI tests run without a homeserver and can be told to fail
 - [x] T067 [P] [US1] Test that sign-in, sync and send each open a span with the session's correlation id, and that no event carries message content, in crates/elementium-client/tests/spans.rs
-- [ ] T068 [US1] Write headless Bevy tests for sign-in, opening a room, sending a message and keyboard focus against the client fake, in crates/elementium-app/tests/ui_chat.rs
+- [x] T068 [US1] Write headless Bevy tests for sign-in, opening a room, sending a message and keyboard focus against the client fake, in crates/elementium-app/tests/ui_chat.rs
 - [x] T069 [P] [US1] Test that "Save diagnostics" writes one 0600 file with the buffered log lines and no token, key or message content, in crates/elementium-app/tests/diagnostics_export.rs
 
 ### Implementation for User Story 1 — client
@@ -193,12 +193,12 @@ receive, verify against a second session, restore from the recovery key.
 ### Implementation for User Story 1 — 3D interface
 
 - [ ] T078 [US1] Build the sign-in screen (homeserver, password, SSO) in crates/elementium-app/src/ui/sign_in.rs
-- [ ] T079 [US1] Build the 3D room list in crates/elementium-app/src/ui/room_list.rs
-- [ ] T080 [US1] Build the 3D timeline with the text approach chosen in T010, including per-message decryption state, in crates/elementium-app/src/ui/timeline.rs
-- [ ] T081 [US1] Build the composer on the text input from T011 in crates/elementium-app/src/ui/composer.rs
+- [x] T079 [US1] Build the 3D room list in crates/elementium-app/src/ui/room_list.rs
+- [x] T080 [US1] Build the 3D timeline with the text approach chosen in T010, including per-message decryption state, in crates/elementium-app/src/ui/timeline.rs
+- [x] T081 [US1] Build the composer on the text input from T011 in crates/elementium-app/src/ui/composer.rs
 - [ ] T082 [P] [US1] Build the verification flow UI in crates/elementium-app/src/ui/verification.rs
 - [ ] T083 [P] [US1] Build the recovery and backup UI in crates/elementium-app/src/ui/recovery.rs
-- [ ] T084 [US1] Add keyboard focus and navigation for every US1 action (FR-005) in crates/elementium-app/src/ui/focus.rs
+- [x] T084 [US1] Add keyboard focus and navigation for every US1 action (FR-005) in crates/elementium-app/src/ui/focus.rs
 - [ ] T085 [P] [US1] Show a "no usable GPU" explanation instead of a blank window in crates/elementium-app/src/ui/startup_error.rs
 - [x] T086 [US1] Add the "Save diagnostics" action (FR-026) in crates/elementium-app/src/ui/save_diagnostics.rs, writing through crates/elementium-app/src/diagnostics_export.rs
 - [ ] T087 [US1] Add a test control interface, behind a `test-control` feature, that lets the harness sign in, open a room and read state, in crates/elementium-app/src/test_control.rs
