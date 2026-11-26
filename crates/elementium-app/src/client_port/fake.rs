@@ -1,0 +1,120 @@
+//! [`ClientPort`] over `elementium-client`'s in-memory `FakeClient`, for headless UI tests.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use elementium_client::fake::{FakeClient, FakeError, FakeSession};
+use elementium_client::{ListDiff, RoomSummary};
+use elementium_platform::BoxFuture;
+
+use super::{AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn};
+
+/// A [`ClientPort`] that drives a [`FakeClient`]. Cheap to clone; clones share state, so a
+/// test keeps one to script failures while the app holds another.
+#[derive(Clone, Debug)]
+pub struct FakePort {
+    client: FakeClient,
+    diffs: Arc<Mutex<VecDeque<Vec<ListDiff<RoomSummary>>>>>,
+}
+
+impl FakePort {
+    #[must_use]
+    pub fn new(client: FakeClient) -> Self {
+        Self {
+            client,
+            diffs: Arc::default(),
+        }
+    }
+
+    /// The fake behind the port, to script failures or add rooms from a test.
+    #[must_use]
+    pub const fn client(&self) -> &FakeClient {
+        &self.client
+    }
+}
+
+fn account(session: FakeSession) -> AccountInfo {
+    AccountInfo {
+        user_id: session.user_id,
+        session_id: session.session_id,
+    }
+}
+
+fn map_error(operation: &'static str, error: FakeError) -> ClientPortError {
+    match error {
+        FakeError::Rejected => ClientPortError::BadCredentials,
+        FakeError::NothingToRestore => ClientPortError::NoSavedSession,
+        FakeError::SignedOut { .. } => ClientPortError::NotSignedIn,
+        FakeError::UnknownRoom { room_id } => ClientPortError::UnknownRoom { room_id },
+        other => ClientPortError::Failed {
+            operation,
+            source: Box::new(other),
+        },
+    }
+}
+
+impl ClientPort for FakePort {
+    fn sign_in_password(
+        &self,
+        request: PasswordSignIn,
+    ) -> BoxFuture<'static, Result<AccountInfo, ClientPortError>> {
+        let client = self.client.clone();
+        Box::pin(async move {
+            client
+                .sign_in_with_password(&request.username, request.password.expose())
+                .await
+                .map(account)
+                .map_err(|error| map_error("Signing in", error))
+        })
+    }
+
+    fn restore_session(&self) -> BoxFuture<'static, Result<AccountInfo, ClientPortError>> {
+        let client = self.client.clone();
+        Box::pin(async move {
+            client
+                .restore()
+                .await
+                .map(account)
+                .map_err(|error| map_error("Restoring the session", error))
+        })
+    }
+
+    fn start_room_list(&self) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let client = self.client.clone();
+        let diffs = Arc::clone(&self.diffs);
+        Box::pin(async move {
+            let rooms = client
+                .room_list()
+                .await
+                .map_err(|error| map_error("Loading the room list", error))?;
+            diffs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push_back(vec![ListDiff::Reset { values: rooms }]);
+            Ok(())
+        })
+    }
+
+    fn poll_room_list(&self) -> Option<Vec<ListDiff<RoomSummary>>> {
+        self.diffs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+    }
+
+    fn open_room(
+        &self,
+        room_id: String,
+    ) -> BoxFuture<'static, Result<OpenedRoom, ClientPortError>> {
+        let client = self.client.clone();
+        Box::pin(async move {
+            // The fake has no "open": reading the timeline is the call that fails for a
+            // room that does not exist or when nobody is signed in.
+            client
+                .open_timeline(&room_id)
+                .await
+                .map_err(|error| map_error("Opening the room", error))?;
+            Ok(OpenedRoom { room_id })
+        })
+    }
+}

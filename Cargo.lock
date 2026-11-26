@@ -4419,6 +4419,7 @@ dependencies = [
  "bevy_mod_openxr",
  "bevy_mod_xr",
  "dirs 6.0.0",
+ "elementium-client",
  "elementium-codec",
  "elementium-keyring",
  "elementium-media",
@@ -4439,6 +4440,7 @@ dependencies = [
  "tracing-subscriber",
  "wasm-bindgen-futures",
  "wgpu",
+ "zeroize",
 ]
 
 [[package]]

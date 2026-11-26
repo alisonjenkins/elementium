@@ -1,0 +1,150 @@
+//! What the 3D interface asks of the Matrix client, as one small trait.
+//!
+//! `elementium-client` has a real API (free functions over `matrix-sdk`) and a separate
+//! in-memory `FakeClient` with no trait in common. [`ClientPort`] is the seam: the UI
+//! systems talk to `Arc<dyn ClientPort>`, the app builds [`RealPort`] and the headless tests
+//! build `FakePort` (feature `fake`).
+//!
+//! The UI never blocks on it. Each method returns a future for the
+//! [`AsyncBridge`](crate::runtime::AsyncBridge) to run, or, for the live room list, a
+//! non-blocking poll. Only plain data crosses the seam: no `Client`, no `SignedIn`.
+
+use std::fmt;
+
+use elementium_client::{CorrelationId, ListDiff, RoomSummary};
+use elementium_platform::{BoxError, BoxFuture, MaybeSend, MaybeSync};
+use zeroize::Zeroizing;
+
+#[cfg(feature = "fake")]
+mod fake;
+mod real;
+
+#[cfg(feature = "fake")]
+pub use fake::FakePort;
+pub use real::{RealPort, RealPortConfig};
+
+/// A password the user typed. Zeroed when dropped; `Debug` hides it; not `Clone`.
+pub struct Password(Zeroizing<String>);
+
+impl Password {
+    #[must_use]
+    pub fn new(text: String) -> Self {
+        Self(Zeroizing::new(text))
+    }
+
+    /// The text, for the one call that hands it to the client.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl fmt::Debug for Password {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Password(<redacted>)")
+    }
+}
+
+/// What the sign-in panel hands over. `Debug` hides the password.
+#[derive(Debug)]
+pub struct PasswordSignIn {
+    pub homeserver: String,
+    pub username: String,
+    pub password: Password,
+}
+
+/// The signed-in account, as the UI shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountInfo {
+    pub user_id: String,
+    /// Random per session; every span of the session carries it.
+    pub session_id: CorrelationId,
+}
+
+/// A room the user opened. The timeline track extends this with the live timeline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedRoom {
+    pub room_id: String,
+}
+
+/// Why a request to the client failed, in words the UI can show. The cause stays in
+/// `source` for the log; it is never put on screen.
+#[derive(Debug, thiserror::Error)]
+pub enum ClientPortError {
+    #[error("The username or password is wrong.")]
+    BadCredentials,
+    #[error("Could not reach a Matrix server at {homeserver}. Check the address.")]
+    Homeserver {
+        homeserver: String,
+        #[source]
+        source: BoxError,
+    },
+    #[error("There is no saved session. Sign in with your password.")]
+    NoSavedSession,
+    #[error("The saved session could not be read from the system keyring.")]
+    SecretStore {
+        #[source]
+        source: BoxError,
+    },
+    #[error("Sign in first.")]
+    NotSignedIn,
+    #[error("There is no room {room_id}.")]
+    UnknownRoom { room_id: String },
+    #[error("{operation} is not available in this build yet.")]
+    Unsupported { operation: &'static str },
+    #[error("{operation} failed. The log has details.")]
+    Failed {
+        operation: &'static str,
+        #[source]
+        source: BoxError,
+    },
+}
+
+/// An error's text and its chain of causes, as an error of its own.
+///
+/// The SDK's errors are not `Send` in the browser build, so the port keeps what they say
+/// instead of the values.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Cause(String);
+
+/// Capture `error` and every cause below it, joined with `: `.
+pub(crate) fn cause(error: &(dyn std::error::Error + 'static)) -> BoxError {
+    let mut text = error.to_string();
+    let mut next = error.source();
+    while let Some(inner) = next {
+        text.push_str(": ");
+        text.push_str(&inner.to_string());
+        next = inner.source();
+    }
+    Box::new(Cause(text))
+}
+
+/// The client operations sign-in and the room list need. Add a method here when a screen
+/// needs one; keep the types plain.
+pub trait ClientPort: MaybeSend + MaybeSync {
+    /// Sign in with a password. The caller owns the password and drops it after this call.
+    fn sign_in_password(
+        &self,
+        request: PasswordSignIn,
+    ) -> BoxFuture<'static, Result<AccountInfo, ClientPortError>>;
+
+    /// Sign in again from the saved session, without a password.
+    fn restore_session(&self) -> BoxFuture<'static, Result<AccountInfo, ClientPortError>>;
+
+    /// Open the live room list. After it succeeds, [`Self::poll_room_list`] yields diffs;
+    /// the first batch is a `Reset`.
+    fn start_room_list(&self) -> BoxFuture<'static, Result<(), ClientPortError>>;
+
+    /// The next batch of room-list diffs, or `None` when nothing is waiting. Never blocks.
+    fn poll_room_list(&self) -> Option<Vec<ListDiff<RoomSummary>>>;
+
+    /// Open `room_id`.
+    fn open_room(&self, room_id: String)
+    -> BoxFuture<'static, Result<OpenedRoom, ClientPortError>>;
+}
