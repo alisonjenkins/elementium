@@ -52,10 +52,22 @@ impl PlatformBackends {
 }
 
 /// Settings for [`PlatformBackends`]; building never opens a device, portal or keyring.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct PlatformBackendsBuilder {
     correlation_id: Option<CorrelationId>,
     secret_passphrase: Option<String>,
+}
+
+impl std::fmt::Debug for PlatformBackendsBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlatformBackendsBuilder")
+            .field("correlation_id", &self.correlation_id)
+            .field(
+                "secret_passphrase",
+                &self.secret_passphrase.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 impl PlatformBackendsBuilder {
