@@ -740,6 +740,16 @@ noise for lld. **Kept: lld, workspace `opt-level` left at 0.** `.cargo/config.to
 uses `-fuse-ld=lld` and the devshell provides `lld`. Re-measure on a quiet machine, and
 again once the UI has real code in it; mold is a one-line change back.
 
+**Linker wrapper** (2026-11-26): lld is now chosen by `linker = "scripts/cc-lld.sh"`, which
+execs `clang -fuse-ld=lld`, not by a `rustflags` entry. `RUSTFLAGS` and
+`CARGO_ENCODED_RUSTFLAGS` replace config `rustflags`, and cargo-mutants sets the latter
+(R14), so lld was silently dropped and clang fell back to GNU ld.bfd. The `linker` key is
+not overridden that way. Re-measured after the change (`CARGO_BUILD_JOBS=4`, load about 10,
+three runs): 3.14, 3.09, 3.12 s, of which the link is 2.0 s. The link command is the same
+as before the change, so the rise from 0.6 s is put down to the app having grown since the
+stub (not A/B tested). That is just over the 3 s budget; the next step is to measure
+`split-debuginfo` or lower `debug` for the app crate.
+
 Nightly shell (T008), lld, `opt-level` 0, each extra alone and all together. The first
 run after a flag change includes rebuilds that spilled over, so the bimodal rows reflect
 load more than the setting:
@@ -825,6 +835,10 @@ miss a signal the log has.
   comment giving its reason. Results go to mutants.out/, which is ignored by git.
 - cargo-mutants copies the tree into `TMPDIR` before each run. Point `TMPDIR` at a disk with
   room (one copy plus its target/) if /tmp is small.
+- `cap_lints = true` makes cargo-mutants set `CARGO_ENCODED_RUSTFLAGS`, which drops any
+  config `rustflags`. Anything a build needs must not live there; the linker choice is in
+  the `linker` key for that reason (R12). Before that fix, runs linked with ld.bfd and two
+  of them held about 38.5 GiB in 44 ld processes; with lld one link peaked at 85 MiB.
 - Caught percentage = caught ÷ (caught + missed). Unviable mutants (they do not build) are
   left out. Timeouts are reported apart.
 - Target: at least 80% caught per core and boundary crate.
