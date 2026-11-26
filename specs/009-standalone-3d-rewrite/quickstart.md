@@ -134,7 +134,7 @@ bounds the polling error.
 | SC-007 frame rate, 200-room list drawn, open room idle (601 frames, 10 s) | at least 60 fps | 16.66 ms (60.0 fps) | 24.69 ms (40.5 fps) | pass at the mean, not a scroll (see findings) |
 | SC-007 frame rate, same view, 8 messages arriving in the open room (603 frames, 10 s) | at least 60 fps | 16.67 ms (60.0 fps) | 24.58 ms (40.7 fps) | pass at the mean, not a scroll (see findings) |
 | SC-007 frame rate while scrolling the room list or timeline | at least 60 fps | not measured: neither view scrolls yet | not measured | not measured |
-| SC-004 events a restored second session reads, of the 20 the first session reads | at least 99% | 3 of 20 (15%), one run | 7 of 20 before restore | fail |
+| SC-004 events a restored second session reads, of the 20 the first session reads | at least 99% | 20 of 20 (100%) in each of 3 runs, all readable 8.8 to 14.4 s after the restore command; recovery "enabled" | 0 of 20 before restore | pass |
 | SC-004 decryption after verification (the other path) | at least 99% | not measured: the control interface cannot drive the emoji flow | not measured | not measured |
 
 Findings behind the table:
@@ -169,16 +169,34 @@ and build profile, load average 35 at the start (other builds running).
   worst single frame 24.7 ms, so more than 1% of frames miss a 16.67 ms deadline. Frame time
   on an uncapped present path, and a real scroll, are still to measure; the headset rate
   (SC-007's second half) is not part of this task.
-- SC-004 fails in the app today, in a way the measurement isolates. Session A turns on recovery
-  behind a passphrase and reads all 20 events. The homeserver's key backup then holds both
-  senders' megolm sessions (2 of 2), and a new session B restoring from the passphrase gets an
-  OK reply in 0.3 to 0.6 s, with `backup` "enabled" and `older_history` "available". B still
-  reads 3 of 20 events after 90 s and after re-opening the room (a first run read 0 of 20), and
-  its `recovery` stays "incomplete". So the keys are on the server and restore reports success,
-  but the timeline does not decrypt from them. The client crate never sets a backup download
-  strategy (no `backup_download_strategy` in `crates`), so the SDK default applies; that is the
-  first thing to check, and it is not diagnosed here. Single run; the 7 readable events before
-  restore, falling to 3 after, are unexplained.
+- SC-004 failed because of two client settings; both are fixed. Measured before the fix: session B
+  restored in 0.3 to 0.8 s, `backup` "enabled", and read 3 of 20 events with `recovery` "incomplete".
+  1. The client never set `backup_download_strategy`, so the SDK default `Manual` applied: nothing
+     downloads room keys from the server backup. At debug level, B's log after the restore shows the
+     secret store import and a backup upload of B's own 2 sessions, and no `room_keys` download at all.
+     Fix: `OneShot`, which downloads the whole backup when the backup key arrives from secret storage
+     or `m.secret.send` (so it covers verification too, which is still not measured here); the
+     timeline redecrypts on the received keys. `AfterDecryptionFailure` alone does not work: it only
+     triggers on events arriving by sync after the backup is enabled, and B's history was already
+     synced when it restored. Cost: one download of the whole backup, which is slow on a very large
+     account (decided overnight, review).
+  2. `auto_enable_cross_signing` was off, so session A never created a cross-signing identity (log:
+     "Creating an empty cross signing identity stub"), recovery setup stored no cross-signing secrets,
+     and B imported none ("master_key: false, self_signing_key: false"). The SDK reports recovery
+     complete only with all cross-signing keys plus an enabled backup, hence "incomplete". Fix:
+     bootstrap cross-signing at sign-in. B now reports `recovery` "enabled".
+  Measured after both fixes (3 runs): 20 of 20 readable in B, 0 unreadable, 0 before restore.
+  Fixing only (1) read 24 of 24 items in one run with recovery still "incomplete".
+- The 5 to 8 events B read before restore (7, then 5 in the baseline rerun): B's log shows
+  "unknown message index, first known index 8" and "9" for the unreadable events, so B held
+  megolm sessions that start at index 8 and 9 and could read only events from there on.
+  A partial session is not replaced by the backup copy unless the key is downloaded; with `OneShot`
+  the full copy replaces it. Where B got the partial sessions from is not established. Once
+  cross-signing was on, B read 0 before restore in 3 of 3 runs.
+- The measurement script counted every readable timeline item, including membership and
+  encryption state events, and read A's count before it settled; it now counts the sent messages
+  only. Mock server: it cannot serve a real encrypted key backup, so the unit tests pin the two
+  settings and the behaviour is the `measure-us1.py --only decrypt` run.
 - SC-004 as measured uses recovery from a passphrase, the "backup restore" half of the criterion;
   the 20 events are within one initial timeline window, so pagination is not involved. Decided
   overnight, review: the denominator is the events session A itself reads (all 20), as the
