@@ -7,6 +7,7 @@ description = "Standalone 3D Matrix client on Bevy (spec 009)"
 
 [dependencies]
 bevy = "=0.20.1"
+elementium-platform = { workspace = true }
 elementium-types = { workspace = true }
 regex = "1"
 thiserror = { workspace = true }
@@ -19,7 +20,6 @@ tracing-subscriber = { workspace = true }
 tempfile = "3"
 log = "0.4"
 elementium-codec = { workspace = true }
-elementium-platform = { workspace = true }
 elementium-observability-test = { workspace = true }
 # R1 criterion 4: the headset spike. The released bevy_mod_openxr 0.6.0 requires Bevy 0.19, so
 # this is PR #212 (Bevy 0.20, openxr 0.22) at its head commit, unreviewed and unreleased.
@@ -38,6 +38,15 @@ dirs = "6.0.0"
 # Named fonts such as "sans-serif" resolve through the system. Chat needs the system's CJK
 # and emoji fallbacks, which Bevy's one bundled font lacks.
 bevy = { version = "=0.20.1", features = ["system_font_discovery"] }
+
+# The only platform back-ends that exist today. `platform.rs` builds them; other targets get
+# none until their back-end is written. Only this table names the back-end crates.
+[target.'cfg(target_os = "linux")'.dependencies]
+elementium-codec = { workspace = true }
+elementium-keyring = { workspace = true }
+elementium-media = { workspace = true }
+elementium-screen = { workspace = true }
+elementium-webrtc = { workspace = true }
 
 # The browser build renders through WebGPU only, with no WebGL2 fallback (R1 criterion 3).
 [target.'cfg(target_arch = "wasm32")'.dependencies]

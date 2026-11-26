@@ -6,10 +6,7 @@
 
 use elementium_app::platform::PlatformBackends;
 use elementium_observability_test::LogCapture;
-use elementium_platform::{
-    AudioDevices, CallMediaBackend, CameraBackend, ScreenCaptureBackend, SecretGetError,
-    SecretStore, ShareAudioBackend, VideoDecoderFactory, VideoEncoderFactory,
-};
+use elementium_platform::SecretGetError;
 use elementium_types::CorrelationId;
 
 #[test]

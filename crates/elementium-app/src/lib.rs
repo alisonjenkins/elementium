@@ -3,6 +3,7 @@
 pub mod call;
 pub mod diagnostics_buffer;
 pub mod logging;
+pub mod platform;
 pub mod runtime;
 pub mod share;
 #[cfg(not(target_arch = "wasm32"))]
