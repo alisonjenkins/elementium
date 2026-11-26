@@ -90,6 +90,7 @@ cfg["enable_registration_without_verification"] = True
 for name, values in {
     "rc_message": {"per_second": 1000, "burst_count": 1000},
     "rc_registration": {"per_second": 1000, "burst_count": 1000},
+    "rc_room_creation": {"per_second": 1000, "burst_count": 1000},
     "rc_joins": {"local": {"per_second": 1000, "burst_count": 1000},
                  "remote": {"per_second": 1000, "burst_count": 1000}},
     "rc_invites": {"per_room": {"per_second": 1000, "burst_count": 1000},
