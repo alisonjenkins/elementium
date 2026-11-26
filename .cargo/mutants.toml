@@ -80,6 +80,12 @@ exclude_re = [
     # (an empty list) is equivalent for VideoInput. For the audio kinds it needs a cpal host
     # with no devices, which is real hardware state.
     "replace list_audio_devices -> Result<Vec<MediaDevice>, cpal::DevicesError> with Ok\\(vec!\\[\\]\\)",
+    # The `==` in start_camera_thread is `end == PumpEnd::Failed`, which only decides whether the
+    # capture thread logs "camera stream failed" as it exits. Reaching it needs PipewireCapturer
+    # to start, which opens a real camera node through PipeWire (banned in tests), and the log
+    # line is the only effect. The pump's own end-reason logic is tested through `pump`. Anchored
+    # to the line so no other mutant of the function is excluded. Decided overnight, review.
+    "camera\\.rs:99:20: replace == with != in start_camera_thread",
 
     # elementium-screen
     # request_screencast_node awaits the XDG ScreenCast portal over D-Bus and the user's picker.
