@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Time the User Story 1 checks SC-002 and SC-003 against the local test stack.
+"""Time the User Story 1 checks SC-002, SC-003, SC-004 and SC-007 against the local test stack.
 
 Starts the stack (`docker compose up -d`), provisions an account with 200 joined rooms,
 launches the release app built with `--features test-control`, drives it over the control
@@ -9,7 +9,10 @@ socket (crates/elementium-app/src/test_control.rs) and prints one JSON document:
   sc002_restored        process start -> room list holds >= ROOMS rooms, session restored
   sc003_message         homeserver 200 on send -> event in the open room's timeline, once the open room has settled (sc003_cold_start_s is the wait before that)
 
-Each is repeated N times; the output carries every sample plus median and max in seconds.
+  sc007_frames          frame times from the app's own diagnostics (`frames` command) over fixed windows with the 200-room list showing: idle, and while messages arrive in the open timeline
+  sc004_decrypt         encrypted history, written by two accounts, read by a second session of the first account before and after restoring from the recovery passphrase
+
+Each of the first three is repeated N times; the output carries every sample plus median and max in seconds.
 
 Isolation: every launch gets HOME and the XDG dirs under a temp dir inside the worktree
 and no D-Bus session address, so the user's data and Secret Service are never read or
@@ -194,6 +197,12 @@ class App:
 
 COMMAND_WAIT = 45
 PASSPHRASE = secrets.token_urlsafe(24)
+# Protects the recovery key of the SC-004 account; random per run, only ever sent to the
+# app's loopback control socket.
+RECOVERY_PASSPHRASE = secrets.token_urlsafe(24)
+FRAME_WINDOW_S = 10
+SC004_MESSAGES = 20
+SC004_RESTORE_WAIT = 90
 
 
 def wait_rooms(app, want, limit):
@@ -351,13 +360,215 @@ def message_latency(binary, work, creds, p2, room, n):
     return samples, cold_start
 
 
+def frame_window(app, seconds, during=None):
+    """Frame statistics over `seconds`; `during` is called repeatedly to cause activity."""
+    app.cmd("frames", clear=True)
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if during:
+            during()
+        time.sleep(0.25)
+    return app.cmd("frames")
+
+
+def rounded(stats):
+    return {k: round(v, 2) for k, v in stats.items() if k != "ok"}
+
+
+def sc007(binary, work, creds, p2, room, rooms):
+    """Frame times with the full room list drawn, idle and with timeline traffic.
+
+    The app has no scrollable list or timeline yet (rooms and rows are laid out whole), so
+    there is nothing to scroll: this is the cost of drawing and rebuilding those views.
+    """
+    root = work / "frames"
+    shutil.rmtree(root, ignore_errors=True)
+    app = App(binary, root, "frames")
+    try:
+        app.connect()
+        app.cmd("sign_in", homeserver=HS, user=creds["user"], password=creds["password"])
+        if wait_rooms(app, rooms, ROOM_LIST_WAIT) is None:
+            raise RuntimeError("room list never loaded")
+        app.cmd("open_room", room_id=room)
+        time.sleep(5)  # first layout and glyph work after the list appears
+        idle = frame_window(app, FRAME_WINDOW_S)
+        log(event="frames", window="idle", **rounded(idle))
+        sent = []
+
+        def chatter():
+            if len(sent) < FRAME_WINDOW_S * 2:
+                status, _ = http(
+                    "PUT",
+                    f"/_matrix/client/v3/rooms/{room}/send/m.room.message/{secrets.token_hex(8)}",
+                    p2["access_token"],
+                    {"msgtype": "m.text", "body": f"sc007 traffic {len(sent)}"},
+                )
+                if status == 200:
+                    sent.append(1)
+
+        busy = frame_window(app, FRAME_WINDOW_S, chatter)
+        log(event="frames", window="traffic", **rounded(busy))
+        shown = len(app.state()["rooms"])
+    finally:
+        app.stop()
+        shutil.rmtree(root, ignore_errors=True)
+    return {"rooms_shown": shown, "window_s": FRAME_WINDOW_S,
+            "messages_during_traffic": len(sent),
+            "idle": rounded(idle), "traffic": rounded(busy)}
+
+
+def encrypted_room(owner, other):
+    status, body = http(
+        "POST",
+        "/_matrix/client/v3/createRoom",
+        owner["access_token"],
+        {
+            "preset": "private_chat",
+            "name": f"SC-004 {secrets.token_hex(3)}",
+            "invite": [other["user_id"]],
+            "initial_state": [{
+                "type": "m.room.encryption",
+                "state_key": "",
+                "content": {"algorithm": "m.megolm.v1.aes-sha2"},
+            }],
+        },
+    )
+    if status != 200:
+        raise SystemExit(f"cannot create the encrypted room: {status}")
+    room = body["room_id"]
+    status, _ = http("POST", f"/_matrix/client/v3/join/{room}", other["access_token"], {})
+    if status != 200:
+        raise SystemExit(f"{other['user_id']} could not join {room}: {status}")
+    return room
+
+
+def sign_in_with_room(app, user, password, room):
+    app.connect()
+    app.cmd("sign_in", homeserver=HS, user=user, password=password)
+    deadline = time.monotonic() + ROOM_LIST_WAIT
+    while all(r.get("id") != room for r in app.state()["rooms"]):
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"room {room} never reached the room list")
+        time.sleep(POLL)
+    app.cmd("open_room", room_id=room)
+
+
+def readable(state):
+    """(events the app shows as readable, events it shows as undecryptable)."""
+    kinds = [e.get("decryption") for e in state["timeline"]]
+    return sum(k in ("plain", "decrypted") for k in kinds), sum(k == "utd" for k in kinds)
+
+
+def wait_readable(app, want, limit):
+    """Seconds until `want` events are readable in the open timeline (None if never), and counts."""
+    t0 = time.monotonic()
+    while True:
+        ok, bad = readable(app.state())
+        if ok >= want or time.monotonic() - t0 > limit:
+            return (time.monotonic() - t0 if ok >= want else None), ok, bad
+        time.sleep(0.25)
+
+
+def backed_up_sessions(user, room):
+    """How many of the room's megolm sessions the homeserver's key backup holds for `user`."""
+    status, version = http("GET", "/_matrix/client/v3/room_keys/version", user["access_token"])
+    if status != 200:
+        return None
+    status, keys = http(
+        "GET", f"/_matrix/client/v3/room_keys/keys/{room}?version={version['version']}",
+        user["access_token"],
+    )
+    return len(keys.get("sessions", {})) if status == 200 else None
+
+
+def fresh_user(prefix):
+    """Register a new account: an account holds one key backup, so each run needs its own."""
+    name = f"{prefix}{secrets.token_hex(4)}"
+    password = secrets.token_urlsafe(16)
+    status, body = http("POST", "/_matrix/client/v3/register", body={
+        "username": name, "password": password,
+        "auth": {"type": "m.login.dummy"}, "inhibit_login": False,
+    })
+    if status != 200:
+        raise SystemExit(f"cannot register {name}: {status}")
+    return {"name": name, "password": password, "user_id": body["user_id"],
+            "access_token": body["access_token"]}
+
+
+def sc004(binary, work):
+    """History written by two accounts, read by a new session of the first after a restore.
+
+    Session A (a new account) turns on recovery behind a passphrase, then A and C (a second new account) post
+    SC004_MESSAGES encrypted messages between them. Session B is a fresh sign-in of A's account:
+    it cannot read the history until it restores from the passphrase. The denominator is what
+    A itself can read, as SC-004 defines it.
+    """
+    p2, p3 = fresh_user("crypto-a-"), fresh_user("crypto-c-")
+    room = encrypted_room(p2, p3)
+    roots = {tag: work / f"crypto-{tag}" for tag in "abc"}
+    for r in roots.values():
+        shutil.rmtree(r, ignore_errors=True)
+    a, c = App(binary, roots["a"], "a"), App(binary, roots["c"], "c")
+    b = None
+    try:
+        sign_in_with_room(a, p2["name"], p2["password"], room)
+        sign_in_with_room(c, p3["name"], p3["password"], room)
+        a.cmd("setup_recovery", passphrase=RECOVERY_PASSPHRASE)
+        for i in range(SC004_MESSAGES):
+            (a if i % 2 == 0 else c).cmd("send_text", room_id=room, body=f"sc004 message {i}")
+        _, a_ok, a_bad = wait_readable(a, SC004_MESSAGES, 60)
+        log(event="session_a", readable=a_ok, unreadable=a_bad)
+        # Key backup uploads run in the background; give them time to land before B asks.
+        time.sleep(10)
+        backed_up = backed_up_sessions(p2, room)
+        log(event="server_backup", sessions=backed_up)
+        b = App(binary, roots["b"], "b")
+        sign_in_with_room(b, p2["name"], p2["password"], room)
+        time.sleep(5)
+        _, b_before, b_bad_before = wait_readable(b, a_ok, 5)
+        log(event="session_b_before", readable=b_before, unreadable=b_bad_before)
+        t0 = time.monotonic()
+        b.cmd("restore_recovery", passphrase=RECOVERY_PASSPHRASE)
+        restore_s = time.monotonic() - t0
+        seen_s, b_after, b_bad_after = wait_readable(b, a_ok, SC004_RESTORE_WAIT)
+        reopened = False
+        if seen_s is None:
+            # The timeline may not re-decrypt in place; opening the room again is what a user does.
+            b.cmd("open_room", room_id=room)
+            reopened = True
+            seen_s, b_after, b_bad_after = wait_readable(b, a_ok, SC004_RESTORE_WAIT)
+        enc = b.state()["encryption"]
+        time.sleep(10)
+        late_ok, _ = readable(b.state())
+    finally:
+        for app in (a, b, c):
+            if app:
+                app.stop()
+        for r in roots.values():
+            shutil.rmtree(r, ignore_errors=True)
+    return {
+        "sent": SC004_MESSAGES,
+        "readable_in_a": a_ok,
+        "readable_in_b_before_restore": b_before,
+        "readable_in_b_after_restore": b_after,
+        "unreadable_in_b_after_restore": b_bad_after,
+        "ratio": round(b_after / a_ok, 4) if a_ok else None,
+        "restore_command_s": round(restore_s, 2),
+        "readable_after_s": None if seen_s is None else round(seen_s, 2),
+        "reopened_room": reopened,
+        "server_backup_sessions": backed_up,
+        "readable_in_b_10s_later": late_ok,
+        "encryption_after": enc,
+    }
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--binary", default=str(ROOT / "target/release/elementium-app"))
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--rooms", type=int, default=200)
     ap.add_argument("--only", default="fresh,restore,message",
-                    help="comma list of checks to run: fresh, restore, message")
+                    help="comma list of checks to run: fresh, restore, message, frames, decrypt")
     ap.add_argument("--keep-stack", action="store_true", help="leave docker compose running")
     args = ap.parse_args()
 
@@ -394,6 +605,13 @@ def main():
                 rest, gap = [], f"seed failed: {err}"
         msg, cold = message_latency(binary, work, creds, p2, room, args.runs) if "message" in want else ([], None)
 
+        frames = None
+        if "frames" in want:
+            frames = sc007(binary, work, creds, p2, room, args.rooms)
+        crypto = None
+        if "decrypt" in want:
+            crypto = sc004(binary, work)
+
         result = {
             "measured_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "binary": str(binary.relative_to(ROOT)) if binary.is_relative_to(ROOT) else str(binary),
@@ -405,6 +623,8 @@ def main():
             "sc002_restored": {**summary(rest), "unavailable": gap},
             "sc003_message": summary(msg),
             "sc003_cold_start_s": None if cold is None else round(cold, 1),
+            "sc007_frames": frames,
+            "sc004_decrypt": crypto,
         }
         print(json.dumps(result, indent=2))
     finally:
