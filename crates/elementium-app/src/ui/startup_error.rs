@@ -8,7 +8,10 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GpuProbe {
     /// An adapter exists. `software` marks a CPU rasteriser: slow, but it renders.
-    Found { adapter_name: String, software: bool },
+    Found {
+        adapter_name: String,
+        software: bool,
+    },
     /// The system has no adapter the renderer could use.
     NotFound,
     /// This target cannot be probed before the renderer starts; the renderer reports its own.

@@ -30,7 +30,9 @@ fn seeded_buffer() -> DiagnosticsBuffer {
 }
 
 fn at(secs: u64) -> SystemTime {
-    SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
+    SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_secs(secs))
+        .expect("test times are in range")
 }
 
 #[test]
@@ -70,7 +72,10 @@ fn the_file_holds_no_token_key_or_message_content() {
     for secret in [ACCESS_TOKEN, JWT, CALL_KEY] {
         assert!(!text.contains(secret), "{secret} leaked:\n{text}");
     }
-    assert!(text.contains("<redacted"), "removal must be visible: {text}");
+    assert!(
+        text.contains("<redacted"),
+        "removal must be visible: {text}"
+    );
 }
 
 #[test]

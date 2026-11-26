@@ -12,7 +12,10 @@ fn found(name: &str, software: bool) -> GpuProbe {
 
 #[test]
 fn no_adapter_is_a_startup_error() {
-    assert_eq!(check_gpu(&GpuProbe::NotFound), Err(StartupError::NoGpuAdapter));
+    assert_eq!(
+        check_gpu(&GpuProbe::NotFound),
+        Err(StartupError::NoGpuAdapter)
+    );
 }
 
 #[test]
