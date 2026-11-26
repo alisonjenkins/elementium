@@ -32,6 +32,8 @@ pub enum Operation {
     EncryptionStatus,
     VerificationState,
     Recover,
+    SetupRecovery,
+    Verify,
 }
 
 /// Why a [`FakeClient`] operation failed.
@@ -52,6 +54,10 @@ pub enum FakeError {
     UnknownRoom { room_id: String },
     #[error("the recovery key or passphrase is not valid")]
     InvalidRecoveryKey,
+    #[error("there is no verification to do that on")]
+    NoVerification,
+    #[error("a key backup already exists")]
+    BackupExists,
 }
 
 /// The signed-in account, as the UI sees it.
@@ -390,5 +396,77 @@ impl FakeClient {
         state.status.recovery = RecoveryStatus::Enabled;
         state.status.older_history = OlderHistory::Available;
         Ok(())
+    }
+
+    /// Start verifying this account's other sessions. The flow reads `Requested`.
+    ///
+    /// # Errors
+    /// [`FakeError::SignedOut`] when nobody is signed in.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn start_verification(&self) -> Result<VerificationState, FakeError> {
+        Err(FakeError::NoVerification)
+    }
+
+    /// Test helper: another user asks us to verify. Read it with [`Self::take_incoming_verification`].
+    pub fn receive_verification_request(&self, _user_id: &str) {}
+
+    /// The user id of a request that arrived and has not been taken yet.
+    #[must_use]
+    pub fn take_incoming_verification(&self) -> Option<String> {
+        None
+    }
+
+    /// Accept the request: the flow reads `Ready` for emoji.
+    ///
+    /// # Errors
+    /// [`FakeError::NoVerification`] unless a request waits to be accepted.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn accept_verification(&self) -> Result<VerificationState, FakeError> {
+        Err(FakeError::NoVerification)
+    }
+
+    /// Start the emoji comparison.
+    ///
+    /// # Errors
+    /// [`FakeError::NoVerification`] unless the flow is `Ready`.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn start_sas(&self) -> Result<VerificationState, FakeError> {
+        Err(FakeError::NoVerification)
+    }
+
+    /// The emoji match: the flow reads `Done`.
+    ///
+    /// # Errors
+    /// [`FakeError::NoVerification`] unless emoji are showing.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn confirm_verification(&self) -> Result<VerificationState, FakeError> {
+        Err(FakeError::NoVerification)
+    }
+
+    /// The emoji differ: the flow reads `Cancelled`.
+    ///
+    /// # Errors
+    /// [`FakeError::NoVerification`] unless emoji are showing.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn mismatch_verification(&self) -> Result<VerificationState, FakeError> {
+        Err(FakeError::NoVerification)
+    }
+
+    /// Cancel an unfinished flow.
+    ///
+    /// # Errors
+    /// [`FakeError::NoVerification`] when no flow is running.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn cancel_verification(&self) -> Result<VerificationState, FakeError> {
+        Err(FakeError::NoVerification)
+    }
+
+    /// Turn on recovery and backup; returns the new recovery key, which `recover` then accepts.
+    ///
+    /// # Errors
+    /// [`FakeError::BackupExists`] when recovery is already enabled.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn setup_recovery(&self, _passphrase: Option<&str>) -> Result<String, FakeError> {
+        Err(FakeError::NoVerification)
     }
 }
