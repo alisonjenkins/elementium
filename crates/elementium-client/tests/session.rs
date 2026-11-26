@@ -86,3 +86,29 @@ fn debug_never_shows_secrets() {
     assert!(!text.contains("syt_secret_access"));
     assert!(!text.contains("syr_secret_refresh"));
 }
+
+#[test]
+fn debug_output_redacts_every_secret() {
+    let secrets = session().secrets;
+    let shown = format!("{secrets:?}");
+    for secret in ["syt_secret_access", "syr_secret_refresh", "1, 2, 3, 4"] {
+        assert!(!shown.contains(secret), "Debug leaked a secret: {shown}");
+    }
+    assert!(shown.contains("SessionSecrets"), "{shown}");
+    assert_eq!(shown.matches("<redacted>").count(), 3, "{shown}");
+    let account = format!("{:?}", session());
+    assert!(!account.contains("syt_secret_access"), "{account}");
+}
+
+#[tokio::test]
+async fn secrets_are_stored_under_one_key_per_user() {
+    use elementium_platform::SecretStore as _;
+    let store = FakeSecretStore::default();
+    session().save(&store).await.expect("save");
+    let value = store
+        .get("elementium.session.@alice:example.org")
+        .await
+        .expect("stored under the per-user key");
+    let stored: SessionSecrets = serde_json::from_slice(value.expose()).expect("json");
+    assert_eq!(stored, session().secrets);
+}
