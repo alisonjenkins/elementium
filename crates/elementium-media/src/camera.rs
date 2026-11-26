@@ -9,16 +9,13 @@ use std::time::Duration;
 use elementium_platform::{BoxFuture, CaptureHandle, VideoFrameSink};
 use elementium_types::{I420Frame, MediaDevice, MediaDeviceKind};
 
-use crate::device_enumeration::stop_thread;
+use crate::device_enumeration::{PumpEnd, pump, stop_thread};
 use crate::device_holders::{DeviceHolder, holders_of};
 use crate::pipewire_capture::{DEFAULT_CAPTURE_FPS, DEFAULT_CAPTURE_SIZE, PipewireCapturer};
 use crate::pipewire_nodes::{PipewireError, PipewireVideoSource, list_video_sources};
 
 /// How long a camera thread may take to open its node before the start is reported as failed.
 const START_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// How long the pump sleeps when no frame is waiting.
-const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 /// Cameras through `PipeWire`, which owns the device nodes on a desktop.
 ///
@@ -89,19 +86,18 @@ fn start_camera_thread(
                     return;
                 }
             };
-            while !thread_stop.load(Ordering::Relaxed) {
-                match capturer.try_recv() {
-                    Some(frame) => {
-                        if let Some(planar) = frame.to_planar() {
-                            (*sink)(elementium_codec::pixel_convert::i420_to_rgba(&planar));
-                        }
+            let end = pump(
+                &thread_stop,
+                || capturer.try_recv(),
+                || capturer.failed(),
+                |frame| {
+                    if let Some(planar) = frame.to_planar() {
+                        (*sink)(elementium_codec::pixel_convert::i420_to_rgba(&planar));
                     }
-                    None if capturer.failed() => {
-                        tracing::warn!(node_id, "camera stream failed; capture is stopping");
-                        break;
-                    }
-                    None => std::thread::sleep(POLL_INTERVAL),
-                }
+                },
+            );
+            if end == PumpEnd::Failed {
+                tracing::warn!(node_id, "camera stream failed; capture is stopping");
             }
         })
         .map_err(|source| elementium_platform::CameraError::Backend {

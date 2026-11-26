@@ -110,13 +110,12 @@ pub fn default_output_config() -> Option<(u32, u16)> {
 /// A failure of the host to enumerate is an error here, not an empty list: the trait reserves
 /// "no devices" for a host that answered with none.
 fn device_names(kind: MediaDeviceKind) -> Result<Vec<Option<String>>, cpal::DevicesError> {
-    let host = cpal::default_host();
     match kind {
-        MediaDeviceKind::AudioInput => Ok(host
+        MediaDeviceKind::AudioInput => Ok(cpal::default_host()
             .input_devices()?
             .map(|device| device.name().ok())
             .collect()),
-        MediaDeviceKind::AudioOutput => Ok(host
+        MediaDeviceKind::AudioOutput => Ok(cpal::default_host()
             .output_devices()?
             .map(|device| device.name().ok())
             .collect()),
@@ -234,6 +233,42 @@ fn audio_input_index(device_id: &str) -> Option<usize> {
     device_id.strip_prefix("audio-input-")?.parse().ok()
 }
 
+/// Why a [`pump`] stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PumpEnd {
+    /// The stop flag was set.
+    Stopped,
+    /// `failed` reported the source dead while it had nothing to deliver.
+    Failed,
+}
+
+/// Deliver items from `next` to `deliver` until `stop` is set or the source reports `failed`.
+///
+/// Sleeps for [`POLL_INTERVAL`] while `next` has nothing waiting. Shared by the capture pumps
+/// so that their loops can be tested without a device.
+pub(crate) fn pump<T>(
+    stop: &AtomicBool,
+    mut next: impl FnMut() -> Option<T>,
+    mut failed: impl FnMut() -> bool,
+    mut deliver: impl FnMut(T),
+) -> PumpEnd {
+    while !stop.load(Ordering::Relaxed) {
+        match next() {
+            Some(item) => deliver(item),
+            None if failed() => return PumpEnd::Failed,
+            None => std::thread::sleep(POLL_INTERVAL),
+        }
+    }
+    PumpEnd::Stopped
+}
+
+/// Block, polling every [`POLL_INTERVAL`], until `stop` is set. Holds a playback stream open.
+pub(crate) fn hold_until_stopped(stop: &AtomicBool) {
+    while !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
 /// Ask a thread to stop and wait for it. A thread that panicked is reported, not ignored.
 pub(crate) fn stop_thread(
     stop: &AtomicBool,
@@ -279,12 +314,12 @@ fn start_capture_thread(
                     return;
                 }
             };
-            while !thread_stop.load(Ordering::Relaxed) {
-                match capturer.try_recv() {
-                    Some(frame) => (*sink)(frame),
-                    None => std::thread::sleep(POLL_INTERVAL),
-                }
-            }
+            pump(
+                &thread_stop,
+                || capturer.try_recv(),
+                || false,
+                |frame| (*sink)(frame),
+            );
         })
         .map_err(|source| elementium_platform::AudioDeviceError::Backend {
             source: Box::new(source),
@@ -329,9 +364,7 @@ fn start_playback_thread()
                     return;
                 }
             };
-            while !thread_stop.load(Ordering::Relaxed) {
-                std::thread::sleep(POLL_INTERVAL);
-            }
+            hold_until_stopped(&thread_stop);
             // Dropping the player here closes the output stream.
             drop(player);
         })
@@ -367,4 +400,120 @@ fn start_playback_thread()
         sink: frame_sink,
         handle: elementium_platform::CaptureHandle::new(move || stop_thread(&stop, thread)),
     })
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    reason = "tests fail by panicking"
+)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_video_input_has_no_audio_device_names() {
+        assert!(matches!(
+            device_names(MediaDeviceKind::VideoInput),
+            Ok(names) if names.is_empty()
+        ));
+    }
+
+    #[test]
+    fn an_audio_input_id_names_the_cpal_index_it_carries() {
+        assert_eq!(audio_input_index("audio-input-0"), Some(0));
+        assert_eq!(audio_input_index("audio-input-3"), Some(3));
+    }
+
+    #[test]
+    fn an_id_that_is_not_an_audio_input_index_names_nothing() {
+        assert_eq!(audio_input_index("audio-input-"), None);
+        assert_eq!(audio_input_index("audio-input-x"), None);
+        assert_eq!(audio_input_index("audio-output-1"), None);
+        assert_eq!(audio_input_index("video-input-1"), None);
+        assert_eq!(audio_input_index(""), None);
+    }
+
+    #[test]
+    fn stop_thread_reports_a_thread_that_panicked() {
+        let stop = AtomicBool::new(false);
+        let thread: JoinHandle<()> = std::thread::spawn(|| panic!("boom"));
+        assert!(matches!(
+            stop_thread(&stop, thread),
+            Err(elementium_platform::CaptureStopError::Backend { .. })
+        ));
+    }
+
+    #[test]
+    fn stop_thread_sets_the_flag_and_waits_for_a_clean_exit() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let thread = std::thread::spawn(move || hold_until_stopped(&thread_stop));
+        // Run the stop on its own thread so a stop that never returns fails the test instead of
+        // hanging it. Without the bound, a `hold_until_stopped` that ignores a flag already set
+        // would spin forever.
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(stop_thread(&stop, thread).is_ok());
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_secs(5))
+                .expect("stop_thread returned after the flag was set"),
+            "stop_thread reported a clean exit as a failure"
+        );
+    }
+
+    #[test]
+    fn pump_delivers_what_arrives_and_stops_when_told() {
+        let stop = AtomicBool::new(false);
+        let mut script = vec![None, Some(7_u8)].into_iter();
+        let mut delivered = Vec::new();
+        let end = pump(
+            &stop,
+            || script.next().flatten(),
+            || false,
+            |item| {
+                delivered.push(item);
+                stop.store(true, Ordering::Relaxed);
+            },
+        );
+        assert_eq!(end, PumpEnd::Stopped);
+        assert_eq!(delivered, vec![7]);
+    }
+
+    #[test]
+    fn pump_reports_a_source_that_failed_while_idle() {
+        // Runs on its own thread so that a pump which never returns fails the test by
+        // timing out rather than hanging the suite.
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let stop = AtomicBool::new(false);
+            let end = pump(&stop, || None::<u8>, || true, |_| {});
+            let _ = tx.send(end);
+        });
+        let end = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("pump returned");
+        assert_eq!(end, PumpEnd::Failed);
+    }
+
+    #[test]
+    fn hold_until_stopped_blocks_until_the_flag_is_set() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            hold_until_stopped(&thread_stop);
+            let _ = tx.send(());
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_millis(50)).is_err(),
+            "returned before stop was set"
+        );
+        stop.store(true, Ordering::Relaxed);
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("returned after stop was set");
+    }
 }
