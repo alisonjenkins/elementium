@@ -491,6 +491,14 @@ impl Default for CodecFactory {
     }
 }
 
+/// Whether a hardware encoder that fails to start for `codec` may be replaced by software.
+///
+/// Only a codec with a software encoder can: anything else would turn a busy GPU into a call
+/// with no video at all.
+fn can_fall_back_to_software(codec: VideoCodec) -> bool {
+    VideoCodec::software_supported().contains(&codec)
+}
+
 const fn crate_config(config: plat::EncoderConfig) -> CrateEncoderConfig {
     CrateEncoderConfig {
         width: config.width,
@@ -530,7 +538,7 @@ impl plat::VideoEncoderFactory for CodecFactory {
         let inner = if matches!(planned, plat::CodecImpl::Hardware { .. }) {
             match NegotiatedEncoder::new(codec, crate_config(config)) {
                 Ok(encoder) => encoder,
-                Err(error) if VideoCodec::software_supported().contains(&codec) => {
+                Err(error) if can_fall_back_to_software(codec) => {
                     tracing::warn!(%error, ?codec, "hardware encoder failed to start, using software");
                     Self::software_encoder(config, codec)?
                 }
@@ -870,5 +878,151 @@ mod tests {
         assert!(EncoderBackend::VideoToolbox.is_hardware());
         assert!(EncoderBackend::MediaFoundation.is_hardware());
         assert_eq!(EncoderBackend::Software.name(), "software");
+    }
+
+    // The factory tests below use only a fake probe and the in-process software VP8 encoder.
+    // The real probe (`CodecFactory::new`) opens a VA display, so no test calls it.
+
+    use super::{CodecFactory, HardwareCapabilities, can_fall_back_to_software};
+    use elementium_platform::codec as plat;
+    use elementium_platform::codec::VideoEncoder as _;
+    use elementium_types::VideoFrame;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn factory(encoders: Vec<EncoderCapability>) -> CodecFactory {
+        CodecFactory::with_probe(move || HardwareCapabilities {
+            encoders: encoders.clone(),
+            ..HardwareCapabilities::default()
+        })
+    }
+
+    fn config(codec: plat::VideoCodec, width: u32, height: u32) -> plat::EncoderConfig {
+        plat::EncoderConfig {
+            codec,
+            width,
+            height,
+            bitrate_kbps: 1_000,
+        }
+    }
+
+    fn with_backend(
+        codec: VideoCodec,
+        backend: EncoderBackend,
+        max_width: u32,
+        max_height: u32,
+    ) -> EncoderCapability {
+        EncoderCapability {
+            codec,
+            backend,
+            max_width,
+            max_height,
+        }
+    }
+
+    /// A backend with no encoder in this build is not hardware the factory may use, even when
+    /// the probe reports it, and a software entry is never reported as hardware.
+    #[test]
+    fn the_factory_plans_only_hardware_this_build_can_drive() {
+        let f = factory(vec![
+            software(VideoCodec::Vp8),
+            with_backend(VideoCodec::H264, EncoderBackend::VideoToolbox, 4096, 4096),
+        ]);
+
+        let vp8 = f.plan_encoder(config(plat::VideoCodec::Vp8, 640, 480));
+        assert!(
+            matches!(&vp8, Ok(plat::CodecImpl::Software { codec }) if codec == "vp8"),
+            "VP8 must be planned as software, got {vp8:?}"
+        );
+
+        let h264 = f.plan_encoder(config(plat::VideoCodec::H264, 640, 480));
+        assert!(
+            matches!(h264, Err(plat::EncoderError::UnsupportedCodec { .. })),
+            "a backend with no encoder must not be planned, got {h264:?}"
+        );
+
+        let reported = plat::VideoEncoderFactory::capabilities(&f);
+        assert!(
+            reported.hardware.is_empty(),
+            "no usable hardware, so none is advertised: {:?}",
+            reported.hardware
+        );
+    }
+
+    /// A hardware limit applies to both dimensions. A frame that fits the width but not the
+    /// height is too big for the encoder.
+    #[cfg(all(target_os = "linux", feature = "vaapi"))]
+    #[test]
+    fn hardware_must_fit_both_dimensions_to_be_planned() {
+        let f = factory(vec![hardware(VideoCodec::H264, 1920, 1080)]);
+
+        let too_tall = f.plan_encoder(config(plat::VideoCodec::H264, 1280, 2160));
+        assert!(
+            matches!(
+                too_tall,
+                Err(plat::EncoderError::UnsupportedResolution { .. })
+            ),
+            "1280x2160 exceeds a 1920x1080 encoder, got {too_tall:?}"
+        );
+
+        let fits = f.plan_encoder(config(plat::VideoCodec::H264, 1920, 1080));
+        assert!(
+            matches!(&fits, Ok(plat::CodecImpl::Hardware { api }) if api == "vaapi"),
+            "1920x1080 is exactly the limit, got {fits:?}"
+        );
+    }
+
+    /// A frame must carry exactly the pixels its size implies. Short data is an error, and
+    /// so is extra data (the padding is not a frame).
+    #[test]
+    fn a_frame_must_carry_exactly_the_pixels_its_size_implies() {
+        let f = factory(Vec::new());
+        let mut encoder =
+            plat::VideoEncoderFactory::create_encoder(&f, config(plat::VideoCodec::Vp8, 64, 64))
+                .expect("software VP8 encoder starts");
+
+        let frame = |len: usize| VideoFrame {
+            width: 64,
+            height: 64,
+            data: vec![0; len],
+            timestamp_us: 0,
+        };
+
+        let short = encoder.encode(&frame(64 * 64 * 4 - 1), false);
+        assert!(
+            matches!(short, Err(plat::EncoderError::Encode { .. })),
+            "one byte short must be refused, got {short:?}"
+        );
+
+        let oversized = encoder.encode(&frame(64 * 64 * 4 + 16), false);
+        assert!(
+            oversized.is_ok(),
+            "extra bytes after a whole frame are not a reason to refuse it: {oversized:?}"
+        );
+    }
+
+    /// Only a codec with a software encoder may replace a failed hardware encoder.
+    #[test]
+    fn only_software_supported_codecs_fall_back_when_hardware_fails() {
+        assert!(can_fall_back_to_software(VideoCodec::Vp8));
+        assert!(!can_fall_back_to_software(VideoCodec::H264));
+        assert!(!can_fall_back_to_software(VideoCodec::Av1));
+    }
+
+    /// The factory must ask the probe it was given, not the machine's own. Counting the
+    /// calls shows which probe was consulted without depending on what this machine has.
+    #[test]
+    fn the_factory_asks_the_probe_it_was_given() {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        let f = CodecFactory::with_probe(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            HardwareCapabilities::default()
+        });
+        let _ = plat::VideoEncoderFactory::capabilities(&f);
+        assert!(
+            asked.load(Ordering::SeqCst) > 0,
+            "the given probe was never asked"
+        );
     }
 }
