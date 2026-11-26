@@ -257,3 +257,34 @@ pub fn spawn_guarded(future: impl std::future::Future<Output = ()> + Send + 'sta
 pub fn spawn_guarded(future: impl std::future::Future<Output = ()> + 'static) -> TaskGuard {
     TaskGuard(matrix_sdk::executor::spawn(future))
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    #[tokio::test]
+    async fn a_guarded_task_runs_and_stops_when_its_guard_drops() {
+        let (tx, mut rx) = mpsc::unbounded_channel::<()>();
+        let guard = spawn_guarded(async move {
+            let _ = tx.send(());
+            std::future::pending::<()>().await;
+        });
+        assert!(
+            tokio::time::timeout(WAIT, rx.recv())
+                .await
+                .is_ok_and(|m| m.is_some()),
+            "the task must run"
+        );
+        drop(guard);
+        // Aborting the task drops the sender it holds, which closes the channel.
+        assert!(
+            tokio::time::timeout(WAIT, rx.recv())
+                .await
+                .is_ok_and(|m| m.is_none()),
+            "dropping the guard must abort the task"
+        );
+    }
+}
