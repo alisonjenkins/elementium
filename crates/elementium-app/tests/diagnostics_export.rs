@@ -118,3 +118,23 @@ fn the_file_name_is_the_utc_time_in_iso_8601_basic_form() {
         "elementium-diagnostics-19700101T000000Z.log"
     );
 }
+
+#[test]
+fn the_file_name_date_is_right_across_century_and_leap_day_boundaries() {
+    const DAY: u64 = 86_400;
+    // Days since 1970-01-01, from `date -u -d <date> +%s` divided by 86 400.
+    for (days, date) in [
+        (11_016, "20000229"),
+        (11_017, "20000301"),
+        (47_540, "21000228"),
+        (47_541, "21000301"),
+        (157_113, "24000229"),
+        (157_114, "24000301"),
+    ] {
+        assert_eq!(
+            file_name(at(days * DAY)),
+            format!("elementium-diagnostics-{date}T000000Z.log"),
+            "{days} days after the epoch"
+        );
+    }
+}
