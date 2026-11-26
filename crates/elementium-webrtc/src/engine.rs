@@ -1804,3 +1804,110 @@ mod livekit_session_tests {
         assert_eq!(stats.call.key_rotations, 0, "counters not wired are zero");
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod io_loop_tests {
+    use super::{StartupHold, WritePacing, drain_io_commands, io_loop};
+    use crate::e2ee_io::EncryptionPolicy;
+    use crate::peer_connection::{PeerConnectionHandle, create_peer_connection};
+    use elementium_codec::VideoCodec;
+    use elementium_types::{MediaTrackKey, PlaintextMedia};
+    use std::net::UdpSocket;
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::mpsc;
+
+    use super::IoCommand;
+
+    fn handle() -> PeerConnectionHandle {
+        Arc::new(Mutex::new(create_peer_connection("pc-test".to_owned())))
+    }
+
+    fn drain(rx: &mut mpsc::Receiver<IoCommand>, handle: &PeerConnectionHandle) -> bool {
+        drain_io_commands(
+            rx,
+            handle,
+            None,
+            &mut WritePacing::default(),
+            &mut StartupHold::default(),
+        )
+    }
+
+    #[test]
+    fn an_empty_command_queue_keeps_the_loop_running() {
+        let (_tx, mut rx) = mpsc::channel::<IoCommand>(4);
+        assert!(!drain(&mut rx, &handle()));
+    }
+
+    #[test]
+    fn a_shutdown_command_stops_the_loop() {
+        let (tx, mut rx) = mpsc::channel::<IoCommand>(4);
+        tx.try_send(IoCommand::Shutdown).expect("queue has room");
+        assert!(drain(&mut rx, &handle()));
+    }
+
+    #[test]
+    fn a_closed_command_channel_stops_the_loop() {
+        let (tx, mut rx) = mpsc::channel::<IoCommand>(4);
+        drop(tx);
+        assert!(drain(&mut rx, &handle()));
+    }
+
+    #[test]
+    fn commands_ahead_of_a_shutdown_are_still_handled() {
+        let handle = handle();
+        let (tx, mut rx) = mpsc::channel::<IoCommand>(4);
+        tx.try_send(IoCommand::WriteVideo(
+            MediaTrackKey::camera(),
+            PlaintextMedia::from_encoder(vec![0x10; 32]),
+            VideoCodec::Vp8,
+        ))
+        .expect("queue has room");
+        tx.try_send(IoCommand::Shutdown).expect("queue has room");
+
+        assert!(drain(&mut rx, &handle));
+
+        let failures = handle
+            .lock()
+            .expect("pc lock")
+            .diagnostics
+            .outbound(MediaTrackKey::camera())
+            .snapshot()
+            .write_failures;
+        assert_eq!(failures, 1, "the write before the shutdown was attempted");
+    }
+
+    /// `io_loop` is the thread that owns the connection: it must work through its commands
+    /// and then end only on `Shutdown`. A body that returns at once would leave a connection
+    /// no one drives.
+    #[test]
+    fn the_loop_works_through_its_commands_and_ends_on_shutdown() {
+        let handle = handle();
+        let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").expect("loopback bind"));
+        let (cmd_tx, cmd_rx) = mpsc::channel::<IoCommand>(4);
+        let (event_tx, _event_rx) = mpsc::channel(4);
+        let (control_tx, _control_rx) = mpsc::unbounded_channel();
+        let policy = Arc::new(Mutex::new(EncryptionPolicy::default()));
+        cmd_tx
+            .try_send(IoCommand::WriteVideo(
+                MediaTrackKey::camera(),
+                PlaintextMedia::from_encoder(vec![0x10; 32]),
+                VideoCodec::Vp8,
+            ))
+            .expect("queue has room");
+        cmd_tx
+            .try_send(IoCommand::Shutdown)
+            .expect("queue has room");
+
+        io_loop(&handle, &socket, cmd_rx, &event_tx, &control_tx, &policy);
+
+        let failures = handle
+            .lock()
+            .expect("pc lock")
+            .diagnostics
+            .outbound(MediaTrackKey::camera())
+            .snapshot()
+            .write_failures;
+        assert_eq!(failures, 1, "the queued write was attempted before exit");
+    }
+}
