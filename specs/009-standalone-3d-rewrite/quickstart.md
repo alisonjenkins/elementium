@@ -107,6 +107,44 @@ contracts/matrixrtc-wire.md.
 | US4 | wasm build in Chromium and Firefox; same US1 and US2 checks; share shows "audio unavailable" where the browser supplies none. |
 | US5 | Monado first, then Steam Frame hardware (manual): US1 and US2 at native refresh rate. |
 
+### US1 timing (T088: SC-002, SC-003)
+
+```bash
+cargo build -p elementium-app --release --features test-control
+nix develop --command python3 test-env/measure-us1.py     # stack, 200 rooms, 5 runs each; JSON on stdout
+```
+
+The script starts the local stack, runs `ROOMS=200 test-env/provision.sh`, and drives the
+release app over the test-control socket. Every launch gets `HOME` and the XDG directories in
+`target/timing-run/` and a dead D-Bus address, so the real keyring and data are never touched;
+`ELEMENTIUM_TEST_SECRET_PASSPHRASE` (test-control builds only) unlocks the encrypted-file secret
+store. It runs the app on XWayland with `MESA_VK_WSI_PRESENT_MODE=immediate`: with vsync a window
+the compositor is not showing answers one control command per second.
+
+Measured 2026-11-26T09:24Z to 09:28Z on ali-desktop (Ryzen 9 7950X, RX 9070 XT, local Synapse in
+Docker), release profile, 200 joined rooms, 5 runs each, 1-minute load average 32 to 41 from
+other builds on the machine (so the numbers are pessimistic). One `state` call costs 17 ms, which
+bounds the polling error.
+
+| Check | Target | Median | Max | Result |
+|---|---|---|---|---|
+| SC-002 fresh sign-in to a 200-room list (sign-in command sent to room list) | under 120 s | 18.9 s | 22.8 s | pass |
+| SC-002 restored session, process start to a 200-room list | within 5 s | 2.0 s | 2.9 s | pass |
+| SC-003 message from a second user, homeserver 200 to the open timeline | within 2 s | none arrived | none in 30 s (0 of 5) | **fail** |
+
+Findings behind the table:
+
+- SC-003: a message sent after the room was opened never reached the open timeline, and
+  re-opening the room did not show it either, while Synapse showed the app's sliding-sync
+  long-poll running. Messages sent before the open appear. `TimelineHandle::open`
+  (`crates/elementium-client/src/timeline.rs`) never subscribes the open room to the room-list
+  sync, which is the first thing to check. Not diagnosed further.
+- Restore was impossible before this task: `main` gave the secret store no passphrase, so sign-in
+  failed with "could not be read from the system keyring" on the first run. The encrypted-file
+  fallback also wrote a salt different from the one its key came from, so a second launch could not
+  decrypt it. The second is fixed (`elementium-keyring`); the first stays, outside test-control
+  builds.
+
 ## 7. Retirement check (phase 5, SC-001)
 
 ```bash

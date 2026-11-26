@@ -58,6 +58,22 @@ pub const ADDR_ENV: &str = "ELEMENTIUM_TEST_CONTROL_ADDR";
 /// The environment variable holding the token every request must carry.
 pub const TOKEN_ENV: &str = "ELEMENTIUM_TEST_CONTROL_TOKEN";
 
+/// The environment variable holding the secret store's passphrase.
+///
+/// Without a passphrase the store stays locked and sign-in cannot save its session, so a
+/// harness that signs in must set it. It is meant to be paired with a private
+/// `XDG_CONFIG_HOME` and a dead `DBUS_SESSION_BUS_ADDRESS`, so the file, not the user's
+/// keyring, holds the session.
+pub const SECRET_PASSPHRASE_ENV: &str = "ELEMENTIUM_TEST_SECRET_PASSPHRASE";
+
+/// The secret-store passphrase from [`SECRET_PASSPHRASE_ENV`], when set and not empty.
+#[must_use]
+pub fn secret_passphrase_from_env() -> Option<String> {
+    std::env::var(SECRET_PASSPHRASE_ENV)
+        .ok()
+        .filter(|passphrase| !passphrase.is_empty())
+}
+
 /// How long a command that waits for the client may take. Longer than a slow homeserver's
 /// login and shorter than a harness's own test timeout.
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
