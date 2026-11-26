@@ -5,6 +5,7 @@
 //! natively, an `IndexedDB` database in the browser.
 
 use matrix_sdk::Client;
+use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
 
 pub mod auth;
 mod diff;
@@ -67,6 +68,22 @@ pub async fn build_client(
     build_client_with_passphrase(homeserver_url, store, None).await
 }
 
+/// Encryption settings every client is built with.
+///
+/// The SDK default (`Manual`) never downloads room keys from the server backup, so a new session that
+/// restores from recovery or verifies imports the backup key and then cannot read older history
+/// (SC-004). `OneShot` downloads every backed-up room key as soon as the backup key arrives, from
+/// secret storage or from `m.secret.send`; the timeline then redecrypts on the keys received.
+/// The cost is one request for the whole backup, so a very large account restores slowly.
+#[must_use]
+pub(crate) const fn encryption_settings() -> EncryptionSettings {
+    EncryptionSettings {
+        auto_enable_cross_signing: false,
+        backup_download_strategy: BackupDownloadStrategy::OneShot,
+        auto_enable_backups: false,
+    }
+}
+
 /// [`build_client`] with the store encrypted under `passphrase`.
 #[cfg_attr(
     target_arch = "wasm32",
@@ -80,7 +97,9 @@ pub(crate) async fn build_client_with_passphrase(
     store: &StoreLocation,
     passphrase: Option<&str>,
 ) -> Result<Client, ClientError> {
-    let builder = Client::builder().homeserver_url(homeserver_url);
+    let builder = Client::builder()
+        .homeserver_url(homeserver_url)
+        .with_encryption_settings(encryption_settings());
     #[cfg(not(target_arch = "wasm32"))]
     let builder = builder.sqlite_store(store, passphrase);
     #[cfg(target_arch = "wasm32")]
@@ -89,4 +108,20 @@ pub(crate) async fn build_client_with_passphrase(
         homeserver: homeserver_url.to_owned(),
         source,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SC-004: with the SDK default a restored session never downloads the backup's room keys.
+    /// The behaviour itself (all 20 events readable) is measured by `test-env/measure-us1.py`;
+    /// the mock server cannot serve a real encrypted backup, so this pins the setting.
+    #[test]
+    fn clients_download_every_backed_up_room_key_once_the_backup_key_arrives() {
+        assert_eq!(
+            encryption_settings().backup_download_strategy,
+            BackupDownloadStrategy::OneShot
+        );
+    }
 }
