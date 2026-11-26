@@ -84,6 +84,9 @@ struct State {
     status: EncryptionStatus,
     verification: VerificationState,
     recovery_key: Option<String>,
+    recovery_passphrase: Option<String>,
+    flow_active: bool,
+    incoming: Option<String>,
     failures: HashMap<Operation, Failure>,
     next_local: u64,
 }
@@ -125,6 +128,9 @@ impl FakeClient {
                 },
                 verification: VerificationState::Requested,
                 recovery_key: None,
+                recovery_passphrase: None,
+                flow_active: false,
+                incoming: None,
                 failures: HashMap::new(),
                 next_local: 0,
             })),
@@ -390,12 +396,32 @@ impl FakeClient {
         let mut state = self.state();
         Self::check(&mut state, Operation::Recover)?;
         Self::signed_in(&state, Operation::Recover)?;
-        if state.recovery_key.as_deref() != Some(key) {
+        let known = state.recovery_key.as_deref() == Some(key)
+            || state.recovery_passphrase.as_deref() == Some(key);
+        if !known {
             return Err(FakeError::InvalidRecoveryKey);
         }
         state.status.recovery = RecoveryStatus::Enabled;
         state.status.older_history = OlderHistory::Available;
         Ok(())
+    }
+
+    /// Run one step of the verification flow: allowed when a flow runs and `accepts` the
+    /// current state; a terminal `next` ends the flow.
+    fn advance(
+        &self,
+        accepts: fn(&VerificationState) -> bool,
+        next: VerificationState,
+    ) -> Result<VerificationState, FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::Verify)?;
+        Self::signed_in(&state, Operation::Verify)?;
+        if !state.flow_active || !accepts(&state.verification) {
+            return Err(FakeError::NoVerification);
+        }
+        state.flow_active = !next.is_terminal();
+        state.verification = next.clone();
+        Ok(next)
     }
 
     /// Start verifying this account's other sessions. The flow reads `Requested`.
@@ -404,16 +430,26 @@ impl FakeClient {
     /// [`FakeError::SignedOut`] when nobody is signed in.
     #[allow(clippy::unused_async, reason = "same shape as the real async API")]
     pub async fn start_verification(&self) -> Result<VerificationState, FakeError> {
-        Err(FakeError::NoVerification)
+        let mut state = self.state();
+        Self::check(&mut state, Operation::Verify)?;
+        Self::signed_in(&state, Operation::Verify)?;
+        state.flow_active = true;
+        state.verification = VerificationState::Requested;
+        Ok(VerificationState::Requested)
     }
 
     /// Test helper: another user asks us to verify. Read it with [`Self::take_incoming_verification`].
-    pub fn receive_verification_request(&self, _user_id: &str) {}
+    pub fn receive_verification_request(&self, user_id: &str) {
+        let mut state = self.state();
+        state.flow_active = true;
+        state.verification = VerificationState::Requested;
+        state.incoming = Some(user_id.to_owned());
+    }
 
     /// The user id of a request that arrived and has not been taken yet.
     #[must_use]
     pub fn take_incoming_verification(&self) -> Option<String> {
-        None
+        self.state().incoming.take()
     }
 
     /// Accept the request: the flow reads `Ready` for emoji.
@@ -422,7 +458,14 @@ impl FakeClient {
     /// [`FakeError::NoVerification`] unless a request waits to be accepted.
     #[allow(clippy::unused_async, reason = "same shape as the real async API")]
     pub async fn accept_verification(&self) -> Result<VerificationState, FakeError> {
-        Err(FakeError::NoVerification)
+        self.advance(
+            |state| matches!(state, VerificationState::Requested),
+            VerificationState::Ready {
+                sas: true,
+                qr_show: false,
+                qr_scan: false,
+            },
+        )
     }
 
     /// Start the emoji comparison.
@@ -431,7 +474,21 @@ impl FakeClient {
     /// [`FakeError::NoVerification`] unless the flow is `Ready`.
     #[allow(clippy::unused_async, reason = "same shape as the real async API")]
     pub async fn start_sas(&self) -> Result<VerificationState, FakeError> {
-        Err(FakeError::NoVerification)
+        let emoji = [
+            ("\u{1F436}", "Dog"),
+            ("\u{1F431}", "Cat"),
+            ("\u{1F981}", "Lion"),
+            ("\u{1F434}", "Horse"),
+            ("\u{1F984}", "Unicorn"),
+            ("\u{1F437}", "Pig"),
+            ("\u{1F418}", "Elephant"),
+        ]
+        .map(|(symbol, name)| (symbol.to_owned(), name.to_owned()))
+        .to_vec();
+        self.advance(
+            |state| matches!(state, VerificationState::Ready { .. }),
+            VerificationState::ShowingEmoji(emoji),
+        )
     }
 
     /// The emoji match: the flow reads `Done`.
@@ -440,7 +497,10 @@ impl FakeClient {
     /// [`FakeError::NoVerification`] unless emoji are showing.
     #[allow(clippy::unused_async, reason = "same shape as the real async API")]
     pub async fn confirm_verification(&self) -> Result<VerificationState, FakeError> {
-        Err(FakeError::NoVerification)
+        self.advance(
+            |state| matches!(state, VerificationState::ShowingEmoji(_)),
+            VerificationState::Done,
+        )
     }
 
     /// The emoji differ: the flow reads `Cancelled`.
@@ -449,7 +509,13 @@ impl FakeClient {
     /// [`FakeError::NoVerification`] unless emoji are showing.
     #[allow(clippy::unused_async, reason = "same shape as the real async API")]
     pub async fn mismatch_verification(&self) -> Result<VerificationState, FakeError> {
-        Err(FakeError::NoVerification)
+        self.advance(
+            |state| matches!(state, VerificationState::ShowingEmoji(_)),
+            VerificationState::Cancelled {
+                reason: "The emoji did not match.".to_owned(),
+                by_us: true,
+            },
+        )
     }
 
     /// Cancel an unfinished flow.
@@ -458,15 +524,38 @@ impl FakeClient {
     /// [`FakeError::NoVerification`] when no flow is running.
     #[allow(clippy::unused_async, reason = "same shape as the real async API")]
     pub async fn cancel_verification(&self) -> Result<VerificationState, FakeError> {
-        Err(FakeError::NoVerification)
+        self.advance(
+            |_| true,
+            VerificationState::Cancelled {
+                reason: "Cancelled.".to_owned(),
+                by_us: true,
+            },
+        )
     }
 
-    /// Turn on recovery and backup; returns the new recovery key, which `recover` then accepts.
+    /// Turn on recovery and backup; returns the new recovery key, which `recover` then accepts
+    /// (as does `passphrase`, when given).
     ///
     /// # Errors
     /// [`FakeError::BackupExists`] when recovery is already enabled.
     #[allow(clippy::unused_async, reason = "same shape as the real async API")]
-    pub async fn setup_recovery(&self, _passphrase: Option<&str>) -> Result<String, FakeError> {
-        Err(FakeError::NoVerification)
+    pub async fn setup_recovery(&self, passphrase: Option<&str>) -> Result<String, FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::SetupRecovery)?;
+        Self::signed_in(&state, Operation::SetupRecovery)?;
+        if state.status.recovery == RecoveryStatus::Enabled {
+            return Err(FakeError::BackupExists);
+        }
+        let key = "EsTj fake 0000 1111 2222 3333 4444 5555 6666 7777 8888".to_owned();
+        state.recovery_key = Some(key.clone());
+        state.recovery_passphrase = passphrase.map(str::to_owned);
+        state.status = EncryptionStatus {
+            recovery: RecoveryStatus::Enabled,
+            backup: BackupStatus::Enabled {
+                version: Some("1".to_owned()),
+            },
+            older_history: OlderHistory::Available,
+        };
+        Ok(key)
     }
 }

@@ -20,7 +20,7 @@ async fn signed_in() -> FakeClient {
     fake
 }
 
-fn emoji_count(state: &VerificationState) -> usize {
+const fn emoji_count(state: &VerificationState) -> usize {
     match state {
         VerificationState::ShowingEmoji(pairs) => pairs.len(),
         _ => 0,
