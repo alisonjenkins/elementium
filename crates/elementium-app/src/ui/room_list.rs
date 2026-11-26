@@ -8,8 +8,6 @@
 //! Key handling applies when no text field has input focus. The focus track (T084) decides
 //! how focus moves between panels; until then this is the default.
 
-#![allow(dead_code)] // red stub: systems are added in the next commit
-
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::text::EditableText;
@@ -75,7 +73,15 @@ pub struct RoomListPlugin;
 impl Plugin for RoomListPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<RoomNav>()
-            .init_resource::<RoomSelection>();
+            .init_resource::<RoomSelection>()
+            .add_systems(
+                Update,
+                (
+                    keys_to_nav.run_if(resource_exists::<ButtonInput<KeyCode>>),
+                    navigate,
+                )
+                    .chain(),
+            );
     }
 }
 
