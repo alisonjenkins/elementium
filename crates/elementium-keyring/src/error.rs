@@ -19,7 +19,9 @@ pub enum SecretStoreError {
     /// different one. Not a `keyring::Error` -- the backend reported success on both calls;
     /// there is no crate error to preserve, only the fact that it lied about persisting the
     /// value we asked for.
-    #[error("keyring probe readback mismatch: the OS keyring returned a different value than it was asked to store")]
+    #[error(
+        "keyring probe readback mismatch: the OS keyring returned a different value than it was asked to store"
+    )]
     ProbeMismatch,
 
     /// AES-256-GCM rejected the derived key material's length. In practice unreachable: the
