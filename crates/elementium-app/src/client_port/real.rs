@@ -24,7 +24,7 @@ use super::{
 use crate::session_meta::SessionMetaFile;
 
 /// How long to wait for the user to finish signing in in their browser.
-const SSO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+const SSO_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(5);
 
 /// Shown to the user on the homeserver's consent page.
 const CLIENT_URI: &str = "https://github.com/alisonjenkins/elementium";

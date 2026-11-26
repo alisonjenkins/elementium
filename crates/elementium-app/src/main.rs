@@ -1,11 +1,21 @@
 //! Elementium app entry point.
 
 use std::num::NonZeroU8;
+use std::sync::Arc;
 
 use bevy::prelude::*;
-use elementium_app::ui::save_diagnostics::SaveDiagnosticsPlugin;
+use elementium_app::client_bridge::ClientHandle;
+use elementium_app::platform::{PlatformBackends, show_startup_dialog};
 use elementium_app::ui::startup_error::check_gpu;
-use elementium_app::{platform, ui};
+use elementium_app::{assembly, platform};
+
+/// Say why the app cannot start where the user can see it: a dialog when the system has one,
+/// and always the terminal and the log.
+fn explain(title: &str, body: &str) {
+    eprintln!("{title}\n{body}");
+    let shown = show_startup_dialog(title, body);
+    tracing::info!(shown, "start-up explanation");
+}
 
 fn main() -> AppExit {
     let logging = platform::init_logging();
@@ -14,23 +24,37 @@ fn main() -> AppExit {
     let probe = platform::probe_gpu();
     if let Err(error) = check_gpu(&probe) {
         tracing::error!(%error, ?probe, "cannot start");
-        eprintln!("{}\n{}", error.title(), error.explanation());
+        explain(error.title(), error.explanation());
         drop(logging);
         return AppExit::Error(NonZeroU8::MIN);
     }
 
+    let backends = PlatformBackends::builder().build();
+    let port = match assembly::real_port(backends.secrets) {
+        Ok(port) => port,
+        Err(error) => {
+            tracing::error!(%error, "cannot start");
+            explain(
+                "Elementium cannot sign in on this system",
+                &error.to_string(),
+            );
+            drop(logging);
+            return AppExit::Error(NonZeroU8::MIN);
+        }
+    };
+
     let mut app = App::new();
     app.add_plugins(platform::default_plugins(&logging))
         .add_plugins((
-            elementium_app::runtime::RuntimePlugin,
             elementium_app::call::CallPlugin,
             elementium_app::share::SharePlugin,
             elementium_app::xr::XrPlugin,
-        ))
-        .add_plugins(ui::plugin);
-    if let Some(buffer) = logging.diagnostics() {
-        app.add_plugins(SaveDiagnosticsPlugin::new(buffer));
-    }
+        ));
+    assembly::build(
+        &mut app,
+        ClientHandle::new(Arc::new(port)),
+        logging.diagnostics(),
+    );
     let exit = app.run();
 
     // Dropping flushes the log file's background writer.

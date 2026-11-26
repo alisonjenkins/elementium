@@ -1,7 +1,11 @@
 //! The app as `main` assembles it, headless: the right pieces exist and the saved session is
 //! tried at start-up. No window, no GPU, no homeserver.
 #![cfg(not(target_arch = "wasm32"))]
-#![allow(clippy::expect_used, clippy::unwrap_used)]
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::unwrap_used
+)]
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

@@ -5,15 +5,20 @@
 //! the views, the scene and Save diagnostics on top. Headless tests run the first with
 //! `MinimalPlugins`; `main` runs the second with Bevy's default plugins.
 
+use std::sync::Arc;
+
 use bevy::prelude::*;
 use elementium_client::StoreLocation;
 use elementium_platform::SecretStore;
 
-use crate::client_bridge::ClientHandle;
-use crate::client_port::RealPort;
+use crate::client_bridge::{AutoRestoreRequested, ClientHandle};
+use crate::client_port::{RealPort, RealPortConfig};
 use crate::diagnostics_buffer::DiagnosticsBuffer;
-use crate::platform::PlatformBackends;
+use crate::runtime::RuntimePlugin;
 use crate::session_meta::SessionMetaFile;
+use crate::ui::panel::ensure_scene_camera;
+use crate::ui::save_diagnostics::SaveDiagnosticsPlugin;
+use crate::ui::{self, ChatLogicPlugin, ChatViewPlugin};
 
 /// Why the real client cannot be built on this system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -34,17 +39,23 @@ pub fn real_port_from(
     store: Option<StoreLocation>,
     session_file: Option<SessionMetaFile>,
 ) -> Result<RealPort, SetupError> {
-    let _ = (secrets, store, session_file);
-    Err(SetupError::NoDataDir)
+    let secrets = secrets.ok_or(SetupError::NoSecretStore)?;
+    let store = store.ok_or(SetupError::NoDataDir)?;
+    Ok(RealPort::new(RealPortConfig {
+        secrets: Arc::from(secrets),
+        store,
+        device_name: elementium_types::product::DISPLAY_NAME.to_owned(),
+        session_file,
+    }))
 }
 
-/// Build the real client from the platform's back-ends and default locations.
+/// Build the real client over the platform's secret store and default locations.
 ///
 /// # Errors
 /// [`SetupError`] when the platform has no secret store or data directory.
-pub fn real_port(backends: PlatformBackends) -> Result<RealPort, SetupError> {
+pub fn real_port(secrets: Option<Box<dyn SecretStore>>) -> Result<RealPort, SetupError> {
     real_port_from(
-        backends.secrets,
+        secrets,
         crate::platform::default_store_location(),
         crate::platform::default_session_meta_path().map(SessionMetaFile::new),
     )
@@ -52,16 +63,32 @@ pub fn real_port(backends: PlatformBackends) -> Result<RealPort, SetupError> {
 
 /// Everything that needs no window or GPU.
 pub fn build_logic(app: &mut App, handle: ClientHandle) {
-    let _ = (app, handle);
+    app.add_plugins((RuntimePlugin, ChatLogicPlugin))
+        .insert_resource(handle)
+        .add_systems(Startup, restore_saved_session);
+}
+
+/// Try the saved session once, as the app starts. With none, the sign-in panel stays.
+fn restore_saved_session(mut requests: MessageWriter<AutoRestoreRequested>) {
+    requests.write(AutoRestoreRequested);
 }
 
 /// The whole app on top of Bevy's default plugins: [`build_logic`], the views, the 3D scene
 /// and, given a buffer, Save diagnostics.
 pub fn build(app: &mut App, handle: ClientHandle, diagnostics: Option<DiagnosticsBuffer>) {
-    let _ = (app, handle, diagnostics);
+    build_logic(app, handle);
+    app.add_plugins(ChatViewPlugin)
+        .add_plugins(ui::plugin)
+        .add_systems(Startup, (ensure_scene_camera, spawn_light));
+    if let Some(buffer) = diagnostics {
+        app.add_plugins(SaveDiagnosticsPlugin::new(buffer));
+    }
 }
 
 /// The light over the panels.
 pub fn spawn_light(mut commands: Commands) {
-    let _ = &mut commands;
+    commands.spawn((
+        DirectionalLight::default(),
+        Transform::from_xyz(0.0, 1.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
 }
