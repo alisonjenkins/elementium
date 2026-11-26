@@ -64,3 +64,80 @@ pub enum SessionSignOutError {
         source: SecretDeleteError,
     },
 }
+
+/// Why a verification could not be started, observed or driven.
+#[derive(Debug, thiserror::Error)]
+pub enum VerificationError {
+    #[error("requesting verification of {target}")]
+    Request {
+        target: String,
+        #[source]
+        source: matrix_sdk::Error,
+    },
+    #[error("requesting verification of {target}")]
+    RequestUser {
+        target: String,
+        #[source]
+        source: matrix_sdk::encryption::identities::RequestVerificationError,
+    },
+    /// No keys are known for the user or device.
+    #[error("no known keys for {target}, cannot verify")]
+    UnknownTarget { target: String },
+    #[error("looking up the verification request {flow_id} from {user_id}")]
+    Lookup {
+        user_id: String,
+        flow_id: String,
+        #[source]
+        source: matrix_sdk::Error,
+    },
+    #[error("no verification request {flow_id} from {user_id}")]
+    UnknownRequest { user_id: String, flow_id: String },
+    /// An action does not apply to the flow's current state.
+    #[error("cannot {action} while the verification is {state}")]
+    WrongState {
+        action: &'static str,
+        state: &'static str,
+    },
+    #[error("the other side does not support {method}")]
+    Unsupported { method: &'static str },
+    #[error("the scanned QR code is not a verification code")]
+    InvalidQr {
+        #[source]
+        source: matrix_sdk::encryption::verification::DecodingError,
+    },
+    #[error("verification action {action} failed")]
+    Action {
+        action: &'static str,
+        #[source]
+        source: matrix_sdk::Error,
+    },
+}
+
+/// Why recovery could not be set up, reset or disabled.
+#[derive(Debug, thiserror::Error)]
+pub enum RecoverySetupError {
+    /// A key backup already exists on the server; setting up again would overwrite it.
+    #[error("a key backup already exists on the homeserver")]
+    BackupExists,
+    #[error("setting up recovery")]
+    Setup {
+        #[source]
+        source: matrix_sdk::encryption::recovery::RecoveryError,
+    },
+}
+
+/// Why keys could not be restored from a recovery key or passphrase.
+#[derive(Debug, thiserror::Error)]
+pub enum RecoveryRestoreError {
+    /// The text is not a recovery key, and no key could be derived from it as a passphrase.
+    #[error("the recovery key or passphrase is not valid")]
+    InvalidKey,
+    /// No secret storage key is set up for this account.
+    #[error("this account has no recovery key set up")]
+    NoRecovery,
+    #[error("restoring from the recovery key")]
+    Restore {
+        #[source]
+        source: matrix_sdk::encryption::recovery::RecoveryError,
+    },
+}

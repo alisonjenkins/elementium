@@ -6,10 +6,17 @@
 use matrix_sdk::Client;
 
 mod error;
+pub mod recovery;
 mod session;
+pub mod verification;
 
-pub use error::{ClientError, SessionRestoreError, SessionSaveError, SessionSignOutError};
+pub use error::{
+    ClientError, RecoveryRestoreError, RecoverySetupError, SessionRestoreError, SessionSaveError,
+    SessionSignOutError, VerificationError,
+};
+pub use recovery::{BackupStatus, EncryptionStatus, OlderHistory, RecoveryKey, RecoveryStatus};
 pub use session::{AccountSession, AuthKind, SessionMeta, SessionSecrets};
+pub use verification::{StateStream, VerificationHandle, VerificationState};
 
 /// Where the client keeps its state.
 #[cfg(not(target_arch = "wasm32"))]
