@@ -7,11 +7,12 @@
 
 use std::future::Future;
 
-/// HTTP method. Only the two the wire contract uses.
+/// HTTP method. Only the ones the wire contract uses (`Put` sends state events).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
     Get,
     Post,
+    Put,
 }
 
 /// A request the crate wants sent.
@@ -23,7 +24,7 @@ pub struct HttpRequest {
     /// Whether the homeserver access token must be attached. Never set for a request to a
     /// host other than the homeserver.
     pub authenticated: bool,
-    /// JSON body for a `POST`. `None` for a `GET`.
+    /// JSON body for a `POST` or `PUT`. `None` for a `GET`.
     pub body: Option<serde_json::Value>,
 }
 

@@ -1,0 +1,334 @@
+//! T093: membership is read and sent exactly as the 0c capture shows
+//! (`contracts/matrixrtc-wire.md` section 3).
+#![allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+mod common;
+
+use common::{FakePort, entry, percent_decode};
+use elementium_matrixrtc::http::{HttpError, HttpResponse, Method};
+use elementium_matrixrtc::membership::{
+    ActiveMembers, Parsed, StateEvent, active_members, parse_member_event,
+};
+use elementium_matrixrtc::membership_send::{
+    JoinParams, SENT_EVENT_TYPE, SendError, join_content, leave_content, send_join, send_leave,
+    state_key,
+};
+use serde_json::{Value, json};
+
+const HS: &str = "http://localhost:8008";
+
+struct JoinParamsOwned {
+    user: String,
+    device: String,
+    alias: String,
+    url: String,
+    intent: String,
+    expires: u64,
+}
+
+impl JoinParamsOwned {
+    fn borrow(&self) -> JoinParams<'_> {
+        JoinParams {
+            user_id: &self.user,
+            device_id: &self.device,
+            livekit_service_url: &self.url,
+            livekit_alias: &self.alias,
+            intent: &self.intent,
+            expires_ms: self.expires,
+        }
+    }
+}
+
+/// Room id and join parameters recovered from a captured send, so the emitted content can be
+/// compared field for field.
+fn join_for(captured: &Value, user: &str) -> (String, JoinParamsOwned) {
+    let c = &captured["data"]["content"];
+    let s = |v: &Value| v.as_str().unwrap().to_owned();
+    (
+        s(&captured["data"]["room_id"]),
+        JoinParamsOwned {
+            user: user.to_owned(),
+            device: s(&c["device_id"]),
+            alias: s(&c["foci_preferred"][0]["livekit_alias"]),
+            url: s(&c["foci_preferred"][0]["livekit_service_url"]),
+            intent: s(&c["m.call.intent"]),
+            expires: c["expires"].as_u64().unwrap(),
+        },
+    )
+}
+
+#[test]
+fn join_content_equals_the_captured_content_for_both_participants() {
+    for (p, user) in [("a", "@tester1:localhost"), ("b", "@tester2:localhost")] {
+        let cap = entry(p, 48);
+        let (_, params) = join_for(&cap, user);
+        assert_eq!(
+            join_content(&params.borrow()),
+            cap["data"]["content"],
+            "participant {p}"
+        );
+        assert_eq!(
+            state_key(user, &params.device),
+            cap["data"]["state_key"].as_str().unwrap(),
+            "participant {p}"
+        );
+    }
+    assert_eq!(
+        SENT_EVENT_TYPE,
+        entry("a", 48)["data"]["type"].as_str().unwrap()
+    );
+}
+
+#[test]
+fn leave_content_equals_the_captured_empty_content() {
+    assert_eq!(leave_content(), entry("a", 108)["data"]["content"]);
+    assert_eq!(leave_content(), entry("b", 70)["data"]["content"]);
+}
+
+#[tokio::test]
+async fn send_join_puts_the_captured_http_request() {
+    let http = entry("a", 50);
+    let cap = entry("a", 48);
+    let (room, params) = join_for(&cap, "@tester1:localhost");
+    let port = FakePort::new(vec![FakePort::ok_event("$EVENT_6")]);
+
+    let event_id = send_join(&port, HS, &room, &params.borrow()).await.unwrap();
+
+    assert_eq!(event_id, "$EVENT_6");
+    let reqs = port.recorded();
+    assert_eq!(reqs.len(), 1);
+    let req = &reqs[0];
+    assert_eq!(req.method, Method::Put);
+    assert!(req.authenticated);
+    assert_eq!(percent_decode(&req.url), http["url"].as_str().unwrap());
+    assert_eq!(req.body.as_ref().unwrap(), &http["requestBody"]);
+    assert!(
+        !req.url.contains('@') && !req.url.contains('!'),
+        "{}",
+        req.url
+    );
+}
+
+#[tokio::test]
+async fn send_leave_puts_the_captured_empty_body() {
+    let http = entry("a", 110);
+    let room = entry("a", 108)["data"]["room_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let port = FakePort::new(vec![FakePort::ok_event("$EVENT_10")]);
+
+    send_leave(&port, HS, &room, "@tester1:localhost", "RNSPSRXKRQ")
+        .await
+        .unwrap();
+
+    let reqs = port.recorded();
+    let req = &reqs[0];
+    assert_eq!(req.method, Method::Put);
+    assert_eq!(percent_decode(&req.url), http["url"].as_str().unwrap());
+    assert_eq!(req.body.as_ref().unwrap(), &http["requestBody"]);
+}
+
+#[tokio::test]
+async fn refused_send_is_a_typed_error_with_the_status() {
+    let port = FakePort::new(vec![Ok(HttpResponse {
+        status: 403,
+        body: b"{}".to_vec(),
+    })]);
+    let err = send_leave(&port, HS, "!r:x", "@u:x", "D")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, SendError::Status { status: 403, .. }),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn unreachable_homeserver_is_a_typed_error() {
+    let port = FakePort::new(vec![Err(HttpError {
+        host: "localhost".into(),
+        reason: "refused".into(),
+    })]);
+    let err = send_leave(&port, HS, "!r:x", "@u:x", "D")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SendError::Transport(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn a_2xx_without_an_event_id_is_invalid() {
+    let port = FakePort::new(vec![Ok(HttpResponse {
+        status: 200,
+        body: b"{}".to_vec(),
+    })]);
+    let err = send_leave(&port, HS, "!r:x", "@u:x", "D")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SendError::InvalidResponse { .. }), "{err:?}");
+}
+
+/// The membership event A received when B joined (`A[75]`).
+fn received_b_join() -> (Value, String, String, u64) {
+    let e = entry("a", 75);
+    let d = &e["data"];
+    (
+        d["content"].clone(),
+        d["state_key"].as_str().unwrap().to_owned(),
+        d["sender"].as_str().unwrap().to_owned(),
+        d["origin_server_ts"].as_u64().unwrap(),
+    )
+}
+
+const fn event<'a>(
+    event_type: &'a str,
+    state_key: &'a str,
+    sender: &'a str,
+    ts: u64,
+    content: &'a Value,
+) -> StateEvent<'a> {
+    StateEvent {
+        event_type,
+        state_key,
+        sender,
+        origin_server_ts: ts,
+        content,
+    }
+}
+
+#[test]
+fn a_captured_join_parses_into_a_membership() {
+    let (content, key, sender, ts) = received_b_join();
+    let ev = event(
+        "org.matrix.msc3401.call.member",
+        &key,
+        &sender,
+        ts,
+        &content,
+    );
+    let Parsed::Joined(m) = parse_member_event(&ev).unwrap() else {
+        panic!("expected a join");
+    };
+    assert_eq!(m.user_id, "@tester2:localhost");
+    assert_eq!(m.device_id, "EUMKNKETTM");
+    assert_eq!(m.created_ts_ms, ts);
+    assert_eq!(m.expires_at_ms(), Some(ts + 14_400_000));
+    assert_eq!(m.intent.as_deref(), Some("video"));
+    let lk = m.livekit_transport().unwrap();
+    assert_eq!(lk.service_url.as_deref(), Some("http://localhost:8090"));
+    assert!(lk.alias.as_deref().unwrap().starts_with('!'));
+}
+
+#[test]
+fn our_own_emitted_content_reads_back() {
+    let cap = entry("a", 48);
+    let (_, params) = join_for(&cap, "@tester1:localhost");
+    let content = join_content(&params.borrow());
+    let key = state_key("@tester1:localhost", "RNSPSRXKRQ");
+    let ev = event(SENT_EVENT_TYPE, &key, "@tester1:localhost", 1000, &content);
+    let Parsed::Joined(m) = parse_member_event(&ev).unwrap() else {
+        panic!("expected a join");
+    };
+    assert_eq!(m.device_id, "RNSPSRXKRQ");
+    assert_eq!(m.expires_at_ms(), Some(14_401_000));
+}
+
+#[test]
+fn empty_content_is_a_leave() {
+    let content = json!({});
+    let key = state_key("@u:x", "D");
+    let ev = event(SENT_EVENT_TYPE, &key, "@u:x", 5, &content);
+    assert_eq!(parse_member_event(&ev).unwrap(), Parsed::Left);
+}
+
+#[test]
+fn expiry_boundary_is_exclusive_at_the_expiry_instant() {
+    let (content, key, sender, ts) = received_b_join();
+    let ev = event(
+        "org.matrix.msc3401.call.member",
+        &key,
+        &sender,
+        ts,
+        &content,
+    );
+    let Parsed::Joined(m) = parse_member_event(&ev).unwrap() else {
+        panic!("expected a join");
+    };
+    let end = m.expires_at_ms().unwrap();
+    assert!(!m.is_expired(end - 1), "1 ms before");
+    assert!(m.is_expired(end), "exactly at expiry");
+    assert!(m.is_expired(end + 1), "1 ms after");
+}
+
+#[test]
+fn created_ts_in_content_takes_precedence_over_the_event_timestamp() {
+    let content = json!({
+        "application": "m.call", "device_id": "D", "created_ts": 100, "expires": 50,
+        "foci_preferred": [{"type": "livekit", "livekit_service_url": "https://sfu.test"}],
+    });
+    let ev = event(SENT_EVENT_TYPE, "_@u:x_D_m.call", "@u:x", 9_000, &content);
+    let Parsed::Joined(m) = parse_member_event(&ev).unwrap() else {
+        panic!("expected a join");
+    };
+    assert_eq!(m.created_ts_ms, 100);
+    assert_eq!(m.expires_at_ms(), Some(150));
+}
+
+#[test]
+fn missing_expires_defaults_to_four_hours() {
+    let content = json!({
+        "application": "m.call", "device_id": "D",
+        "foci_preferred": [{"type": "livekit", "livekit_service_url": "https://sfu.test"}],
+    });
+    let ev = event(SENT_EVENT_TYPE, "_@u:x_D_m.call", "@u:x", 0, &content);
+    let Parsed::Joined(m) = parse_member_event(&ev).unwrap() else {
+        panic!("expected a join");
+    };
+    assert_eq!(m.expires_at_ms(), Some(14_400_000));
+}
+
+#[test]
+fn active_members_drops_and_counts_expired_non_livekit_and_malformed() {
+    let (good, key, sender, ts) = received_b_join();
+    let other = json!({
+        "application": "m.call", "device_id": "O", "expires": 1000,
+        "foci_preferred": [{"type": "livekit", "livekit_service_url": "https://sfu.test"}],
+    });
+    let nolk = json!({
+        "application": "m.call", "device_id": "N", "expires": 99_999_999,
+        "foci_preferred": [{"type": "other", "service": "x"}],
+    });
+    let bad = json!({"application": "m.call", "expires": "soon"});
+    let left = json!({});
+    let unrelated = json!({"body": "hi"});
+    let evs = [
+        event("org.matrix.msc3401.call.member", &key, &sender, ts, &good),
+        event(SENT_EVENT_TYPE, "_@o:x_O_m.call", "@o:x", ts, &other),
+        event(SENT_EVENT_TYPE, "_@n:x_N_m.call", "@n:x", ts, &nolk),
+        event(SENT_EVENT_TYPE, "_@b:x_B_m.call", "@b:x", ts, &bad),
+        event(SENT_EVENT_TYPE, "_@l:x_L_m.call", "@l:x", ts, &left),
+        event("m.room.message", "", "@z:x", ts, &unrelated),
+    ];
+    let now = ts + 2000;
+    let ActiveMembers { members, ignored } = active_members(&evs, now);
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].device_id, "EUMKNKETTM");
+    assert_eq!(ignored.expired, 1);
+    assert_eq!(ignored.no_livekit_focus, 1);
+    assert_eq!(ignored.malformed, 1);
+}
+
+#[test]
+fn malformed_content_is_a_typed_error() {
+    let content = json!({"application": "m.call"});
+    let ev = event(SENT_EVENT_TYPE, "_@u:x_D_m.call", "@u:x", 0, &content);
+    assert!(parse_member_event(&ev).is_err());
+    let ev = event("m.room.message", "", "@u:x", 0, &content);
+    assert!(parse_member_event(&ev).is_err());
+}
