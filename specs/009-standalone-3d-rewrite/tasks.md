@@ -11,8 +11,10 @@ description: "Task list for spec 009, standalone 3D Elementium"
 
 **Tests**: included. Constitution III requires every test to be shown failing before the
 code that makes it pass. So each story's tests come first, and each must be run red once.
-Each phase also ends with a `just mutants` run on the crates it touched: a surviving mutant
-is killed by a test or justified in .cargo/mutants.toml (constitution III, research R14).
+Each phase also ends with a `just mutants-diff` run over the code and tests changed since the
+last mutation-clean commit (a crate's first run is a full `just mutants`): a surviving mutant
+is killed by a test or justified in .cargo/mutants.toml, then `just mutants-mark-clean`
+moves the clean commit forward (constitution III, research R14).
 
 **Organization**: phases follow the plan's phases (0a–7), not the template's numbering.
 Phases 0a, 0b and 0c run in parallel. Retirement (plan phase 5) comes after US3 and before
@@ -154,7 +156,7 @@ passed its gate.
 - [x] T059 Write crates/elementium-app/tests/diagnostics_buffer.rs, which checks the buffer keeps the last N redacted lines and drops the oldest; run it red, then add the ring-buffer layer in crates/elementium-app/src/diagnostics_buffer.rs (FR-026)
 - [x] T060 Write crates/elementium-app/tests/tracing_setup.rs, which checks the layer order (redaction before file and buffer), the 0600 log file, and an app-instance span with a `CorrelationId` at startup; run it red, then assemble the subscriber in crates/elementium-app/src/tracing_setup.rs (research R13)
 - [ ] T061 Confirm `just build` (Tauri app) and `cargo build -p elementium-app` both pass, and that `just check` runs the release-static and platform-cfg checks
-- [ ] T062 Run `just mutants` on elementium-platform, elementium-observability-test and each kept crate phase 1 changed; kill every surviving mutant with a test or justify it in .cargo/mutants.toml; record each crate's caught percentage in research R14 (constitution III)
+- [ ] T062 Run `just mutants` on elementium-platform, elementium-observability-test and each kept crate phase 1 changed; kill every surviving mutant with a test or justify it in .cargo/mutants.toml; record each crate's caught percentage in research R14, then `just mutants-mark-clean` (constitution III)
 
 **Checkpoint**: the workspace builds both apps. Every trait has a fake. User stories can
 start.
@@ -207,7 +209,7 @@ receive, verify against a second session, restore from the recovery key.
 
 - [x] T088 [US1] Extend test-env/provision.sh to create an account with 200 joined rooms, and measure SC-002 (room list within 5 s of launch) and SC-003 (message within 2 s)
 - [x] T089 [US1] Measure SC-007 (60 fps while scrolling) and SC-004 (decryption after restore) and record both in specs/009-standalone-3d-rewrite/quickstart.md §6
-- [ ] T090 [US1] Run `just mutants` on elementium-client and elementium-app; kill every surviving mutant with a test or justify it in .cargo/mutants.toml; record each crate's caught percentage in research R14 (constitution III)
+- [ ] T090 [US1] Run `just mutants` on elementium-client and elementium-app; kill every surviving mutant with a test or justify it in .cargo/mutants.toml; record each crate's caught percentage in research R14, then `just mutants-mark-clean` (constitution III)
 
 **Checkpoint**: US1 acceptance scenarios 1–6 pass on Linux. The new app replaces the
 Element-based client for chat. The Tauri app still handles calls.
@@ -259,7 +261,7 @@ with continuous far-end video.
 - [ ] T115 [US2] Extend the test control interface with join, leave and media state in crates/elementium-app/src/test_control.rs, and drive it from frontend/tests/matrixrtc/elementium-app.ts
 - [ ] T116 [US2] Add frontend/tests/matrixrtc/native-app-call.spec.ts (both-way audio and video with Element Call, key rotation on join and leave) and a `test-native-call` recipe in justfile
 - [ ] T117 [US2] Run frontend/tests/matrixrtc/keyframe-rate.spec.ts against the new app for 10 minutes and record SC-005 in specs/009-standalone-3d-rewrite/quickstart.md §6
-- [ ] T118 [US2] Run `just mutants` on elementium-matrixrtc, elementium-webrtc, elementium-e2ee and elementium-app; kill every surviving mutant with a test or justify it in .cargo/mutants.toml; record each crate's caught percentage in research R14 (constitution III). Then re-check research R15 against upstream; if a pinned revision or release moved, re-capture the fixtures and re-run the conformance tests (constitution VII)
+- [ ] T118 [US2] Run `just mutants-diff` over the changes to elementium-matrixrtc, elementium-webrtc, elementium-e2ee and elementium-app (a full `just mutants` for any never run before); kill every surviving mutant with a test or justify it in .cargo/mutants.toml; record each crate's caught percentage in research R14, then `just mutants-mark-clean` (constitution III). Then re-check research R15 against upstream; if a pinned revision or release moved, re-capture the fixtures and re-run the conformance tests (constitution VII)
 
 **Checkpoint**: US2 acceptance scenarios 1–5 pass against Element Call. SC-005 holds.
 
@@ -287,7 +289,7 @@ Call peer while a second application plays; 10 minutes for SC-006.
 - [ ] T125 [US3] Build the what's-being-shared indicator from `ShareSource` and caps (FR-020) in crates/elementium-app/src/share/indicator.rs
 - [ ] T126 [US3] Emit the share span and screen-track fields in crates/elementium-app/src/share/publish.rs and crates/elementium-app/src/share/audio.rs
 - [ ] T127 [US3] Add frontend/tests/matrixrtc/native-app-share.spec.ts, which checks the far end sees the window, hears the first application only, and stays within 150 ms A/V sync over 10 minutes (SC-006)
-- [ ] T128 [US3] Run `just mutants` on elementium-screen and elementium-app; kill every surviving mutant with a test or justify it in .cargo/mutants.toml; record each crate's caught percentage in research R14 (constitution III)
+- [ ] T128 [US3] Run `just mutants-diff` over the changes to elementium-screen and elementium-app (a full `just mutants` for any never run before); kill every surviving mutant with a test or justify it in .cargo/mutants.toml; record each crate's caught percentage in research R14, then `just mutants-mark-clean` (constitution III)
 
 **Checkpoint**: US3 acceptance scenarios 1–5 pass. The new app now does everything the
 Tauri app does, so retirement can start.
@@ -342,7 +344,7 @@ US2 checks; share says "audio unavailable" where the browser supplies none.
 - [ ] T151 [US4] Add the browser tracing layer (research R13 candidate, checked first) and the export-as-download in crates/elementium-web/src/tracing_layer.rs and crates/elementium-web/src/download.rs
 - [ ] T152 [US4] Add the host page web/index.html, which explains a missing capability (no WebGPU, no insertable streams) instead of showing a blank page, and a `web-build` recipe in justfile using the tool chosen in T013. The recipe needs `wasm-bindgen-cli` equal to the `wasm-bindgen` crate in Cargo.lock (0.2.130 at T013), which the locked nixpkgs lacks (it has 0.2.126): bump nixpkgs or build the CLI in flake.nix, never `cargo install` (R1 criterion 3). The page ships its own fonts covering Latin with diacritics and CJK, since the browser build has no system fonts and Bevy's default font draws them as boxes (R1 criterion 1)
 - [ ] T153 [US4] Add frontend/tests/web/web-client.spec.ts, which runs the US1 and US2 checks against the web build in Chromium and Firefox with Element Call as the far end
-- [ ] T154 [US4] Run `just mutants` on elementium-web (as R14 decided) and elementium-client; kill every surviving mutant with a test or justify it in .cargo/mutants.toml; record each crate's caught percentage in research R14 (constitution III). Then re-check research R15 against upstream; if a pinned revision or release moved, re-capture the fixtures and re-run the conformance tests (constitution VII)
+- [ ] T154 [US4] Run `just mutants-diff` over the changes to elementium-web (as R14 decided) and elementium-client (a full `just mutants` for any never run before); kill every surviving mutant with a test or justify it in .cargo/mutants.toml; record each crate's caught percentage in research R14, then `just mutants-mark-clean` (constitution III). Then re-check research R15 against upstream; if a pinned revision or release moved, re-capture the fixtures and re-run the conformance tests (constitution VII)
 
 **Checkpoint**: US4 acceptance scenarios 1–4 pass in Chromium and Firefox.
 
@@ -371,7 +373,7 @@ US1 and US2 at native refresh rate.
 - [ ] T162 [US5] Emit XR frame timing and tracking events in crates/elementium-app/src/xr/runtime.rs
 - [ ] T163 [US5] Run US1 and US2 on Monado and record the frame rate in specs/009-standalone-3d-rewrite/quickstart.md §6
 - [ ] T164 [US5] Run US1 and US2 on Steam Frame hardware (manual), record SC-007 at native refresh rate, and resolve the [unverified] Steam Frame facts in specs/009-standalone-3d-rewrite/research.md (R7)
-- [ ] T165 [US5] Run `just mutants` on elementium-app and elementium-platform; kill every surviving mutant with a test or justify it in .cargo/mutants.toml; record each crate's caught percentage in research R14 (constitution III)
+- [ ] T165 [US5] Run `just mutants-diff` over the changes to elementium-app and elementium-platform (a full `just mutants` for any never run before); kill every surviving mutant with a test or justify it in .cargo/mutants.toml; record each crate's caught percentage in research R14, then `just mutants-mark-clean` (constitution III)
 
 **Checkpoint**: US5 acceptance scenarios 1–4 pass on hardware.
 
