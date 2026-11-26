@@ -45,3 +45,7 @@ mutants.out.old/
 # Playwright run artifacts
 frontend/test-results/
 frontend/playwright-report/
+
+# Agent worktrees. cargo-mutants copies the tree but reads only this file, not the global
+# excludes, so without this entry every worktree and its target/ is copied into each run.
+/.claude/worktrees/
