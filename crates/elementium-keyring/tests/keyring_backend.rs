@@ -144,6 +144,24 @@ fn delete_removes_the_entry() {
 }
 
 #[test]
+fn get_all_returns_the_sensitive_keys_that_are_set_and_nothing_else() {
+    let backend = backend();
+    backend.set("mx_user_id", "@alice:example.test").unwrap();
+    backend.set("mx_not_a_sensitive_key", "ignored").unwrap();
+    backend.delete("mx_pickle_key").unwrap();
+
+    let all = backend.get_all().unwrap();
+    assert_eq!(
+        all.get("mx_user_id").map(String::as_str),
+        Some("@alice:example.test")
+    );
+    assert!(!all.contains_key("mx_not_a_sensitive_key"), "{all:?}");
+    assert!(!all.contains_key("mx_pickle_key"), "{all:?}");
+    assert!(all.keys().all(|key| !key.is_empty()), "{all:?}");
+    assert_eq!(all.len(), 1, "{all:?}");
+}
+
+#[test]
 fn delete_of_a_missing_entry_is_not_an_error() {
     let backend = backend();
     backend.delete("mx_already_gone").unwrap();
