@@ -20,6 +20,11 @@ exclude_re = [
     # launching the real app. The logic it calls (init_logging, default_plugins) is tested in
     # tests/init_logging.rs.
     "src/main\\.rs:[0-9:]+: replace main -> AppExit with Default::default\\(\\)",
+    # `explain` in main.rs runs only when the GPU probe fails at start-up, inside the binary, and
+    # its effects are a stderr line and a native dialog. A test would have to launch the binary
+    # on a host with no usable GPU. The GPU check that decides whether it runs is tested in
+    # tests/startup_error.rs. Decided overnight, review.
+    "src/main\\.rs:[0-9:]+: replace explain with \\(\\)",
 
     # elementium-keyring
     # `owned_by_current_user` has a cfg(not(unix)) body that is compiled out on Linux, so the
