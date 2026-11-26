@@ -28,8 +28,14 @@ pub enum SyncStatus {
 /// Map the SDK's sync state. `Terminated` is a clean stop, so it reads as `Idle`.
 #[must_use]
 pub fn map_sync_state(state: &State) -> SyncStatus {
-    let _ = state;
-    SyncStatus::Idle
+    match state {
+        State::Idle | State::Terminated => SyncStatus::Idle,
+        State::Running => SyncStatus::Running,
+        State::Offline => SyncStatus::Offline,
+        State::Error(error) => SyncStatus::Error {
+            message: error.to_string(),
+        },
+    }
 }
 
 /// How the user relates to a room.
@@ -43,8 +49,11 @@ pub enum Membership {
 /// Map the SDK's room state. A knock is an invite-like pending state; a ban is a leave.
 #[must_use]
 pub const fn map_membership(state: RoomState) -> Membership {
-    let _ = state;
-    Membership::Left
+    match state {
+        RoomState::Joined => Membership::Joined,
+        RoomState::Invited | RoomState::Knocked => Membership::Invited,
+        RoomState::Left | RoomState::Banned => Membership::Left,
+    }
 }
 
 /// Unread counts of one room.
@@ -75,13 +84,12 @@ impl RoomSummary {
         unread: UnreadCounts,
         state: RoomState,
     ) -> Self {
-        let _ = (display_name, state);
         Self {
             room_id: room_id.to_owned(),
-            display_name: String::new(),
+            display_name: display_name.unwrap_or_else(|| room_id.to_owned()),
             encrypted,
             unread,
-            membership: Membership::Left,
+            membership: map_membership(state),
         }
     }
 
