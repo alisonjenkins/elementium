@@ -12,6 +12,8 @@ pub mod platform;
 pub mod runtime;
 pub mod session_meta;
 pub mod share;
+#[cfg(feature = "test-control")]
+pub mod test_control;
 pub mod ui;
 pub use platform::tracing_setup;
 pub mod xr;

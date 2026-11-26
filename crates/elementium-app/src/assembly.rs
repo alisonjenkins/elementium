@@ -85,6 +85,8 @@ pub fn build(app: &mut App, handle: ClientHandle, diagnostics: Option<Diagnostic
     if let Some(buffer) = diagnostics {
         app.add_plugins(SaveDiagnosticsPlugin::new(buffer));
     }
+    #[cfg(feature = "test-control")]
+    app.add_plugins(crate::test_control::TestControlPlugin::from_env());
 }
 
 /// The light over the panels.
