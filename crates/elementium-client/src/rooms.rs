@@ -203,8 +203,8 @@ pub struct RoomListUpdates {
 const ROOM_PAGE_SIZE: usize = 500;
 
 async fn forward_sync_state(service: Arc<SyncService>, tx: watch::Sender<SyncStatus>) {
-    let mut states = service.state();
-    while let Some(state) = states.next().await {
+    let mut subscriber = service.state();
+    while let Some(state) = subscriber.next().await {
         let status = map_sync_state(&state);
         if let SyncStatus::Error { message } = &status {
             tracing::warn!(%message, "sync service failed");
@@ -237,7 +237,7 @@ async fn forward_room_list(
 
 /// Aborts its task when dropped, so a handle going away stops its pump.
 #[derive(Debug)]
-pub(crate) struct TaskGuard(matrix_sdk::executor::JoinHandle<()>);
+pub struct TaskGuard(matrix_sdk::executor::JoinHandle<()>);
 
 impl Drop for TaskGuard {
     fn drop(&mut self) {
@@ -246,13 +246,11 @@ impl Drop for TaskGuard {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn spawn_guarded(
-    future: impl std::future::Future<Output = ()> + Send + 'static,
-) -> TaskGuard {
+pub fn spawn_guarded(future: impl std::future::Future<Output = ()> + Send + 'static) -> TaskGuard {
     TaskGuard(matrix_sdk::executor::spawn(future))
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn spawn_guarded(future: impl std::future::Future<Output = ()> + 'static) -> TaskGuard {
+pub fn spawn_guarded(future: impl std::future::Future<Output = ()> + 'static) -> TaskGuard {
     TaskGuard(matrix_sdk::executor::spawn(future))
 }
