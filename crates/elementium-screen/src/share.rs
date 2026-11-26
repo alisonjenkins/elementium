@@ -244,6 +244,24 @@ pub async fn start_share() -> Result<ShareSession, ShareError> {
     start_share_for(true, true).await
 }
 
+/// The portal source types for the kinds of source asked for: monitors, windows, both or neither.
+#[cfg(target_os = "linux")]
+fn source_types_for(
+    monitors: bool,
+    windows: bool,
+) -> ashpd::enumflags2::BitFlags<ashpd::desktop::screencast::SourceType> {
+    use ashpd::desktop::screencast::SourceType;
+
+    let mut source_types = ashpd::enumflags2::BitFlags::<SourceType>::empty();
+    if monitors {
+        source_types |= SourceType::Monitor;
+    }
+    if windows {
+        source_types |= SourceType::Window;
+    }
+    source_types
+}
+
 /// [`start_share`], offering only the kinds of source asked for.
 ///
 /// With neither `monitors` nor `windows` the portal would be asked for nothing, so that is
@@ -259,13 +277,7 @@ pub async fn start_share_for(monitors: bool, windows: bool) -> Result<ShareSessi
     };
     use ashpd::desktop::CreateSessionOptions;
 
-    let mut source_types = ashpd::enumflags2::BitFlags::<SourceType>::empty();
-    if monitors {
-        source_types |= SourceType::Monitor;
-    }
-    if windows {
-        source_types |= SourceType::Window;
-    }
+    let source_types = source_types_for(monitors, windows);
     if source_types.is_empty() {
         return Err(ShareError::Capture {
             reason: "neither monitors nor windows were asked for".to_owned(),
@@ -633,6 +645,28 @@ impl elementium_platform::ShareAudioBackend for PipewireShareAudio {
 #[cfg(all(test, target_os = "linux"))]
 #[path = "share_audio_tests.rs"]
 mod audio_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+mod source_type_tests {
+    use super::source_types_for;
+    use ashpd::desktop::screencast::SourceType;
+
+    #[test]
+    fn each_kind_asked_for_is_offered_and_only_that_kind() {
+        assert!(source_types_for(true, false).contains(SourceType::Monitor));
+        assert!(!source_types_for(true, false).contains(SourceType::Window));
+        assert!(source_types_for(false, true).contains(SourceType::Window));
+        assert!(!source_types_for(false, true).contains(SourceType::Monitor));
+    }
+
+    #[test]
+    fn both_kinds_are_offered_together_and_neither_offers_nothing() {
+        let both = source_types_for(true, true);
+        assert!(both.contains(SourceType::Monitor));
+        assert!(both.contains(SourceType::Window));
+        assert!(source_types_for(false, false).is_empty());
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -169,6 +169,35 @@ pub const CAPS: elementium_platform::ScreenCaptureCaps = elementium_platform::Sc
     app_audio: false,
 };
 
+/// Whether a pick asks for neither monitors nor windows. Such a pick is refused before the
+/// portal is contacted.
+const fn asks_for_nothing(request: elementium_platform::PickRequest) -> bool {
+    !request.monitors && !request.windows
+}
+
+/// The share source the picker reports for a granted portal stream.
+///
+/// The portal does not name what was chosen, so the name is generic: a window is
+/// `Shared window`, and a monitor, or anything the portal did not classify, is `Shared screen`.
+fn share_source_for(
+    node_id: u32,
+    kind: Option<elementium_types::CaptureSourceKind>,
+) -> elementium_platform::ShareSource {
+    let id = node_id.to_string();
+    match kind {
+        Some(elementium_types::CaptureSourceKind::Window) => {
+            elementium_platform::ShareSource::Window {
+                id,
+                title: "Shared window".to_owned(),
+            }
+        }
+        _ => elementium_platform::ShareSource::Monitor {
+            id,
+            name: "Shared screen".to_owned(),
+        },
+    }
+}
+
 fn pick_error_from_share(error: crate::share::ShareError) -> PickError {
     match error {
         crate::share::ShareError::Cancelled => PickError::Cancelled,
@@ -192,7 +221,7 @@ impl elementium_platform::ScreenCaptureBackend for WaylandScreenBackend {
     ) -> elementium_platform::BoxFuture<'_, Result<elementium_platform::ShareSource, PickError>>
     {
         Box::pin(async move {
-            if !request.monitors && !request.windows {
+            if asks_for_nothing(request) {
                 return Err(PickError::Unsupported);
             }
             let session = crate::share::start_share_for(request.monitors, request.windows)
@@ -203,19 +232,7 @@ impl elementium_platform::ScreenCaptureBackend for WaylandScreenBackend {
                     source: "the portal session carries no PipeWire node".into(),
                 });
             };
-            let id = node_id.to_string();
-            let source = match session.source_kind() {
-                Some(elementium_types::CaptureSourceKind::Window) => {
-                    elementium_platform::ShareSource::Window {
-                        id,
-                        title: "Shared window".to_owned(),
-                    }
-                }
-                _ => elementium_platform::ShareSource::Monitor {
-                    id,
-                    name: "Shared screen".to_owned(),
-                },
-            };
+            let source = share_source_for(node_id, session.source_kind());
             self.pending
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -285,5 +302,46 @@ impl elementium_platform::ScreenCaptureBackend for WaylandScreenBackend {
                 Ok(())
             }))
         })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::panic, reason = "tests fail by panicking")]
+mod tests {
+    use super::{asks_for_nothing, share_source_for};
+    use elementium_platform::{PickRequest, ShareSource};
+    use elementium_types::CaptureSourceKind;
+
+    fn request(monitors: bool, windows: bool) -> PickRequest {
+        PickRequest { monitors, windows }
+    }
+
+    #[test]
+    fn only_a_pick_for_neither_kind_asks_for_nothing() {
+        assert!(asks_for_nothing(request(false, false)));
+        assert!(!asks_for_nothing(request(true, false)));
+        assert!(!asks_for_nothing(request(false, true)));
+        assert!(!asks_for_nothing(request(true, true)));
+    }
+
+    #[test]
+    fn a_granted_window_is_reported_as_a_window() {
+        assert_eq!(
+            share_source_for(5, Some(CaptureSourceKind::Window)),
+            ShareSource::Window {
+                id: "5".to_owned(),
+                title: "Shared window".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_granted_monitor_or_unclassified_stream_is_reported_as_a_screen() {
+        let screen = ShareSource::Monitor {
+            id: "5".to_owned(),
+            name: "Shared screen".to_owned(),
+        };
+        assert_eq!(share_source_for(5, Some(CaptureSourceKind::Monitor)), screen);
+        assert_eq!(share_source_for(5, None), screen);
     }
 }

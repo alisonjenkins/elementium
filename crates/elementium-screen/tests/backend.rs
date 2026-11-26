@@ -146,3 +146,11 @@ fn x11_names_a_source_it_does_not_recognise() {
         "{result:?}"
     );
 }
+
+#[test]
+fn the_x11_backend_always_offers_windows_and_never_app_audio() {
+    // Monitor support depends on the session type, so only the session-independent fields are pinned.
+    let caps = X11ScreenBackend.capabilities();
+    assert!(caps.windows);
+    assert!(!caps.app_audio);
+}

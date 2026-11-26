@@ -363,7 +363,7 @@ fn describe_environment_error(err: &xcap::XCapError) -> String {
 /// callers with different tolerances for the result.
 fn find_monitor(target_id: u32) -> Result<xcap::Monitor, CaptureStartError> {
     let monitors = xcap::Monitor::all().map_err(environment_failure)?;
-    monitors.into_iter().find(|m| m.id().is_ok_and(|id| id == target_id)).ok_or_else(|| {
+    first_with_id(monitors, target_id, xcap::Monitor::id).ok_or_else(|| {
         // The source list may be stale.
         CaptureStartError::SourceGone { source_id: format!("monitor-{target_id}") }
     })
@@ -373,9 +373,18 @@ fn find_monitor(target_id: u32) -> Result<xcap::Monitor, CaptureStartError> {
 /// reasoning as `find_monitor`.
 fn find_window(target_id: u32) -> Result<xcap::Window, CaptureStartError> {
     let windows = xcap::Window::all().map_err(environment_failure)?;
-    windows.into_iter().find(|w| w.id().is_ok_and(|id| id == target_id)).ok_or_else(|| {
+    first_with_id(windows, target_id, xcap::Window::id).ok_or_else(|| {
         CaptureStartError::SourceGone { source_id: format!("window-{target_id}") }
     })
+}
+
+/// The first item whose id is `target_id`. An item whose id cannot be read never matches.
+fn first_with_id<T, E>(
+    items: impl IntoIterator<Item = T>,
+    target_id: u32,
+    id_of: impl Fn(&T) -> Result<u32, E>,
+) -> Option<T> {
+    items.into_iter().find(|item| id_of(item).is_ok_and(|id| id == target_id))
 }
 
 /// An xcap failure that is not about one source, as the error `start` reports.
@@ -768,5 +777,35 @@ mod tests {
             }
         }
         assert!(capturer.failed(), "sustained failure must be visible via failed()");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::panic, reason = "tests fail by panicking")]
+mod first_with_id_tests {
+    use super::first_with_id;
+
+    fn items() -> Vec<Result<u32, &'static str>> {
+        vec![Ok(1), Err("unreadable"), Ok(2)]
+    }
+
+    #[test]
+    fn the_item_with_the_target_id_is_found() {
+        assert_eq!(
+            first_with_id(items(), 2, Clone::clone),
+            Some(Ok(2)),
+        );
+        assert_eq!(first_with_id(items(), 1, Clone::clone), Some(Ok(1)));
+    }
+
+    #[test]
+    fn an_id_no_item_carries_finds_nothing() {
+        assert_eq!(first_with_id(items(), 3, Clone::clone), None);
+    }
+
+    #[test]
+    fn an_item_whose_id_cannot_be_read_never_matches() {
+        let only_unreadable = vec![Err::<u32, &str>("unreadable")];
+        assert_eq!(first_with_id(only_unreadable, 0, Clone::clone), None);
     }
 }
