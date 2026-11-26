@@ -241,7 +241,7 @@ with continuous far-end video.
 
 ### Implementation for User Story 2
 
-- [ ] T101 [US2] Define `EXTENSION_NAMESPACE` (`com.alisonjenkins.photon`, so extensions are `com.alisonjenkins.photon.*`) in crates/elementium-matrixrtc/src/namespace.rs, with a helper that builds extension event and field names from it, and a test that no other source file spells the namespace (research R15)
+- [x] T101 [US2] Define `EXTENSION_NAMESPACE` (`com.alisonjenkins.photon`, so extensions are `com.alisonjenkins.photon.*`) in crates/elementium-matrixrtc/src/namespace.rs, with a helper that builds extension event and field names from it, and a test that no other source file spells the namespace (research R15)
 - [ ] T102 [P] [US2] Implement transport discovery in crates/elementium-matrixrtc/src/transports.rs
 - [ ] T103 [US2] Define the SFU grant trait in crates/elementium-matrixrtc/src/sfu_grant.rs: it returns a LiveKit URL and JWT, and callers do not know which path ran (research R15)
 - [ ] T178 [P] [US2] Implement the legacy grant path (OpenID `request_token`, then `/sfu/get`) behind the T103 trait in crates/elementium-matrixrtc/src/sfu_grant/legacy.rs
