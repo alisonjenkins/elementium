@@ -171,9 +171,9 @@ receive, verify against a second session, restore from the recovery key.
 
 ### Tests for User Story 1 (write first, run red)
 
-- [ ] T063 [P] [US1] Test that a session saved through the fake `SecretStore` restores on relaunch without a password, and that a refused store read is reported as such, in crates/elementium-client/tests/session_restore.rs
+- [x] T063 [P] [US1] Test that a session saved through the fake `SecretStore` restores on relaunch without a password, and that a refused store read is reported as such, in crates/elementium-client/tests/session_restore.rs
 - [x] T064 [P] [US1] Test that an undecryptable event is marked per message and updates when its key arrives, in crates/elementium-client/tests/undecryptable.rs
-- [ ] T065 [P] [US1] Test that the password and SSO sign-in paths log no password, token or recovery key, in crates/elementium-client/tests/no_secrets_logged.rs
+- [x] T065 [P] [US1] Test that the password and SSO sign-in paths log no password, token or recovery key, in crates/elementium-client/tests/no_secrets_logged.rs
 - [ ] T066 [P] [US1] Add a fake of `elementium-client`'s public API behind a `fake` feature in crates/elementium-client/src/fake.rs, so UI tests run without a homeserver and can be told to fail
 - [ ] T067 [P] [US1] Test that sign-in, sync and send each open a span with the session's correlation id, and that no event carries message content, in crates/elementium-client/tests/spans.rs
 - [ ] T068 [US1] Write headless Bevy tests for sign-in, opening a room, sending a message and keyboard focus against the client fake, in crates/elementium-app/tests/ui_chat.rs
@@ -181,9 +181,9 @@ receive, verify against a second session, restore from the recovery key.
 
 ### Implementation for User Story 1 — client
 
-- [ ] T070 [US1] Implement password sign-in in crates/elementium-client/src/auth/password.rs
-- [ ] T071 [US1] Implement SSO and OIDC sign-in through matrix-sdk's `oauth` module with a loopback redirect in crates/elementium-client/src/auth/oauth.rs
-- [ ] T072 [US1] Implement sign-out, which clears the session from `SecretStore`, in crates/elementium-client/src/auth/mod.rs
+- [x] T070 [US1] Implement password sign-in in crates/elementium-client/src/auth/password.rs
+- [x] T071 [US1] Implement SSO and OIDC sign-in through matrix-sdk's `oauth` module with a loopback redirect in crates/elementium-client/src/auth/oauth.rs
+- [x] T072 [US1] Implement sign-out, which clears the session from `SecretStore`, in crates/elementium-client/src/auth/mod.rs
 - [x] T073 [US1] Implement the sync service and live room list in crates/elementium-client/src/rooms.rs
 - [x] T074 [US1] Implement the live timeline with back-pagination and send, including local echo and sent state, in crates/elementium-client/src/timeline.rs
 - [x] T075 [P] [US1] Implement self and user verification (emoji and QR) in crates/elementium-client/src/verification.rs
