@@ -5,12 +5,9 @@ use bevy::ui::UiTargetCamera;
 
 use super::{RoomSelection, row_label};
 use crate::client_bridge::{AuthState, RoomsState};
+use crate::ui::layout;
 use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel};
-const PANEL: PanelSpec = PanelSpec {
-    pixels: UVec2::new(720, 960),
-    world: Vec2::new(0.9, 1.2),
-    transform: Transform::from_xyz(-0.55, 0.0, 0.0),
-};
+const PANEL: PanelSpec = layout::ROOM_LIST;
 
 const ROW_FONT: f32 = 28.0;
 const SELECTED_BACKGROUND: Color = Color::srgb(0.2, 0.35, 0.75);

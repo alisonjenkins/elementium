@@ -11,6 +11,7 @@ elementium-client = { path = "../elementium-client" }
 elementium-platform = { workspace = true }
 elementium-types = { workspace = true }
 regex = "1"
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
@@ -78,4 +79,8 @@ required-features = ["fake"]
 
 [[test]]
 name = "ui_verification"
+required-features = ["fake"]
+
+[[test]]
+name = "app_assembly"
 required-features = ["fake"]

@@ -7,14 +7,11 @@ use bevy::ui::UiTargetCamera;
 use super::TimelineView;
 use crate::client_bridge::{AuthState, OutgoingState, RoomOpenState};
 use crate::ui::composer::{self, composer_notice};
+use crate::ui::layout;
 use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel};
 use crate::ui::save_diagnostics::{SaveDiagnosticsStatus, diagnostics_text};
 
-const PANEL: PanelSpec = PanelSpec {
-    pixels: UVec2::new(960, 960),
-    world: Vec2::new(1.1, 1.1),
-    transform: Transform::from_xyz(0.65, 0.0, 0.0),
-};
+const PANEL: PanelSpec = layout::TIMELINE;
 
 const TITLE_FONT: f32 = 34.0;
 const HEADER_FONT: f32 = 22.0;

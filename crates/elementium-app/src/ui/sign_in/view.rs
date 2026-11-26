@@ -6,15 +6,12 @@ use bevy::text::{EditableText, TextCursorStyle};
 use bevy::ui::UiTargetCamera;
 use bevy::ui_widgets::{Activate, Button, TextInput};
 
-use super::{SignInField, SignInFormError, SubmitSignIn, mask};
+use super::{SignInField, SignInFormError, SubmitSignIn, SubmitSso, mask};
 use crate::client_bridge::{AuthState, SignInError};
+use crate::ui::layout;
 use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel};
 
-const PANEL: PanelSpec = PanelSpec {
-    pixels: UVec2::new(960, 640),
-    world: Vec2::new(1.2, 0.8),
-    transform: Transform::from_xyz(0.0, 0.0, 0.0),
-};
+const PANEL: PanelSpec = layout::SIGN_IN;
 
 const FIELD_FONT: f32 = 30.0;
 const LABEL_COLOR: Color = Color::srgb(0.75, 0.78, 0.9);
@@ -168,6 +165,19 @@ fn spawn_view(
         ))
         .observe(|_: On<Activate>, mut submit: MessageWriter<SubmitSignIn>| {
             submit.write(SubmitSignIn);
+        });
+        // Beside the password button: the server field is all this one needs.
+        root.spawn((
+            Button,
+            Node {
+                padding: px(14).all(),
+                ..default()
+            },
+            BackgroundColor(Color::srgb(0.25, 0.27, 0.38)),
+            children![(Text::new("Sign in with SSO"), font(30.0))],
+        ))
+        .observe(|_: On<Activate>, mut submit: MessageWriter<SubmitSso>| {
+            submit.write(SubmitSso);
         });
         root.spawn((Text::new(""), font(24.0), TextColor(ERROR_COLOR), ErrorText));
     });

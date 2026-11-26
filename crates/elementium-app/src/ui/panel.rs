@@ -75,11 +75,15 @@ pub fn spawn_panel(
 }
 
 /// Add a camera looking at the panels if the scene has none.
-pub fn ensure_scene_camera(mut commands: Commands, cameras: Query<(), With<Camera3d>>) {
-    if cameras.is_empty() {
-        commands.spawn((
+///
+/// Every panel's plugin asks for one at start-up. Running exclusively makes each ask see the
+/// camera an earlier one added, so the scene ends with exactly one.
+pub fn ensure_scene_camera(world: &mut World) {
+    let has_camera = world.query::<&Camera3d>().iter(world).next().is_some();
+    if !has_camera {
+        world.spawn((
             Camera3d::default(),
-            Transform::from_xyz(0.0, 0.0, 1.8).looking_at(Vec3::ZERO, Vec3::Y),
+            Transform::from_xyz(0.0, 0.0, super::layout::CAMERA_Z).looking_at(Vec3::ZERO, Vec3::Y),
         ));
     }
 }

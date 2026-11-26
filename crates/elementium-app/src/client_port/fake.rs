@@ -10,8 +10,8 @@ use elementium_client::{
 use elementium_platform::BoxFuture;
 
 use super::{
-    AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, TimelineUpdate,
-    VerificationCommand, VerificationUpdate,
+    AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, SsoSignIn,
+    TimelineUpdate, VerificationCommand, VerificationUpdate,
 };
 
 /// A [`ClientPort`] that drives a [`FakeClient`]. Cheap to clone; clones share state, so a
@@ -84,6 +84,20 @@ impl ClientPort for FakePort {
                 .await
                 .map(account)
                 .map_err(|error| map_error("Signing in", error))
+        })
+    }
+
+    fn sign_in_sso(
+        &self,
+        _request: SsoSignIn,
+    ) -> BoxFuture<'static, Result<AccountInfo, ClientPortError>> {
+        let client = self.client.clone();
+        Box::pin(async move {
+            client
+                .sign_in_with_oauth()
+                .await
+                .map(account)
+                .map_err(|error| map_error("Signing in with single sign-on", error))
         })
     }
 
