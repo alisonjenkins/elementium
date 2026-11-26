@@ -65,7 +65,7 @@ impl FileBackend {
                 path: path.clone(),
                 key: key.clone(),
             };
-            backend.write_map(&HashMap::new())?;
+            backend.write_map_with_salt(&HashMap::new(), salt)?;
             return Ok(Self { path, key });
         };
 
@@ -113,9 +113,6 @@ impl FileBackend {
     }
 
     fn write_map(&self, map: &HashMap<String, String>) -> Result<()> {
-        ensure_safe_secrets_path(&self.path)?;
-        let plaintext = serde_json::to_vec(map)?;
-
         // Read existing salt or generate new one
         let salt = if self.path.exists() {
             let existing = fs::read(&self.path)?;
@@ -129,6 +126,18 @@ impl FileBackend {
         } else {
             random_bytes::<SALT_LEN>()
         };
+        self.write_map_with_salt(map, salt)
+    }
+
+    /// Write the file with `salt`, which must be the one `self.key` was derived from, or the
+    /// next open derives a different key and cannot decrypt it.
+    fn write_map_with_salt(
+        &self,
+        map: &HashMap<String, String>,
+        salt: [u8; SALT_LEN],
+    ) -> Result<()> {
+        ensure_safe_secrets_path(&self.path)?;
+        let plaintext = serde_json::to_vec(map)?;
 
         // aes-gcm 0.11 moved nonce generation behind the `Generate` trait, and the
         // `getrandom`-backed `generate()` is the direct replacement for passing `OsRng`:
@@ -323,6 +332,24 @@ mod tests {
         )?;
 
         Ok(())
+    }
+
+    #[test]
+    fn a_new_file_opens_again_with_the_same_password() -> Result<()> {
+        let dir = tempfile::tempdir().map_err(SecretStoreError::Io)?;
+        let path = dir.path().join("secrets.enc");
+
+        FileBackend::open_at(path.clone(), "test-password")?
+            .set("mx_access_token", "syt_secret123")?;
+
+        let reopened = FileBackend::open_at(path, "test-password")?;
+        if reopened.get("mx_access_token")? == Some("syt_secret123".to_string()) {
+            Ok(())
+        } else {
+            Err(SecretStoreError::Io(std::io::Error::other(
+                "the secret did not survive a reopen",
+            )))
+        }
     }
 
     fn unsafe_reason(result: &Result<()>) -> Option<&'static str> {
