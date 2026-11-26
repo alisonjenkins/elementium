@@ -31,7 +31,7 @@ exclude_re = [
     # `false` mutant of that body is the same code as the Unix body here. Its Unix body is
     # killed by the ownership tests in file_backend.rs. Anchored to the line so no other mutant
     # of the function is excluded.
-    "file_backend\\.rs:248:5: replace owned_by_current_user -> bool with false",
+    "file_backend\\.rs:257:5: replace owned_by_current_user -> bool with false",
 
     # elementium-webrtc
     # Drop for LiveKitMediaSession: the only effect of this mutant is that the room is not
