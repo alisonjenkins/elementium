@@ -75,3 +75,7 @@ workspace = true
 [[test]]
 name = "ui_chat"
 required-features = ["fake"]
+
+[[test]]
+name = "ui_verification"
+required-features = ["fake"]

@@ -5,18 +5,22 @@ use bevy::prelude::*;
 pub mod composer;
 pub mod focus;
 pub mod panel;
+pub mod recovery;
 pub mod room_list;
 pub mod save_diagnostics;
 pub mod sign_in;
 pub mod startup_error;
 pub mod timeline;
+pub mod verification;
 
-use crate::client_bridge::ClientBridgePlugin;
+use crate::client_bridge::{ClientBridgePlugin, EncryptionBridgePlugin};
 use composer::ComposerPlugin;
 use focus::FocusPlugin;
+use recovery::RecoveryPlugin;
 use room_list::{RoomListPlugin, RoomListViewPlugin};
 use sign_in::{SignInPlugin, SignInViewPlugin};
 use timeline::{TimelineLogicPlugin, TimelineViewPlugin};
+use verification::VerificationPlugin;
 
 /// The chat screens' logic: the client bridge, the focus model, the sign-in form, the room
 /// list, the timeline and the composer, with no rendering.
@@ -34,6 +38,9 @@ impl Plugin for ChatLogicPlugin {
             RoomListPlugin,
             TimelineLogicPlugin,
             ComposerPlugin,
+            EncryptionBridgePlugin,
+            VerificationPlugin,
+            RecoveryPlugin,
         ));
     }
 }
