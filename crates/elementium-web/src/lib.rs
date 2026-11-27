@@ -18,7 +18,7 @@ pub mod screen;
 #[cfg(target_arch = "wasm32")]
 pub mod secret;
 pub mod stats;
-pub mod track_pump;
 #[cfg(target_arch = "wasm32")]
 pub mod tracing_layer;
+pub mod track_pump;
 pub mod wrap;
