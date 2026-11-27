@@ -28,7 +28,7 @@ pub use call_media::{
     CallMediaBackend, CallMediaCaps, ConnectError, FrameSlot, MediaSession, SessionError, SfuGrant,
     TransportStats,
 };
-pub use capture::{AudioFrameSink, CaptureHandle, CaptureStopError, VideoFrameSink};
+pub use capture::{AudioFrameSink, CaptureEnd, CaptureHandle, CaptureStopError, VideoFrameSink};
 pub use codec::{
     CodecCaps, CodecImpl, DecoderError, EncoderError, VideoDecoderFactory, VideoEncoderFactory,
 };
