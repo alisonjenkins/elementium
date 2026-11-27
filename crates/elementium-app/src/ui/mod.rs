@@ -7,6 +7,7 @@ pub mod composer;
 pub mod focus;
 pub mod focus_ring;
 pub mod layout;
+pub mod logo;
 pub mod panel;
 pub mod panel_pointer;
 pub mod participants;
