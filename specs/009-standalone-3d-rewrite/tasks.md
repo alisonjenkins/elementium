@@ -329,7 +329,7 @@ US2 checks; share says "audio unavailable" where the browser supplies none.
 
 ### Tests for User Story 4 (write first, run red)
 
-- [ ] T138 [P] [US4] Add a `web-check` recipe in justfile that builds `elementium-app` for `wasm32-unknown-unknown` without the `dev` feature and fails on any warning, and run it red
+- [x] T138 [P] [US4] Add a `web-check` recipe in justfile that builds `elementium-app` for `wasm32-unknown-unknown` without the `dev` feature and fails on any warning, and run it red
 - [ ] T139 [P] [US4] Test that the web `SecretStore` refuses to unlock with a wrong passphrase and reports which failure occurred, in crates/elementium-web/tests/secret_store.rs (wasm-bindgen-test)
 - [ ] T140 [P] [US4] Test that a frame encrypted by the web E2EE path decrypts with `elementium-e2ee`, and the other way round, in crates/elementium-web/tests/e2ee_framing.rs (wasm-bindgen-test)
 - [ ] T141 [P] [US4] Test that the web tracing layer writes to the console and the diagnostics buffer after redaction, and that export produces a download, in crates/elementium-web/tests/tracing_web.rs
