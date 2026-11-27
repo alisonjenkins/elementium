@@ -239,6 +239,7 @@ with continuous far-end video.
 - [ ] T099 [P] [US2] Test that join, publish, subscribe and key exchange each open a span with the call's and track's correlation ids, in crates/elementium-app/tests/call_spans.rs
 - [ ] T100 [US2] Write headless Bevy tests for video tiles and call controls (mute, camera, device change, leave) against the fakes, in crates/elementium-app/tests/call_ui.rs
 - [ ] T181 [P] [US2] Test that audio capture overruns and playout underruns raised in elementium-media reach the `outbound_audio` and `inbound_audio` call-diagnostics fields, using the fake mic and a starved playout buffer, in crates/elementium-webrtc/tests/media_health.rs (added 2026-11-27, decided overnight, review)
+- [ ] T183 [P] [US2] Test that a failed membership removal or media release in `Leaving` raises a leave-failed event and the machine still reaches `Idle`, with the failure logged, in crates/elementium-app/tests/call_state.rs (added 2026-11-27, decided overnight, review)
 
 ### Implementation for User Story 2
 
@@ -251,6 +252,7 @@ with continuous far-end video.
 - [x] T104 [US2] Implement membership read, send, leave and (where supported) delayed leave in crates/elementium-matrixrtc/src/membership.rs
 - [x] T105 [US2] Implement `CallKeyRing` and encrypted to-device key send and receive in crates/elementium-matrixrtc/src/keys.rs
 - [ ] T106 [US2] Implement the call state machine, including reconnect, in crates/elementium-app/src/call/state.rs
+- [ ] T184 [US2] Add a leave-failed event to the call state machine in crates/elementium-app/src/call/state.rs, so `Leaving` cannot hang when removal or release fails; T107 raises it (depends on T106, T183)
 - [ ] T107 [US2] Wire join, publish, subscribe and leave through `CallMediaBackend` in crates/elementium-app/src/call/session.rs, releasing camera and microphone on leave
 - [ ] T108 [US2] Open spans with call and track correlation ids for each step of join, publish, subscribe and key exchange in crates/elementium-app/src/call/session.rs and crates/elementium-matrixrtc/src/membership.rs
 - [ ] T109 [US2] Build video tiles on the texture path from T012 in crates/elementium-app/src/call/tiles.rs
