@@ -5,6 +5,7 @@ pub mod diagnostics;
 pub mod session;
 pub mod state;
 pub mod tiles;
+pub mod unsupported;
 
 use bevy::prelude::*;
 
