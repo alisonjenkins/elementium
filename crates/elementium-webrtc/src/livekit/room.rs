@@ -214,6 +214,7 @@ fn send_publisher_offer(
     state: &PublishState,
 ) -> Result<(), crate::error::WebRtcError> {
     let transceivers = publish_transceivers(state);
+    let asked = std::time::Instant::now();
     let offer = {
         let mut pc = publisher
             .lock()
@@ -221,6 +222,7 @@ fn send_publisher_offer(
         crate::peer_connection::create_offer(&mut pc, &[], &transceivers)?
     };
     tracing::info!(
+        lock_wait_ms = u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX),
         offer_mids = %mid_list(&offer.sdp),
         tracks = %state
             .published
@@ -959,6 +961,7 @@ async fn signal_processing_loop(
                     sdp_type: SdpType::Answer,
                     sdp: answer.sdp,
                 };
+                let asked = std::time::Instant::now();
                 let Ok(mut pc) = publisher.lock() else {
                     tracing::error!(
                         reason = "lock_poisoned",
@@ -968,7 +971,11 @@ async fn signal_processing_loop(
                     continue;
                 };
                 match crate::peer_connection::set_remote_description(&mut pc, &desc) {
-                    Ok(_) => tracing::info!(pc_id = %pc.id, "publisher answer applied"),
+                    Ok(_) => tracing::info!(
+                        pc_id = %pc.id,
+                        lock_wait_ms = u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX),
+                        "publisher answer applied"
+                    ),
                     Err(e) => {
                         // The mids on both sides, because "Mid in answer is not in offer"
                         // names one mid and neither list, which leaves the actual question
