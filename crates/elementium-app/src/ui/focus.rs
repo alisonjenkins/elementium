@@ -39,6 +39,12 @@ pub enum FocusStop {
     Passphrase,
     /// The passphrase prompt's repeat field, shown when a new passphrase is chosen.
     PassphraseConfirm,
+    /// The passphrase prompt's main button ("Save passphrase" or "Unlock").
+    PassphraseSubmit,
+    /// The passphrase prompt's "Forget saved sign-in" button.
+    PassphraseForget,
+    /// The passphrase prompt's "Try again" button, shown when the storage is out of reach.
+    PassphraseRetry,
 }
 
 impl FocusStop {
@@ -73,7 +79,10 @@ impl FocusStop {
             | Self::Verification
             | Self::Recovery
             | Self::Passphrase
-            | Self::PassphraseConfirm => None,
+            | Self::PassphraseConfirm
+            | Self::PassphraseSubmit
+            | Self::PassphraseForget
+            | Self::PassphraseRetry => None,
         }
     }
 
@@ -118,8 +127,10 @@ pub enum GateStops {
     /// No prompt, or the store is open: the stops are the chat's.
     #[default]
     Open,
-    /// The prompt is up but has no field to type in.
+    /// The prompt is up but has nothing to type in or press.
     Closed,
+    /// The prompt offers only its "Try again" button.
+    Retry,
     /// The prompt asks for one passphrase.
     Passphrase,
     /// The prompt asks for a new passphrase twice.
@@ -159,9 +170,20 @@ pub fn stops_with(signed_in: bool, room_open: bool, panels: OpenPanels) -> Vec<F
     match panels.gate {
         GateStops::Open => {}
         GateStops::Closed => return Vec::new(),
-        GateStops::Passphrase => return vec![FocusStop::Passphrase],
+        GateStops::Retry => return vec![FocusStop::PassphraseRetry],
+        GateStops::Passphrase => {
+            return vec![
+                FocusStop::Passphrase,
+                FocusStop::PassphraseSubmit,
+                FocusStop::PassphraseForget,
+            ];
+        }
         GateStops::PassphraseAndConfirm => {
-            return vec![FocusStop::Passphrase, FocusStop::PassphraseConfirm];
+            return vec![
+                FocusStop::Passphrase,
+                FocusStop::PassphraseConfirm,
+                FocusStop::PassphraseSubmit,
+            ];
         }
     }
     let mut all = stops(signed_in, room_open).to_vec();

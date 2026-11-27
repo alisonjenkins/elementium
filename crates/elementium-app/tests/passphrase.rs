@@ -358,16 +358,81 @@ fn keys_go_to_the_prompt_fields_and_tab_walks_them_while_the_store_is_shut() {
     let focused = app.world().resource::<InputFocus>().get();
     assert!(focused.is_some_and(|entity| entity != server));
 
+    for want in [
+        FocusStop::PassphraseConfirm,
+        FocusStop::PassphraseSubmit,
+        FocusStop::Passphrase,
+    ] {
+        tap(&mut app, KeyCode::Tab);
+        assert_eq!(app.world().resource::<UiFocus>().stop, want);
+    }
+    tap(&mut app, KeyCode::Tab);
     tap(&mut app, KeyCode::Tab);
     assert_eq!(
         app.world().resource::<UiFocus>().stop,
-        FocusStop::PassphraseConfirm
+        FocusStop::PassphraseSubmit
     );
+}
+
+fn stop_of(app: &App) -> FocusStop {
+    app.world().resource::<UiFocus>().stop
+}
+
+#[test]
+fn tab_reaches_the_unlock_and_forget_buttons_and_shift_tab_walks_back() {
+    let vault = FakeVault::with_saved(PASSPHRASE);
+    let mut app = app_over(Some(&vault));
+    wait_for(&mut app, Stage::Ask(Mode::Unlock));
+    type_into(&mut app, "", "");
+    app.update();
+    assert_eq!(stop_of(&app), FocusStop::Passphrase);
+
+    for want in [
+        FocusStop::PassphraseSubmit,
+        FocusStop::PassphraseForget,
+        FocusStop::Passphrase,
+    ] {
+        tap(&mut app, KeyCode::Tab);
+        assert_eq!(stop_of(&app), want);
+    }
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::ShiftLeft);
     tap(&mut app, KeyCode::Tab);
-    assert_eq!(
-        app.world().resource::<UiFocus>().stop,
-        FocusStop::Passphrase
-    );
+    assert_eq!(stop_of(&app), FocusStop::PassphraseForget);
+    assert_eq!(app.world().resource::<InputFocus>().get(), None);
+}
+
+#[test]
+fn space_on_the_unlock_button_submits_the_passphrase() {
+    let vault = FakeVault::with_saved(PASSPHRASE);
+    let mut app = app_over(Some(&vault));
+    wait_for(&mut app, Stage::Ask(Mode::Unlock));
+    type_into(&mut app, PASSPHRASE, "");
+    app.update();
+    tap(&mut app, KeyCode::Tab);
+    assert_eq!(stop_of(&app), FocusStop::PassphraseSubmit);
+
+    tap(&mut app, KeyCode::Space);
+
+    wait_for(&mut app, Stage::Open);
+}
+
+#[test]
+fn enter_on_the_forget_button_forgets_the_saved_sign_in_only() {
+    let vault = FakeVault::with_saved(PASSPHRASE);
+    let mut app = app_over(Some(&vault));
+    wait_for(&mut app, Stage::Ask(Mode::Unlock));
+    type_into(&mut app, PASSPHRASE, "");
+    app.update();
+    tap(&mut app, KeyCode::Tab);
+    tap(&mut app, KeyCode::Tab);
+    assert_eq!(stop_of(&app), FocusStop::PassphraseForget);
+
+    tap(&mut app, KeyCode::Enter);
+
+    wait_for(&mut app, Stage::Ask(Mode::Create));
+    assert_eq!(vault.state(|s| s.forgets), 1);
 }
 
 #[test]

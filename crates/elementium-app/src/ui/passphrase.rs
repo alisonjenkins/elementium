@@ -147,7 +147,8 @@ pub fn view_model(gate: &Gate) -> PromptView {
 pub const fn gate_stops(stage: Stage) -> GateStops {
     match stage {
         Stage::Open => GateStops::Open,
-        Stage::Checking | Stage::Unavailable | Stage::Working(_) => GateStops::Closed,
+        Stage::Checking | Stage::Working(_) => GateStops::Closed,
+        Stage::Unavailable => GateStops::Retry,
         Stage::Ask(Mode::Unlock) => GateStops::Passphrase,
         Stage::Ask(Mode::Create) => GateStops::PassphraseAndConfirm,
     }
@@ -234,8 +235,27 @@ fn enter_submits(
     focus: Res<UiFocus>,
     gate: Res<PassphraseGate>,
     mut submit: MessageWriter<SubmitPassphrase>,
+    mut forget: MessageWriter<ForgetSavedSession>,
     mut retry: MessageWriter<RetryVault>,
 ) {
+    // Enter or Space presses the focused button, and only that one.
+    if keys.any_just_pressed([KeyCode::Enter, KeyCode::Space]) {
+        match focus.stop {
+            FocusStop::PassphraseSubmit => {
+                submit.write(SubmitPassphrase);
+                return;
+            }
+            FocusStop::PassphraseForget => {
+                forget.write(ForgetSavedSession);
+                return;
+            }
+            FocusStop::PassphraseRetry => {
+                retry.write(RetryVault);
+                return;
+            }
+            _ => {}
+        }
+    }
     if !keys.just_pressed(KeyCode::Enter) {
         return;
     }
@@ -336,7 +356,10 @@ fn keep_keys_off_the_form(
     mut input: ResMut<InputFocus>,
     fields: Query<Entity, With<PassphraseField>>,
 ) {
-    if gate_stops(gate.0.stage()) != GateStops::Closed {
+    if !matches!(
+        gate_stops(gate.0.stage()),
+        GateStops::Closed | GateStops::Retry
+    ) {
         return;
     }
     let on_prompt = input.get().is_some_and(|entity| fields.contains(entity));
