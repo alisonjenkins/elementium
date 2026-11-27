@@ -46,14 +46,43 @@ const OPUS_FRAME_SAMPLES: usize = 960;
 const AUDIO_QUEUE: usize = 50;
 /// Raw frames are large (about 8 MB at 1080p), so only a few are kept.
 const VIDEO_QUEUE: usize = 4;
-/// The size the track is published as; larger pictures are scaled down to fit.
-const MAX_VIDEO_SIZE: (u32, u32) = (1280, 720);
-const VIDEO_BITRATE_KBPS: u32 = 1_500;
-const VIDEO_MAX_FRAMERATE: u32 = 30;
 /// How often a keyframe is forced while picture-loss requests are not wired.
 const KEYFRAME_INTERVAL: Duration = Duration::from_secs(3);
 /// A drop or failure is logged the first time and then once per this many.
 const LOG_EVERY: u64 = 100;
+
+/// How one video track is encoded.
+#[derive(Clone, Copy)]
+struct VideoProfile {
+    /// Names the track in logs.
+    label: &'static str,
+    track: TrackKind,
+    /// Larger pictures are scaled down to fit.
+    max_size: (u32, u32),
+    bitrate_kbps: u32,
+    max_framerate: u32,
+}
+
+const CAMERA_VIDEO: VideoProfile = VideoProfile {
+    label: "camera",
+    track: TrackKind::Camera,
+    max_size: (1280, 720),
+    bitrate_kbps: 1_500,
+    max_framerate: 30,
+};
+
+/// How one audio track is encoded.
+#[derive(Clone, Copy)]
+struct AudioProfile {
+    /// Names the track in logs.
+    label: &'static str,
+    track: TrackKind,
+}
+
+const MICROPHONE_AUDIO: AudioProfile = AudioProfile {
+    label: "microphone",
+    track: TrackKind::Microphone,
+};
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -214,8 +243,8 @@ impl Shared {
 }
 
 /// Encodes captured audio to Opus: mono, 48 kHz, 20 ms frames.
-#[derive(Default)]
 struct AudioStage {
+    profile: AudioProfile,
     encoder: Option<OpusEncoder>,
     pending: Vec<f32>,
 }
@@ -226,6 +255,14 @@ struct Encoded<T> {
 }
 
 impl AudioStage {
+    const fn new(profile: AudioProfile) -> Self {
+        Self {
+            profile,
+            encoder: None,
+            pending: Vec::new(),
+        }
+    }
+
     fn push(&mut self, frame: &AudioFrame) -> Encoded<PlaintextMedia> {
         let mut out = Encoded {
             packets: Vec::new(),
@@ -235,7 +272,7 @@ impl AudioStage {
             match OpusEncoder::with_config(OPUS_RATE, 1, OpusEncoderConfig::default()) {
                 Ok(encoder) => self.encoder = Some(encoder),
                 Err(error) => {
-                    tracing::error!(%error, "cannot create the microphone's Opus encoder");
+                    tracing::error!(%error, track = self.profile.label, "cannot create the Opus encoder");
                     out.failed = 1;
                     return out;
                 }
@@ -272,27 +309,32 @@ impl AudioStage {
 }
 
 /// Encodes captured pictures to VP8.
-#[derive(Default)]
 struct VideoStage {
+    profile: VideoProfile,
     encoder: Option<NegotiatedEncoder>,
     size: (u32, u32),
     last_keyframe: Option<Instant>,
 }
 
-/// The size `width`x`height` is sent at: itself, or shrunk to fit [`MAX_VIDEO_SIZE`].
-fn fit(width: u32, height: u32) -> (u32, u32) {
+/// The size `width`x`height` is sent at: itself, or shrunk to fit `max`.
+fn fit(max: (u32, u32), width: u32, height: u32) -> (u32, u32) {
     let ratio = |size: u32, max: u32| {
         f32::from(u16::try_from(size).unwrap_or(u16::MAX))
             / f32::from(u16::try_from(max).unwrap_or(u16::MAX))
     };
-    scaled_dimensions(
-        width,
-        height,
-        ratio(width, MAX_VIDEO_SIZE.0).max(ratio(height, MAX_VIDEO_SIZE.1)),
-    )
+    scaled_dimensions(width, height, ratio(width, max.0).max(ratio(height, max.1)))
 }
 
 impl VideoStage {
+    const fn new(profile: VideoProfile) -> Self {
+        Self {
+            profile,
+            encoder: None,
+            size: (0, 0),
+            last_keyframe: None,
+        }
+    }
+
     fn push(&mut self, frame: &VideoFrame, now: Instant) -> Encoded<(PlaintextMedia, bool)> {
         let mut out = Encoded {
             packets: Vec::new(),
@@ -307,7 +349,7 @@ impl VideoStage {
             return out;
         }
         let mut picture = rgba_to_i420(frame.width, frame.height, &frame.data);
-        let size = fit(frame.width, frame.height);
+        let size = fit(self.profile.max_size, frame.width, frame.height);
         if size != (frame.width, frame.height) {
             let Some(scaled) = scale_i420(&picture, size.0, size.1) else {
                 out.failed = 1;
@@ -319,22 +361,23 @@ impl VideoStage {
             let config = EncoderConfig {
                 width: size.0,
                 height: size.1,
-                bitrate_kbps: VIDEO_BITRATE_KBPS,
-                max_framerate: VIDEO_MAX_FRAMERATE,
+                bitrate_kbps: self.profile.bitrate_kbps,
+                max_framerate: self.profile.max_framerate,
             };
             match NegotiatedEncoder::new(VideoCodec::Vp8, config) {
                 Ok(encoder) => {
                     tracing::info!(
+                        track = self.profile.label,
                         width = size.0,
                         height = size.1,
-                        "camera VP8 encoder started"
+                        "VP8 encoder started"
                     );
                     self.encoder = Some(encoder);
                     self.size = size;
                     self.last_keyframe = None;
                 }
                 Err(error) => {
-                    tracing::error!(%error, "cannot create the camera's VP8 encoder");
+                    tracing::error!(%error, track = self.profile.label, "cannot create the VP8 encoder");
                     self.encoder = None;
                     out.failed = 1;
                     return out;
@@ -365,8 +408,8 @@ impl VideoStage {
     }
 }
 
-fn run_audio(queue: &DropOldest<AudioFrame>, shared: &Shared) {
-    let mut stage = AudioStage::default();
+fn run_audio(queue: &DropOldest<AudioFrame>, shared: &Shared, profile: AudioProfile) {
+    let mut stage = AudioStage::new(profile);
     while let Some(frame) = queue.pop() {
         if shared.writer().is_none() {
             bump(&shared.audio.skipped_unbound);
@@ -379,13 +422,13 @@ fn run_audio(queue: &DropOldest<AudioFrame>, shared: &Shared) {
             .fetch_add(out.failed, Ordering::Relaxed);
         for packet in out.packets {
             shared.audio.record_encoded(packet.len(), false);
-            shared.write(&shared.audio, TrackKind::Microphone, packet);
+            shared.write(&shared.audio, stage.profile.track, packet);
         }
     }
 }
 
-fn run_video(queue: &DropOldest<VideoFrame>, shared: &Shared) {
-    let mut stage = VideoStage::default();
+fn run_video(queue: &DropOldest<VideoFrame>, shared: &Shared, profile: VideoProfile) {
+    let mut stage = VideoStage::new(profile);
     while let Some(frame) = queue.pop() {
         if shared.writer().is_none() {
             bump(&shared.video.skipped_unbound);
@@ -398,7 +441,7 @@ fn run_video(queue: &DropOldest<VideoFrame>, shared: &Shared) {
             .fetch_add(out.failed, Ordering::Relaxed);
         for (packet, keyframe) in out.packets {
             shared.video.record_encoded(packet.len(), keyframe);
-            shared.write(&shared.video, TrackKind::Camera, packet);
+            shared.write(&shared.video, stage.profile.track, packet);
         }
     }
 }
@@ -435,12 +478,12 @@ impl MediaPipeline {
         pipeline.workers.push(
             std::thread::Builder::new()
                 .name("call-audio-encode".to_owned())
-                .spawn(move || run_audio(&audio, &audio_shared))?,
+                .spawn(move || run_audio(&audio, &audio_shared, MICROPHONE_AUDIO))?,
         );
         pipeline.workers.push(
             std::thread::Builder::new()
                 .name("call-video-encode".to_owned())
-                .spawn(move || run_video(&video, &shared))?,
+                .spawn(move || run_video(&video, &shared, CAMERA_VIDEO))?,
         );
         Ok(pipeline)
     }
@@ -515,7 +558,7 @@ impl MediaTap for MediaPipeline {
                 keyframes_encoded: shared.video.keyframes.load(Ordering::Relaxed),
                 keyframe_requests_received: 0,
                 keyframe_requests_answered: 0,
-                bitrate_target_kbps: VIDEO_BITRATE_KBPS,
+                bitrate_target_kbps: CAMERA_VIDEO.bitrate_kbps,
                 bitrate_actual_kbps,
                 encrypt_failures: 0,
                 write_failures: shared.video.write_failures.load(Ordering::Relaxed),
@@ -570,11 +613,12 @@ mod tests {
 
     #[test]
     fn a_picture_that_fits_is_left_alone_and_a_big_one_is_shrunk_evenly() {
-        assert_eq!(fit(320, 240), (320, 240));
-        assert_eq!(fit(1280, 720), (1280, 720));
-        let (w, h) = fit(1920, 1080);
+        let max = CAMERA_VIDEO.max_size;
+        assert_eq!(fit(max, 320, 240), (320, 240));
+        assert_eq!(fit(max, 1280, 720), (1280, 720));
+        let (w, h) = fit(max, 1920, 1080);
         assert_eq!((w, h), (1280, 720));
-        let (w, h) = fit(3840, 2160);
+        let (w, h) = fit(max, 3840, 2160);
         assert_eq!((w, h), (1280, 720));
         assert!(w.is_multiple_of(2) && h.is_multiple_of(2));
     }
