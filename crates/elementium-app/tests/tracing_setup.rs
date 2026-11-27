@@ -139,3 +139,14 @@ fn an_unparseable_filter_is_an_error_not_a_silent_default() {
     cfg.filter = "info,=[not a directive".to_owned();
     assert!(build(&cfg).is_err());
 }
+
+#[test]
+fn call_diagnostics_lines_are_kept_apart_from_the_log_buffer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tracing = build(&config(&dir)).expect("build");
+    log_inside_app_span(&tracing, || {
+        tracing::info!(target: "call_diagnostics", line = "call final=false", "report");
+        tracing::info!("an ordinary line");
+    });
+    assert_eq!(tracing.call_lines().lines(), vec!["call final=false"]);
+}
