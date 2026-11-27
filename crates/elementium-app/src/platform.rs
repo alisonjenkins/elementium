@@ -25,6 +25,7 @@ use elementium_platform::{
 };
 use elementium_types::CorrelationId;
 
+use crate::ui::passphrase::gate::VaultPort;
 use crate::ui::startup_error::GpuProbe;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -57,6 +58,9 @@ pub struct PlatformBackends {
     pub decoders: Option<Box<dyn VideoDecoderFactory>>,
     pub secrets: Option<Box<dyn SecretStore>>,
     pub call_media: Option<Box<dyn CallMediaBackend>>,
+    /// The prompt's way to create, unlock or forget `secrets`. `None` where the store needs no
+    /// prompt, or where the builder supplied the passphrase.
+    pub vault: Option<Arc<dyn VaultPort>>,
 }
 
 impl PlatformBackends {
@@ -139,15 +143,16 @@ fn build_backends(id: &CorrelationId, secret_passphrase: Option<String>) -> Plat
             LiveKitCallMedia::default(),
             id.clone(),
         ))),
+        vault: None,
     }
 }
 
 /// The browser's devices, screen share and secret store. The browser encodes and decodes
 /// media itself, so there are no codec back-ends.
 ///
-/// Decided overnight, review: the store's passphrase comes from the builder like the Linux
-/// file fallback's, and nothing in the browser build supplies one yet. Until a prompt does,
-/// the store answers `Locked` and signing in cannot save its session.
+/// Decided overnight, review: without a builder passphrase, the passphrase prompt opens the
+/// store through `vault` before sign-in. A builder passphrase skips the prompt, which is how
+/// a test drives the browser build without typing.
 #[cfg(target_arch = "wasm32")]
 fn build_backends(id: &CorrelationId, secret_passphrase: Option<String>) -> PlatformBackends {
     use elementium_platform::Traced;
@@ -156,6 +161,9 @@ fn build_backends(id: &CorrelationId, secret_passphrase: Option<String>) -> Plat
 
     let database = format!("{}-secrets", elementium_types::product::DATA_DIR_NAME);
     let (screen, share_audio) = web_screen_backends();
+    let prompted = secret_passphrase.is_none();
+    let secrets = web_secrets::LazyWebSecrets::new(database, secret_passphrase);
+    let vault = prompted.then(|| web_secrets::WebVault::start(secrets.clone()));
     PlatformBackends {
         screen: Some(Box::new(Traced::new(screen, id.clone()))),
         share_audio: Some(Box::new(Traced::new(share_audio, id.clone()))),
@@ -163,11 +171,9 @@ fn build_backends(id: &CorrelationId, secret_passphrase: Option<String>) -> Plat
         camera: Some(Box::new(Traced::new(WebCamera, id.clone()))),
         encoders: None,
         decoders: None,
-        secrets: Some(Box::new(Traced::new(
-            web_secrets::LazyWebSecrets::new(database, secret_passphrase),
-            id.clone(),
-        ))),
+        secrets: Some(Box::new(Traced::new(secrets, id.clone()))),
         call_media: None,
+        vault,
     }
 }
 
@@ -182,6 +188,7 @@ fn build_backends(_id: &CorrelationId, _secret_passphrase: Option<String>) -> Pl
         decoders: None,
         secrets: None,
         call_media: None,
+        vault: None,
     }
 }
 
