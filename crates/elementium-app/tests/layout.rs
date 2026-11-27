@@ -1,8 +1,9 @@
 //! The panels' positions, checked against each other (no window, no GPU).
 
 use elementium_app::ui::layout::{
-    CALL_BAR, LOGO, OVERLAY_Z, PARTICIPANTS, PASSPHRASE, RECOVERY, ROOM_LIST, SIGN_IN, SIGNED_OUT,
-    STAGE, TIMELINE, VERIFICATION, covered_from_top, fit_scale, fits_in_view, fitted, overlaps,
+    CALL_BAR, LOGO, OVERLAY_Z, PARTICIPANTS, PASSPHRASE, RECOVERY, ROOM_LIST, SIGN_IN, SIGNED_IN,
+    SIGNED_OUT, STACKED, STAGE, TIMELINE, VERIFICATION, chat_layout, covered_from_top, fit_scale,
+    fits_in_view, fitted, overlaps,
 };
 use elementium_app::ui::panel::PanelSpec;
 
@@ -179,4 +180,48 @@ fn a_panel_placed_too_close_to_the_camera_no_longer_fits_in_view() {
     let mut near = SIGN_IN;
     near.transform.translation.z = 1.5;
     assert!(fits_in_view(&SIGN_IN, ASPECT) && !fits_in_view(&near, ASPECT));
+}
+
+#[test]
+fn the_chat_fits_any_window_from_tall_to_ultrawide() {
+    for tenths in 4..=40 {
+        let aspect = f32::from(u8::try_from(tenths).unwrap_or(u8::MAX)) / 10.0;
+        let chat = chat_layout(aspect);
+        let room_list = scaled(&chat.room_list, chat.scale);
+        let timeline = scaled(&chat.timeline, chat.scale);
+        assert!(
+            fits_in_view(&room_list, aspect) && fits_in_view(&timeline, aspect),
+            "cut off at aspect {aspect} (scale {})",
+            chat.scale
+        );
+        assert!(
+            !overlaps(&room_list, &timeline),
+            "overlap at aspect {aspect}"
+        );
+    }
+}
+
+#[test]
+fn a_wide_window_keeps_the_chat_side_by_side_at_design_size() {
+    let chat = chat_layout(ASPECT);
+    assert!((chat.scale - 1.0).abs() < f32::EPSILON);
+    assert_eq!(chat.room_list.transform, ROOM_LIST.transform);
+    assert_eq!(chat.timeline.transform, TIMELINE.transform);
+}
+
+#[test]
+fn a_portrait_window_stacks_the_chat_larger_than_side_by_side() {
+    let aspect = 9.0 / 16.0;
+    let chat = chat_layout(aspect);
+    assert_eq!(chat.timeline.transform, STACKED[1].transform);
+    let side = fit_scale(&SIGNED_IN, aspect);
+    assert!(
+        chat.scale > side * 1.5,
+        "stacked {} vs side {side}",
+        chat.scale
+    );
+    assert!(
+        chat.room_list.transform.translation.y > chat.timeline.transform.translation.y,
+        "the room list sits above the timeline"
+    );
 }

@@ -6,7 +6,8 @@
 //! Three planes face the camera (looking down -Z from [`CAMERA_Z`]):
 //! - z = 0, signed out: the sign-in panel alone, or in its place the passphrase prompt while
 //!   the browser's secret store is shut.
-//! - z = 0, signed in: the room list and the timeline, side by side.
+//! - z = 0, signed in: the room list and the timeline, side by side, or stacked in a tall
+//!   window.
 //! - z = [`STAGE_Z`]: the call's video tiles and participant list, in front of the chat while a
 //!   call is held.
 //! - z = [`OVERLAY_Z`]: verification and recovery, in front of the chat when they are on.
@@ -58,6 +59,69 @@ pub const TIMELINE: PanelSpec = PanelSpec {
     world: Vec2::new(1.1, 1.1),
     transform: Transform::from_xyz(0.65, 0.0, 0.0),
 };
+
+/// The chat panels side by side, as a wide window shows them.
+pub const SIGNED_IN: [PanelSpec; 2] = [ROOM_LIST, TIMELINE];
+
+/// The room list above the timeline, as a tall window shows them. The pair is centred, with
+/// a 0.05 gap: 1.2 + 0.05 + 1.1 high in all.
+pub const STACKED_ROOM_LIST: PanelSpec = PanelSpec {
+    transform: Transform::from_xyz(0.0, 0.575, 0.0),
+    ..ROOM_LIST
+};
+
+pub const STACKED_TIMELINE: PanelSpec = PanelSpec {
+    transform: Transform::from_xyz(0.0, -0.625, 0.0),
+    ..TIMELINE
+};
+
+pub const STACKED: [PanelSpec; 2] = [STACKED_ROOM_LIST, STACKED_TIMELINE];
+
+/// One of the two chat panels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatPanel {
+    RoomList,
+    Timeline,
+}
+
+/// Where the chat panels go in a window of some shape, before scaling by `scale`.
+#[derive(Debug, Clone, Copy)]
+pub struct ChatLayout {
+    pub room_list: PanelSpec,
+    pub timeline: PanelSpec,
+    pub scale: f32,
+}
+
+impl ChatLayout {
+    /// The spec of one panel, at full size.
+    #[must_use]
+    pub const fn spec(&self, panel: ChatPanel) -> PanelSpec {
+        match panel {
+            ChatPanel::RoomList => self.room_list,
+            ChatPanel::Timeline => self.timeline,
+        }
+    }
+}
+
+/// Side by side or stacked, whichever shows the panels larger at this width over height.
+///
+/// Wide windows keep the side-by-side design size; windows narrower than about square stack
+/// the panels.
+#[must_use]
+pub fn chat_layout(aspect: f32) -> ChatLayout {
+    let side = fit_scale(&SIGNED_IN, aspect);
+    let stacked = fit_scale(&STACKED, aspect);
+    let ([room_list, timeline], scale) = if stacked > side {
+        (STACKED, stacked)
+    } else {
+        (SIGNED_IN, side)
+    };
+    ChatLayout {
+        room_list,
+        timeline,
+        scale,
+    }
+}
 
 pub const VERIFICATION: PanelSpec = PanelSpec {
     pixels: UVec2::new(800, 800),
