@@ -54,8 +54,17 @@ const AUDIO_QUEUE: usize = 50;
 const VIDEO_QUEUE: usize = 4;
 /// A shared screen is 1080p and arrives faster than it is sent, so keep fewer.
 const SCREEN_QUEUE: usize = 2;
-/// How often a keyframe is forced while picture-loss requests are not wired.
+/// How often a keyframe is forced with nobody asking: the backstop for a loss the receiver
+/// never reports.
 const KEYFRAME_INTERVAL: Duration = Duration::from_secs(3);
+/// The least time between two keyframes when a receiver is the one asking.
+///
+/// A 720p camera keyframe at 1.5 Mbit/s is several times the size of a delta frame; a
+/// receiver that loses packets re-asks every RTT (tens of ms) until a keyframe lands. One
+/// answer per 500 ms is about the SFU's own retry pace, so a lost keyframe is retried
+/// quickly but a PLI storm cannot turn the stream into all keyframes. An ask refused by
+/// this gap is kept and answered when it ends.
+const MIN_KEYFRAME_GAP: Duration = Duration::from_millis(500);
 /// A drop or failure is logged the first time and then once per this many.
 const LOG_EVERY: u64 = 100;
 
@@ -374,6 +383,10 @@ struct VideoStage {
     size: (u32, u32),
     last_keyframe: Option<Instant>,
     last_encoded: Option<Instant>,
+    /// A receiver asked for a keyframe and none has gone out since.
+    keyframe_pending: bool,
+    keyframe_asks: u64,
+    keyframe_answers: u64,
 }
 
 /// The size `width`x`height` is sent at: itself, or shrunk to fit `max`.
@@ -393,10 +406,60 @@ impl VideoStage {
             size: (0, 0),
             last_keyframe: None,
             last_encoded: None,
+            keyframe_pending: false,
+            keyframe_asks: 0,
+            keyframe_answers: 0,
         }
     }
 
-    fn push(&mut self, frame: &VideoFrame, now: Instant) -> Encoded<(PlaintextMedia, bool)> {
+    fn note_ask(&mut self, asked: bool) {
+        if asked {
+            self.keyframe_pending = true;
+            self.keyframe_asks = self.keyframe_asks.saturating_add(1);
+            tracing::debug!(
+                track = self.profile.label,
+                asks = self.keyframe_asks,
+                "a receiver asked for a keyframe"
+            );
+        }
+    }
+
+    /// Whether the picture at `now` must be a keyframe: the timer is due, or a receiver asked
+    /// and [`MIN_KEYFRAME_GAP`] has passed. Records the answer.
+    fn keyframe_wanted(&mut self, now: Instant) -> bool {
+        let since = |gap| {
+            self.last_keyframe
+                .is_none_or(|at| now.saturating_duration_since(at) >= gap)
+        };
+        let due = since(KEYFRAME_INTERVAL);
+        let forced = self.keyframe_pending && since(MIN_KEYFRAME_GAP);
+        if !(due || forced) {
+            return false;
+        }
+        self.last_keyframe = Some(now);
+        if self.keyframe_pending {
+            self.keyframe_pending = false;
+            self.keyframe_answers = self.keyframe_answers.saturating_add(1);
+            tracing::info!(
+                track = self.profile.label,
+                forced,
+                asks = self.keyframe_asks,
+                answered = self.keyframe_answers,
+                "a receiver's keyframe request was honoured"
+            );
+        }
+        true
+    }
+
+    /// `asked`: a receiver wants a keyframe since the last picture. Recorded even when this
+    /// picture is dropped, so the ask outlives pacing.
+    fn push(
+        &mut self,
+        frame: &VideoFrame,
+        now: Instant,
+        asked: bool,
+    ) -> Encoded<(PlaintextMedia, bool)> {
+        self.note_ask(asked);
         let mut out = Encoded {
             packets: Vec::new(),
             failed: 0,
@@ -454,15 +517,12 @@ impl VideoStage {
                 }
             }
         }
+        let keyframe = self.keyframe_wanted(now);
         let Some(encoder) = self.encoder.as_mut() else {
             return out;
         };
-        let due = self
-            .last_keyframe
-            .is_none_or(|at| now.saturating_duration_since(at) >= KEYFRAME_INTERVAL);
-        if due {
+        if keyframe {
             encoder.request_keyframe();
-            self.last_keyframe = Some(now);
         }
         match VideoEncoder::encode(encoder, &picture) {
             Ok(frames) => {
@@ -514,11 +574,12 @@ fn run_video(
     let counters = counters(shared);
     let mut stage = VideoStage::new(profile);
     while let Some(frame) = queue.pop() {
-        if shared.writer().is_none() {
+        let Some(writer) = shared.writer() else {
             bump(&counters.skipped_unbound);
             continue;
-        }
-        let out = stage.push(&frame, Instant::now());
+        };
+        let asked = writer.take_keyframe_request(stage.profile.track);
+        let out = stage.push(&frame, Instant::now(), asked);
         counters
             .encode_failures
             .fetch_add(out.failed, Ordering::Relaxed);
@@ -839,11 +900,11 @@ mod tests {
     fn a_screen_picture_that_follows_too_soon_is_paced_out() {
         let mut stage = VideoStage::new(SCREEN_VIDEO);
         let start = Instant::now();
-        let first = stage.push(&picture(64, 48), start);
+        let first = stage.push(&picture(64, 48), start, false);
         assert!(!first.packets.is_empty(), "the first picture is sent");
-        let early = stage.push(&picture(64, 48), start + Duration::from_millis(16));
+        let early = stage.push(&picture(64, 48), start + Duration::from_millis(16), false);
         assert_eq!((early.packets.len(), early.paced), (0, 1));
-        let on_time = stage.push(&picture(64, 48), start + Duration::from_millis(70));
+        let on_time = stage.push(&picture(64, 48), start + Duration::from_millis(70), false);
         assert!(!on_time.packets.is_empty() && on_time.paced == 0);
     }
 
@@ -851,9 +912,72 @@ mod tests {
     fn the_camera_is_not_paced() {
         let mut stage = VideoStage::new(CAMERA_VIDEO);
         let start = Instant::now();
-        stage.push(&picture(64, 48), start);
-        let next = stage.push(&picture(64, 48), start + Duration::from_millis(1));
+        stage.push(&picture(64, 48), start, false);
+        let next = stage.push(&picture(64, 48), start + Duration::from_millis(1), false);
         assert_eq!(next.paced, 0);
+    }
+
+    /// Whether the 64x48 picture pushed at `at`, with `asked`, came out a keyframe.
+    fn sent_keyframe(stage: &mut VideoStage, at: Instant, asked: bool) -> bool {
+        stage
+            .push(&picture(64, 48), at, asked)
+            .packets
+            .iter()
+            .any(|(_, keyframe)| *keyframe)
+    }
+
+    #[test]
+    fn a_receiver_ask_forces_a_keyframe_before_the_timed_one() {
+        for profile in [CAMERA_VIDEO, SCREEN_VIDEO] {
+            let start = Instant::now();
+            let mut stage = VideoStage::new(profile);
+            assert!(sent_keyframe(&mut stage, start, false), "the first picture");
+            assert!(
+                !sent_keyframe(&mut stage, start + Duration::from_secs(1), false),
+                "{}: nothing asked, nothing forced",
+                profile.label
+            );
+            assert!(
+                sent_keyframe(&mut stage, start + Duration::from_secs(2), true),
+                "{}: an ask is answered at once",
+                profile.label
+            );
+        }
+    }
+
+    #[test]
+    fn a_storm_of_asks_yields_one_keyframe_per_gap() {
+        let start = Instant::now();
+        let mut stage = VideoStage::new(CAMERA_VIDEO);
+        sent_keyframe(&mut stage, start, false);
+        let at = |ms| start + Duration::from_millis(ms);
+        assert!(sent_keyframe(&mut stage, at(1_000), true));
+        for ms in [1_100, 1_200, 1_300, 1_499] {
+            assert!(
+                !sent_keyframe(&mut stage, at(ms), true),
+                "an ask {ms} ms in is inside the gap"
+            );
+        }
+        assert!(
+            sent_keyframe(&mut stage, at(1_500), false),
+            "the refused asks are answered once the gap ends"
+        );
+        assert!(
+            !sent_keyframe(&mut stage, at(1_600), false),
+            "and only once"
+        );
+    }
+
+    #[test]
+    fn an_ask_that_arrives_on_a_paced_out_picture_is_not_lost() {
+        let start = Instant::now();
+        let mut stage = VideoStage::new(SCREEN_VIDEO);
+        sent_keyframe(&mut stage, start, false);
+        let at = |ms| start + Duration::from_millis(ms);
+        assert!(!sent_keyframe(&mut stage, at(1_000), false));
+        let paced = stage.push(&picture(64, 48), at(1_010), true);
+        assert_eq!(paced.paced, 1, "this picture is thinned out");
+        assert!(sent_keyframe(&mut stage, at(1_100), false));
     }
 
     fn buffer(channels: u16) -> AudioFrame {
