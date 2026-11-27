@@ -264,3 +264,19 @@ they block.
 - The main checkout's target/ (40 GB) was not touched.
 - Your stash, the 009-0b-mutants and mut-confirm worktrees, and the main checkout's
   element-web-dist/ were not touched.
+
+## 6. Second overnight run, 2026-11-27 to 2026-11-28
+
+Three fixes, one at a time, each merged into local `main` by fast-forward. Nothing was pushed.
+
+### 6.1 Exit teardown
+
+- The abort you saw on close came from one path: the last `Arc<Inner>` of the client port,
+  dropped by Bevy on the main thread after the runtime stopped. 87ed3ea covers that path.
+- No other holder of a `matrix_sdk::Client` lives in the Bevy world. Every other clone
+  (`CallAccount`, `SessionWatch`, timelines) sits in a task on the executor.
+- When the executor stops, its workers drop those tasks with the runtime still in context.
+  A new test in `tests/executor_drop.rs` pins this down. It passed first time, so no code
+  changed.
+- Decided overnight, review: I could not run a signed-in exit, because that needs your
+  sign-in. Please close the app once after a call and check the terminal for a panic.
