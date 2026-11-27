@@ -60,6 +60,9 @@ exclude_re = [
     # The same for the wasm32 body of spawn_guarded in rooms.rs: compiled out here, the native
     # body is tested in that file's unit tests.
     "rooms\\.rs:278:5: replace spawn_guarded -> TaskGuard with Default::default\\(\\)",
+    # The wasm32 body of `boxed` in verification.rs: compiled out here, and its native twin
+    # (line 169) stays live and is tested through the state stream. Decided overnight, review.
+    "verification\\.rs:173:5: replace boxed",
 
     # elementium-codec
     # The guard in create_encoder picks between falling back to software and returning the
