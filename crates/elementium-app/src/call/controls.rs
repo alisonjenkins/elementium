@@ -382,7 +382,7 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
     /// # Errors
     /// [`ControlsError::ShareAudioNotOffered`] for a scope not in the choices, before anything
     /// stops; [`ControlsError::ShareAudio`] when the new audio will not start, and the share then
-    /// goes on without audio.
+    /// goes on without audio and the choices are read again.
     pub async fn set_share_audio<M, G, S>(
         &mut self,
         session: &mut CallSession<M, G, S>,
@@ -418,6 +418,8 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             Ok(None) => {}
             Err(error) => {
                 self.indicator.audio_ended();
+                // The stream may be gone: a browser replaces a tab's stream when it reloads.
+                self.share_audio_choices = backends.audio.choices(share.source());
                 return Err(ControlsError::ShareAudio(error));
             }
         }

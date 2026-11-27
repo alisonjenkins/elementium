@@ -61,10 +61,11 @@ fn tab(name: &str, stream: &str) -> AudioScope {
 }
 
 /// A window playing two streams, the second picked for the share. Records every capture it
-/// starts.
+/// starts; the streams it offers can be changed, as a browser does when it replaces a tab's.
 struct TwoStreams {
     inner: FakeShareAudio,
     started: Mutex<Vec<AudioScope>>,
+    offered: Mutex<Vec<AudioScope>>,
 }
 
 impl TwoStreams {
@@ -78,7 +79,12 @@ impl TwoStreams {
                 ..FakeShareAudio::default()
             },
             started: Mutex::new(Vec::new()),
+            offered: Mutex::new(vec![tab("Tab one", "11"), tab("Tab two", "12")]),
         }
+    }
+
+    fn offer(&self, streams: Vec<AudioScope>) {
+        *self.offered.lock().unwrap() = streams;
     }
 
     fn started(&self) -> Vec<AudioScope> {
@@ -96,7 +102,7 @@ impl ShareAudioBackend for TwoStreams {
     }
 
     fn choices(&self, _source: &ShareSource) -> Vec<AudioScope> {
-        vec![tab("Tab one", "11"), tab("Tab two", "12")]
+        self.offered.lock().unwrap().clone()
     }
 
     fn start(
@@ -257,6 +263,23 @@ async fn a_switch_that_cannot_capture_leaves_the_share_silent_and_says_why() {
     let status = controls.status();
     assert!(status.screen_live);
     assert!(status.screen_error.is_some());
+}
+
+#[tokio::test]
+async fn a_switch_that_fails_offers_the_streams_playing_now() {
+    let (mut session, mut controls, backend) = sharing().await;
+    backend.inner.start.set(ShareAudioError::ScopeUnavailable {
+        scope: tab("Tab one", "11"),
+    });
+    backend.offer(vec![tab("Tab one", "21")]);
+
+    let failed = switch(&mut session, &mut controls, tab("Tab one", "11")).await;
+
+    assert!(failed.is_err());
+    assert_eq!(
+        controls.status().screen_audio_choices,
+        [AudioScope::NoAudio, tab("Tab one", "21")]
+    );
 }
 
 #[tokio::test]
