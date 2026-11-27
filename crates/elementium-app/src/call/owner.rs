@@ -35,6 +35,7 @@ use super::controls::{CallControlRequest, CallControls, ControlsPlugin, Controls
 use super::keys::{KeyExchange, KeyState};
 use super::session::{CallSession, MembershipPort};
 use super::state::{CallError, CallState, JoiningProgress};
+use super::tiles::{TileRoster, TileTrack, tracks_of};
 use super::{CallJoinRequested, CallPlugin, CallStatus};
 use crate::runtime::AsyncBridge;
 
@@ -46,10 +47,12 @@ const NOW: Duration = Duration::ZERO;
 const SUBSCRIBED_TRACKS: [TrackKind; 2] = [TrackKind::Camera, TrackKind::Microphone];
 
 /// What a running call reports to the Bevy side.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct CallSnapshot {
     pub call: CallStatus,
     pub controls: ControlsStatus,
+    /// The session's video tracks, for [`TileRoster`]. Empty when there is no session.
+    pub tiles: Vec<TileTrack>,
 }
 
 #[derive(Debug, Default)]
@@ -145,6 +148,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
                 participants: distinct_participants(session),
             },
             controls: controls.status(),
+            tiles: tracks_of(session),
         });
     };
     status.set(joining(&room_id));
@@ -272,6 +276,7 @@ fn joining(room_id: &str) -> CallSnapshot {
             participants: 0,
         },
         controls: ControlsStatus::default(),
+        tiles: Vec::new(),
     }
 }
 
@@ -361,6 +366,7 @@ pub(crate) async fn fail_until_left(
     status.set(CallSnapshot {
         call: failed.clone(),
         controls: ControlsStatus::default(),
+        tiles: Vec::new(),
     });
     while let Some(request) = requests.next().await {
         if request == CallControlRequest::Leave {
@@ -373,6 +379,7 @@ pub(crate) async fn fail_until_left(
             ..failed
         },
         controls: ControlsStatus::default(),
+        tiles: Vec::new(),
     });
 }
 
@@ -426,7 +433,8 @@ impl Plugin for CallOwnerPlugin {
         if !app.is_plugin_added::<ControlsPlugin>() {
             app.add_plugins(ControlsPlugin);
         }
-        app.insert_resource(CallOwner::new(Arc::clone(&self.builder)))
+        app.init_resource::<TileRoster>()
+            .insert_resource(CallOwner::new(Arc::clone(&self.builder)))
             .add_systems(
                 Update,
                 (start_calls, forward_requests, publish_status).chain(),
@@ -491,6 +499,7 @@ fn publish_status(
     owner: Res<CallOwner>,
     mut call: ResMut<CallStatus>,
     mut controls: ResMut<ControlsStatus>,
+    mut roster: ResMut<TileRoster>,
     mut seen: Local<u64>,
 ) {
     let (revision, snapshot) = owner.status.read();
@@ -500,6 +509,10 @@ fn publish_status(
     *seen = revision;
     *call = snapshot.call;
     *controls = snapshot.controls;
+    // `set` marks the roster changed, so it runs only when the tracks differ.
+    if !roster.matches(&snapshot.tiles) {
+        roster.set(snapshot.tiles);
+    }
 }
 
 /// The call builder over the platform fakes, for headless tests and a build with no network.

@@ -15,8 +15,10 @@ use elementium_app::call::controls::{CallControlRequest, ControlsStatus};
 use elementium_app::call::owner::CallOwnerPlugin;
 use elementium_app::call::owner::fake::FakeCallBuilder;
 use elementium_app::call::state::CallState;
+use elementium_app::call::tiles::TileRoster;
 use elementium_app::call::{CallJoinRequested, CallStatus};
 use elementium_app::runtime::RuntimePlugin;
+use elementium_platform::call_media::TrackKind;
 
 const ROOM: &str = "!call:example.test";
 
@@ -127,4 +129,57 @@ fn a_second_join_while_in_a_call_is_ignored() {
     let call = status(&app);
     assert_eq!(call.room_id.as_deref(), Some(ROOM));
     assert_eq!(call.state, CallState::Connected);
+}
+
+fn roster_has_camera(w: &World, local: bool) -> bool {
+    w.resource::<TileRoster>()
+        .tracks()
+        .iter()
+        .any(|t| t.participant.is_none() == local && t.kind == TrackKind::Camera)
+}
+
+#[test]
+fn the_tile_roster_follows_the_call_and_empties_on_leave() {
+    let mut app = app();
+    assert!(app.world().resource::<TileRoster>().tracks().is_empty());
+    join(&mut app);
+    let tiled = run_until(&mut app, |w| {
+        roster_has_camera(w, true) && roster_has_camera(w, false)
+    });
+    assert!(
+        tiled,
+        "no local and remote camera tiles: {:?}",
+        app.world().resource::<TileRoster>().tracks()
+    );
+    assert!(
+        app.world()
+            .resource::<TileRoster>()
+            .tracks()
+            .iter()
+            .all(|t| matches!(t.kind, TrackKind::Camera | TrackKind::Screen)),
+        "only video tracks get tiles"
+    );
+
+    // A new snapshot with the same tracks must not mark the roster changed.
+    let before = app.world().resource_ref::<TileRoster>().last_changed();
+    app.world_mut()
+        .write_message(CallControlRequest::SetMuted(true));
+    assert!(
+        run_until(&mut app, |w| !w
+            .resource::<ControlsStatus>()
+            .microphone_live),
+        "the mute never reached the controls status"
+    );
+    assert_eq!(
+        app.world().resource_ref::<TileRoster>().last_changed(),
+        before,
+        "an unchanged track set must not touch the roster"
+    );
+
+    app.world_mut().write_message(CallControlRequest::Leave);
+    assert!(
+        run_until(&mut app, |w| w.resource::<TileRoster>().tracks().is_empty()),
+        "roster kept tracks after leaving: {:?}",
+        app.world().resource::<TileRoster>().tracks()
+    );
 }
