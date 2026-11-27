@@ -83,6 +83,8 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 | Web capture (fix) | `MediaStreamTrack::clone()` is the JS clone, which made a new live track. `capture_handle` used it, so a camera, mic or screen could stay in use after stopping. Fixed in d703866; there is no test, because a browser cannot list live clones |
 | Call plugins (gap 3) | `assembly::add_call_plugins` adds `CallPlugin`, `TilesPlugin` and `SharePlugin`. `TilesPlugin` is not inside `CallPlugin`, because it needs `Assets<Image>` and several tests run `CallPlugin` on `MinimalPlugins` |
 | Call diagnostics (gap 3) | Call lines go to their own ring of 360 lines, so a chatty log cannot push them out. Saved diagnostics include the call section. Native only: the browser build has its own diagnostics buffer and its `Logging::call_lines()` is empty |
+| Browser passphrase | The browser build asks for a passphrase before sign-in and opens the secret store with it; the passphrase is not kept. A passphrase given by test-control skips the prompt. The prompt takes the sign-in panel's place. Tested headless only: no browser run, and Argon2 may freeze the page before "Unlocking" paints |
+| Browser passphrase | "Forget saved sign-in" deletes only the secrets database, not the Matrix SDK store or session metadata, so a different account signing in afterwards may meet stale SDK data |
 
 ## 3. Known gaps
 
@@ -121,6 +123,8 @@ they block.
    cross-signing.
 8. The T121 tests were not run red before the code was written.
 9. `elementium-matrixrtc` is now a dependency of the app. Its wasm32 build was not checked.
+10. A browser reload still signs you out. `default_session_meta_path()` is `None` on wasm,
+    so the restore stops before it reads the secret store the passphrase opens.
 
 ## 4. Open tasks that need you or a quiet machine
 
