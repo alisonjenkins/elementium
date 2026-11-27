@@ -245,7 +245,7 @@ with continuous far-end video.
 - [x] T102 [P] [US2] Implement transport discovery in crates/elementium-matrixrtc/src/transports.rs
 - [x] T103 [US2] Define the SFU grant trait in crates/elementium-matrixrtc/src/sfu_grant.rs: it returns a LiveKit URL and JWT, and callers do not know which path ran (research R15)
 - [x] T178 [P] [US2] Implement the legacy grant path (OpenID `request_token`, then `/sfu/get`) behind the T103 trait in crates/elementium-matrixrtc/src/sfu_grant/legacy.rs
-- [ ] T179 [P] [US2] Implement the delegated grant path (MSC4533 token via the homeserver, MSC4515/MSC4519 discovery, MSC4195 delayed leave) behind the T103 trait in crates/elementium-matrixrtc/src/sfu_grant/delegated.rs
+- [x] T179 [P] [US2] Implement the delegated grant path (MSC4533 token via the homeserver, MSC4515/MSC4519 discovery, MSC4195 delayed leave) behind the T103 trait in crates/elementium-matrixrtc/src/sfu_grant/delegated.rs
 - [ ] T180 [US2] Implement path selection in crates/elementium-matrixrtc/src/sfu_grant/select.rs: prefer delegated when the homeserver advertises it, fall back to legacy otherwise, and log the path and the reason (constitution II)
 - [x] T104 [US2] Implement membership read, send, leave and (where supported) delayed leave in crates/elementium-matrixrtc/src/membership.rs
 - [x] T105 [US2] Implement `CallKeyRing` and encrypted to-device key send and receive in crates/elementium-matrixrtc/src/keys.rs
