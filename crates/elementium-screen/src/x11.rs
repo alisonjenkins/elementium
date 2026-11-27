@@ -15,9 +15,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use elementium_platform::{CaptureStartError, CaptureStopError, PickError};
+use elementium_platform::{CaptureEnd, CaptureStartError, CaptureStopError, PickError};
 use elementium_types::{CaptureSource, CaptureSourceKind, I420Frame};
 
+use crate::source_end::EndReason;
 use crate::traits::ScreenCapturer;
 
 /// X11 screen capturer using xcap.
@@ -28,6 +29,9 @@ pub struct X11Capturer {
     /// caller holding only a `VideoSource` (not this concrete type) can still learn the
     /// share has died; see that method's doc for why this indirection exists at all.
     failed: Arc<AtomicBool>,
+    /// Raised once, when [`end_reason`] decides the source is gone. A user-requested stop
+    /// never raises it.
+    end: CaptureEnd,
 }
 
 impl Default for X11Capturer {
@@ -42,7 +46,14 @@ impl X11Capturer {
         Self {
             active: Arc::new(AtomicBool::new(false)),
             failed: Arc::new(AtomicBool::new(false)),
+            end: CaptureEnd::default(),
         }
+    }
+
+    /// A clone of the flag raised when the captured source ends by itself.
+    #[must_use]
+    pub fn end_handle(&self) -> CaptureEnd {
+        self.end.clone()
     }
 
     /// Whether capture has failed sustainedly and will not recover on its own.
@@ -204,6 +215,7 @@ impl ScreenCapturer for X11Capturer {
         self.active.store(true, Ordering::Relaxed);
         let active = Arc::clone(&self.active);
         let failed = Arc::clone(&self.failed);
+        let end = self.end.clone();
         let source_id = source_id.to_owned();
 
         // Frame pump thread. `capture_monitor`/`capture_window` can still return `None`
@@ -229,7 +241,7 @@ impl ScreenCapturer for X11Capturer {
                         SourceIdKind::Window => capture_window(id),
                     };
 
-                    if let Some(frame) = capture_result {
+                    if let Ok(frame) = capture_result {
                         if consecutive_failures > 0 {
                             tracing::info!(
                                 source_id = %source_id,
@@ -239,7 +251,7 @@ impl ScreenCapturer for X11Capturer {
                         }
                         consecutive_failures = 0;
                         callback(frame);
-                    } else {
+                    } else if let Err(miss) = capture_result {
                         consecutive_failures = consecutive_failures.saturating_add(1);
                         // Throttled: this runs per frame (~30/s), and every X11 capture
                         // attempt failing while a monitor stays unplugged would flood the
@@ -252,14 +264,14 @@ impl ScreenCapturer for X11Capturer {
                                 "X11 capture attempt failed; the source may be gone"
                             );
                         }
-                        if consecutive_failures == SUSTAINED_FAILURE_THRESHOLD {
-                            tracing::error!(
-                                source_id = %source_id,
-                                consecutive_failures,
-                                "X11 capture has failed sustainedly; treating the source as \
-                                 gone"
-                            );
+                        // `active` is re-read so a stop that raced this miss is not
+                        // reported as the source ending.
+                        if !failed.load(Ordering::Relaxed)
+                            && active.load(Ordering::Relaxed)
+                            && let Some(reason) = end_reason(kind, miss, consecutive_failures)
+                        {
                             failed.store(true, Ordering::Relaxed);
+                            crate::source_end::signal(&end, reason);
                         }
                     }
 
@@ -290,6 +302,55 @@ impl ScreenCapturer for X11Capturer {
 /// enough that an unplugged monitor or a closed window is reported well within the length of
 /// time a user would notice a frozen share and start wondering why.
 const SUSTAINED_FAILURE_THRESHOLD: u32 = 90;
+
+/// Consecutive "the window is not listed" misses that mean the window was destroyed.
+///
+/// Decided overnight, review: three frames (~100ms) is long enough to ride out one
+/// enumeration racing a window being remapped, short enough that a closed window ends the
+/// share at once instead of freezing it for [`SUSTAINED_FAILURE_THRESHOLD`] frames.
+const WINDOW_GONE_THRESHOLD: u32 = 3;
+
+/// Why one frame could not be captured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameMiss {
+    /// The X server answered and does not list the source.
+    NotFound,
+    /// Anything else: no display, a failed `XGetImage`, a bad drawable.
+    Unavailable,
+}
+
+impl From<&CaptureStartError> for FrameMiss {
+    fn from(error: &CaptureStartError) -> Self {
+        match error {
+            CaptureStartError::SourceGone { .. } => Self::NotFound,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+/// Whether a run of misses means the source is gone, and why.
+///
+/// A window the server stops listing is gone quickly. Everything else, including a missing
+/// monitor (which a display reconfiguration can hide briefly), must fail for
+/// [`SUSTAINED_FAILURE_THRESHOLD`] frames first. Decided overnight, review.
+#[must_use]
+const fn end_reason(
+    kind: SourceIdKind,
+    last_miss: FrameMiss,
+    consecutive_failures: u32,
+) -> Option<EndReason> {
+    if matches!(
+        (kind, last_miss),
+        (SourceIdKind::Window, FrameMiss::NotFound)
+    ) && consecutive_failures >= WINDOW_GONE_THRESHOLD
+    {
+        Some(EndReason::WindowDestroyed)
+    } else if consecutive_failures >= SUSTAINED_FAILURE_THRESHOLD {
+        Some(EndReason::SustainedCaptureFailure)
+    } else {
+        None
+    }
+}
 
 /// How often a still-failing capture attempt gets logged, in frames.
 ///
@@ -531,15 +592,17 @@ fn frame_from_capture(image: xcap::image::RgbaImage) -> I420Frame {
 /// per-frame path inside an already-validated running loop, where a transient miss should
 /// skip a frame, not tear the share down. `start()` calls `find_monitor` directly instead,
 /// where the same failure has to be reported rather than swallowed.
-fn capture_monitor(target_id: u32) -> Option<I420Frame> {
-    let monitor = find_monitor(target_id).ok()?;
-    Some(frame_from_capture(monitor.capture_image().ok()?))
+fn capture_monitor(target_id: u32) -> Result<I420Frame, FrameMiss> {
+    let monitor = find_monitor(target_id).map_err(|e| FrameMiss::from(&e))?;
+    let image = monitor.capture_image().map_err(|_| FrameMiss::Unavailable)?;
+    Ok(frame_from_capture(image))
 }
 
 /// Capture a single frame from a window by id. Same reasoning as `capture_monitor`.
-fn capture_window(target_id: u32) -> Option<I420Frame> {
-    let window = find_window(target_id).ok()?;
-    Some(frame_from_capture(window.capture_image().ok()?))
+fn capture_window(target_id: u32) -> Result<I420Frame, FrameMiss> {
+    let window = find_window(target_id).map_err(|e| FrameMiss::from(&e))?;
+    let image = window.capture_image().map_err(|_| FrameMiss::Unavailable)?;
+    Ok(frame_from_capture(image))
 }
 
 /// Screen capture through `xcap`, as a platform backend.
@@ -592,7 +655,8 @@ impl elementium_platform::ScreenCaptureBackend for X11ScreenBackend {
             | elementium_platform::ShareSource::Window { id, .. }) = &source;
             let mut capturer = X11Capturer::new();
             capturer.start(id, crate::traits::video_callback(sink))?;
-            Ok(elementium_platform::CaptureHandle::new(move || capturer.stop()))
+            let end = capturer.end_handle();
+            Ok(elementium_platform::CaptureHandle::new(move || capturer.stop()).with_end(end))
         })
     }
 }
@@ -610,8 +674,8 @@ mod tests {
     /// failed `.id()` lookup silently matched whichever source came first).
     #[test]
     fn capture_functions_return_none_without_a_real_target() {
-        assert!(capture_monitor(u32::MAX).is_none());
-        assert!(capture_window(u32::MAX).is_none());
+        assert!(capture_monitor(u32::MAX).is_err());
+        assert!(capture_window(u32::MAX).is_err());
     }
 
     /// Companion to the above: the same "no display" condition must not be swallowed by
@@ -728,6 +792,53 @@ mod tests {
         assert!(parse_source_id("bogus-1").is_err());
     }
 
+    #[test]
+    fn a_window_the_server_no_longer_lists_ends_after_a_short_run() {
+        use EndReason::{SustainedCaptureFailure, WindowDestroyed};
+        let window = SourceIdKind::Window;
+        assert_eq!(
+            end_reason(window, FrameMiss::NotFound, WINDOW_GONE_THRESHOLD - 1),
+            None
+        );
+        assert_eq!(
+            end_reason(window, FrameMiss::NotFound, WINDOW_GONE_THRESHOLD),
+            Some(WindowDestroyed)
+        );
+        assert_eq!(
+            end_reason(window, FrameMiss::Unavailable, WINDOW_GONE_THRESHOLD),
+            None
+        );
+        assert_eq!(
+            end_reason(window, FrameMiss::Unavailable, SUSTAINED_FAILURE_THRESHOLD),
+            Some(SustainedCaptureFailure)
+        );
+    }
+
+    #[test]
+    fn a_monitor_only_ends_after_sustained_failure() {
+        let monitor = SourceIdKind::Monitor;
+        for miss in [FrameMiss::NotFound, FrameMiss::Unavailable] {
+            assert_eq!(end_reason(monitor, miss, SUSTAINED_FAILURE_THRESHOLD - 1), None);
+            assert_eq!(
+                end_reason(monitor, miss, SUSTAINED_FAILURE_THRESHOLD),
+                Some(EndReason::SustainedCaptureFailure)
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_source_is_not_found_and_other_start_errors_are_unavailable() {
+        let gone = CaptureStartError::SourceGone { source_id: "window-1".to_owned() };
+        assert_eq!(FrameMiss::from(&gone), FrameMiss::NotFound);
+        assert_eq!(FrameMiss::from(&CaptureStartError::Unsupported), FrameMiss::Unavailable);
+    }
+
+    #[test]
+    fn a_fresh_capturer_has_not_ended() {
+        let capturer = X11Capturer::new();
+        assert!(!capturer.end_handle().is_signalled());
+    }
+
     /// S1 regression: before this, a per-frame capture failure (a monitor unplugged, a
     /// window closed mid-share) was `.ok()?`-swallowed with no counter, no log, and nothing
     /// for `source_died()` in the consuming pipeline to observe -- a screen share went dark
@@ -770,7 +881,7 @@ mod tests {
         // must be what flips the flag, not any single one of them.
         let mut consecutive_failures: u32 = 0;
         for _ in 0..SUSTAINED_FAILURE_THRESHOLD {
-            assert!(capture_monitor(u32::MAX).is_none(), "no real display exists in CI");
+            assert!(capture_monitor(u32::MAX).is_err(), "no real display exists in CI");
             consecutive_failures = consecutive_failures.saturating_add(1);
             if consecutive_failures == SUSTAINED_FAILURE_THRESHOLD {
                 handle.store(true, Ordering::Relaxed);
