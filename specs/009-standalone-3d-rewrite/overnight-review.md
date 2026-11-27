@@ -29,6 +29,8 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 | Share (T121–T126) | `scope_label` duplicates `scope_name` |
 | Client mutants | Two hanging mutants (diff.rs:112, verification.rs:107) are left as timeouts, not excluded |
 | R12 | No debug-info change was kept. Every setup gained under 20% |
+| Web build (T138) | `just web-check` passes. For the app, `future_not_send` and `arc_with_non_send_sync` are allowed by `-A` flags in the recipe, to keep target cfgs out of the source outside platform.rs. The client crate allows them in its lib.rs on wasm32 instead |
+| Web build (T138) | The client still has 5 per-function `future_not_send` allows that the crate-wide one makes redundant |
 
 ## 3. Known gaps
 
