@@ -1,15 +1,21 @@
 //! The view: draws the call bar on a texture-backed quad. Needs the render plugins.
 
 use bevy::prelude::*;
-use bevy::ui::UiTargetCamera;
+use bevy::ui::{ComputedNode, UiGlobalTransform, UiTargetCamera};
+use bevy::window::PrimaryWindow;
 
-use super::{CallBarAction, CallBarNotice, join_hint, view_model};
+use super::{
+    CallBarAction, CallBarClick, CallBarHitAreas, CallBarNotice, CallBarTarget, join_hint,
+    view_model,
+};
 use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
 use crate::client_bridge::RoomOpenState;
 use crate::share::indicator::{ShareIndicator, ShareIndicatorState};
 use crate::ui::layout;
-use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel};
+use crate::ui::panel::{
+    Panel, PanelQuad, PanelSpec, ensure_scene_camera, panel_pixel, spawn_panel,
+};
 
 const PANEL: PanelSpec = layout::CALL_BAR;
 
@@ -46,7 +52,13 @@ impl Plugin for CallBarViewPlugin {
         app.add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
             .add_systems(
                 Update,
-                (show_buttons, show_lines, show_join_hint, show_when_in_call),
+                (
+                    show_buttons,
+                    show_lines,
+                    show_join_hint,
+                    show_when_in_call,
+                    (publish_hit_areas, pointer_click).chain(),
+                ),
             );
     }
 }
@@ -227,5 +239,64 @@ fn show_when_in_call(
         if *visibility != wanted {
             *visibility = wanted;
         }
+    }
+}
+
+/// Where the buttons and the join hint are drawn, from the UI layout. Hidden nodes and an empty
+/// hint are left out, so a click on blank bar does nothing.
+fn publish_hit_areas(
+    quads: Query<&Visibility, With<CallBarQuad>>,
+    buttons: Query<(&BarButton, &Node, &ComputedNode, &UiGlobalTransform)>,
+    hint: Query<(&Text, &ComputedNode, &UiGlobalTransform), With<JoinHintText>>,
+    mut areas: ResMut<CallBarHitAreas>,
+) {
+    let shown = quads
+        .iter()
+        .any(|visibility| *visibility != Visibility::Hidden);
+    let mut found = Vec::new();
+    if shown {
+        let rect = |computed: &ComputedNode, transform: &UiGlobalTransform| {
+            Rect::from_center_size(transform.translation, computed.size())
+        };
+        for (button, node, computed, transform) in &buttons {
+            if node.display != Display::None {
+                found.push((CallBarTarget::Button(button.0), rect(computed, transform)));
+            }
+        }
+        for (text, computed, transform) in &hint {
+            if !text.0.is_empty() {
+                found.push((CallBarTarget::JoinHint, rect(computed, transform)));
+            }
+        }
+    }
+    if areas.0 != found {
+        areas.0 = found;
+    }
+}
+
+/// Turns a left click on the bar's quad into a [`CallBarClick`]: the cursor's ray, cut with the
+/// quad's plane, in the panel's pixels.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn pointer_click(
+    mouse: Res<ButtonInput<MouseButton>>,
+    window: Query<&Window, With<PrimaryWindow>>,
+    camera: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+    mut clicks: MessageWriter<CallBarClick>,
+) {
+    if !mouse.just_pressed(MouseButton::Left) {
+        return;
+    }
+    let (Ok(window), Ok((camera, transform))) = (window.single(), camera.single()) else {
+        return;
+    };
+    let Some(cursor) = window.cursor_position() else {
+        return;
+    };
+    let Ok(ray) = camera.viewport_to_world(transform, cursor) else {
+        return;
+    };
+    if let Some(point) = panel_pixel(&PANEL, ray) {
+        clicks.write(CallBarClick(point));
     }
 }
