@@ -422,3 +422,40 @@ async fn join_and_leave_are_refused_in_the_wrong_state() {
     ));
     assert_eq!(session.state(), &CallState::Connected);
 }
+
+#[tokio::test]
+async fn a_track_can_be_unpublished_and_published_again_mid_call() {
+    let (mut session, _rig) = rig();
+    session.join(NOW).await.unwrap();
+
+    session.unpublish(TrackKind::Microphone).await.unwrap();
+    assert_eq!(session.state(), &CallState::Connected);
+    let kinds: Vec<_> = session.published().iter().map(|(k, _)| *k).collect();
+    assert_eq!(kinds, [TrackKind::Camera]);
+
+    let id = session.publish(TrackKind::Microphone).await.unwrap();
+    assert!(
+        session
+            .published()
+            .contains(&(TrackKind::Microphone, id.clone()))
+    );
+    assert_eq!(
+        session.publish(TrackKind::Microphone).await.unwrap(),
+        id,
+        "publishing a published kind is idempotent"
+    );
+    session.unpublish(TrackKind::Screen).await.unwrap();
+}
+
+#[tokio::test]
+async fn publishing_needs_a_connection_and_a_refusal_keeps_the_list() {
+    let (mut session, rig) = rig();
+    let early = session.publish(TrackKind::Microphone).await;
+    assert!(matches!(early, Err(CallSessionError::NoMedia { .. })));
+
+    session.join(NOW).await.unwrap();
+    rig.fake.session.set(SessionError::Closed);
+    let refused = session.unpublish(TrackKind::Camera).await;
+    assert!(matches!(refused, Err(CallSessionError::Unpublish { .. })));
+    assert_eq!(session.published().len(), 2);
+}
