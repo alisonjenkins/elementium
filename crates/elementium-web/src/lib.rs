@@ -1,6 +1,8 @@
 //! Browser implementations of the platform traits: secret store, devices, screen
 //! capture, call media, stats, frame E2EE, and tracing.
 
+#[cfg(target_arch = "wasm32")]
+pub mod browser_pump;
 pub mod constraints;
 pub mod devices;
 pub mod diagnostics_buffer;
