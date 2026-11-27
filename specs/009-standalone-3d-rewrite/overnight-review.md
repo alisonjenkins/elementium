@@ -104,14 +104,17 @@ they block.
    `{room_id}-sub-video` buffer is still written for the examples and tests that read it,
    which copies each decoded frame once more (~3.5 MB at 720p). `RoomEvent::TrackSubscribed`
    still carries empty sids.
-3. Tiles never spawn in the real app. `TilesPlugin` is now added (merge ceeb60d), but
-   nothing in the call owner calls `TileRoster::set`, so the roster stays empty.
-4. The Linux capture backends now raise `CaptureEnd` (merge of `009-capture-end`): X11 after
-   a window is unlisted for 3 frames or capture fails for 90, Wayland when the PipeWire
-   stream enters its error state. Still open: the portal session's `Closed` signal and a
-   PipeWire stream that goes `Unconnected` without an error are not observed, so those still
-   freeze. Share sinks are not fed to the transport, and nothing in the app polls for the
-   end of a share.
+3. Tiles now follow the call (merge 28364c8). `CallSnapshot` carries the session's video
+   tracks and the owner sets `TileRoster` when they change. Still open: a remote
+   participant who leaves is not unsubscribed, so their tile stays until the call ends.
+   `CallSnapshot` no longer derives `PartialEq`/`Eq`, because `FrameSlot` has neither.
+4. The Linux capture backends raise `CaptureEnd`: X11 after a window is unlisted for 3
+   frames or capture fails for 90; Wayland when the PipeWire stream errors or drops to
+   `Unconnected`, or the portal session sends `Closed` (merge 2ffae8d). The `Unconnected`
+   change is in elementium-media, so camera capture treats it as failed too (decided
+   overnight, review). A lost D-Bus connection does not end a share. None of the Wayland
+   paths has been seen against a live session. Still open: share sinks are not fed to the
+   transport, and nothing in the app polls for the end of a share.
 5. Key exchange is wired (merge 179a30f): keys go out Olm-encrypted to one device each and
    are taken only from decrypted events. Still open: the call session does not wire
    `Reconnect` or handle `Reconnecting`. `CallSession::join` publishes tracks before our key
