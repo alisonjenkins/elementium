@@ -574,22 +574,24 @@ fn handle_write_audio(
 }
 
 /// How often a connection reports its video counters (contract: call-diagnostics.md).
-pub(crate) const DIAGNOSTICS_INTERVAL: Duration = Duration::from_secs(10);
+pub const DIAGNOSTICS_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Emits the `call-diagnostics` lines for one peer connection: one per track every
 /// [`DIAGNOSTICS_INTERVAL`], and one more per track when the connection ends.
 ///
 /// Carries counts, rates and codec names only. Nothing here can see a key, a token or an
 /// SDP, so the line cannot leak one.
-pub(crate) struct DiagnosticsReporter {
+pub struct DiagnosticsReporter {
     pc_id: String,
     diagnostics: Arc<crate::video_pipeline::PcDiagnostics>,
     window_start: Instant,
     previous: HashMap<MediaTrackKey, crate::video_pipeline::OutboundVideoSnapshot>,
+    previous_inbound: HashMap<String, crate::video_pipeline::InboundVideoSnapshot>,
 }
 
 impl DiagnosticsReporter {
-    pub(crate) fn new(
+    #[must_use]
+    pub fn new(
         pc_id: String,
         diagnostics: Arc<crate::video_pipeline::PcDiagnostics>,
         now: Instant,
@@ -599,12 +601,13 @@ impl DiagnosticsReporter {
             diagnostics,
             window_start: now,
             previous: HashMap::new(),
+            previous_inbound: HashMap::new(),
         }
     }
 
     /// Emit if a full interval has passed since the last report. Cheap enough to call on
     /// every I/O loop iteration.
-    pub(crate) fn tick(&mut self, now: Instant) {
+    pub fn tick(&mut self, now: Instant) {
         if now.saturating_duration_since(self.window_start) >= DIAGNOSTICS_INTERVAL {
             self.emit(now, false);
         }
@@ -636,6 +639,8 @@ impl DiagnosticsReporter {
                 fps_sent = rates.fps_sent,
                 encrypt_failures = snapshot.encrypt_failures,
                 write_failures = snapshot.write_failures,
+                packet_loss_pct = snapshot.link.packet_loss_pct,
+                rtt_ms = snapshot.link.rtt_ms,
                 encoder_kind = snapshot.encoder_kind.as_deref(),
                 "call-diagnostics"
             );
@@ -643,6 +648,8 @@ impl DiagnosticsReporter {
         }
 
         for (mid, snapshot) in self.diagnostics.inbound_snapshots() {
+            let earlier = self.previous_inbound.remove(&mid).unwrap_or_default();
+            let fps_shown = crate::video_pipeline::fps_shown_since(&snapshot, &earlier, window);
             tracing::info!(
                 scope = "inbound_video",
                 pc_id = %self.pc_id,
@@ -654,9 +661,55 @@ impl DiagnosticsReporter {
                 decrypt_failures_no_key = snapshot.decrypt_failures_no_key,
                 decrypt_failures_bad_key = snapshot.decrypt_failures_bad_key,
                 keyframe_requests_sent = snapshot.keyframe_requests_sent,
+                fps_shown,
+                jitter_ms = snapshot.link.jitter_ms,
+                packet_loss_pct = snapshot.link.packet_loss_pct,
+                "call-diagnostics"
+            );
+            self.previous_inbound.insert(mid, snapshot);
+        }
+
+        let mut outbound_audio = self.diagnostics.outbound_audio_snapshots();
+        outbound_audio.sort_by_key(|(key, _)| audio_source_label(*key));
+        for (key, snapshot) in outbound_audio {
+            tracing::info!(
+                scope = "outbound_audio",
+                pc_id = %self.pc_id,
+                source = snapshot.source.as_deref().unwrap_or_else(|| audio_source_label(key)),
+                final_report,
+                frames_captured = snapshot.frames_captured,
+                frames_encoded = snapshot.frames_encoded,
+                encrypt_failures = snapshot.encrypt_failures,
+                write_failures = snapshot.write_failures,
+                capture_overruns = snapshot.capture_overruns,
+                packet_loss_pct = snapshot.link.packet_loss_pct,
+                rtt_ms = snapshot.link.rtt_ms,
                 "call-diagnostics"
             );
         }
+
+        for (mid, snapshot) in self.diagnostics.inbound_audio_snapshots() {
+            tracing::info!(
+                scope = "inbound_audio",
+                pc_id = %self.pc_id,
+                mid = %mid,
+                final_report,
+                frames_received = snapshot.frames_received,
+                frames_decoded = snapshot.frames_decoded,
+                playout_underruns = snapshot.playout_underruns,
+                jitter_ms = snapshot.link.jitter_ms,
+                packet_loss_pct = snapshot.link.packet_loss_pct,
+                "call-diagnostics"
+            );
+        }
+    }
+}
+
+fn audio_source_label(key: MediaTrackKey) -> &'static str {
+    if key == MediaTrackKey::screen_share_audio() {
+        "screen_audio"
+    } else {
+        "microphone"
     }
 }
 

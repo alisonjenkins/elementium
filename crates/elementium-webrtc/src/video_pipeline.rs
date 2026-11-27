@@ -17,6 +17,9 @@ use tokio::sync::mpsc;
 use elementium_codec::{NegotiatedDecoder, VideoCodec, VideoDecoder};
 use elementium_types::MediaTrackKey;
 
+use crate::audio_pipeline::{
+    InboundAudioCounters, InboundAudioSnapshot, OutboundAudioCounters, OutboundAudioSnapshot,
+};
 use crate::engine::VideoFrameBuffer;
 use crate::peer_connection::PcEvent;
 
@@ -145,6 +148,9 @@ impl VideoPipeline {
                                     } else {
                                         buf.insert(track_key.clone(), rgba_frame);
                                     }
+                                    if let Some(d) = &diagnostics {
+                                        d.inbound(&mid).record_shown();
+                                    }
                                 }
                             }
                         }
@@ -185,12 +191,50 @@ impl VideoPipeline {
 /// a keyframe within 1 s".
 pub const KEYFRAME_ANSWER_WINDOW: Duration = Duration::from_secs(1);
 
+/// What the far end's RTCP says about the path a track travels, as the call-diagnostics
+/// contract names it. Every field is `None` until a report arrives: an unmeasured link is
+/// not a clean one.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LinkHealth {
+    pub packet_loss_pct: Option<f64>,
+    pub rtt_ms: Option<u64>,
+    pub jitter_ms: Option<f64>,
+}
+
+impl LinkHealth {
+    /// Convert the units RTCP reports in (loss as a `0.0..=1.0` fraction, jitter in RTP clock
+    /// ticks) into the contract's percent and milliseconds.
+    ///
+    /// `clock_rate_hz` is the track's RTP clock (90 kHz video, 48 kHz Opus); a zero clock
+    /// leaves jitter unknown rather than dividing by it.
+    #[must_use]
+    pub fn from_rtcp(
+        loss_fraction: Option<f32>,
+        rtt: Option<Duration>,
+        jitter_rtp: Option<u32>,
+        clock_rate_hz: u32,
+    ) -> Self {
+        Self {
+            packet_loss_pct: loss_fraction.map(|f| round_hundredths(f64::from(f * 100.0))),
+            rtt_ms: rtt.and_then(|d| u64::try_from(d.as_millis()).ok()),
+            jitter_ms: jitter_rtp
+                .filter(|_| clock_rate_hz > 0)
+                .map(|j| round_hundredths(f64::from(j) * 1000.0 / f64::from(clock_rate_hz))),
+        }
+    }
+}
+
+/// Two decimals is far finer than RTCP's own resolution, and keeps `f32` noise out of the log.
+fn round_hundredths(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
 /// What the wire saw of one outbound video track, cumulative since the track began.
 ///
 /// Fields that nothing feeds are `None`, not zero: "this path does not count that" and
 /// "it happened zero times" are different answers, and a diagnostics line that conflates
 /// them sends the investigator after a fault that is not there.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct OutboundVideoSnapshot {
     pub frames_captured: Option<u64>,
     pub frames_encoded: Option<u64>,
@@ -206,6 +250,8 @@ pub struct OutboundVideoSnapshot {
     pub encrypt_failures: u64,
     pub write_failures: u64,
     pub encoder_kind: Option<String>,
+    /// Loss and round trip from the SFU's receiver reports.
+    pub link: LinkHealth,
 }
 
 /// Rates over one reporting window, from two cumulative snapshots.
@@ -235,13 +281,28 @@ impl OutboundVideoSnapshot {
     }
 }
 
+/// Frames per second shown between two snapshots, `None` when no renderer has reported.
+#[must_use]
+pub fn fps_shown_since(
+    now: &InboundVideoSnapshot,
+    earlier: &InboundVideoSnapshot,
+    window: Duration,
+) -> Option<f64> {
+    let secs = window.as_secs_f64();
+    let shown = now.frames_shown?;
+    if secs <= 0.0 {
+        return Some(0.0);
+    }
+    Some(u64_to_f64(shown.saturating_sub(earlier.frames_shown.unwrap_or(0))) / secs)
+}
+
 /// Counts are far below 2^52, so the conversion is exact for any call that fits in a day.
 #[allow(clippy::as_conversions, clippy::cast_precision_loss)]
 const fn u64_to_f64(n: u64) -> f64 {
     n as f64
 }
 
-fn bump_optional(counter: &mut Option<u64>) {
+pub(crate) fn bump_optional(counter: &mut Option<u64>) {
     *counter = Some(counter.unwrap_or(0).saturating_add(1));
 }
 
@@ -291,6 +352,11 @@ impl OutboundVideoCounters {
 
     pub fn record_write_failure(&self) {
         self.with(|i| i.snapshot.write_failures = i.snapshot.write_failures.saturating_add(1));
+    }
+
+    /// The SFU's latest receiver report for this track.
+    pub fn set_link(&self, link: LinkHealth) {
+        self.with(|i| i.snapshot.link = link);
     }
 
     /// A receiver asked this track for a keyframe.
@@ -351,11 +417,16 @@ pub enum DecryptFailure {
 /// `frames_decoded` is `None` until a decoder that reports to these counters has run: the
 /// `LiveKit` subscriber path decodes in `room.rs` and does not, and a zero there would read
 /// as "decoded nothing".
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct InboundVideoSnapshot {
     pub frames_received: u64,
     pub frames_decrypted: u64,
     pub frames_decoded: Option<u64>,
+    /// Frames handed to the display; `None` until a renderer reports. Decoded-but-not-shown
+    /// is a different fault from not decoded.
+    pub frames_shown: Option<u64>,
+    /// Jitter and loss from our own receiver reports for this track.
+    pub link: LinkHealth,
     pub decrypt_failures_no_key: u64,
     pub decrypt_failures_bad_key: u64,
     pub keyframe_requests_sent: u64,
@@ -386,6 +457,15 @@ impl InboundVideoCounters {
         self.with(|s| bump_optional(&mut s.frames_decoded));
     }
 
+    pub fn record_shown(&self) {
+        self.with(|s| bump_optional(&mut s.frames_shown));
+    }
+
+    /// The receive path's latest numbers for this track.
+    pub fn set_link(&self, link: LinkHealth) {
+        self.with(|s| s.link = link);
+    }
+
     pub fn record_decrypt_failure(&self, why: DecryptFailure) {
         self.with(|s| {
             let counter = match why {
@@ -414,6 +494,8 @@ impl InboundVideoCounters {
 pub struct PcDiagnostics {
     outbound: Mutex<HashMap<MediaTrackKey, Arc<OutboundVideoCounters>>>,
     inbound: Mutex<HashMap<String, Arc<InboundVideoCounters>>>,
+    outbound_audio: Mutex<HashMap<MediaTrackKey, Arc<OutboundAudioCounters>>>,
+    inbound_audio: Mutex<HashMap<String, Arc<InboundAudioCounters>>>,
 }
 
 impl PcDiagnostics {
@@ -433,6 +515,45 @@ impl PcDiagnostics {
             .lock()
             .map(|mut m| Arc::clone(m.entry(mid.to_owned()).or_default()))
             .unwrap_or_default()
+    }
+
+    /// The counters for an outbound audio track, created on first use.
+    #[must_use]
+    pub fn outbound_audio(&self, key: MediaTrackKey) -> Arc<OutboundAudioCounters> {
+        self.outbound_audio
+            .lock()
+            .map(|mut m| Arc::clone(m.entry(key).or_default()))
+            .unwrap_or_default()
+    }
+
+    /// The counters for an inbound audio track, created on first use.
+    #[must_use]
+    pub fn inbound_audio(&self, mid: &str) -> Arc<InboundAudioCounters> {
+        self.inbound_audio
+            .lock()
+            .map(|mut m| Arc::clone(m.entry(mid.to_owned()).or_default()))
+            .unwrap_or_default()
+    }
+
+    /// Every outbound audio track's totals so far.
+    #[must_use]
+    pub fn outbound_audio_snapshots(&self) -> Vec<(MediaTrackKey, OutboundAudioSnapshot)> {
+        self.outbound_audio
+            .lock()
+            .map(|m| m.iter().map(|(k, c)| (*k, c.snapshot())).collect())
+            .unwrap_or_default()
+    }
+
+    /// Every inbound audio track's totals so far, ordered by `mid`.
+    #[must_use]
+    pub fn inbound_audio_snapshots(&self) -> Vec<(String, InboundAudioSnapshot)> {
+        let mut all: Vec<_> = self
+            .inbound_audio
+            .lock()
+            .map(|m| m.iter().map(|(k, c)| (k.clone(), c.snapshot())).collect())
+            .unwrap_or_default();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
     }
 
     /// Every outbound track's totals so far.

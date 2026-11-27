@@ -2129,6 +2129,7 @@ fn handle_str0m_event(pc: &mut PeerConnectionInner, event: Event) -> Option<Wire
         }
         Event::MediaData(data) => media_data_event(pc, &data),
         Event::MediaEgressStats(stats) => {
+            record_egress_link_health(pc, &stats);
             pc.egress_stats.insert(stats.mid, stats.clone());
             Some(egress_stats_event(&pc.id, &stats))
         }
@@ -2137,6 +2138,7 @@ fn handle_str0m_event(pc: &mut PeerConnectionInner, event: Event) -> Option<Wire
         // sizing. Recorded here so `getStats()` has real inbound numbers to report;
         // storing it is the whole fix, no event needs to travel further.
         Event::MediaIngressStats(stats) => {
+            record_ingress_link_health(pc, &stats);
             pc.ingress_stats.insert(stats.mid, stats);
             None
         }
@@ -2236,6 +2238,61 @@ fn note_diagnostic_event(pc: &PeerConnectionInner, event: Event) {
         other => {
             tracing::info!(pc_id = %pc.id, event = ?other, "Unhandled str0m event");
         }
+    }
+}
+
+/// RTP clock rates (RFC 7587 section 4 for Opus, RFC 6386 and RFC 6184 for video): jitter
+/// arrives in ticks of these.
+const AUDIO_CLOCK_HZ: u32 = 48_000;
+const VIDEO_CLOCK_HZ: u32 = 90_000;
+
+/// Feed the SFU's receiver report for one of our tracks into the call-diagnostics counters.
+fn record_egress_link_health(pc: &PeerConnectionInner, stats: &str0m::stats::MediaEgressStats) {
+    let Some(key) = pc
+        .send_mids
+        .iter()
+        .find_map(|(key, mid)| (*mid == stats.mid).then_some(*key))
+    else {
+        return;
+    };
+    let kind = mid_kind(pc, stats.mid);
+    let clock = if kind == Some("audio") {
+        AUDIO_CLOCK_HZ
+    } else {
+        VIDEO_CLOCK_HZ
+    };
+    let link = crate::video_pipeline::LinkHealth::from_rtcp(
+        stats.loss,
+        stats.rtt,
+        stats.remote.as_ref().map(|r| r.jitter),
+        clock,
+    );
+    if kind == Some("audio") {
+        pc.diagnostics.outbound_audio(key).set_link(link);
+    } else {
+        pc.diagnostics.outbound(key).set_link(link);
+    }
+}
+
+/// Feed what our own receiver reports say about one inbound track into the counters.
+fn record_ingress_link_health(pc: &PeerConnectionInner, stats: &str0m::stats::MediaIngressStats) {
+    let mid = stats.mid.to_string();
+    if mid_kind(pc, stats.mid) == Some("audio") {
+        let link = crate::video_pipeline::LinkHealth::from_rtcp(
+            stats.loss,
+            stats.rtt,
+            Some(stats.jitter),
+            AUDIO_CLOCK_HZ,
+        );
+        pc.diagnostics.inbound_audio(&mid).set_link(link);
+    } else {
+        let link = crate::video_pipeline::LinkHealth::from_rtcp(
+            stats.loss,
+            stats.rtt,
+            Some(stats.jitter),
+            VIDEO_CLOCK_HZ,
+        );
+        pc.diagnostics.inbound(&mid).set_link(link);
     }
 }
 
