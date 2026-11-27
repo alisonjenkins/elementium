@@ -297,8 +297,7 @@ impl LiveKitRoom {
         // freshly-constructed `SignalClient` that nothing else could have touched. That
         // was an invariant, not a possible failure, and is now expressed by the type
         // signature instead of a branch that could never be taken.
-        let (signal_client, mut signal_rx) = match SignalClient::connect(sfu_url, token).await
-        {
+        let (signal_client, mut signal_rx) = match SignalClient::connect(sfu_url, token).await {
             Ok(v) => v,
             Err(e) => {
                 tracing::error!(reason = %e, "signaling connect failed");
@@ -683,6 +682,11 @@ impl LiveKitRoom {
         self.media_tx.clone()
     }
 
+    /// Where the SFU's keyframe asks (PLI/FIR) for our published video land.
+    #[must_use]
+    pub fn keyframe_requests(&self) -> Arc<elementium_platform::call_media::KeyframeRequests> {
+        Arc::clone(&self.transport.keyframes)
+    }
 
     /// Send a media command to the transport (audio/video data).
     ///
@@ -867,7 +871,12 @@ fn send_room_event(tx: &mpsc::UnboundedSender<RoomEvent>, event: RoomEvent) {
             codec,
             encrypted,
         } => {
-            tracing::info!(room_id, codec, encrypted, "publish codec changed by the SFU");
+            tracing::info!(
+                room_id,
+                codec,
+                encrypted,
+                "publish codec changed by the SFU"
+            );
         }
         RoomEvent::ActiveSpeakersChanged { room_id, speakers } => {
             tracing::debug!(room_id = %room_id, speakers = ?speakers, "active speakers changed");
@@ -1633,8 +1642,8 @@ mod media_forwarder_tests {
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
 mod signaling_error_tests {
-    use crate::error::{SignalingError, SignalingOperation, WebRtcError};
     use crate::e2ee_io::EncryptionPolicy;
+    use crate::error::{SignalingError, SignalingOperation, WebRtcError};
     use crate::livekit::signaling::SignalError;
     use elementium_types::CorrelationId;
     use std::collections::HashMap;

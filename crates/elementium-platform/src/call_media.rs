@@ -1,6 +1,7 @@
 //! The seam between call logic (`MatrixRTC`, keys, participants) and the media transport.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use elementium_types::{PlaintextMedia, VideoFrame};
@@ -284,6 +285,49 @@ pub trait MediaWriter: MaybeSend + MaybeSync {
     /// [`WriteError::Full`] when the transport is behind, [`WriteError::Closed`] once the
     /// session is gone.
     fn write(&self, track: TrackKind, media: PlaintextMedia) -> Result<(), WriteError>;
+
+    /// Whether a receiver asked for a keyframe of `track` since the last call, clearing the
+    /// ask. Requests that arrive close together coalesce into one `true`.
+    ///
+    /// Transports that never hear a request keep the default, which is always `false`.
+    fn take_keyframe_request(&self, _track: TrackKind) -> bool {
+        false
+    }
+}
+
+/// Keyframe asks from receivers (RTCP PLI/FIR), one latch per published video track.
+///
+/// The transport thread sets a latch; the capture thread that encodes the track takes it.
+/// Neither waits on the other, so a burst of asks costs one atomic store each.
+#[derive(Debug, Default)]
+pub struct KeyframeRequests {
+    camera: AtomicBool,
+    screen: AtomicBool,
+}
+
+impl KeyframeRequests {
+    const fn latch(&self, track: TrackKind) -> Option<&AtomicBool> {
+        match track {
+            TrackKind::Camera => Some(&self.camera),
+            TrackKind::Screen => Some(&self.screen),
+            TrackKind::Microphone | TrackKind::ScreenAudio => None,
+        }
+    }
+
+    /// Record that a receiver wants a keyframe of `track`. Returns `false`, recording
+    /// nothing, for an audio track: it has no keyframes.
+    pub fn request(&self, track: TrackKind) -> bool {
+        self.latch(track).is_some_and(|latch| {
+            latch.store(true, Ordering::Release);
+            true
+        })
+    }
+
+    /// Whether a request is waiting for `track`; clears it.
+    pub fn take(&self, track: TrackKind) -> bool {
+        self.latch(track)
+            .is_some_and(|latch| latch.swap(false, Ordering::AcqRel))
+    }
 }
 
 /// A joined call's media transport.
@@ -399,4 +443,41 @@ pub trait CallMediaBackend: MaybeSend + MaybeSync {
     ///
     /// [`ConnectError`]; `Unauthorized` when the SFU rejects the grant.
     fn connect(&self, sfu: SfuGrant) -> BoxFuture<'_, Result<Box<dyn MediaSession>, ConnectError>>;
+}
+
+#[cfg(test)]
+mod keyframe_request_tests {
+    use super::{KeyframeRequests, TrackKind};
+
+    #[test]
+    fn a_request_is_taken_once() {
+        let requests = KeyframeRequests::default();
+        assert!(requests.request(TrackKind::Camera));
+        assert!(requests.take(TrackKind::Camera), "the ask is waiting");
+        assert!(!requests.take(TrackKind::Camera), "taking cleared it");
+    }
+
+    #[test]
+    fn requests_that_pile_up_coalesce_into_one() {
+        let requests = KeyframeRequests::default();
+        requests.request(TrackKind::Screen);
+        requests.request(TrackKind::Screen);
+        assert!(requests.take(TrackKind::Screen));
+        assert!(!requests.take(TrackKind::Screen));
+    }
+
+    #[test]
+    fn tracks_do_not_share_a_latch() {
+        let requests = KeyframeRequests::default();
+        requests.request(TrackKind::Camera);
+        assert!(!requests.take(TrackKind::Screen));
+        assert!(requests.take(TrackKind::Camera));
+    }
+
+    #[test]
+    fn audio_has_no_keyframes() {
+        let requests = KeyframeRequests::default();
+        assert!(!requests.request(TrackKind::Microphone));
+        assert!(!requests.take(TrackKind::Microphone));
+    }
 }

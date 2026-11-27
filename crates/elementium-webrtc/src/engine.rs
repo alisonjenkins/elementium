@@ -1094,6 +1094,7 @@ pub struct LiveKitMediaSession {
 /// Hands encoded frames to the room's media forwarder without waiting for it.
 struct LiveKitWriter {
     media: mpsc::Sender<IoCommand>,
+    keyframes: Arc<platform::KeyframeRequests>,
 }
 
 impl platform::MediaWriter for LiveKitWriter {
@@ -1113,6 +1114,10 @@ impl platform::MediaWriter for LiveKitWriter {
             mpsc::error::TrySendError::Full(_) => platform::WriteError::Full,
             mpsc::error::TrySendError::Closed(_) => platform::WriteError::Closed,
         })
+    }
+
+    fn take_keyframe_request(&self, track: platform::TrackKind) -> bool {
+        self.keyframes.take(track)
     }
 }
 
@@ -1174,6 +1179,7 @@ impl LiveKitMediaSession {
         let video = room.video_router();
         let writer = Arc::new(LiveKitWriter {
             media: room.media_sender(),
+            keyframes: room.keyframe_requests(),
         });
         let mut state = SessionState {
             participants: room
@@ -1378,8 +1384,9 @@ fn inbound_stats(track: &crate::livekit::InboundTrack) -> platform::InboundTrack
 mod media_writer_tests {
     use super::{IoCommand, LiveKitWriter};
     use elementium_codec::VideoCodec;
-    use elementium_platform::call_media::{MediaWriter, TrackKind, WriteError};
+    use elementium_platform::call_media::{KeyframeRequests, MediaWriter, TrackKind, WriteError};
     use elementium_types::{MediaTrackKey, PlaintextMedia};
+    use std::sync::Arc;
     use tokio::sync::mpsc;
 
     fn media() -> PlaintextMedia {
@@ -1389,7 +1396,10 @@ mod media_writer_tests {
     #[test]
     fn audio_goes_to_the_microphone_track_and_video_in_the_published_codec() {
         let (tx, mut rx) = mpsc::channel(4);
-        let writer = LiveKitWriter { media: tx };
+        let writer = LiveKitWriter {
+            media: tx,
+            keyframes: Arc::default(),
+        };
         writer.write(TrackKind::Microphone, media()).expect("room");
         writer.write(TrackKind::Camera, media()).expect("room");
 
@@ -1404,9 +1414,25 @@ mod media_writer_tests {
     }
 
     #[test]
+    fn the_writer_hands_out_a_keyframe_ask_the_transport_latched() {
+        let keyframes = Arc::<KeyframeRequests>::default();
+        let writer = LiveKitWriter {
+            media: mpsc::channel(1).0,
+            keyframes: Arc::clone(&keyframes),
+        };
+        assert!(!writer.take_keyframe_request(TrackKind::Camera));
+        keyframes.request(TrackKind::Camera);
+        assert!(writer.take_keyframe_request(TrackKind::Camera));
+        assert!(!writer.take_keyframe_request(TrackKind::Camera));
+    }
+
+    #[test]
     fn a_full_queue_reports_full_and_a_gone_forwarder_reports_closed() {
         let (tx, rx) = mpsc::channel(1);
-        let writer = LiveKitWriter { media: tx };
+        let writer = LiveKitWriter {
+            media: tx,
+            keyframes: Arc::default(),
+        };
         writer.write(TrackKind::Microphone, media()).expect("room");
         assert_eq!(
             writer.write(TrackKind::Microphone, media()),
@@ -1799,6 +1825,7 @@ mod livekit_session_tests {
             video: Arc::default(),
             writer: Arc::new(LiveKitWriter {
                 media: mpsc::channel(1).0,
+                keyframes: Arc::default(),
             }),
         };
         (tx, session)
