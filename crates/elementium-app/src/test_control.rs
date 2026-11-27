@@ -22,7 +22,9 @@
 //! | `frames`    | `clear` (bool, default false)         | [`FrameStats`] of the frames since the last clear |
 //! | `join`      | `room_id`                             | `room_id`, once the call is connected |
 //! | `leave`     | none                                  | nothing more, once the call has ended |
-//! | `media_state` | none                                | a [`MediaSnapshot`]: `joined`, `call`, `room_id`, `microphone` and `camera` (`published` or `muted`), `participants` |
+//! | `start_screen_share` | none                           | nothing more, once the share is published (a `test-control` build with synthetic media shares a generated picture and tone; no portal opens) |
+//! | `stop_screen_share` | none                            | nothing more, once the share is unpublished |
+//! | `media_state` | none                                | a [`MediaSnapshot`]: `joined`, `call`, `room_id`, `microphone`, `camera` and `screen` (`published` or `muted`), `participants` |
 //!
 //! A reply is `{"ok":true,...}` or `{"ok":false,"error":"<text>"}`. A command that waits
 //! (sign in, open, send, join, leave) gives up after [`COMMAND_TIMEOUT`] with an error reply.
@@ -197,6 +199,12 @@ pub enum ControlError {
     NotInCall,
     #[error("joining the call in room {room_id} failed: {reason}")]
     JoinFailed { room_id: String, reason: String },
+    #[error("a screen share is already live")]
+    AlreadySharing,
+    #[error("no screen share is live")]
+    NotSharing,
+    #[error("the screen share did not start: {reason}")]
+    ScreenShare { reason: String },
     #[error("recovery is already being set up or restored")]
     RecoveryBusy,
     #[error("recovery failed: {0}")]
@@ -243,6 +251,10 @@ pub enum Command {
     },
     /// Leave the current call, waiting until it has ended.
     Leave,
+    /// Start a screen share in the current call, waiting until it is published.
+    StartScreenShare,
+    /// Stop the screen share, waiting until it is unpublished.
+    StopScreenShare,
     /// The call and media state.
     MediaState,
 }
@@ -259,6 +271,8 @@ impl Command {
             Self::RestoreRecovery { .. } => "restore_recovery",
             Self::Join { .. } => "join",
             Self::Leave => "leave",
+            Self::StartScreenShare => "start_screen_share",
+            Self::StopScreenShare => "stop_screen_share",
             Self::MediaState => "media_state",
         }
     }
@@ -371,6 +385,8 @@ pub fn parse_request(line: &str, token: &str) -> Result<Command, ControlError> {
             Ok(Command::Join { room_id })
         }
         Some("leave") => Ok(Command::Leave),
+        Some("start_screen_share") => Ok(Command::StartScreenShare),
+        Some("stop_screen_share") => Ok(Command::StopScreenShare),
         Some("media_state") => Ok(Command::MediaState),
         Some("frames") => {
             let FramesBody { clear } = serde_json::from_str(line).map_err(|e| malformed(&e))?;
@@ -625,6 +641,8 @@ pub struct MediaSnapshot {
     pub microphone: &'static str,
     /// `published` while capturing and sending, else `muted`.
     pub camera: &'static str,
+    /// `published` while a screen share is capturing and sending, else `muted`.
+    pub screen: &'static str,
     /// Remote participants whose tracks are subscribed.
     pub participants: usize,
 }
@@ -648,6 +666,7 @@ pub fn media_snapshot(world: &World) -> MediaSnapshot {
         },
         microphone: published_name(controls.microphone_live),
         camera: published_name(controls.camera_live),
+        screen: published_name(controls.screen_live),
         participants: call.participants,
     }
 }
@@ -729,6 +748,8 @@ enum Wait {
     Send { sent_before: u64 },
     Join { room_id: String },
     Leave,
+    StartScreenShare,
+    StopScreenShare,
 }
 
 struct Waiter {
@@ -833,6 +854,28 @@ fn start_leave(world: &mut World) -> Result<Started, ControlError> {
     Ok(Started::Wait(Wait::Leave))
 }
 
+fn start_screen_share(world: &mut World) -> Result<Started, ControlError> {
+    if world.resource::<CallStatus>().state != CallState::Connected {
+        return Err(ControlError::NotInCall);
+    }
+    let mut controls = world.resource_mut::<ControlsStatus>();
+    if controls.screen_live {
+        return Err(ControlError::AlreadySharing);
+    }
+    // The last attempt's reason must not be read as this one's.
+    controls.screen_error = None;
+    world.write_message(CallControlRequest::StartScreenShare);
+    Ok(Started::Wait(Wait::StartScreenShare))
+}
+
+fn stop_screen_share(world: &mut World) -> Result<Started, ControlError> {
+    if !world.resource::<ControlsStatus>().screen_live {
+        return Err(ControlError::NotSharing);
+    }
+    world.write_message(CallControlRequest::StopScreenShare);
+    Ok(Started::Wait(Wait::StopScreenShare))
+}
+
 fn start(world: &mut World, command: Command) -> Result<Started, ControlError> {
     let (signed_out, signing_in) = match world.resource::<AuthState>() {
         AuthState::SignedOut => (true, false),
@@ -864,6 +907,8 @@ fn start(world: &mut World, command: Command) -> Result<Started, ControlError> {
         )),
         Command::Join { room_id } => start_join(world, signed_in, room_id),
         Command::Leave => start_leave(world),
+        Command::StartScreenShare => start_screen_share(world),
+        Command::StopScreenShare => stop_screen_share(world),
         Command::SetupRecovery { passphrase } => {
             if !signed_in {
                 return Err(ControlError::NotSignedIn);
@@ -963,6 +1008,18 @@ fn poll_join(world: &World, seen_busy: &mut bool, room_id: &str) -> Option<Reply
     }
 }
 
+fn poll_share_started(world: &World) -> Option<Reply> {
+    let controls = world.resource::<ControlsStatus>();
+    if controls.screen_live {
+        return Some(Ok(json!({})));
+    }
+    controls.screen_error.as_ref().map(|reason| {
+        Err(ControlError::ScreenShare {
+            reason: reason.clone(),
+        })
+    })
+}
+
 /// Settle the waiter if the client has finished, or it has timed out. `None` keeps waiting.
 fn poll_waiter(world: &World, waiter: &mut Waiter) -> Option<Reply> {
     let settled = match &waiter.wait {
@@ -1030,6 +1087,10 @@ fn poll_waiter(world: &World, waiter: &mut Waiter) -> Option<Reply> {
         Wait::Join { room_id } => poll_join(world, &mut waiter.seen_busy, room_id),
         Wait::Leave => {
             (world.resource::<CallStatus>().state == CallState::Idle).then(|| Ok(json!({})))
+        }
+        Wait::StartScreenShare => poll_share_started(world),
+        Wait::StopScreenShare => {
+            (!world.resource::<ControlsStatus>().screen_live).then(|| Ok(json!({})))
         }
         Wait::Send { sent_before } => {
             let outgoing = world.resource::<OutgoingState>();

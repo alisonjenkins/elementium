@@ -862,7 +862,7 @@ fn submit_returns_a_oneshot(world: &mut World) -> oneshot::Receiver<Reply> {
 mod call {
     use super::*;
     use elementium_app::call::controls::{
-        CallControlRequest, CallControls, ControlsPlugin, ControlsStatus,
+        CallControlRequest, CallControls, ControlsPlugin, ControlsStatus, ScreenBackends,
     };
     use elementium_app::call::session::{CallSession, CallSessionConfig, MembershipPort};
     use elementium_app::call::state::ReconnectPolicy;
@@ -871,9 +871,12 @@ mod call {
     use elementium_matrixrtc::sfu_grant::{
         GrantRequest, Jwt, SfuGrant as GrantReply, SfuGrantError, SfuGrantProvider,
     };
+    use elementium_platform::PickError;
     use elementium_platform::call_media::TrackKind;
     use elementium_platform::capture::{AudioFrameSink, VideoFrameSink};
-    use elementium_platform::fake::{FakeAudioDevices, FakeCallMedia, FakeCamera};
+    use elementium_platform::fake::{
+        FakeAudioDevices, FakeCallMedia, FakeCamera, FakeScreenCapture, FakeShareAudio,
+    };
 
     const NOW: Duration = Duration::ZERO;
     const CALL_ROOM: &str = "!call:example.org";
@@ -940,20 +943,25 @@ mod call {
             }
         }
         for request in requests.read() {
-            owner
-                .runtime
-                .block_on(
-                    owner
-                        .controls
-                        .apply(&mut owner.session, request.clone(), NOW),
-                )
-                .unwrap();
+            let applied = owner.runtime.block_on(owner.controls.apply(
+                &mut owner.session,
+                request.clone(),
+                NOW,
+            ));
+            // A share that does not start is reported in the status, not a failure of the owner.
+            if *request != CallControlRequest::StartScreenShare {
+                applied.unwrap();
+            }
         }
         call.state = owner.session.state().clone();
         *controls = owner.controls.status();
     }
 
     fn app_with_call(fail_grant: bool) -> App {
+        app_with_call_and_screen(fail_grant, Arc::new(FakeScreenCapture::default()))
+    }
+
+    fn app_with_call_and_screen(fail_grant: bool, screen: Arc<FakeScreenCapture>) -> App {
         let mut app = signed_in_app(&fake());
         app.add_plugins((CallPlugin, ControlsPlugin));
         let audio_sink: AudioFrameSink = Arc::new(|_frame| {});
@@ -980,7 +988,12 @@ mod call {
                 FakeCamera::default(),
                 audio_sink,
                 video_sink,
-            ),
+            )
+            .with_screen_sinks(Arc::new(|_frame| {}), Arc::new(|_frame| {}))
+            .with_screen_backends(ScreenBackends {
+                capture: screen,
+                audio: Arc::new(FakeShareAudio::default()),
+            }),
         };
         app.world_mut().insert_non_send(owner);
         app.add_systems(Update, drive);
@@ -1058,6 +1071,55 @@ mod call {
         assert_eq!(state["camera"], json!("muted"));
         // A second call can follow.
         run(&mut app, join_command()).unwrap();
+    }
+
+    #[test]
+    fn screen_share_commands_parse() {
+        let start = json!({"token": TOKEN, "cmd": "start_screen_share"}).to_string();
+        assert!(matches!(parse(&start).unwrap(), Command::StartScreenShare));
+        let stop = json!({"token": TOKEN, "cmd": "stop_screen_share"}).to_string();
+        assert!(matches!(parse(&stop).unwrap(), Command::StopScreenShare));
+    }
+
+    #[test]
+    fn a_share_starts_shows_in_media_state_and_stops() {
+        let mut app = app_with_call(false);
+        assert_eq!(
+            run(&mut app, Command::StartScreenShare).unwrap_err(),
+            ControlError::NotInCall
+        );
+        run(&mut app, join_command()).unwrap();
+        assert_eq!(
+            run(&mut app, Command::StopScreenShare).unwrap_err(),
+            ControlError::NotSharing
+        );
+        assert_eq!(media(&mut app)["screen"], json!("muted"));
+
+        run(&mut app, Command::StartScreenShare).unwrap();
+        assert_eq!(media(&mut app)["screen"], json!("published"));
+        assert_eq!(
+            run(&mut app, Command::StartScreenShare).unwrap_err(),
+            ControlError::AlreadySharing
+        );
+
+        run(&mut app, Command::StopScreenShare).unwrap();
+        assert_eq!(media(&mut app)["screen"], json!("muted"));
+    }
+
+    #[test]
+    fn a_share_the_picker_cancels_answers_with_the_reason() {
+        let screen = Arc::new(FakeScreenCapture::default());
+        let mut app = app_with_call_and_screen(false, Arc::clone(&screen));
+        run(&mut app, join_command()).unwrap();
+        screen.pick.set(PickError::Cancelled);
+        let error = run(&mut app, Command::StartScreenShare).unwrap_err();
+        assert!(
+            matches!(&error, ControlError::ScreenShare { reason } if reason.contains("closed the screen picker")),
+            "{error:?}"
+        );
+        assert_eq!(media(&mut app)["screen"], json!("muted"));
+        // The reason is forgotten by the next try, which now succeeds.
+        run(&mut app, Command::StartScreenShare).unwrap();
     }
 
     #[test]
