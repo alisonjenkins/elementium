@@ -18,7 +18,10 @@
 //! VP8) and writes to the session's transport; see `media_pipeline`. A test build with
 //! synthetic media also swaps the audio output for a null sink, so a call never opens a speaker.
 //!
-//! Not wired yet: screen share frames, and remote audio is decoded and played by the room, not
+//! Decided overnight, review: the controls also get the pipeline's screen sinks, so a share
+//! started with them is encoded and sent; nothing in the app starts a share yet (no UI request).
+//!
+//! Not wired yet: remote audio is decoded and played by the room, not
 //! by the call layer, so it has no counters on the app's diagnostics line.
 
 use std::sync::Arc;
@@ -229,6 +232,8 @@ fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> O
     };
     let audio_sink: AudioFrameSink = pipeline.audio_sink();
     let video_sink: VideoFrameSink = pipeline.video_sink();
+    let screen_sink: VideoFrameSink = pipeline.screen_sink();
+    let screen_audio_sink: AudioFrameSink = pipeline.screen_audio_sink();
     Some(CallParts {
         session: CallSession::new(
             Traced::new(LiveKitCallMedia::default(), id.clone()),
@@ -249,6 +254,7 @@ fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> O
             audio_sink,
             video_sink,
         )
+        .with_screen_sinks(screen_sink, screen_audio_sink)
         .with_media_tap(pipeline),
         participants,
         keys,
