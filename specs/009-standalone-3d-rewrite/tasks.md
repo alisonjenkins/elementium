@@ -238,6 +238,7 @@ with continuous far-end video.
 - [ ] T098 [P] [US2] Test that each media-health field in contracts/call-diagnostics.md (fps, PLI rate, jitter, loss, RTT, audio underruns and overruns) is emitted with the right value from a scripted stream, in crates/elementium-webrtc/tests/media_health.rs
 - [ ] T099 [P] [US2] Test that join, publish, subscribe and key exchange each open a span with the call's and track's correlation ids, in crates/elementium-app/tests/call_spans.rs
 - [ ] T100 [US2] Write headless Bevy tests for video tiles and call controls (mute, camera, device change, leave) against the fakes, in crates/elementium-app/tests/call_ui.rs
+- [ ] T181 [P] [US2] Test that audio capture overruns and playout underruns raised in elementium-media reach the `outbound_audio` and `inbound_audio` call-diagnostics fields, using the fake mic and a starved playout buffer, in crates/elementium-webrtc/tests/media_health.rs (added 2026-11-27, decided overnight, review)
 
 ### Implementation for User Story 2
 
@@ -256,6 +257,7 @@ with continuous far-end video.
 - [ ] T110 [P] [US2] Add mute, camera on and off, and device change (FR-015) in crates/elementium-app/src/call/controls.rs
 - [ ] T111 [P] [US2] Emit the per-call diagnostics line from contracts/call-diagnostics.md in crates/elementium-app/src/call/diagnostics.rs
 - [ ] T112 [US2] Add the media-health fields from contracts/call-diagnostics.md in crates/elementium-webrtc/src/video_pipeline.rs, crates/elementium-webrtc/src/audio_pipeline.rs and crates/elementium-webrtc/src/peer_connection.rs (FR-025)
+- [ ] T182 [US2] Call `record_capture_overrun`, `record_playout_underrun` and the outbound audio frame counters from crates/elementium-media/src/audio_capture.rs and crates/elementium-media/src/audio_playback.rs, so real calls report them (depends on T112, T181)
 - [ ] T113 [US2] Include recent calls' diagnostics lines in the export in crates/elementium-app/src/diagnostics_export.rs
 - [ ] T114 [P] [US2] Tell the user whose media cannot be shown when a participant uses an unsupported codec or encryption setting, in crates/elementium-app/src/call/unsupported.rs
 - [ ] T115 [US2] Extend the test control interface with join, leave and media state in crates/elementium-app/src/test_control.rs, and drive it from frontend/tests/matrixrtc/elementium-app.ts
