@@ -478,12 +478,14 @@ where
     }
 
     /// Stops sending `track` mid-call; the call stays up. Unpublishing a kind that is not
-    /// published does nothing.
+    /// published does nothing, except that a reconnect no longer puts it back: while the call is
+    /// reconnecting nothing is published, and the kinds waiting to be restored are dropped here.
     ///
     /// # Errors
     /// [`CallSessionError::NoMedia`] without a media session, or
     /// [`CallSessionError::Unpublish`] when the transport refuses; the track then stays listed.
     pub async fn unpublish(&mut self, track: TrackKind) -> Result<(), CallSessionError> {
+        self.to_republish.retain(|kind| *kind != track);
         let Some(position) = self.published.iter().position(|(kind, _)| *kind == track) else {
             return Ok(());
         };
