@@ -131,6 +131,8 @@ pub enum CallCamera {
 impl CallCamera {
     /// The platform camera, or the generated one when [`synthetic_requested`].
     #[must_use]
+    // Only `const`-able when the synthetic branch is compiled out.
+    #[cfg_attr(not(feature = "test-control"), expect(clippy::missing_const_for_fn))]
     pub fn from_env() -> Self {
         #[cfg(feature = "test-control")]
         if synthetic_requested() {
