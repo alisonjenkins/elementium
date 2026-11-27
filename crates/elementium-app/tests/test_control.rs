@@ -16,20 +16,27 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
+use bevy::time::TimeUpdateStrategy;
 use elementium_app::client_bridge::{
     AuthState, ClientHandle, OutgoingState, RoomOpenState, TimelineState,
 };
-use elementium_app::client_port::FakePort;
+use elementium_app::client_port::{
+    AccountInfo, ClientPort, ClientPortError, FakePort, OpenedRoom, PasswordSignIn, SsoSignIn,
+    TimelineUpdate, VerificationCommand, VerificationUpdate,
+};
 use elementium_app::runtime::RuntimePlugin;
 use elementium_app::test_control::{
-    ADDR_ENV, Command, ConfigError, ControlError, Reply, StateSnapshot, TOKEN_ENV,
+    ADDR_ENV, COMMAND_TIMEOUT, Command, ConfigError, ControlError, Reply, StateSnapshot, TOKEN_ENV,
     TestControlConfig, TestControlEndpoint, TestControlPlugin, decryption_name, frame_stats,
     parse_request, render, snapshot, submit,
 };
 use elementium_app::ui::ChatLogicPlugin;
 use elementium_app::ui::room_list::RoomSelection;
 use elementium_client::fake::{FakeClient, Operation};
-use elementium_client::{Membership, RecoveryStatus, RoomSummary, UnreadCounts};
+use elementium_client::{
+    EncryptionStatus, ListDiff, Membership, RecoveryKey, RecoveryStatus, RoomSummary, UnreadCounts,
+};
+use elementium_platform::BoxFuture;
 use futures_channel::oneshot;
 use serde_json::{Value, json};
 
@@ -326,6 +333,14 @@ fn frame_stats_of_nothing_is_zero_and_skips_non_finite_values() {
     let stats = frame_stats(&[f64::NAN, 16.0, f64::INFINITY]);
     assert_eq!(stats.frames, 1);
     assert!((stats.max_ms - 16.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_zero_length_frame_reports_zero_fps() {
+    let stats = frame_stats(&[0.0]);
+    assert_eq!(stats.frames, 1);
+    assert!(stats.fps_mean.abs() < f64::EPSILON, "{}", stats.fps_mean);
+    assert!(stats.fps_worst.abs() < f64::EPSILON, "{}", stats.fps_worst);
 }
 
 #[test]
@@ -719,6 +734,121 @@ fn the_plugin_without_configuration_listens_on_nothing() {
     app.add_plugins((MinimalPlugins, RuntimePlugin, TestControlPlugin::default()));
     app.update();
     assert!(app.world().get_resource::<TestControlEndpoint>().is_none());
+}
+
+/// A client whose password sign-in never answers, so the command waits until its deadline.
+/// Every other call goes to the fake.
+struct SilentSignIn(FakePort);
+
+impl ClientPort for SilentSignIn {
+    fn sign_in_password(
+        &self,
+        _request: PasswordSignIn,
+    ) -> BoxFuture<'static, Result<AccountInfo, ClientPortError>> {
+        Box::pin(std::future::pending::<Result<AccountInfo, ClientPortError>>())
+    }
+
+    fn sign_in_sso(
+        &self,
+        request: SsoSignIn,
+    ) -> BoxFuture<'static, Result<AccountInfo, ClientPortError>> {
+        self.0.sign_in_sso(request)
+    }
+
+    fn restore_session(&self) -> BoxFuture<'static, Result<AccountInfo, ClientPortError>> {
+        self.0.restore_session()
+    }
+
+    fn start_room_list(&self) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        self.0.start_room_list()
+    }
+
+    fn poll_room_list(&self) -> Option<Vec<ListDiff<RoomSummary>>> {
+        self.0.poll_room_list()
+    }
+
+    fn open_room(
+        &self,
+        room_id: String,
+    ) -> BoxFuture<'static, Result<OpenedRoom, ClientPortError>> {
+        self.0.open_room(room_id)
+    }
+
+    fn poll_timeline(&self) -> Option<TimelineUpdate> {
+        self.0.poll_timeline()
+    }
+
+    fn send_text(
+        &self,
+        room_id: String,
+        body: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        self.0.send_text(room_id, body)
+    }
+
+    fn encryption_status(&self) -> BoxFuture<'static, Result<EncryptionStatus, ClientPortError>> {
+        self.0.encryption_status()
+    }
+
+    fn start_verification(&self) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        self.0.start_verification()
+    }
+
+    fn verification_command(
+        &self,
+        command: VerificationCommand,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        self.0.verification_command(command)
+    }
+
+    fn poll_verification(&self) -> Option<VerificationUpdate> {
+        self.0.poll_verification()
+    }
+
+    fn setup_recovery(
+        &self,
+        passphrase: Option<RecoveryKey>,
+    ) -> BoxFuture<'static, Result<RecoveryKey, ClientPortError>> {
+        self.0.setup_recovery(passphrase)
+    }
+
+    fn restore_recovery(
+        &self,
+        key: RecoveryKey,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        self.0.restore_recovery(key)
+    }
+}
+
+#[test]
+fn a_timed_out_command_names_itself() {
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        RuntimePlugin,
+        ChatLogicPlugin,
+        TestControlPlugin::new(config()),
+    ))
+    .insert_resource(ClientHandle::new(Arc::new(SilentSignIn(FakePort::new(
+        fake(),
+    )))))
+    // Each update moves the real clock forward by a third of the deadline, so no test sleeps.
+    .insert_resource(TimeUpdateStrategy::ManualDuration(COMMAND_TIMEOUT / 3));
+    // The first update only sets the clock's baseline; the deadline is counted from here.
+    app.update();
+    let mut answer = submit(app.world_mut(), parse(&sign_in_line()).unwrap());
+    for _ in 0..2 {
+        app.update();
+        assert!(
+            answer.try_recv().unwrap().is_none(),
+            "the command was answered before its deadline"
+        );
+    }
+    app.update();
+    assert_eq!(
+        answer.try_recv().unwrap(),
+        Some(Err(ControlError::TimedOut { command: "sign_in" }))
+    );
 }
 
 // Keep `oneshot` in the public contract of `submit`.
