@@ -211,13 +211,9 @@ fn circle(size: f32) -> Node {
     reason = "f32 layout has no overflow to guard"
 )]
 fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool) {
-    let status = row.status.map(|status| {
-        (
-            Text::new(status),
-            font(NOTE_FONT),
-            TextColor(MUTED_TEXT),
-        )
-    });
+    let status = row
+        .status
+        .map(|status| (Text::new(status), font(NOTE_FONT), TextColor(MUTED_TEXT)));
     if !first {
         let mut line = rows.spawn(Node {
             flex_direction: FlexDirection::Column,
@@ -381,7 +377,11 @@ fn show_room_avatar(
     letter.0 = initial(&view.title);
 }
 
-type Note = Or<(With<NoticeText>, With<SendNoticeText>, With<DiagnosticsText>)>;
+type Note = Or<(
+    With<NoticeText>,
+    With<SendNoticeText>,
+    With<DiagnosticsText>,
+)>;
 
 /// A note with nothing to say takes no room, so the composer sits at the foot of the card.
 fn collapse_empty_notes(mut notes: Query<(&Text, &mut Node), (Note, Changed<Text>)>) {

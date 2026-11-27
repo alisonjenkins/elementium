@@ -99,7 +99,10 @@ mod tests {
 
     #[test]
     fn an_id_keeps_its_avatar_colour_and_ids_spread_over_the_palette() {
-        assert_eq!(avatar_color("!a:example.org"), avatar_color("!a:example.org"));
+        assert_eq!(
+            avatar_color("!a:example.org"),
+            avatar_color("!a:example.org")
+        );
         let used: std::collections::HashSet<_> = (0..60)
             .map(|n| format!("!room{n}:example.org"))
             .map(|id| AVATAR_COLORS.iter().position(|c| *c == avatar_color(&id)))

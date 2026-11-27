@@ -347,13 +347,20 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(auth)
             .add_systems(Update, show_only_when_signed_out);
-        let prism = app.world_mut().spawn((SignedOutOnly, Visibility::Inherited)).id();
+        let prism = app
+            .world_mut()
+            .spawn((SignedOutOnly, Visibility::Inherited))
+            .id();
         let photon = app.world_mut().spawn(Visibility::Inherited).id();
         app.update();
         let world = app.world();
         (
-            *world.get::<Visibility>(prism).unwrap_or(&Visibility::Inherited),
-            *world.get::<Visibility>(photon).unwrap_or(&Visibility::Hidden),
+            *world
+                .get::<Visibility>(prism)
+                .unwrap_or(&Visibility::Inherited),
+            *world
+                .get::<Visibility>(photon)
+                .unwrap_or(&Visibility::Hidden),
         )
     }
 
@@ -363,7 +370,10 @@ mod tests {
             user_id: "@someone:example.org".to_owned(),
             session_id: CorrelationId::new(),
         });
-        assert_eq!(shown_after(auth), (Visibility::Hidden, Visibility::Inherited));
+        assert_eq!(
+            shown_after(auth),
+            (Visibility::Hidden, Visibility::Inherited)
+        );
     }
 
     #[test]
