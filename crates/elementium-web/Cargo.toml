@@ -11,6 +11,7 @@ description = "Browser implementations of the platform traits, for wasm32"
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "std"] }
 elementium-e2ee = { workspace = true }
+elementium-platform = { workspace = true }
 elementium-types = { workspace = true }
 getrandom = "0.2"
 regex = "1"
@@ -22,7 +23,6 @@ zeroize = "1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.2", features = ["js"] }
-elementium-platform = { workspace = true }
 idb = "0.6"
 js-sys = "0.3.107"
 # elementium-types' uuid has no randomness source on wasm32; matrix-sdk's `js` feature
