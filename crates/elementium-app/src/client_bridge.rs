@@ -168,6 +168,7 @@ impl Plugin for ClientBridgePlugin {
                     handle_restore,
                     load_room_list,
                     poll_room_list,
+                    poll_session_ended,
                     handle_open_room,
                     poll_timeline,
                     handle_send_message,
@@ -284,6 +285,33 @@ fn load_room_list(
             world.resource_mut::<RoomsState>().error = Some(error);
         }
     });
+}
+
+/// The homeserver ended the session: show the sign-in panel with the reason instead of
+/// leaving a signed-in screen whose every request fails.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn poll_session_ended(
+    mut auth: ResMut<AuthState>,
+    client: Res<ClientHandle>,
+    bridge: Res<AsyncBridge>,
+    mut sign_in_error: ResMut<SignInError>,
+    mut commands: Commands,
+) {
+    if !matches!(*auth, AuthState::SignedIn(_)) {
+        return;
+    }
+    let Some(cleanup) = client.0.poll_session_ended() else {
+        return;
+    };
+    bridge.spawn(cleanup, |(), _world: &mut World| {});
+    tracing::warn!("session ended by the homeserver; signed out");
+    *auth = AuthState::SignedOut;
+    sign_in_error.0 = Some(ClientPortError::SessionEnded);
+    commands.insert_resource(RoomsState::default());
+    commands.insert_resource(RoomOpenState::default());
+    commands.insert_resource(TimelineState::default());
+    commands.insert_resource(OutgoingState::default());
 }
 
 // Bevy systems take their parameters by value.

@@ -19,7 +19,7 @@ use elementium_app::client_bridge::{
     AuthState, ClientHandle, OpenRoomRequested, OutgoingState, RestoreRequested, RoomOpenState,
     RoomsState, SendMessageRequested, SignInError, SignInRequested, TimelineState,
 };
-use elementium_app::client_port::{FakePort, Password, PasswordSignIn};
+use elementium_app::client_port::{ClientPortError, FakePort, Password, PasswordSignIn};
 use elementium_app::runtime::RuntimePlugin;
 use elementium_app::ui::ChatLogicPlugin;
 use elementium_app::ui::composer::{ComposerInput, compose, composer_notice};
@@ -113,6 +113,26 @@ fn sign_in_shows_the_rooms() {
     let names: Vec<_> = rooms.iter().map(|r| r.display_name.as_str()).collect();
     assert_eq!(names, ["General", "Releases"]);
     assert_eq!(rooms[1].unread.notifications, 3);
+}
+
+#[test]
+fn a_session_the_homeserver_ends_returns_to_sign_in_with_the_reason() {
+    let client = fake();
+    let mut app = signed_in_app(&client);
+
+    client.end_session();
+
+    assert!(run_until(&mut app, |w| matches!(
+        w.resource::<AuthState>(),
+        AuthState::SignedOut
+    )));
+    let world = app.world();
+    assert!(matches!(
+        world.resource::<SignInError>().0,
+        Some(ClientPortError::SessionEnded)
+    ));
+    assert!(world.resource::<RoomsState>().rooms.is_empty());
+    assert!(!world.resource::<RoomsState>().loaded);
 }
 
 #[test]

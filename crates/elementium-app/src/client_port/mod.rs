@@ -157,6 +157,8 @@ pub enum ClientPortError {
     NoVerification,
     #[error("Sign in first.")]
     NotSignedIn,
+    #[error("Your session has ended. Sign in again.")]
+    SessionEnded,
     #[error("There is no room {room_id}.")]
     UnknownRoom { room_id: String },
     #[error("{operation} is not available in this build yet.")]
@@ -207,6 +209,13 @@ pub trait ClientPort: MaybeSend + MaybeSync {
 
     /// Sign in again from the saved session, without a password.
     fn restore_session(&self) -> BoxFuture<'static, Result<AccountInfo, ClientPortError>>;
+
+    /// Set once the homeserver has ended the signed-in session, as when its token expired and a
+    /// refresh was refused. The port has dropped the account; the returned future stops syncing
+    /// and wipes what was saved, and the caller runs it. Never blocks.
+    fn poll_session_ended(&self) -> Option<BoxFuture<'static, ()>> {
+        None
+    }
 
     /// Open the live room list. After it succeeds, [`Self::poll_room_list`] yields diffs;
     /// the first batch is a `Reset`.

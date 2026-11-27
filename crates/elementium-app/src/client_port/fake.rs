@@ -241,6 +241,14 @@ impl ClientPort for FakePort {
         })
     }
 
+    fn poll_session_ended(&self) -> Option<BoxFuture<'static, ()>> {
+        if self.client.take_session_ended() {
+            Some(Box::pin(async {}))
+        } else {
+            None
+        }
+    }
+
     fn poll_verification(&self) -> Option<VerificationUpdate> {
         if let Some(other_user_id) = self.client.take_incoming_verification() {
             self.push_verification(VerificationUpdate::Began {
