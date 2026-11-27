@@ -329,6 +329,14 @@ fn frame_stats_of_nothing_is_zero_and_skips_non_finite_values() {
 }
 
 #[test]
+fn a_zero_length_frame_reports_zero_fps() {
+    let stats = frame_stats(&[0.0]);
+    assert_eq!(stats.frames, 1);
+    assert!(stats.fps_mean.abs() < f64::EPSILON, "{}", stats.fps_mean);
+    assert!(stats.fps_worst.abs() < f64::EPSILON, "{}", stats.fps_worst);
+}
+
+#[test]
 fn frames_reports_the_app_frames_and_clear_starts_a_new_window() {
     let mut app = app_over(&fake());
     for _ in 0..5 {
