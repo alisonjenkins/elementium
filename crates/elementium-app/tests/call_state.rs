@@ -3,12 +3,16 @@
 // A test that cannot proceed should panic; the messages vector has a known length.
 #![allow(clippy::panic, clippy::indexing_slicing)]
 
+use std::cell::RefCell;
+use std::io;
+use std::sync::Once;
 use std::time::Duration;
 
 use elementium_app::call::state::{
-    CallAction, CallError, CallEvent, CallMachine, CallState, JoinStep, JoiningProgress,
-    ReconnectPhase, ReconnectPolicy,
+    CallAction, CallError, CallEvent, CallMachine, CallState, InvalidTransition, JoinStep,
+    JoiningProgress, LeaveStep, LeavingProgress, ReconnectPhase, ReconnectPolicy,
 };
+use tracing::Level;
 
 const T0: Duration = Duration::ZERO;
 
@@ -350,4 +354,123 @@ fn events_that_do_not_apply_are_refused_and_change_nothing() {
         );
         assert_eq!(m, before);
     }
+}
+
+fn leaving() -> CallMachine {
+    let mut m = connected();
+    apply(&mut m, T0, CallEvent::LeaveRequested);
+    m
+}
+
+fn leave_failed(step: LeaveStep, reason: &str) -> CallEvent {
+    CallEvent::LeaveStepFailed {
+        step,
+        reason: reason.to_owned(),
+    }
+}
+
+#[test]
+fn a_failed_membership_removal_then_released_media_reaches_idle() {
+    let mut m = leaving();
+    apply(&mut m, T0, leave_failed(LeaveStep::Membership, "timeout"));
+    assert_eq!(
+        m.state(),
+        &CallState::Leaving(LeavingProgress {
+            membership_removed: true,
+            media_released: false,
+        })
+    );
+    apply(&mut m, T0, CallEvent::MediaReleased);
+    assert_eq!(m.state(), &CallState::Idle);
+}
+
+#[test]
+fn a_failed_media_release_then_removed_membership_reaches_idle() {
+    let mut m = leaving();
+    apply(&mut m, T0, leave_failed(LeaveStep::Media, "timeout"));
+    assert_eq!(
+        m.state(),
+        &CallState::Leaving(LeavingProgress {
+            membership_removed: false,
+            media_released: true,
+        })
+    );
+    apply(&mut m, T0, CallEvent::MembershipRemoved);
+    assert_eq!(m.state(), &CallState::Idle);
+}
+
+#[test]
+fn both_leave_steps_failing_reaches_idle() {
+    let mut m = leaving();
+    apply(&mut m, T0, leave_failed(LeaveStep::Membership, "timeout"));
+    apply(&mut m, T0, leave_failed(LeaveStep::Media, "timeout"));
+    assert_eq!(m.state(), &CallState::Idle);
+}
+
+#[test]
+fn leave_step_failed_while_idle_is_an_invalid_transition() {
+    let mut m = CallMachine::default();
+    let err = m
+        .handle(T0, leave_failed(LeaveStep::Media, "timeout"))
+        .err();
+    assert_eq!(
+        err,
+        Some(InvalidTransition {
+            state: "Idle",
+            event: leave_failed(LeaveStep::Media, "timeout"),
+        })
+    );
+    assert_eq!(m.state(), &CallState::Idle);
+}
+
+thread_local! {
+    static LOGS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Appends into the calling thread's buffer, so parallel tests never see each other's logs.
+struct ThreadBuf;
+
+impl io::Write for ThreadBuf {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        LOGS.with(|logs| logs.borrow_mut().extend_from_slice(buf));
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn each_failed_leave_step_is_logged_by_name() {
+    // Global, not set_default: a test on another thread can otherwise cache "no subscriber"
+    // for these call sites while this one runs.
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(Level::TRACE)
+            .with_ansi(false)
+            .with_writer(|| ThreadBuf)
+            .finish();
+        let _ = tracing::subscriber::set_global_default(subscriber);
+    });
+
+    let mut m = leaving();
+    apply(&mut m, T0, leave_failed(LeaveStep::Membership, "timeout"));
+    apply(&mut m, T0, leave_failed(LeaveStep::Media, "camera-busy"));
+
+    let logs = String::from_utf8(LOGS.with(|logs| logs.borrow().clone())).unwrap_or_default();
+    assert!(
+        logs.contains("step=Membership"),
+        "membership failure logged by name: {logs}"
+    );
+    assert!(
+        logs.contains("step=Media"),
+        "media failure logged by name: {logs}"
+    );
+    assert!(logs.contains("reason=timeout"), "reason is logged: {logs}");
+    assert!(
+        logs.contains("reason=camera-busy"),
+        "reason is logged: {logs}"
+    );
 }

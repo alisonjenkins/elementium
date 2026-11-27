@@ -27,7 +27,16 @@ pub struct JoiningProgress {
     pub sfu_connected: bool,
 }
 
-/// Which `Leaving` cleanups have finished.
+/// One `Leaving` cleanup. A failed cleanup is not retried; see [`CallEvent::LeaveStepFailed`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaveStep {
+    /// Our membership event was removed from the room.
+    Membership,
+    /// Camera, microphone and screen capture were released.
+    Media,
+}
+
+/// Which `Leaving` cleanups have finished (succeeded or failed).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LeavingProgress {
     pub membership_removed: bool,
@@ -103,6 +112,8 @@ pub enum CallEvent {
     MembershipRemoved,
     /// Camera, microphone and screen capture were released.
     MediaReleased,
+    /// A `Leaving` cleanup failed. It counts as finished for that step; nothing is retried.
+    LeaveStepFailed { step: LeaveStep, reason: String },
 }
 
 /// Work the caller must do after an event.
@@ -240,6 +251,9 @@ impl CallMachine {
                 CallState::Leaving(progress),
                 CallEvent::MembershipRemoved | CallEvent::MediaReleased,
             ) => Self::on_leave_step(*progress, &event),
+            (CallState::Leaving(progress), CallEvent::LeaveStepFailed { step, reason }) => {
+                Self::on_leave_step_failed(*progress, *step, reason)
+            }
             _ => None,
         };
         match result {
@@ -333,6 +347,26 @@ impl CallMachine {
             CallEvent::MediaReleased if !next.media_released => next.media_released = true,
             _ => return None,
         }
+        let state = if next.membership_removed && next.media_released {
+            CallState::Idle
+        } else {
+            CallState::Leaving(next)
+        };
+        Some((state, Vec::new()))
+    }
+
+    fn on_leave_step_failed(
+        progress: LeavingProgress,
+        step: LeaveStep,
+        reason: &str,
+    ) -> Option<(CallState, Vec<CallAction>)> {
+        let mut next = progress;
+        match step {
+            LeaveStep::Membership if !next.membership_removed => next.membership_removed = true,
+            LeaveStep::Media if !next.media_released => next.media_released = true,
+            _ => return None,
+        }
+        tracing::warn!(step = ?step, reason = %reason, "call leave step failed; not retried");
         let state = if next.membership_removed && next.media_released {
             CallState::Idle
         } else {
