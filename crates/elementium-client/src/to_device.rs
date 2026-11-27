@@ -90,7 +90,29 @@ impl std::fmt::Debug for CallKeyFeed {
     }
 }
 
+/// Keeps a [`CallKeyFeed`]'s handler registered while it is held.
+pub struct FeedGuard {
+    _handler: EventHandlerDropGuard,
+}
+
+impl std::fmt::Debug for FeedGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FeedGuard").finish_non_exhaustive()
+    }
+}
+
 impl CallKeyFeed {
+    /// The event stream and the guard that keeps it fed, for a holder that stores them apart.
+    #[must_use]
+    pub fn into_parts(self) -> (UnboundedReceiver<ReceivedToDevice>, FeedGuard) {
+        (
+            self.events,
+            FeedGuard {
+                _handler: self._handler,
+            },
+        )
+    }
+
     /// Starts listening. Drop the feed to stop; events that arrive before it exists are not seen.
     #[must_use]
     pub fn start(client: &Client) -> Self {

@@ -156,3 +156,37 @@ async fn call_account_carries_a_to_device_port_and_a_feed_for_its_client() {
     assert!(feed.events.try_recv().is_err(), "a new feed starts empty");
     let _port: &ClientToDevice = &account.to_device;
 }
+
+#[tokio::test]
+async fn a_split_feed_delivers_until_its_guard_is_dropped() {
+    let server = MatrixMockServer::new().await;
+    server.mock_crypto_endpoints_preset().await;
+    let (alice, bob) = server.set_up_alice_and_bob_for_encryption().await;
+    let queue: Arc<Mutex<PendingToDeviceMessages>> = Arc::default();
+    let _guard = server
+        .capture_put_to_device_traffic(alice.user_id().unwrap(), queue.clone())
+        .await;
+    let (mut events, handler) = CallKeyFeed::start(&bob).into_parts();
+    let port = ClientToDevice::new(alice);
+
+    port.send(message("@bob:example.org", "B0B0B0B0B", EVENT_TYPE))
+        .await
+        .expect("sent");
+    server
+        .sync_back_pending_to_device_messages(queue.clone(), &bob)
+        .await;
+    assert!(events.next().await.is_some(), "delivered while held");
+
+    drop(handler);
+    queue.lock().unwrap().clear();
+    port.send(message("@bob:example.org", "B0B0B0B0B", EVENT_TYPE))
+        .await
+        .expect("sent");
+    server
+        .sync_back_pending_to_device_messages(queue, &bob)
+        .await;
+    assert!(
+        events.try_recv().is_err(),
+        "nothing after the guard is dropped"
+    );
+}
