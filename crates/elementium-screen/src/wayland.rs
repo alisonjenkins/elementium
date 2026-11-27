@@ -17,6 +17,7 @@ use std::sync::Arc;
 use elementium_platform::{CaptureStartError, CaptureStopError, PickError};
 use elementium_types::{CaptureSource, I420Frame};
 
+use crate::source_end::EndReason;
 use crate::traits::ScreenCapturer;
 
 /// Wayland screen capturer.
@@ -162,6 +163,20 @@ pub struct WaylandScreenBackend {
     pending: std::sync::Mutex<std::collections::HashMap<u32, crate::share::ShareSession>>,
 }
 
+/// Whether the capture stream's state means the source ended, and why.
+///
+/// The stream goes to its error state when the compositor or portal tears the source down
+/// (window closed, session revoked). That is the only end signal the capture layer reports;
+/// the portal session's `Closed` signal is not observed. Decided overnight, review.
+#[must_use]
+const fn end_reason(stream_failed: bool) -> Option<EndReason> {
+    if stream_failed {
+        Some(EndReason::StreamFailed)
+    } else {
+        None
+    }
+}
+
 /// What the portal backend can capture.
 pub const CAPS: elementium_platform::ScreenCaptureCaps = elementium_platform::ScreenCaptureCaps {
     monitors: true,
@@ -271,10 +286,16 @@ impl elementium_platform::ScreenCaptureBackend for WaylandScreenBackend {
 
             let running = Arc::new(AtomicBool::new(true));
             let pump_running = Arc::clone(&running);
+            let end = elementium_platform::CaptureEnd::default();
+            let pump_end = end.clone();
             std::thread::Builder::new()
                 .name("wayland-screencast".to_owned())
                 .spawn(move || {
                     while pump_running.load(Ordering::SeqCst) {
+                        if let Some(reason) = end_reason(capture.failed()) {
+                            crate::source_end::signal(&pump_end, reason);
+                            break;
+                        }
                         if let Some(frame) = capture.try_recv().and_then(|f| f.to_planar()) {
                             sink(elementium_codec::i420_to_rgba(&frame));
                         } else {
@@ -300,7 +321,8 @@ impl elementium_platform::ScreenCaptureBackend for WaylandScreenBackend {
                     None => drop(session),
                 }
                 Ok(())
-            }))
+            })
+            .with_end(end))
         })
     }
 }
@@ -308,12 +330,19 @@ impl elementium_platform::ScreenCaptureBackend for WaylandScreenBackend {
 #[cfg(test)]
 #[allow(clippy::panic, reason = "tests fail by panicking")]
 mod tests {
-    use super::{asks_for_nothing, share_source_for};
+    use super::{asks_for_nothing, end_reason, share_source_for};
+    use crate::source_end::EndReason;
     use elementium_platform::{PickRequest, ShareSource};
     use elementium_types::CaptureSourceKind;
 
     fn request(monitors: bool, windows: bool) -> PickRequest {
         PickRequest { monitors, windows }
+    }
+
+    #[test]
+    fn only_a_failed_stream_ends_the_source() {
+        assert_eq!(end_reason(false), None);
+        assert_eq!(end_reason(true), Some(EndReason::StreamFailed));
     }
 
     #[test]

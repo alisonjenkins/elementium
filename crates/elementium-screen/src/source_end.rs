@@ -9,6 +9,8 @@ pub enum EndReason {
     WindowDestroyed,
     /// Capture kept failing for long enough that it will not recover.
     SustainedCaptureFailure,
+    /// The `PipeWire` stream entered its error state.
+    StreamFailed,
 }
 
 impl EndReason {
@@ -16,6 +18,7 @@ impl EndReason {
         match self {
             Self::WindowDestroyed => "window_destroyed",
             Self::SustainedCaptureFailure => "sustained_capture_failure",
+            Self::StreamFailed => "stream_failed",
         }
     }
 }
