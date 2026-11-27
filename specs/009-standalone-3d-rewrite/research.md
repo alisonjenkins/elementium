@@ -750,6 +750,25 @@ as before the change, so the rise from 0.6 s is put down to the app having grown
 stub (not A/B tested). That is just over the 3 s budget; the next step is to measure
 `split-debuginfo` or lower `debug` for the app crate.
 
+**Debug info** (2026-11-27, decided overnight, review): four setups were timed with
+`CARGO_BUILD_JOBS=4`. Each run touched `crates/elementium-app/src/ui/mod.rs` (the path exists)
+and timed `cargo build -p elementium-app --features dev`. Each setup had one untimed build
+first. The machine was under load from other builds: 1-minute load stayed between 16 and 21
+for the whole session. Load columns are the 1-minute average before the first run and after
+the last run.
+
+| Setup | Median | Runs (s) | Load before / after |
+|-------|--------|----------|---------------------|
+| A: baseline (Cargo.toml unchanged) | 4.60 | 4.15, 4.60, 4.63, 5.08, 4.45 | 19.93 / 18.02 |
+| B: `[profile.dev] split-debuginfo = "unpacked"` | 4.38 | 6.90, 6.43, 4.38, 4.22, 4.00 | 18.52 / 19.64 |
+| C: `[profile.dev.package.elementium-app] debug = "line-tables-only"` | 4.50 | 4.77, 6.81, 4.20, 4.50, 4.39 | 18.35 / 18.07 |
+| D: B and C together | 4.22 | 19.00, 4.22, 3.60, 4.33, 3.80 | 16.77 / 18.06 |
+
+No setup is 20% below baseline (the bar was 3.68 s). The best, D, is 8% lower, and that is
+inside the run-to-run spread, which reaches 19 s in one run. The baseline itself is above
+the 3 s budget at this load. Kept: none. Cargo.toml is back at baseline, so there is no
+build commit.
+
 **Parallel builds** (2026-11-27, decided overnight, review): agents build through
 `scripts/build-slot.sh` (`just build-slot <log> <cmd>`). It allows 4 builds at once (was 2),
 starts a build only with 12 GiB RAM available (a margin chosen, not measured per build),
