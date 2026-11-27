@@ -304,6 +304,8 @@ export interface MediaState {
   error: string | null;
   microphone: "published" | "muted";
   camera: "published" | "muted";
+  /** `published` while a screen share is capturing and sending. */
+  screen: "published" | "muted";
   /** Remote participants whose tracks are subscribed. */
   participants: number;
 }
@@ -316,6 +318,7 @@ interface MediaStateReply {
   error: string | null;
   microphone: "published" | "muted";
   camera: "published" | "muted";
+  screen: "published" | "muted";
   participants: number;
 }
 
@@ -336,6 +339,13 @@ export interface TestControl {
   join: (roomId: string) => Promise<void>;
   /** Leave the current call; resolves once it has ended. */
   leave: () => Promise<void>;
+  /**
+   * Start sharing the screen; resolves once the share is published. The application must be
+   * running with synthetic media, so the "screen" is a generated picture and no portal opens.
+   */
+  startScreenShare: () => Promise<void>;
+  /** Stop the screen share; resolves once it is unpublished. */
+  stopScreenShare: () => Promise<void>;
   /** The call and media state now. */
   mediaState: () => Promise<MediaState>;
   close: () => void;
@@ -428,6 +438,12 @@ export async function connectTestControl(options: {
     leave: async () => {
       await request("leave");
     },
+    startScreenShare: async () => {
+      await request("start_screen_share");
+    },
+    stopScreenShare: async () => {
+      await request("stop_screen_share");
+    },
     mediaState: async () => {
       const reply = await request<MediaStateReply>("media_state");
       return {
@@ -437,6 +453,7 @@ export async function connectTestControl(options: {
         error: reply.error,
         microphone: reply.microphone,
         camera: reply.camera,
+        screen: reply.screen,
         participants: reply.participants,
       };
     },
