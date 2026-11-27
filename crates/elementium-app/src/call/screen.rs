@@ -292,6 +292,7 @@ mod synthetic {
             match source {
                 ShareSource::Window { .. } => AudioScope::Application {
                     name: APP_A.to_owned(),
+                    stream: None,
                 },
                 ShareSource::Monitor { .. } => AudioScope::SystemMix,
             }
@@ -305,7 +306,7 @@ mod synthetic {
             let flashes = Arc::clone(&self.flashes);
             Box::pin(async move {
                 let mix = match &scope {
-                    AudioScope::Application { name } if name == APP_A => Mix::ApplicationA,
+                    AudioScope::Application { name, .. } if name == APP_A => Mix::ApplicationA,
                     AudioScope::SystemMix => Mix::Desktop,
                     AudioScope::Application { .. } | AudioScope::NoAudio => {
                         return Err(ShareAudioError::ScopeUnavailable { scope });
@@ -444,7 +445,8 @@ mod synthetic {
             assert_eq!(
                 audio.scope_for(&window),
                 AudioScope::Application {
-                    name: APP_A.to_owned()
+                    name: APP_A.to_owned(),
+                    stream: None,
                 }
             );
             let monitor = ShareSource::Monitor {
@@ -461,6 +463,7 @@ mod synthetic {
             let result = poll(audio.start(
                 AudioScope::Application {
                     name: "some-other-app".to_owned(),
+                    stream: None,
                 },
                 sink,
             ));
