@@ -183,7 +183,7 @@ impl<P: HttpPort> SfuGrantProvider for LegacyGrant<P> {
 }
 
 /// The authority of an absolute URL (`host` or `host:port`), without userinfo, path, or query.
-fn host_of(url: &str) -> String {
+pub(super) fn host_of(url: &str) -> String {
     let rest = url.split_once("://").map_or(url, |(_, after)| after);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
     authority
