@@ -110,7 +110,7 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 | Call control bar | Decided overnight, review. A share audio that fails to start now rewrites the indicator to `AudioIndicator::None` (`ShareIndicator::without_audio`), so the bar says "no audio" for what is really published. Share audio that never carried audio (`Ok(None)`) already said so |
 | Call control bar | Decided overnight, review. `ControlsStatus.screen_error` is shown in the bar for `NOTICE_FOR` = 6 s (one sentence's reading time; a judgement, not a measurement), then cleared. A changed error restarts the timer. The status keeps the error until the next start or stop, as before. Not drawn or run against a real window here: headless tests only |
 | Reconnect and screen share | Decided overnight, review. The session already republished every track it listed as published, screen video and screen audio included, so the capture is not restarted. The bug was that a reconnect attempt cleared those lists before it connected: after one failed attempt the next restored nothing. The tracks to restore are now kept across failed attempts and consumed by the attempt that connects (`to_republish`, `to_resubscribe`) |
-| Reconnect and screen share | Decided overnight, review. A track the reconnect cannot publish again is reported by `CallSession::take_republish_failed`; the owner loop passes it to `CallControls::end_share_if_not_restored` after each attempt. Screen video lost: the whole share ends (capture and audio stopped, indicator cleared) and `screen_error` says so. Only screen audio lost: the picture goes on, the indicator drops its audio promise and `screen_error` says so. No new `ControlsStatus` field. Not handled: the user stops the share while the call is `Reconnecting`. The unpublish has no media session, so the track stays listed and is republished |
+| Reconnect and screen share | Decided overnight, review. A track the reconnect cannot publish again is reported by `CallSession::take_republish_failed`; the owner loop passes it to `CallControls::end_share_if_not_restored` after each attempt. Screen video lost: the whole share ends (capture and audio stopped, indicator cleared) and `screen_error` says so. Only screen audio lost: the picture goes on, the indicator drops its audio promise and `screen_error` says so. No new `ControlsStatus` field. Stopping the share while the call is `Reconnecting` is covered by the Reconnect and stopping a track row |
 | Join call | Decided overnight, review. Ctrl+Shift+J sends `CallJoinRequested` for the open room (`RoomOpenState::Open`), following the Ctrl+Shift+M/C/S/L pattern; J was free. It works whatever has the focus, as the other bar shortcuts do. |
 | Join call | Decided overnight, review. Joining is offered only while `CallStatus.state` is `Idle`, matching the test control and the owner (which ignores a join while a call is held). A `Failed` call must be left first. An `Opening` or failed room offers nothing. |
 | Join call | Decided overnight, review. With a room open and no call the bar slot shows "Join call (Ctrl+Shift+J)" in the line row, and the quad is visible for it; during a call the bar is unchanged. Whether the room already has an ongoing call is not shown: the UI has no such signal and adding one needs new sync plumbing (open). |
@@ -163,13 +163,11 @@ they block.
      to identity) and reported as `in participant=...` entries; `frames_decrypted` repeats
      `frames_received` because decryption happens before the room sees a frame, and an
      owner not yet resolved shows as `unresolved/<mid>`.
-   Still open: a receiver's picture-loss request is not wired to the VP8 encoder (periodic
-   keyframes only, so a late joiner waits up to 3 s; the LiveKit path surfaces no picture-loss
-   signal to hook, so this is not cheap); no encoder bitrate adaptation; inbound jitter, loss and decrypt-failure fields are
+   Still open: no encoder bitrate adaptation; inbound jitter, loss and decrypt-failure fields are
    zero or empty in the app's line; the reconnect path rebinds the
-   writer but is untested with real media; the encoder runs at the capture size, not the
-   1280x720 the track is announced as (the same holds for the screen track, which is announced
-   at 1280x720 but sent at up to 1920x1080).
+   writer but is untested with real media. Closed since: picture-loss requests reach the
+   encoder (Keyframe requests rows in §2), and the announced track size follows the encoded
+   size (Video size rows in §2).
    Screen share send (branch 009-screen-share-media, decided overnight, review): the pipeline
    has two more tracks, each with its own queue, worker and counters. Screen video is VP8 at
    its native size up to 1920x1080 (larger is shrunk to fit), 2.5 Mbit/s target, paced to
@@ -221,8 +219,7 @@ they block.
    signalling loop ends. The browser transport sets `Ended` only on a failed peer connection
    and its own `Reconnecting` is left alone, so a web call reconnects only after that
    failure (decided overnight, review). Still open: a reconnect attempt blocks the owner
-   loop, so a leave during an attempt waits for it; capture sinks are placeholders, so
-   republished tracks carry no frames until capture is wired to the transport; the real
+   loop, so a leave during an attempt waits for it; the real
    (non-fake) reconnect against a live SFU has not been run. Joins and leaves are seen only
    by the 5 s state poll, so a leaver keeps the old key for up to 5 s plus the switch delay.
 6. Spans named in T107 and T111 are only partly emitted.
