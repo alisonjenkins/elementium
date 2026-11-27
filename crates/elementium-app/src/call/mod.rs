@@ -2,6 +2,7 @@
 
 pub mod controls;
 pub mod diagnostics;
+pub mod owner;
 pub mod session;
 pub mod state;
 pub mod tiles;

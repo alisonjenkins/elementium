@@ -101,6 +101,10 @@ name = "call_session"
 required-features = ["fake"]
 
 [[test]]
+name = "call_owner"
+required-features = ["fake"]
+
+[[test]]
 name = "call_diagnostics"
 required-features = ["fake"]
 
