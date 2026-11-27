@@ -60,6 +60,8 @@ pub enum OtlpError {
     },
 }
 
+type ShutdownJob = Box<dyn FnOnce() -> OTelSdkResult + Send>;
+
 /// The live providers. Dropping this flushes and shuts them down, bounded by
 /// [`SHUTDOWN_TIMEOUT`].
 #[derive(Debug)]
@@ -214,7 +216,7 @@ impl Drop for Otlp {
         let traces = self.traces.clone();
         let logs = self.logs.clone();
         let metrics = self.metrics.clone();
-        let jobs: [(&str, Box<dyn FnOnce() -> OTelSdkResult + Send>); 3] = [
+        let jobs: [(&str, ShutdownJob); 3] = [
             (
                 "trace",
                 Box::new(move || traces.shutdown_with_timeout(SHUTDOWN_TIMEOUT)),
@@ -244,9 +246,10 @@ impl Drop for Otlp {
         drop(done);
         // The SDK bounds each shutdown by the timeout, so this wait is a backstop for a
         // thread that fails to return at all.
-        let deadline = std::time::Instant::now() + SHUTDOWN_TIMEOUT + Duration::from_millis(500);
+        let wait = SHUTDOWN_TIMEOUT.saturating_add(Duration::from_millis(500));
+        let begun = std::time::Instant::now();
         for _ in 0..started {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let left = wait.saturating_sub(begun.elapsed());
             match results.recv_timeout(left) {
                 Ok((signal, Err(error))) => {
                     eprintln!("OTLP {signal} shutdown did not finish cleanly: {error}");

@@ -76,18 +76,23 @@ impl CallMetricsLayer {
         }
     }
 
+    fn gauge(&self, name: String) -> Gauge<f64> {
+        let mut gauges = self.gauges.lock().unwrap_or_else(PoisonError::into_inner);
+        gauges
+            .entry(name.clone())
+            .or_insert_with(|| self.meter.f64_gauge(name).build())
+            .clone()
+    }
+
     fn record(&self, line: &str) {
         let samples = parse_line(line);
-        let mut gauges = self.gauges.lock().unwrap_or_else(PoisonError::into_inner);
         for sample in samples {
             let attributes: Vec<KeyValue> = sample
                 .attributes
                 .into_iter()
                 .map(|(key, value)| KeyValue::new(key, redact(&value).into_owned()))
                 .collect();
-            let gauge = gauges
-                .entry(sample.name.clone())
-                .or_insert_with(|| self.meter.f64_gauge(sample.name).build());
+            let gauge = self.gauge(sample.name);
             gauge.record(sample.value, &attributes);
         }
     }

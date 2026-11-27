@@ -1,4 +1,10 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::float_cmp,
+    clippy::redundant_closure_for_method_calls
+)]
 
 use opentelemetry::metrics::MeterProvider as _;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
@@ -84,10 +90,10 @@ fn a_call_diagnostics_event_reaches_the_metric_exporter() {
     });
     provider.force_flush().expect("flush");
 
-    let exported = exporter
+    let finished = exporter
         .get_finished_metrics()
         .expect("metrics are readable");
-    let names: Vec<String> = exported
+    let names: Vec<String> = finished
         .iter()
         .flat_map(|rm| rm.scope_metrics())
         .flat_map(|sm| sm.metrics())
@@ -97,7 +103,7 @@ fn a_call_diagnostics_event_reaches_the_metric_exporter() {
         names.contains(&"elementium.call.frames_encoded".to_owned()),
         "diagnostics gauges were not exported: {names:?}"
     );
-    let gauge_points: usize = exported
+    let gauge_points: usize = finished
         .iter()
         .flat_map(|rm| rm.scope_metrics())
         .flat_map(|sm| sm.metrics())
