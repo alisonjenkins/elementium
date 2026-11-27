@@ -79,6 +79,10 @@ fn wipe_store(store: &StoreLocation) -> Result<(), SignOutError> {
 }
 
 #[cfg(target_arch = "wasm32")]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "same signature as the native build"
+)]
 fn wipe_store(_store: &StoreLocation) -> Result<(), SignOutError> {
     tracing::warn!("the IndexedDB store is left in place: deleting it is not implemented");
     Ok(())
