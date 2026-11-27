@@ -1,26 +1,27 @@
 #!/usr/bin/env bash
-# Delete the build cache (target/) of git worktrees whose work is already
-# merged. With --remove-worktree, also remove those worktrees and prune.
+# Remove git worktrees whose work is already merged, with their build cache
+# (target/). With --keep-worktree, delete only target/ and keep the worktree.
 #
 # A worktree is cleaned only when all of these hold:
 #   - it is not the main checkout, not locked, and not protected;
 #   - HEAD is an ancestor of the base branch (its commits are merged);
 #   - `git status` shows no changes (untracked files count as changes);
-#   - nothing under target/ was written in the last CLEAN_IDLE_MIN minutes,
-#     so a build running there is left alone.
+#   - nothing under target/ or the worktree's git admin dir was written in the
+#     last CLEAN_IDLE_MIN minutes, so a running build, or a worktree created
+#     moments ago that has no commits yet, is left alone.
 #
-# Usage: clean-merged-worktrees.sh [--base <branch>] [--remove-worktree] [--dry-run]
+# Usage: clean-merged-worktrees.sh [--base <branch>] [--keep-worktree] [--dry-run]
 # Env:   CLEAN_PROTECT  space-separated worktree dir names or branches to skip
 #        CLEAN_IDLE_MIN minutes target/ must be idle (default 60)
 set -euo pipefail
 
 base=""
-remove_worktree=false
+remove_worktree=true
 dry_run=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --base) base=$2; shift 2 ;;
-    --remove-worktree) remove_worktree=true; shift ;;
+    --keep-worktree) remove_worktree=false; shift ;;
     --dry-run) dry_run=true; shift ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -51,6 +52,11 @@ clean_one() {
   fi
   if [ -d "$wt/target" ] && [ -n "$(find "$wt/target" -newermt "-$idle_min minutes" -print -quit)" ]; then
     echo "skip (target/ written in the last $idle_min min): $wt"; return
+  fi
+  local admin
+  admin=$(git -C "$wt" rev-parse --absolute-git-dir)
+  if [ -n "$(find "$admin" -newermt "-$idle_min minutes" -print -quit)" ]; then
+    echo "skip (git state changed in the last $idle_min min): $wt"; return
   fi
 
   [ -d "$wt/target" ] || $remove_worktree || return 0

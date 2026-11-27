@@ -290,7 +290,7 @@ check-crate-boundaries:
 build-slot log +cmd:
     ./scripts/build-slot.sh {{log}} {{cmd}}
 
-# Delete target/ of worktrees already merged into the current branch (--dry-run, --remove-worktree)
+# Remove worktrees already merged into the current branch, with their target/ (--dry-run, --keep-worktree)
 clean-merged *args:
     ./scripts/clean-merged-worktrees.sh {{args}}
 
