@@ -55,7 +55,9 @@ clean_one() {
   fi
   local admin
   admin=$(git -C "$wt" rev-parse --absolute-git-dir)
-  if [ -n "$(find "$admin" -newermt "-$idle_min minutes" -print -quit)" ]; then
+  # HEAD and its reflog change on create, commit and checkout; the index also changes on
+  # `git status`, which this script runs, so it is not a sign of use.
+  if [ -n "$(find "$admin/HEAD" "$admin/logs/HEAD" -newermt "-$idle_min minutes" -print -quit 2>/dev/null)" ]; then
     echo "skip (git state changed in the last $idle_min min): $wt"; return
   fi
 
