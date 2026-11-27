@@ -205,6 +205,12 @@ impl<T: ToDevicePort> KeyState<T> {
         ))
     }
 
+    /// The call's monotonic time, for the session's reconnect back-off.
+    #[must_use]
+    pub fn now(&self) -> Duration {
+        Duration::from_millis(self.clock.now_ms())
+    }
+
     /// Waits out `wait`, as measured by the injected clock.
     pub fn wait(&self, wait: Duration) -> BoxFuture<'static, ()> {
         self.clock
