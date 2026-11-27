@@ -287,7 +287,7 @@ Call peer while a second application plays; 10 minutes for SC-006.
 
 ### Implementation for User Story 3
 
-- [ ] T122 [US3] Build the share picker over `ScreenCaptureBackend` (monitor or window, from its caps) in crates/elementium-app/src/share/picker.rs
+- [x] T122 [US3] Build the share picker over `ScreenCaptureBackend` (monitor or window, from its caps) in crates/elementium-app/src/share/picker.rs
 - [ ] T123 [US3] Publish and unpublish the screen video track, and end the share when the user stops it or the window closes, in crates/elementium-app/src/share/publish.rs
 - [ ] T124 [US3] Publish application audio through `ShareAudioBackend`, excluding the app's own call audio to avoid echo, in crates/elementium-app/src/share/audio.rs
 - [ ] T125 [US3] Build the what's-being-shared indicator from `ShareSource` and caps (FR-020) in crates/elementium-app/src/share/indicator.rs
