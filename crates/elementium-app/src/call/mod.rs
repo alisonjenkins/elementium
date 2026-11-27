@@ -3,6 +3,7 @@
 pub mod diagnostics;
 pub mod session;
 pub mod state;
+pub mod tiles;
 
 use bevy::prelude::*;
 
