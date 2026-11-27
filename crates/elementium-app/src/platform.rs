@@ -617,7 +617,7 @@ pub fn real_client_handle(
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = secrets;
+        drop(secrets);
         Err(crate::assembly::SetupError::BrowserNotReady)
     }
 }
