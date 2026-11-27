@@ -298,6 +298,10 @@ clean-merged *args:
 lint:
     cargo clippy --workspace -- -D warnings
 
+# Clippy on elementium-app for wasm32, without the `dev` feature (not a default); any warning fails
+web-check:
+    cargo clippy -p elementium-app --target wasm32-unknown-unknown -- -D warnings
+
 # Format code
 fmt:
     cargo fmt --all
