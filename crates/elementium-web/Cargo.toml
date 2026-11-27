@@ -10,6 +10,8 @@ description = "Browser implementations of the platform traits, for wasm32"
 # wasm32-unknown-unknown backend here. Nonces and salts come from getrandom 0.2 (below).
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "std"] }
+elementium-e2ee = { workspace = true }
+elementium-types = { workspace = true }
 getrandom = "0.2"
 regex = "1"
 sha2 = "0.10"

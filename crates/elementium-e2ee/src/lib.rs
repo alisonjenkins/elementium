@@ -39,7 +39,8 @@ pub mod h264;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::time::Instant;
+// `std::time::Instant::now` panics on wasm32-unknown-unknown; web-time is std on native.
+use web_time::Instant;
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes128Gcm, Nonce};

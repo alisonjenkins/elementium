@@ -4,6 +4,7 @@
 pub mod diagnostics_buffer;
 #[cfg(target_arch = "wasm32")]
 pub mod download;
+pub mod e2ee;
 pub mod redact;
 #[cfg(target_arch = "wasm32")]
 pub mod secret;
