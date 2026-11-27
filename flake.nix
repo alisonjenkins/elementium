@@ -215,6 +215,13 @@
           shellHook = ''
             # `cargo test --target wasm32-unknown-unknown` runs tests in a headless browser.
             export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="wasm-bindgen-test-runner"
+            # Pin the browser: chromedriver refuses a system Chrome of another version.
+            export WASM_BINDGEN_TEST_WEBDRIVER_JSON="${pkgs.writeText "webdriver.json" (builtins.toJSON {
+              "goog:chromeOptions" = {
+                binary = "${pkgs.chromium}/bin/chromium";
+                args = [ "--no-sandbox" ];
+              };
+            })}"
             export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath runtimeLibs}:$LD_LIBRARY_PATH"
             # A binary built with `--features dev` links Bevy as a dylib, and that dylib
             # needs the toolchain's own std dylib. `cargo run` sets this up; a binary
