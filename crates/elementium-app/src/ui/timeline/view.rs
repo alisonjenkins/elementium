@@ -10,6 +10,7 @@ use crate::ui::composer::{self, composer_notice};
 use crate::ui::layout;
 use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel};
 use crate::ui::save_diagnostics::{SaveDiagnosticsStatus, diagnostics_text};
+use crate::ui::wheel_scroll::{max_scroll, scroll_with_wheel};
 
 const PANEL: PanelSpec = layout::TIMELINE;
 
@@ -48,6 +49,7 @@ impl Plugin for TimelineViewPlugin {
             .add_systems(
                 Update,
                 (
+                    scroll_rows_with_wheel,
                     rebuild_rows,
                     show_title_and_notice,
                     show_send_notice,
@@ -96,16 +98,18 @@ fn spawn_view(
         children![
             (Text::new(""), font(TITLE_FONT), TitleText),
             (
-                // Newest at the bottom: the rows sit at the end of the column and the
-                // oldest ones are clipped away when they do not fit.
+                // Newest at the bottom. A spacer row pushes a short conversation down; a
+                // long one scrolls, and stays pinned to the newest message while the
+                // reader is at the bottom.
                 Node {
                     flex_grow: 1.0,
+                    flex_basis: px(0),
                     flex_direction: FlexDirection::Column,
-                    justify_content: JustifyContent::FlexEnd,
                     row_gap: px(10),
-                    overflow: Overflow::clip(),
+                    overflow: Overflow::scroll_y(),
                     ..default()
                 },
+                ScrollPosition::default(),
                 TimelineRows,
             ),
             (
@@ -131,19 +135,42 @@ fn spawn_view(
     ));
 }
 
+/// The rows node is spawned inside `children!`, where it cannot be given an observer.
+fn scroll_rows_with_wheel(mut commands: Commands, added: Query<Entity, Added<TimelineRows>>) {
+    for rows in &added {
+        commands.entity(rows).observe(scroll_with_wheel);
+    }
+}
+
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 fn rebuild_rows(
     mut commands: Commands,
     view: Res<TimelineView>,
-    container: Single<Entity, With<TimelineRows>>,
+    container: Single<(Entity, &mut ScrollPosition, &ComputedNode), With<TimelineRows>>,
+    mut shown_room: Local<String>,
 ) {
     if !view.is_changed() {
         return;
     }
+    let (container, mut position, node) = container.into_inner();
+    // Layout clamps an offset past the end to the end, so `MAX` keeps the newest row in view
+    // after the rows below have been laid out.
+    let new_room = *shown_room != view.title;
+    if new_room || position.0.y >= max_scroll(node) - 1.0 {
+        position.0.y = f32::MAX;
+    }
+    if new_room {
+        shown_room.clone_from(&view.title);
+    }
+    let container = &container;
     // Rebuilt whole: a timeline holds the loaded window, a few hundred rows at most.
     commands.entity(*container).despawn_children();
     commands.entity(*container).with_children(|rows| {
+        rows.spawn(Node {
+            flex_grow: 1.0,
+            ..default()
+        });
         for row in &view.rows {
             let header = row.status.map_or_else(
                 || format!("{}  {}", row.sender, row.time),
@@ -152,6 +179,7 @@ fn rebuild_rows(
             rows.spawn((
                 Node {
                     flex_direction: FlexDirection::Column,
+                    flex_shrink: 0.0,
                     ..default()
                 },
                 children![
