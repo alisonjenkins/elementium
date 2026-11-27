@@ -24,6 +24,10 @@ pub enum FocusStop {
     Homeserver,
     Username,
     Password,
+    /// The sign-in form's "Sign in" button.
+    SignInButton,
+    /// The sign-in form's "Sign in with SSO" button.
+    SignInSsoButton,
     RoomList,
     Timeline,
     Composer,
@@ -38,10 +42,22 @@ pub enum FocusStop {
 }
 
 impl FocusStop {
-    /// One of the sign-in fields.
+    /// Any stop of the sign-in form: a field or a button.
     #[must_use]
     pub const fn is_sign_in(self) -> bool {
+        self.is_sign_in_field() || self.is_sign_in_button()
+    }
+
+    /// One of the sign-in text fields: Bevy's `InputFocus` sits on it.
+    #[must_use]
+    pub const fn is_sign_in_field(self) -> bool {
         matches!(self, Self::Homeserver | Self::Username | Self::Password)
+    }
+
+    /// One of the sign-in buttons: no text field has the keyboard.
+    #[must_use]
+    pub const fn is_sign_in_button(self) -> bool {
+        matches!(self, Self::SignInButton | Self::SignInSsoButton)
     }
 
     const fn sign_in_field(self) -> Option<SignInField> {
@@ -49,7 +65,9 @@ impl FocusStop {
             Self::Homeserver => Some(SignInField::Homeserver),
             Self::Username => Some(SignInField::Username),
             Self::Password => Some(SignInField::Password),
-            Self::RoomList
+            Self::SignInButton
+            | Self::SignInSsoButton
+            | Self::RoomList
             | Self::Timeline
             | Self::Composer
             | Self::Verification
@@ -119,9 +137,17 @@ pub struct OpenPanels {
 /// The stops Tab walks, in order. The timeline and the composer exist once a room is open.
 #[must_use]
 pub const fn stops(signed_in: bool, room_open: bool) -> &'static [FocusStop] {
-    use FocusStop::{Composer, Homeserver, Password, RoomList, Timeline, Username};
+    use FocusStop::{
+        Composer, Homeserver, Password, RoomList, SignInButton, SignInSsoButton, Timeline, Username,
+    };
     match (signed_in, room_open) {
-        (false, _) => &[Homeserver, Username, Password],
+        (false, _) => &[
+            Homeserver,
+            Username,
+            Password,
+            SignInButton,
+            SignInSsoButton,
+        ],
         (true, false) => &[RoomList],
         (true, true) => &[RoomList, Timeline, Composer],
     }

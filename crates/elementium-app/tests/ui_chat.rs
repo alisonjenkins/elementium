@@ -733,7 +733,7 @@ fn field_entity(app: &mut App, wanted: SignInField) -> Entity {
 }
 
 #[test]
-fn tab_walks_the_sign_in_fields_and_wraps_both_ways() {
+fn tab_walks_the_sign_in_fields_and_buttons_and_wraps_both_ways() {
     let mut app = form_app(&fake(), "https://example.org", USER, PASSWORD);
     let (server, user, password) = (
         field_entity(&mut app, SignInField::Homeserver),
@@ -742,26 +742,82 @@ fn tab_walks_the_sign_in_fields_and_wraps_both_ways() {
     );
     assert_eq!(stop(&app), FocusStop::Homeserver);
 
-    tap(&mut app, &[KeyCode::Tab]);
+    for (want, on) in [
+        (FocusStop::Username, Some(user)),
+        (FocusStop::Password, Some(password)),
+        (FocusStop::SignInButton, None),
+        (FocusStop::SignInSsoButton, None),
+        (FocusStop::Homeserver, Some(server)),
+    ] {
+        tap(&mut app, &[KeyCode::Tab]);
+        assert_eq!((stop(&app), focused(&app)), (want, on));
+    }
+    for (want, on) in [
+        (FocusStop::SignInSsoButton, None),
+        (FocusStop::SignInButton, None),
+        (FocusStop::Password, Some(password)),
+        (FocusStop::Username, Some(user)),
+        (FocusStop::Homeserver, Some(server)),
+    ] {
+        tap(&mut app, &[KeyCode::ShiftLeft, KeyCode::Tab]);
+        assert_eq!((stop(&app), focused(&app)), (want, on));
+    }
+}
+
+fn app_on_button(client: &FakeClient, user: &str, password: &str, tabs: usize) -> App {
+    let mut app = form_app(client, "https://example.org", user, password);
+    for _ in 0..tabs {
+        tap(&mut app, &[KeyCode::Tab]);
+    }
+    app
+}
+
+#[test]
+fn enter_on_the_sign_in_button_submits_the_password_form() {
+    let mut app = app_on_button(&fake(), USER, PASSWORD, 3);
+    assert_eq!(stop(&app), FocusStop::SignInButton);
+
+    tap(&mut app, &[KeyCode::Enter]);
+
+    assert!(run_until(&mut app, |w| w.resource::<RoomsState>().loaded));
+    assert_eq!(password_field_text(&mut app), "");
+    assert!(matches!(
+        app.world().resource::<AuthState>(),
+        AuthState::SignedIn(info) if info.user_id != "@oauth:example.org"
+    ));
+}
+
+#[test]
+fn space_on_the_sso_button_signs_in_with_sso_and_does_not_submit_the_form() {
+    let mut app = app_on_button(&fake(), "", "", 4);
+    assert_eq!(stop(&app), FocusStop::SignInSsoButton);
+
+    tap(&mut app, &[KeyCode::Space]);
+
+    assert!(run_until(&mut app, |w| w.resource::<RoomsState>().loaded));
+    assert!(matches!(
+        app.world().resource::<AuthState>(),
+        AuthState::SignedIn(info) if info.user_id == "@oauth:example.org"
+    ));
     assert_eq!(
-        (stop(&app), focused(&app)),
-        (FocusStop::Username, Some(user))
+        app.world().resource::<SignInFormError>().0,
+        None,
+        "the SSO button must not also submit the password form"
     );
-    tap(&mut app, &[KeyCode::Tab]);
-    assert_eq!(
-        (stop(&app), focused(&app)),
-        (FocusStop::Password, Some(password))
-    );
-    tap(&mut app, &[KeyCode::Tab]);
-    assert_eq!(
-        (stop(&app), focused(&app)),
-        (FocusStop::Homeserver, Some(server))
-    );
-    tap(&mut app, &[KeyCode::ShiftLeft, KeyCode::Tab]);
-    assert_eq!(
-        (stop(&app), focused(&app)),
-        (FocusStop::Password, Some(password))
-    );
+}
+
+#[test]
+fn a_focused_button_leaves_the_fields_and_the_keyboard_alone() {
+    let mut app = app_on_button(&fake(), USER, PASSWORD, 3);
+
+    assert_eq!(focused(&app), None, "no text field may hold Bevy's focus");
+    tap(&mut app, &[KeyCode::KeyA]);
+    assert_eq!(focused(&app), None);
+    assert_eq!(password_field_text(&mut app), PASSWORD);
+    assert!(matches!(
+        app.world().resource::<AuthState>(),
+        AuthState::SignedOut
+    ));
 }
 
 #[test]
@@ -830,7 +886,7 @@ fn signing_in_moves_the_focus_from_the_form_to_the_room_list() {
 #[test]
 fn the_pure_focus_order_wraps_and_recovers() {
     use elementium_app::ui::focus::{settle, step, stops};
-    assert_eq!(stops(false, true).len(), 3);
+    assert_eq!(stops(false, true).len(), 5);
     assert_eq!(stops(true, false), [FocusStop::RoomList]);
     assert_eq!(
         step(FocusStop::RoomList, true, false, false),

@@ -17,7 +17,7 @@ use bevy::text::EditableText;
 
 use crate::client_bridge::{AuthState, SignInRequested, SsoSignInRequested};
 use crate::client_port::{Password, PasswordSignIn, SsoSignIn};
-use crate::ui::focus::{FocusSet, UiFocus};
+use crate::ui::focus::{FocusSet, FocusStop, UiFocus};
 use crate::ui::passphrase::vault_open;
 
 pub use view::SignInViewPlugin;
@@ -117,7 +117,8 @@ impl Plugin for SignInPlugin {
             .add_systems(
                 Update,
                 (
-                    enter_submits.run_if(resource_exists::<ButtonInput<KeyCode>>),
+                    (enter_submits, press_focused_button)
+                        .run_if(resource_exists::<ButtonInput<KeyCode>>),
                     submit_sign_in,
                     submit_sso,
                 )
@@ -136,7 +137,7 @@ fn enter_submits(
     mut submit: MessageWriter<SubmitSignIn>,
     mut sso: MessageWriter<SubmitSso>,
 ) {
-    if !focus.stop.is_sign_in() || !keys.just_pressed(KeyCode::Enter) {
+    if !focus.stop.is_sign_in_field() || !keys.just_pressed(KeyCode::Enter) {
         return;
     }
     // Ctrl+Enter is the keyboard's way to the SSO button.
@@ -144,6 +145,29 @@ fn enter_submits(
         sso.write(SubmitSso);
     } else {
         submit.write(SubmitSignIn);
+    }
+}
+
+/// Enter or Space on a focused button presses that button and nothing else.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn press_focused_button(
+    keys: Res<ButtonInput<KeyCode>>,
+    focus: Res<UiFocus>,
+    mut submit: MessageWriter<SubmitSignIn>,
+    mut sso: MessageWriter<SubmitSso>,
+) {
+    if !keys.any_just_pressed([KeyCode::Enter, KeyCode::Space]) {
+        return;
+    }
+    match focus.stop {
+        FocusStop::SignInButton => {
+            submit.write(SubmitSignIn);
+        }
+        FocusStop::SignInSsoButton => {
+            sso.write(SubmitSso);
+        }
+        _ => {}
     }
 }
 
