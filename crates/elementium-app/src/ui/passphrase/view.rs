@@ -13,9 +13,13 @@ use super::{
     ForgetSavedSession, PassphraseField, PassphraseGate, PromptFields, RetryVault,
     SubmitPassphrase, view_model,
 };
+use crate::ui::fit::FitToView;
 use crate::ui::layout;
-use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel};
+use crate::ui::panel::{
+    Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
+};
 use crate::ui::sign_in::mask;
+use crate::ui::style::{FIELD_BACKGROUND, PRIMARY_BUTTON, SECONDARY_BUTTON, card, rounded};
 
 const PANEL: PanelSpec = layout::PASSPHRASE;
 
@@ -24,10 +28,9 @@ const CAMERA_ORDER: isize = 5;
 
 const FIELD_FONT: f32 = 30.0;
 const LABEL_COLOR: Color = Color::srgb(0.75, 0.78, 0.9);
-const FIELD_BACKGROUND: Color = Color::srgb(0.16, 0.17, 0.24);
 const ERROR_COLOR: Color = Color::srgb(1.0, 0.55, 0.5);
-const PRIMARY: Color = Color::srgb(0.2, 0.45, 0.9);
-const SECONDARY: Color = Color::srgb(0.25, 0.27, 0.38);
+const PRIMARY: Color = PRIMARY_BUTTON;
+const SECONDARY: Color = SECONDARY_BUTTON;
 
 /// A piece of the prompt that follows the view model.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,11 +84,14 @@ fn field(label: &str, kind: PassphraseField, part: Part) -> impl Bundle {
         children![
             (Text::new(label), font(24.0), TextColor(LABEL_COLOR)),
             (
-                Node {
-                    width: px(780),
-                    padding: px(10).all(),
-                    ..default()
-                },
+                rounded(
+                    Node {
+                        width: px(780),
+                        padding: px(10).all(),
+                        ..default()
+                    },
+                    10.0,
+                ),
                 BackgroundColor(FIELD_BACKGROUND),
                 children![
                     (
@@ -122,10 +128,13 @@ fn field(label: &str, kind: PassphraseField, part: Part) -> impl Bundle {
 fn button(label: &str, color: Color, part: Part) -> impl Bundle {
     (
         Button,
-        Node {
-            padding: px(14).all(),
-            ..default()
-        },
+        rounded(
+            Node {
+                padding: UiRect::axes(px(28), px(14)),
+                ..default()
+            },
+            14.0,
+        ),
         BackgroundColor(color),
         part,
         children![(Text::new(label), font(30.0))],
@@ -138,20 +147,21 @@ fn spawn_view(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let Panel { ui_camera, quad } = spawn_panel(
+    let Panel { ui_camera, quad } = spawn_panel_with(
         &mut commands,
         &mut images,
         &mut meshes,
         &mut materials,
         PANEL,
         CAMERA_ORDER,
+        PanelLook::Glass,
     );
     commands
         .entity(quad)
-        .insert((PassphraseQuad, Visibility::Hidden));
+        .insert((PassphraseQuad, FitToView(PANEL), Visibility::Hidden));
     let root = commands
         .spawn((
-            Node {
+            card(Node {
                 width: percent(100),
                 height: percent(100),
                 flex_direction: FlexDirection::Column,
@@ -159,7 +169,7 @@ fn spawn_view(
                 align_items: AlignItems::Center,
                 row_gap: px(20),
                 ..default()
-            },
+            }),
             UiTargetCamera(ui_camera),
         ))
         .id();
