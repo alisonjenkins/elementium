@@ -14,6 +14,10 @@ use bevy::ui_widgets::TextInput;
 
 use crate::client_bridge::{OutgoingState, RoomOpenState, SendMessageRequested};
 use crate::ui::focus::{FocusSet, FocusStop, UiFocus};
+use crate::ui::style::{FIELD_BACKGROUND, rounded};
+
+/// Half the field's height, so its ends are round.
+const FIELD_RADIUS: f32 = 26.0;
 
 /// Marks the composer's `EditableText`.
 #[derive(Component, Debug, Clone, Copy, Default)]
@@ -50,16 +54,19 @@ pub fn composer_notice(outgoing: &OutgoingState) -> String {
     }
 }
 
-/// The field for the view to spawn.
+/// The field for the view to spawn: a rounded frost pill on the glass card.
 #[must_use]
 pub fn input_bundle(font: TextFont) -> impl Bundle {
     (
-        Node {
-            width: percent(100),
-            padding: px(10).all(),
-            ..default()
-        },
-        BackgroundColor(Color::srgb(0.16, 0.17, 0.24)),
+        rounded(
+            Node {
+                width: percent(100),
+                padding: UiRect::axes(px(20), px(14)),
+                ..default()
+            },
+            FIELD_RADIUS,
+        ),
+        BackgroundColor(FIELD_BACKGROUND),
         children![(
             Node {
                 width: percent(100),
