@@ -63,6 +63,8 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 | Frame slots (gap 2) | A frame whose mid has no known participant yet is dropped and counted (`unrouted_frames()`), not held. The count is not logged or shown yet |
 | Frame slots (gap 2) | A participant who leaves is forgotten, but their slots stay, so a tile can keep its last frame |
 | Frame slots (gap 2) | The tests were written together with the code, not run red first |
+| Capture end (gap 4) | X11 treats a window the server no longer lists for 3 frames (~100 ms) as closed. A missing monitor needs the full 90-frame run, because a display change can hide it briefly |
+| Capture end (gap 4) | Only the pure decision functions are tested; the capture loops need a real X server or compositor. The legacy callback `ScreenCapturer::start` paths do not signal |
 
 ## 3. Known gaps
 
@@ -84,8 +86,12 @@ they block.
    still carries empty sids.
 3. Some call plugins are not added to `CallPlugin`, and `call_lines_layer` is not
    registered.
-4. Real capture backends do not raise `CaptureEnd`. Share sinks are not fed to the
-   transport, and nothing in the app polls for the end of a share.
+4. The Linux capture backends now raise `CaptureEnd` (merge of `009-capture-end`): X11 after
+   a window is unlisted for 3 frames or capture fails for 90, Wayland when the PipeWire
+   stream enters its error state. Still open: the portal session's `Closed` signal and a
+   PipeWire stream that goes `Unconnected` without an error are not observed, so those still
+   freeze. Share sinks are not fed to the transport, and nothing in the app polls for the
+   end of a share.
 5. Key exchange is wired (merge 179a30f): keys go out Olm-encrypted to one device each and
    are taken only from decrypted events. Still open: the call session does not wire
    `Reconnect` or handle `Reconnecting`. `CallSession::join` publishes tracks before our key
