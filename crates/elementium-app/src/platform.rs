@@ -678,6 +678,7 @@ pub fn dialog_commands(title: &str, body: &str) -> Vec<DialogCommand> {
 /// Without a GPU adapter Bevy cannot draw anything, so a dialog from the system is the only
 /// window the user can get. Returns whether a dialog was shown; the caller prints to the
 /// terminal regardless.
+#[must_use]
 pub fn show_startup_dialog(title: &str, body: &str) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     for command in dialog_commands(title, body) {
