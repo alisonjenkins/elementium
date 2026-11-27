@@ -38,6 +38,13 @@ pub struct TimelineView {
     pub notice: Option<String>,
 }
 
+/// Whether `row` opens a new run of messages, drawn with its sender's avatar and name.
+/// Messages in a row from the same sender share one header.
+#[must_use]
+pub fn starts_group(previous: Option<&TimelineRow>, row: &TimelineRow) -> bool {
+    previous.is_none_or(|previous| previous.sender != row.sender)
+}
+
 const SECONDS_PER_MINUTE: u64 = 60;
 const SECONDS_PER_HOUR: u64 = 3_600;
 const HOURS_PER_DAY: u64 = 24;

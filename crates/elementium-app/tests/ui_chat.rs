@@ -676,6 +676,21 @@ fn times_are_hours_and_minutes_in_utc() {
 }
 
 #[test]
+fn messages_in_a_row_from_one_sender_share_one_header() {
+    let said = |sender: &str| timeline::TimelineRow {
+        id: String::new(),
+        sender: sender.to_owned(),
+        time: "12:00".to_owned(),
+        body: "hello".to_owned(),
+        status: None,
+    };
+    let (ada, ada_again, grace) = (said("Ada"), said("Ada"), said("Grace"));
+    assert!(timeline::starts_group(None, &ada));
+    assert!(!timeline::starts_group(Some(&ada), &ada_again));
+    assert!(timeline::starts_group(Some(&ada_again), &grace));
+}
+
+#[test]
 fn the_view_says_what_is_going_on_when_there_are_no_rows() {
     let rooms = RoomsState::default();
     let timeline_state = TimelineState::default();
