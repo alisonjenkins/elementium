@@ -19,6 +19,7 @@ pub mod real;
 #[cfg(target_os = "linux")]
 pub mod screen;
 pub mod session;
+pub mod stage;
 pub mod state;
 pub mod tiles;
 pub mod unsupported;

@@ -7,6 +7,8 @@
 //! - z = 0, signed out: the sign-in panel alone, or in its place the passphrase prompt while
 //!   the browser's secret store is shut.
 //! - z = 0, signed in: the room list and the timeline, side by side.
+//! - z = [`STAGE_Z`]: the call's video tiles and participant list, in front of the chat while a
+//!   call is held.
 //! - z = [`OVERLAY_Z`]: verification and recovery, in front of the chat when they are on.
 //!
 //! Within a plane no two panels that can be on at the same time overlap. An overlay covers
@@ -60,6 +62,24 @@ pub const CALL_BAR: PanelSpec = PanelSpec {
     pixels: UVec2::new(1280, 112),
     world: Vec2::new(1.6, 0.14),
     transform: Transform::from_xyz(0.1, -0.675, 0.0),
+};
+
+/// The plane the call stage sits on: in front of the chat, behind the overlays.
+pub const STAGE_Z: f32 = 0.2;
+
+/// Where the call's video tiles go, over the top of the timeline while in a call. Only the
+/// position and `world` size are used: the tiles are quads, not a panel.
+pub const STAGE: PanelSpec = PanelSpec {
+    pixels: UVec2::new(1050, 500),
+    world: Vec2::new(1.05, 0.5),
+    transform: Transform::from_xyz(0.62, 0.28, STAGE_Z),
+};
+
+/// Who is in the call, over the foot of the room list while in a call.
+pub const PARTICIPANTS: PanelSpec = PanelSpec {
+    pixels: UVec2::new(720, 320),
+    world: Vec2::new(0.9, 0.4),
+    transform: Transform::from_xyz(-0.55, -0.38, STAGE_Z),
 };
 
 /// Whether two panels' rectangles share any area when seen from the camera. Panels facing

@@ -65,12 +65,14 @@ pub fn real_port(secrets: Option<Box<dyn SecretStore>>) -> Result<RealPort, Setu
 
 /// The call and share plugins, as `main` runs them.
 ///
-/// [`crate::call::tiles::TilesPlugin`] needs `Assets<Image>`, so add the asset plugins first.
+/// [`crate::call::tiles::TilesPlugin`] and [`crate::call::stage::StagePlugin`] need the image,
+/// mesh and material assets, so add the asset and render plugins first.
 /// The call owner is added by `main`, which alone knows the back-end.
 pub fn add_call_plugins(app: &mut App) {
     app.add_plugins((
         crate::call::CallPlugin,
         crate::call::tiles::TilesPlugin,
+        crate::call::stage::StagePlugin,
         crate::share::SharePlugin,
     ));
 }

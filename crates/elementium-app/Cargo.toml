@@ -180,3 +180,7 @@ required-features = ["fake"]
 [[test]]
 name = "call_media_pipeline"
 required-features = ["fake"]
+
+[[test]]
+name = "call_stage"
+required-features = ["fake"]
