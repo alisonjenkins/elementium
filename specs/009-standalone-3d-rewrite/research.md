@@ -1007,6 +1007,10 @@ crates/elementium-matrixrtc/src/sfu_grant/delegated.rs; the fake-homeserver test
   answers 404. A 404 (Synapse's answer in the capture) or no `livekit` entry maps to
   `SfuGrantError::NotAdvertised`, which T180 reads as "fall back to legacy". Other failures
   are `ServiceRequest` with the status, and T177 decides whether they fall back.
+- Fallback (2026-11-27, decided overnight, review): every delegated error falls back to
+  legacy, not only `NotAdvertised`. A second request is cheap, and the delegated shapes are
+  unverified, so a 4xx from them may mean a wrong guess rather than a real refusal. The
+  delegated error is logged at warn; when legacy also fails, legacy's error is returned.
 
 **Rationale**: constitution VII. MatrixRTC moved in October 2026: MSC4143 was rewritten
 around slots and sticky membership, and the standalone JWT endpoints became legacy. A
