@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use bevy::prelude::*;
 
 use crate::diagnostics_buffer::DiagnosticsBuffer;
-use crate::diagnostics_export::{self, ExportError};
+use crate::diagnostics_export::{self, CallDiagnosticsLines, ExportError};
 use crate::platform;
 
 /// Ask for the diagnostics to be saved. Any system or UI control may write it.
@@ -53,24 +53,41 @@ pub fn diagnostics_text(status: &SaveDiagnosticsStatus) -> String {
 #[derive(Debug, Clone)]
 pub struct SaveDiagnosticsPlugin {
     buffer: DiagnosticsBuffer,
+    call_lines: CallDiagnosticsLines,
 }
 
 impl SaveDiagnosticsPlugin {
     /// Save the lines held by `buffer`, to the platform's default directory.
     #[must_use]
-    pub const fn new(buffer: DiagnosticsBuffer) -> Self {
-        Self { buffer }
+    pub fn new(buffer: DiagnosticsBuffer) -> Self {
+        Self {
+            buffer,
+            call_lines: CallDiagnosticsLines::new(0),
+        }
+    }
+
+    /// Also save the recent calls' diagnostics lines, in a section of their own.
+    #[must_use]
+    pub fn with_call_lines(mut self, call_lines: CallDiagnosticsLines) -> Self {
+        self.call_lines = call_lines;
+        self
     }
 }
 
 #[derive(Resource, Debug, Clone)]
-struct DiagnosticsSource(DiagnosticsBuffer);
+struct DiagnosticsSource {
+    buffer: DiagnosticsBuffer,
+    call_lines: CallDiagnosticsLines,
+}
 
 impl Plugin for SaveDiagnosticsPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<SaveDiagnostics>()
             .init_resource::<SaveDiagnosticsStatus>()
-            .insert_resource(DiagnosticsSource(self.buffer.clone()))
+            .insert_resource(DiagnosticsSource {
+                buffer: self.buffer.clone(),
+                call_lines: self.call_lines.clone(),
+            })
             .add_systems(Update, save_on_request);
         if !app.world().contains_resource::<DiagnosticsDir>() {
             app.insert_resource(DiagnosticsDir(platform::default_diagnostics_dir()));
@@ -92,8 +109,13 @@ fn save_on_request(
         return;
     }
     let result = dir.0.as_ref().map_or(Err(SaveFailure::NoDirectory), |dir| {
-        diagnostics_export::export(&source.0.lines(), dir, SystemTime::now())
-            .map_err(SaveFailure::from)
+        diagnostics_export::export_with_calls(
+            &source.buffer.lines(),
+            &source.call_lines.lines(),
+            dir,
+            SystemTime::now(),
+        )
+        .map_err(SaveFailure::from)
     });
     *status = match result {
         Ok(path) => {

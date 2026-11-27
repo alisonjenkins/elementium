@@ -581,6 +581,25 @@ impl Logging {
     }
 }
 
+impl Logging {
+    /// The recent calls' diagnostics lines, for "Save diagnostics". Empty when the app runs
+    /// on Bevy's own logger, which keeps none.
+    #[must_use]
+    pub fn call_lines(&self) -> crate::diagnostics_export::CallDiagnosticsLines {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.tracing.as_ref().map_or_else(
+                crate::diagnostics_export::CallDiagnosticsLines::default,
+                |tracing| tracing.call_lines().clone(),
+            )
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::diagnostics_export::CallDiagnosticsLines::default()
+        }
+    }
+}
+
 /// Install the redacting subscriber before Bevy starts, so nothing logs unredacted.
 ///
 /// If it cannot be set up the app runs with Bevy's own logger, which is a degraded state,

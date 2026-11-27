@@ -66,7 +66,12 @@ fn main() -> AppExit {
     app.add_plugins(elementium_app::call::owner::CallOwnerPlugin::new(
         elementium_app::call::owner::UnwiredCallBuilder,
     ));
-    assembly::build(&mut app, handle, logging.diagnostics());
+    assembly::build(
+        &mut app,
+        handle,
+        logging.diagnostics(),
+        logging.call_lines(),
+    );
     let exit = app.run();
 
     // Dropping flushes the log file's background writer.

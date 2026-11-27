@@ -79,3 +79,25 @@ fn a_write_failure_is_reported_not_swallowed() {
         SaveDiagnosticsStatus::Failed(SaveFailure::Export(_))
     ));
 }
+
+#[test]
+fn a_saved_file_carries_the_call_section_when_call_lines_were_kept() {
+    use elementium_app::diagnostics_export::{CALL_SECTION_HEADING, CallDiagnosticsLines};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let calls = CallDiagnosticsLines::new(4);
+    calls.push("call final=true".to_owned());
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins)
+        .insert_resource(DiagnosticsDir(Some(dir.path().to_path_buf())))
+        .add_plugins(SaveDiagnosticsPlugin::new(DiagnosticsBuffer::new(4)).with_call_lines(calls));
+    app.world_mut().write_message(SaveDiagnostics);
+    app.update();
+    let path = match status(&app) {
+        SaveDiagnosticsStatus::Saved(path) => Some(path.clone()),
+        _ => None,
+    };
+    let text = fs::read_to_string(path.expect("status should be Saved")).expect("read back");
+    assert!(text.contains(CALL_SECTION_HEADING), "{text}");
+    assert!(text.contains("call final=true"), "{text}");
+}
