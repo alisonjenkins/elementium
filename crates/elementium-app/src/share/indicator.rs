@@ -1,0 +1,94 @@
+//! The what's-being-shared indicator (FR-020).
+//!
+//! A pure model built from the chosen `ShareSource` and the audio scope the audio backend
+//! reports for it. The scope comes from `ShareAudioBackend::scope_for`, which is answered
+//! without capturing anything, so the user can be told before any share audio is published.
+//! [`ShareIndicatorState`] holds the model on screen and gates audio on it having been shown.
+
+use bevy::prelude::*;
+use elementium_platform::{AudioScope, ShareSource};
+
+/// The video half: which monitor or window is on the wire.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VideoIndicator {
+    Monitor { name: String },
+    Window { title: String },
+}
+
+/// The audio half: what the share will carry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AudioIndicator {
+    /// Only this application's audio.
+    Application { name: String },
+    /// Everything the desktop plays.
+    SystemMix,
+    /// No audio goes with the share.
+    None,
+}
+
+/// What the user is told while a share is active.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareIndicator {
+    pub video: VideoIndicator,
+    pub audio: AudioIndicator,
+}
+
+impl ShareIndicator {
+    #[must_use]
+    pub fn for_share(source: ShareSource, scope: AudioScope) -> Self {
+        let video = match source {
+            ShareSource::Monitor { name, .. } => VideoIndicator::Monitor { name },
+            ShareSource::Window { title, .. } => VideoIndicator::Window { title },
+        };
+        let audio = match scope {
+            AudioScope::Application { name } => AudioIndicator::Application { name },
+            AudioScope::SystemMix => AudioIndicator::SystemMix,
+            AudioScope::NoAudio => AudioIndicator::None,
+        };
+        Self { video, audio }
+    }
+
+    /// The one line the overlay shows.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let video = match &self.video {
+            VideoIndicator::Monitor { name } => format!("Sharing monitor \"{name}\""),
+            VideoIndicator::Window { title } => format!("Sharing window \"{title}\""),
+        };
+        let audio = match &self.audio {
+            AudioIndicator::Application { name } => format!("audio: only {name}"),
+            AudioIndicator::SystemMix => "audio: all system sound".to_owned(),
+            AudioIndicator::None => "no audio".to_owned(),
+        };
+        format!("{video}, {audio}")
+    }
+}
+
+/// The indicator on screen, if a share is starting or active.
+#[derive(Resource, Debug, Default)]
+pub struct ShareIndicatorState {
+    shown: Option<ShareIndicator>,
+}
+
+impl ShareIndicatorState {
+    /// Put `indicator` on screen. Share audio may publish from now on.
+    pub fn show(&mut self, indicator: ShareIndicator) {
+        self.shown = Some(indicator);
+    }
+
+    /// Take the indicator down when the share ends.
+    pub fn clear(&mut self) {
+        self.shown = None;
+    }
+
+    #[must_use]
+    pub const fn current(&self) -> Option<&ShareIndicator> {
+        self.shown.as_ref()
+    }
+
+    /// Share audio may be published only once the user has been told its scope.
+    #[must_use]
+    pub const fn audio_may_publish(&self) -> bool {
+        self.shown.is_some()
+    }
+}
