@@ -4,12 +4,14 @@
 //! [`layout::fit_scale`] for the window's aspect, so the logo and the panel under it shrink
 //! together in a narrow window and stay at full size in a wide one. A headset has no primary
 //! window, so there the quads keep their place in the world.
+//!
+//! The pointer finds a panel by its [`PanelSurface`], so that moves with the quad.
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
 use super::layout::{self, SIGNED_OUT};
-use super::panel::PanelSpec;
+use super::panel::{PanelSpec, PanelSurface};
 
 /// Scale this quad with the signed-out group; the spec is where it sits at full size.
 #[derive(Component, Debug, Clone, Copy)]
@@ -34,22 +36,41 @@ pub fn aspect(width: f32, height: f32) -> Option<f32> {
     (width > 0.0 && height > 0.0).then(|| width / height)
 }
 
+fn window_aspect(window: Option<Single<&Window, With<PrimaryWindow>>>) -> Option<f32> {
+    let window = window?;
+    aspect(window.width(), window.height())
+}
+
+/// Move the quad, and the surface the pointer aims at with it.
+// Taken as `Mut` so a quad already in place is not marked changed.
+fn place(
+    mut transform: Mut<Transform>,
+    surface: Option<Mut<PanelSurface>>,
+    wanted: Transform,
+) -> bool {
+    let moved = *transform != wanted;
+    if moved {
+        *transform = wanted;
+    }
+    if let Some(mut surface) = surface
+        && surface.spec.transform != wanted
+    {
+        surface.spec.transform = wanted;
+    }
+    moved
+}
+
 fn fit_to_window(
     window: Option<Single<&Window, With<PrimaryWindow>>>,
-    mut quads: Query<(&FitToView, &mut Transform)>,
+    mut quads: Query<(&FitToView, &mut Transform, Option<&mut PanelSurface>)>,
 ) {
-    let Some(window) = window else {
-        return;
-    };
-    let Some(aspect) = aspect(window.width(), window.height()) else {
+    let Some(aspect) = window_aspect(window) else {
         return;
     };
     let scale = layout::fit_scale(&SIGNED_OUT, aspect);
-    for (fit, mut transform) in &mut quads {
-        let wanted = layout::fitted(&fit.0, scale);
-        if *transform != wanted {
+    for (fit, transform, surface) in &mut quads {
+        if place(transform, surface, layout::fitted(&fit.0, scale)) {
             debug!(scale, aspect, "fitting signed-out quad");
-            *transform = wanted;
         }
     }
 }
@@ -118,5 +139,37 @@ mod tests {
             .id();
         app.update();
         assert_eq!(app.world().get::<Transform>(quad).copied(), Some(moved));
+    }
+
+    fn surface(spec: PanelSpec) -> PanelSurface {
+        use bevy::asset::uuid::Uuid;
+        use bevy::camera::NormalizedRenderTarget;
+        PanelSurface {
+            spec,
+            target: NormalizedRenderTarget::Image(
+                Handle::<Image>::Uuid(Uuid::from_u128(1), default()).into(),
+            ),
+        }
+    }
+
+    #[test]
+    fn the_pointer_surface_moves_with_the_quad() {
+        let mut app = app_with_window(900, 1400);
+        let quad = app
+            .world_mut()
+            .spawn((
+                FitToView(layout::SIGN_IN),
+                layout::SIGN_IN.transform,
+                surface(layout::SIGN_IN),
+            ))
+            .id();
+        app.update();
+        let moved = app.world().get::<Transform>(quad).copied();
+        let aimed = app
+            .world()
+            .get::<PanelSurface>(quad)
+            .map(|s| s.spec.transform);
+        assert_ne!(moved, Some(layout::SIGN_IN.transform));
+        assert_eq!(aimed, moved);
     }
 }
