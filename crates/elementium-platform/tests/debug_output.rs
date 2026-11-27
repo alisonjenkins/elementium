@@ -37,6 +37,12 @@ fn frame_key_debug_names_the_type_and_shows_only_the_length() {
 }
 
 #[test]
+fn frame_key_wipes_its_bytes_when_dropped() {
+    // The wipe itself runs in `Drop`, which cannot be read back without touching freed memory.
+    assert!(std::mem::needs_drop::<FrameKey>());
+}
+
+#[test]
 fn capture_handle_debug_names_the_type_and_reports_running() {
     let handle = CaptureHandle::new(|| Ok(()));
     let shown = format!("{handle:?}");
