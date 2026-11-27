@@ -1,0 +1,71 @@
+# Overnight run, 2026-11-25 to 2026-11-27: what to review
+
+This note lists what the unattended run decided for you and what it left undone.
+Nothing was pushed. All work is on the local branch `009-standalone-3d-rewrite`.
+
+## 1. How to find every decision
+
+Each decision the run made without you carries the words "decided overnight, review".
+To list them:
+
+```bash
+rg -n -i "decided overnight" --glob '!.claude/**'
+```
+
+On 2026-11-27T05:00Z this found 33 markers in 16 files. Most are in research.md (7),
+.cargo/mutants.toml (6) and crates/elementium-matrixrtc (13).
+
+## 2. Decisions not marked in a file
+
+Agents reported these in hand-backs only. Each one is a choice you may want to change.
+
+| Area | Decision |
+|---|---|
+| Test control (T115) | No contract existed, so the protocol is described in the test_control.rs module doc |
+| Test control (T115) | `join` is refused unless the call is Idle, and times out after 30 s |
+| Test control (T115) | `leave` is allowed from Failed. There are no mute or camera commands |
+| Share (T121–T126) | One tracing span per operation: share.start, share.stop, share.audio.start, share.audio.stop |
+| Share (T121–T126) | `ShareTransport` is not `Send`. The end of a share is pulled with `poll_end()`, not pushed |
+| Share (T121–T126) | `scope_label` duplicates `scope_name` |
+| Client mutants | Two hanging mutants (diff.rs:112, verification.rs:107) are left as timeouts, not excluded |
+| R12 | No debug-info change was kept. Every setup gained under 20% |
+
+## 3. Known gaps
+
+These are ticked tasks whose code exists but is not yet joined up. Ranked by how much
+they block.
+
+1. Nothing in the real app consumes `CallJoinRequested`. So test control can ask for a
+   call, but the app does not start one, and `participants` stays 0. This blocks T116,
+   T117 and T127.
+2. LiveKit does not fill the frame slots, so remote video does not reach the 3D scene.
+3. Some call plugins are not added to `CallPlugin`, and `call_lines_layer` is not
+   registered.
+4. Real capture backends do not raise `CaptureEnd`. Share sinks are not fed to the
+   transport, and nothing in the app polls for the end of a share.
+5. The call session does not wire `Reconnect`, has no key exchange (`set_frame_key`) and
+   does not handle `Reconnecting`.
+6. Spans named in T107 and T111 are only partly emitted.
+7. QR verification is only tested as Unsupported and InvalidQr. The mock homeserver has no
+   cross-signing.
+8. The T121 tests were not run red before the code was written.
+9. `elementium-matrixrtc` is now a dependency of the app. Its wasm32 build was not checked.
+
+## 4. Open tasks that need you or a quiet machine
+
+| Task | Why it is still open |
+|---|---|
+| T061 | Needs the Tauri build, which is retired soon |
+| T062 | Mutant scores are below 80% for webrtc (15.0%), media (38.5%), keyring (54.5%) and screen (56.7%) |
+| T116, T117, T127 | Need gap 1 fixed, then Playwright with Element Call and the test-env stack |
+| T118, T128 | Mutant runs over the call and share code. Each takes hours |
+| R12 re-measure | Load was ~20 during the timings, so they are noisy |
+| T129–T137 | Retirement deletes the Tauri app and Element Web. Not started: it removes a lot |
+
+## 5. Housekeeping done
+
+- /home reached 0 bytes free at ~04:40Z. Build caches of merged worktrees were deleted,
+  which freed ~28 GB.
+- The main checkout's target/ (40 GB) was not touched.
+- Your stash, the 009-0b-mutants and mut-confirm worktrees, and the main checkout's
+  element-web-dist/ were not touched.
