@@ -24,6 +24,7 @@ use elementium_app::runtime::RuntimePlugin;
 use elementium_app::ui::ChatLogicPlugin;
 use elementium_app::ui::composer::{ComposerInput, compose, composer_notice};
 use elementium_app::ui::focus::{FocusStop, UiFocus};
+use elementium_app::ui::focus_ring::{FocusRingViewPlugin, ring};
 use elementium_app::ui::room_list::{RoomNav, RoomSelection, moved_to, row_label};
 use elementium_app::ui::save_diagnostics::SaveDiagnostics;
 use elementium_app::ui::sign_in::{
@@ -804,6 +805,33 @@ fn space_on_the_sso_button_signs_in_with_sso_and_does_not_submit_the_form() {
         None,
         "the SSO button must not also submit the password form"
     );
+}
+
+fn ring_visible(app: &App, entity: Entity) -> bool {
+    app.world()
+        .get::<Outline>(entity)
+        .is_some_and(|outline| outline.color != Color::NONE)
+}
+
+#[test]
+fn a_focused_button_shows_a_ring_that_goes_when_focus_leaves() {
+    let mut app = form_app(&fake(), "https://example.org", USER, PASSWORD);
+    app.add_plugins(FocusRingViewPlugin);
+    let button = app.world_mut().spawn(ring(FocusStop::SignInButton)).id();
+    let sso = app.world_mut().spawn(ring(FocusStop::SignInSsoButton)).id();
+    tap(&mut app, &[]);
+    assert!(!ring_visible(&app, button) && !ring_visible(&app, sso));
+
+    for _ in 0..3 {
+        tap(&mut app, &[KeyCode::Tab]);
+    }
+    assert!(ring_visible(&app, button) && !ring_visible(&app, sso));
+
+    tap(&mut app, &[KeyCode::Tab]);
+    assert!(!ring_visible(&app, button) && ring_visible(&app, sso));
+
+    tap(&mut app, &[KeyCode::Tab]);
+    assert!(!ring_visible(&app, button) && !ring_visible(&app, sso));
 }
 
 #[test]

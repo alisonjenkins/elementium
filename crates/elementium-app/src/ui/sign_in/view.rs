@@ -8,6 +8,8 @@ use bevy::ui_widgets::{Activate, Button, TextInput};
 
 use super::{SignInField, SignInFormError, SubmitSignIn, SubmitSso, mask};
 use crate::client_bridge::{AuthState, SignInError};
+use crate::ui::focus::{FocusStop, UiFocus};
+use crate::ui::focus_ring::ring;
 use crate::ui::layout;
 use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel};
 use crate::ui::passphrase::PassphraseGate;
@@ -116,6 +118,12 @@ fn field(label: &str, kind: SignInField, initial: &str) -> impl Bundle {
     )
 }
 
+/// A click on a button moves the focus model to it, as a click on a field does.
+fn focus_button(focus: &mut UiFocus, input: &mut InputFocus, stop: FocusStop) {
+    focus.stop = stop;
+    input.clear();
+}
+
 fn spawn_view(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
@@ -162,11 +170,18 @@ fn spawn_view(
                 ..default()
             },
             BackgroundColor(Color::srgb(0.2, 0.45, 0.9)),
+            ring(FocusStop::SignInButton),
             children![(Text::new("Sign in"), font(30.0))],
         ))
-        .observe(|_: On<Activate>, mut submit: MessageWriter<SubmitSignIn>| {
-            submit.write(SubmitSignIn);
-        });
+        .observe(
+            |_: On<Activate>,
+             mut submit: MessageWriter<SubmitSignIn>,
+             mut focus: ResMut<UiFocus>,
+             mut input: ResMut<InputFocus>| {
+                focus_button(&mut focus, &mut input, FocusStop::SignInButton);
+                submit.write(SubmitSignIn);
+            },
+        );
         // Beside the password button: the server field is all this one needs.
         root.spawn((
             Button,
@@ -175,11 +190,18 @@ fn spawn_view(
                 ..default()
             },
             BackgroundColor(Color::srgb(0.25, 0.27, 0.38)),
+            ring(FocusStop::SignInSsoButton),
             children![(Text::new("Sign in with SSO"), font(30.0))],
         ))
-        .observe(|_: On<Activate>, mut submit: MessageWriter<SubmitSso>| {
-            submit.write(SubmitSso);
-        });
+        .observe(
+            |_: On<Activate>,
+             mut submit: MessageWriter<SubmitSso>,
+             mut focus: ResMut<UiFocus>,
+             mut input: ResMut<InputFocus>| {
+                focus_button(&mut focus, &mut input, FocusStop::SignInSsoButton);
+                submit.write(SubmitSso);
+            },
+        );
         root.spawn((Text::new(""), font(24.0), TextColor(ERROR_COLOR), ErrorText));
     });
 }
