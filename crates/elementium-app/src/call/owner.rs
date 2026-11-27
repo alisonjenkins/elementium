@@ -15,8 +15,13 @@
 //! one) is still held is ignored with a warning; the user leaves first. A second join would
 //! need a second session and two sets of captures, which no spec task asks for.
 //!
-//! Decided overnight, review: the session's clock is `Duration::ZERO` throughout. The clock only
-//! drives reconnect back-off, and reconnect is a separate gap that will thread real time in.
+//! Reconnect: the connected loop wakes every [`TRANSPORT_POLL`] and asks the session whether the
+//! media transport reports the SFU connection as ended (`stats().call.state`); if so it feeds the
+//! machine `SignallingLost`. While the machine waits out a back-off the loop sleeps until
+//! `retry_at` and feeds it a `Tick`. The session's clock is the key exchange's monotonic clock.
+//!
+//! Decided overnight, review: a reconnect attempt runs inside one call of the loop, so a leave
+//! pressed during an attempt takes effect when the attempt ends (the connect has its own timeout).
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -34,13 +39,15 @@ use futures_util::future::{Either, select};
 use super::controls::{CallControlRequest, CallControls, ControlsPlugin, ControlsStatus};
 use super::keys::{KeyExchange, KeyState};
 use super::session::{CallSession, MembershipPort};
-use super::state::{CallError, CallState, JoiningProgress};
+use super::state::{CallError, CallState, JoiningProgress, ReconnectPhase};
 use super::tiles::{TileRoster, TileTrack, tracks_of};
 use super::{CallJoinRequested, CallPlugin, CallStatus};
 use crate::runtime::AsyncBridge;
 
-/// The session clock; see the module docs.
-const NOW: Duration = Duration::ZERO;
+/// How often the connected call checks whether the media transport lost the SFU. Decided
+/// overnight, review: 1 s; the transports expose no push signal, and a poll is one lock and a
+/// counter read.
+const TRANSPORT_POLL: Duration = Duration::from_secs(1);
 
 /// Remote tracks the owner subscribes to for each participant it learns of. Decided overnight,
 /// review: screen shares are not subscribed to until the share receive path exists.
@@ -153,26 +160,30 @@ pub async fn run_call<M, G, S, A, C, P, T>(
     };
     status.set(joining(&room_id));
 
-    match session.join(NOW).await {
-        Ok(joined) => {
-            for (track, error) in &joined.publish_failed {
-                tracing::warn!(?track, %error, "call continues without a local track");
-            }
-            // Our key goes on the media session before capture starts publishing frames under it.
-            keys.install_own(&session);
-            if let Err(error) = controls.begin(&mut session).await {
-                tracing::warn!(%error, "starting local capture failed; call continues");
-            }
-        }
-        // The session is `Failed`; the user leaves to clean up and try again.
-        Err(error) => tracing::warn!(%error, %room_id, "joining the call failed"),
-    }
+    join_and_begin(&mut session, &mut controls, &keys, &room_id).await;
     report(&session, &controls);
 
     let mut known: Vec<ParticipantId> = Vec::new();
     loop {
+        let waiting_until = match session.state() {
+            CallState::Reconnecting {
+                phase: ReconnectPhase::Waiting { retry_at },
+                ..
+            } => Some(*retry_at),
+            _ => None,
+        };
         let connected = matches!(session.state(), CallState::Connected);
-        let request = if connected {
+        let request = if let Some(retry_at) = waiting_until {
+            if let Some(request) = wait_back_off(&mut requests, &keys, retry_at).await {
+                request
+            } else {
+                if let Err(error) = session.tick(keys.now()).await {
+                    tracing::warn!(%error, "reconnect attempt could not start");
+                }
+                report(&session, &controls);
+                continue;
+            }
+        } else if connected {
             let heard = hear(&mut requests, &participants, &known, &mut incoming, &keys).await;
             match heard {
                 Heard::Request(request) => request,
@@ -193,6 +204,9 @@ pub async fn run_call<M, G, S, A, C, P, T>(
                 }
                 Heard::Tick => {
                     keys.switch_if_due(&session);
+                    if reconnect_if_lost(&mut session, keys.now()).await {
+                        report(&session, &controls);
+                    }
                     continue;
                 }
             }
@@ -201,14 +215,14 @@ pub async fn run_call<M, G, S, A, C, P, T>(
         };
         let Some(request) = request else {
             // Bevy dropped its end: the app is closing. Release the call properly.
-            if let Err(error) = controls.leave(&mut session, NOW).await {
+            if let Err(error) = controls.leave(&mut session, keys.now()).await {
                 tracing::warn!(%error, "leaving at shutdown failed");
             }
             report(&session, &controls);
             return;
         };
         let leaving = request == CallControlRequest::Leave;
-        match controls.apply(&mut session, request, NOW).await {
+        match controls.apply(&mut session, request, keys.now()).await {
             Ok(Some(left)) => {
                 for failure in &left.failures {
                     tracing::warn!(step = ?failure.step, reason = %failure.reason, "leave cleanup failed");
@@ -222,6 +236,67 @@ pub async fn run_call<M, G, S, A, C, P, T>(
             return;
         }
     }
+}
+
+/// Joins, then starts local capture. A failed join leaves the session `Failed`; the user leaves
+/// to clean up and try again.
+async fn join_and_begin<M, G, S, A, C, T>(
+    session: &mut CallSession<M, G, S>,
+    controls: &mut CallControls<A, C>,
+    keys: &KeyState<T>,
+    room_id: &str,
+) where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+    A: AudioDevices,
+    C: CameraBackend,
+    T: ToDevicePort,
+{
+    // Our key goes on the media session between the SFU connect and the first publish.
+    keys.seed_own(session);
+    match session.join(keys.now()).await {
+        Ok(joined) => {
+            for (track, error) in &joined.publish_failed {
+                tracing::warn!(?track, %error, "call continues without a local track");
+            }
+            if let Err(error) = controls.begin(session).await {
+                tracing::warn!(%error, "starting local capture failed; call continues");
+            }
+        }
+        Err(error) => tracing::warn!(%error, %room_id, "joining the call failed"),
+    }
+}
+
+/// Waits for a control request or for the reconnect back-off to end. `Some(request)` is a
+/// request (`None` inside: Bevy hung up); `None` is the end of the back-off.
+async fn wait_back_off<T: ToDevicePort>(
+    requests: &mut UnboundedReceiver<CallControlRequest>,
+    keys: &KeyState<T>,
+    retry_at: Duration,
+) -> Option<Option<CallControlRequest>> {
+    let back_off = keys.wait(retry_at.saturating_sub(keys.now()));
+    match select(Box::pin(requests.next()), back_off).await {
+        Either::Left((request, _)) => Some(request),
+        Either::Right(((), _)) => None,
+    }
+}
+
+/// Starts a reconnect when the media transport reports the SFU as gone. `true` when it did.
+async fn reconnect_if_lost<M, G, S>(session: &mut CallSession<M, G, S>, now: Duration) -> bool
+where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+{
+    if !session.transport_ended() {
+        return false;
+    }
+    tracing::warn!("the media transport lost the SFU; reconnecting");
+    if let Err(error) = session.signalling_lost(now).await {
+        tracing::warn!(%error, "reconnecting could not start");
+    }
+    true
 }
 
 /// What the connected call heard first.
@@ -243,13 +318,10 @@ async fn hear<P: ParticipantsPort, T: ToDevicePort>(
     let next = Box::pin(requests.next());
     let changed = participants.changed(known);
     let key = Box::pin(next_key(incoming));
-    let wait = keys.switch_wait();
-    let tick = Box::pin(async {
-        match wait {
-            Some(wait) => keys.wait(wait).await,
-            None => std::future::pending().await,
-        }
-    });
+    let wait = keys
+        .switch_wait()
+        .map_or(TRANSPORT_POLL, |wait| wait.min(TRANSPORT_POLL));
+    let tick = keys.wait(wait);
     match select(select(next, changed), select(key, tick)).await {
         Either::Left((Either::Left((request, _)), _)) => Heard::Request(request),
         Either::Left((Either::Right((now_in_call, _)), _)) => Heard::Participants(now_in_call),
@@ -528,8 +600,8 @@ pub mod fake {
     use elementium_matrixrtc::keys::{CallKeyRing, KeySource, OsKeySource};
     use elementium_matrixrtc::to_device::{ToDeviceError, ToDeviceMessage, ToDevicePort};
     use elementium_platform::call_media::{
-        CallMediaBackend, CallMediaCaps, ConnectError, FrameKey, FrameSlot, MediaSession,
-        SessionError, SfuGrant, TrackId, TransportStats,
+        CallMediaBackend, CallMediaCaps, CallState, ConnectError, FrameKey, FrameSlot,
+        MediaSession, SessionError, SfuGrant, TrackId, TransportStats,
     };
     use elementium_platform::fake::{FakeAudioDevices, FakeCallMedia, FakeCamera};
     use futures_channel::mpsc::{UnboundedSender, unbounded};
@@ -590,6 +662,15 @@ pub mod fake {
         peers: Vec<ParticipantId>,
         sent: Vec<ToDeviceMessage>,
         installed: Vec<InstalledKey>,
+        /// Every track kind a media session was asked to publish, across reconnects.
+        published: Vec<TrackKind>,
+        /// How many media sessions were connected, the first join included.
+        connects: u32,
+        /// Bumped by [`FakeCallHarness::drop_transport`]; sessions from an older epoch report
+        /// their connection as ended.
+        epoch: u64,
+        /// The next this-many connects are refused.
+        refuse_connects: u32,
         feed: Option<UnboundedSender<ReceivedToDevice>>,
     }
 
@@ -642,8 +723,23 @@ pub mod fake {
             let connecting = self.inner.connect(sfu);
             let state = Arc::clone(&self.state);
             Box::pin(async move {
+                let epoch = {
+                    let mut held = lock(&state);
+                    if held.refuse_connects > 0 {
+                        held.refuse_connects = held.refuse_connects.saturating_sub(1);
+                        return Err(ConnectError::TimedOut {
+                            url: "wss://sfu.example.test".to_owned(),
+                        });
+                    }
+                    held.connects = held.connects.saturating_add(1);
+                    held.epoch
+                };
                 let inner = connecting.await?;
-                let session: Box<dyn MediaSession> = Box::new(RecordingSession { inner, state });
+                let session: Box<dyn MediaSession> = Box::new(RecordingSession {
+                    inner,
+                    state,
+                    epoch,
+                });
                 Ok(session)
             })
         }
@@ -652,10 +748,12 @@ pub mod fake {
     struct RecordingSession {
         inner: Box<dyn MediaSession>,
         state: Arc<Mutex<HarnessState>>,
+        epoch: u64,
     }
 
     impl MediaSession for RecordingSession {
         fn publish(&self, track: TrackKind) -> BoxFuture<'_, Result<TrackId, SessionError>> {
+            lock(&self.state).published.push(track);
             self.inner.publish(track)
         }
 
@@ -688,7 +786,11 @@ pub mod fake {
         }
 
         fn stats(&self) -> TransportStats {
-            self.inner.stats()
+            let mut stats = self.inner.stats();
+            if lock(&self.state).epoch != self.epoch {
+                stats.call.state = CallState::Ended;
+            }
+            stats
         }
 
         fn frame_slot(&self, track_id: &TrackId) -> Option<FrameSlot> {
@@ -726,6 +828,14 @@ pub mod fake {
     ///
     /// Decided overnight, review: short, so a test sees a rotation switch in milliseconds; the
     /// real builder uses the contract's delay.
+    /// Decided overnight, review: millisecond back-off so a test sees a reconnect and a
+    /// give-up in well under a second; the real builder keeps the policy default.
+    const FAKE_RECONNECT: ReconnectPolicy = ReconnectPolicy {
+        base_delay: std::time::Duration::from_millis(10),
+        max_delay: std::time::Duration::from_millis(40),
+        max_attempts: 3,
+    };
+
     const FAKE_SWITCH_DELAY_MS: u64 = 100;
 
     /// A fake call a test can watch and steer.
@@ -779,6 +889,30 @@ pub mod fake {
             lock(&self.state).installed.clone()
         }
 
+        /// Every track kind a media session was asked to publish, in order, across reconnects.
+        #[must_use]
+        pub fn published(&self) -> Vec<TrackKind> {
+            lock(&self.state).published.clone()
+        }
+
+        /// How many media sessions the call connected, the first join included.
+        #[must_use]
+        pub fn connects(&self) -> u32 {
+            lock(&self.state).connects
+        }
+
+        /// Makes the current media session report its SFU connection as ended, as a dropped
+        /// transport does.
+        pub fn drop_transport(&self) {
+            let mut state = lock(&self.state);
+            state.epoch = state.epoch.wrapping_add(1);
+        }
+
+        /// Refuses the next `count` connects, to fail reconnect attempts.
+        pub fn refuse_connects(&self, count: u32) {
+            lock(&self.state).refuse_connects = count;
+        }
+
         /// Hands the running call a key event as if a peer had sent it. `false` when no call is
         /// running.
         #[must_use]
@@ -824,7 +958,7 @@ pub mod fake {
                             device_id: OWN_DEVICE.to_owned(),
                         },
                         publish: vec![TrackKind::Camera, TrackKind::Microphone],
-                        reconnect: ReconnectPolicy::default(),
+                        reconnect: FAKE_RECONNECT,
                     },
                 ),
                 controls: CallControls::new(

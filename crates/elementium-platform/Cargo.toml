@@ -16,6 +16,8 @@ tracing = { workspace = true }
 # The job queue and one-shot reply of `local_actor`.
 futures-channel = "0.3"
 futures-util = { workspace = true }
+# Wipes frame keys on drop.
+zeroize = "1"
 
 [dev-dependencies]
 # Drives `local_actor`'s tests on one thread.

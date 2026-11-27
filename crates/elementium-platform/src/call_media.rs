@@ -51,9 +51,15 @@ pub enum TrackKind {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TrackId(pub String);
 
-/// A frame-encryption key. `Debug` hides the bytes.
+/// A frame-encryption key. `Debug` hides the bytes and the bytes are wiped when the key drops.
 #[derive(Clone, PartialEq, Eq)]
 pub struct FrameKey(Vec<u8>);
+
+impl Drop for FrameKey {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
 
 impl FrameKey {
     #[must_use]

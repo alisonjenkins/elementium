@@ -1207,6 +1207,16 @@ async fn signal_processing_loop(
         }
     }
     tracing::info!(room_id = %room_id, "Signal processing loop ended");
+    // The loop ends on a server leave or when the signalling socket closes under us. Say so,
+    // so the media session can report the connection as gone. A second event after a leave is
+    // harmless.
+    send_room_event(
+        &event_tx,
+        RoomEvent::ConnectionStateChanged {
+            room_id: room_id.clone(),
+            state: "disconnected".to_string(),
+        },
+    );
 }
 
 /// Decode one inbound subscriber Opus packet and play it. Returns the updated

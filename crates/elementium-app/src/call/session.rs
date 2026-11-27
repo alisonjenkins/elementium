@@ -6,14 +6,15 @@
 //! A plain async driver: no Bevy, and time is passed in by the caller.
 
 use std::future::Future;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use elementium_matrixrtc::http::HttpPort;
 use elementium_matrixrtc::membership_send::{self, JoinParams, SendError};
 use elementium_matrixrtc::sfu_grant::{GrantRequest, SfuGrantProvider};
 use elementium_platform::call_media::{
-    CallMediaBackend, FrameKey, FrameSlot, MediaSession, ParticipantId, SessionError, SfuGrant,
-    TrackId, TrackKind,
+    CallMediaBackend, CallState as MediaCallState, FrameKey, FrameSlot, MediaSession,
+    ParticipantId, SessionError, SfuGrant, TrackId, TrackKind,
 };
 use elementium_types::CorrelationId;
 use thiserror::Error;
@@ -140,8 +141,6 @@ pub enum CallSessionError {
         #[source]
         source: SessionError,
     },
-    #[error("the state machine asked for reconnect attempt {attempt}, which is not wired yet")]
-    ReconnectNotWired { attempt: u32 },
 }
 
 /// Outcome of a join that reached `Connected`.
@@ -165,6 +164,13 @@ pub struct LeaveReport {
     pub failures: Vec<LeaveFailure>,
 }
 
+/// A frame key the session installs on every media session it connects.
+struct StoredKey {
+    participant: ParticipantId,
+    index: u8,
+    key: FrameKey,
+}
+
 pub struct CallSession<M, G, S> {
     call_id: CorrelationId,
     machine: CallMachine,
@@ -177,6 +183,8 @@ pub struct CallSession<M, G, S> {
     published: Vec<(TrackKind, TrackId)>,
     publish_failed: Vec<(TrackKind, SessionError)>,
     subscribed: Vec<(ParticipantId, TrackKind, TrackId)>,
+    /// Latest key per participant and index, kept so a later media session can be given them.
+    frame_keys: Mutex<Vec<StoredKey>>,
     leave_failures: Vec<LeaveFailure>,
 }
 
@@ -200,6 +208,7 @@ where
             published: Vec::new(),
             publish_failed: Vec::new(),
             subscribed: Vec::new(),
+            frame_keys: Mutex::new(Vec::new()),
             leave_failures: Vec::new(),
         }
     }
@@ -250,11 +259,49 @@ where
         if let CallState::Failed(error) = self.machine.state() {
             return Err(CallSessionError::JoinFailed(error.clone()));
         }
+        // Frames must never leave unkeyed: the keys go on before the first track is published.
+        self.install_stored_keys();
         self.publish_local_tracks().await;
         Ok(JoinReport {
             published: self.published.clone(),
             publish_failed: std::mem::take(&mut self.publish_failed),
         })
+    }
+
+    /// Whether the media transport reports the SFU connection as over: the call is `Connected`
+    /// but the media session says `Ended`. The transport's own `Reconnecting` is not over; it
+    /// is recovering by itself.
+    #[must_use]
+    pub fn transport_ended(&self) -> bool {
+        matches!(self.machine.state(), CallState::Connected)
+            && self
+                .media
+                .as_ref()
+                .is_some_and(|media| media.stats().call.state == MediaCallState::Ended)
+    }
+
+    /// Tells the machine the SFU connection dropped, which starts reconnect attempt 1 and runs
+    /// it before returning.
+    ///
+    /// # Errors
+    /// [`CallSessionError::InvalidState`] when the call is not `Connected`.
+    pub async fn signalling_lost(&mut self, now: Duration) -> Result<(), CallSessionError> {
+        let span = tracing::info_span!("call.reconnect", call_id = %self.call_id);
+        self.feed(now, CallEvent::SignallingLost, "report a lost connection")
+            .instrument(span)
+            .await
+    }
+
+    /// Time passed. Starts the next reconnect attempt once its back-off is over; does nothing
+    /// in any other state.
+    ///
+    /// # Errors
+    /// Never in practice: a tick is valid in every state.
+    pub async fn tick(&mut self, now: Duration) -> Result<(), CallSessionError> {
+        let span = tracing::info_span!("call.reconnect", call_id = %self.call_id);
+        self.feed(now, CallEvent::Tick, "tick")
+            .instrument(span)
+            .await
     }
 
     /// Starts receiving `track` from `participant`.
@@ -302,6 +349,51 @@ where
         }
     }
 
+    /// Sets the key `participant` uses at `index` for the next [`Self::join`], which installs it
+    /// after the SFU connects and before any track is published. Without a call to this, the
+    /// join publishes with whatever keys were set; with E2EE off none are, and nothing changes.
+    pub fn set_initial_frame_key(&self, participant: ParticipantId, index: u8, key: FrameKey) {
+        self.remember_key(participant, index, key);
+    }
+
+    fn remember_key(&self, participant: ParticipantId, index: u8, key: FrameKey) {
+        let mut keys = self
+            .frame_keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        keys.retain(|stored| !(stored.participant == participant && stored.index == index));
+        keys.push(StoredKey {
+            participant,
+            index,
+            key,
+        });
+    }
+
+    /// Gives the current media session every key the session holds. A refusal is logged, never
+    /// with key bytes, and the other keys are still installed.
+    fn install_stored_keys(&self) {
+        let Some(media) = self.media.as_ref() else {
+            return;
+        };
+        let keys = self
+            .frame_keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for stored in keys.iter() {
+            if let Err(error) =
+                media.set_frame_key(stored.participant.clone(), stored.index, stored.key.clone())
+            {
+                tracing::warn!(
+                    call_id = %self.call_id,
+                    participant = ?stored.participant,
+                    index = stored.index,
+                    %error,
+                    "installing a stored frame key failed"
+                );
+            }
+        }
+    }
+
     /// Installs the frame key `participant` uses at `index` on the media session.
     ///
     /// # Errors
@@ -318,12 +410,14 @@ where
             return Err(CallSessionError::KeyNotConnected { participant, index });
         };
         media
-            .set_frame_key(participant.clone(), index, key)
+            .set_frame_key(participant.clone(), index, key.clone())
             .map_err(|source| CallSessionError::FrameKey {
-                participant,
+                participant: participant.clone(),
                 index,
                 source,
-            })
+            })?;
+        self.remember_key(participant, index, key);
+        Ok(())
     }
 
     /// Starts sending `track` mid-call. Publishing a kind that is already published returns its
@@ -454,9 +548,7 @@ where
                 Err(error) => step_failed(JoinStep::Jwt, &error),
             },
             CallAction::ConnectSfu => self.connect_sfu().await,
-            CallAction::Reconnect { attempt } => {
-                return Err(CallSessionError::ReconnectNotWired { attempt });
-            }
+            CallAction::Reconnect { attempt } => self.reconnect(attempt).await,
             CallAction::RemoveMembership => match self.membership.send_leave().await {
                 Ok(()) => CallEvent::MembershipRemoved,
                 Err(error) => self.leave_step_failed(LeaveStep::Membership, error.to_string()),
@@ -480,6 +572,58 @@ where
             }
             Err(error) => step_failed(JoinStep::Sfu, &error),
         }
+    }
+
+    /// One reconnect attempt: drops the dead media session, gets a fresh grant (the old one was
+    /// used up, and its token may have expired), connects, installs every stored key, then
+    /// publishes and subscribes again what the call had. A track that cannot be restored is
+    /// logged and dropped from the lists; the call carries on without it.
+    async fn reconnect(&mut self, attempt: u32) -> CallEvent {
+        tracing::info!(call_id = %self.call_id, attempt, "reconnecting to the SFU");
+        let was_published: Vec<TrackKind> = self.published.iter().map(|(kind, _)| *kind).collect();
+        let was_subscribed: Vec<(ParticipantId, TrackKind)> = self
+            .subscribed
+            .iter()
+            .map(|(participant, kind, _)| (participant.clone(), *kind))
+            .collect();
+        self.media = None;
+        self.grant = None;
+        self.published.clear();
+        self.subscribed.clear();
+
+        match self
+            .grants
+            .grant(&self.config.grant_request)
+            .instrument(tracing::info_span!("call.reconnect.jwt", call_id = %self.call_id))
+            .await
+        {
+            Ok(grant) => {
+                self.grant = Some(SfuGrant {
+                    url: grant.url,
+                    token: grant.jwt.expose().to_owned(),
+                });
+            }
+            Err(error) => {
+                tracing::warn!(call_id = %self.call_id, attempt, %error, "reconnect: no SFU grant");
+                return CallEvent::ReconnectFailed;
+            }
+        }
+        if let CallEvent::StepFailed { reason, .. } = self.connect_sfu().await {
+            tracing::warn!(call_id = %self.call_id, attempt, %reason, "reconnect: SFU connect failed");
+            return CallEvent::ReconnectFailed;
+        }
+        self.install_stored_keys();
+        for kind in was_published {
+            if let Err(error) = self.publish(kind).await {
+                tracing::warn!(call_id = %self.call_id, ?kind, %error, "reconnect: republishing failed; call continues without it");
+            }
+        }
+        for (participant, kind) in was_subscribed {
+            if let Err(error) = self.subscribe(participant, kind).await {
+                tracing::warn!(call_id = %self.call_id, %error, "reconnect: resubscribing failed; call continues without it");
+            }
+        }
+        CallEvent::Restored
     }
 
     async fn publish_local_tracks(&mut self) {
