@@ -17,6 +17,7 @@ use crate::diagnostics_buffer::DiagnosticsBuffer;
 use crate::runtime::RuntimePlugin;
 use crate::session_meta::SessionMetaFile;
 use crate::ui::panel::ensure_scene_camera;
+use crate::ui::passphrase::VaultHandle;
 use crate::ui::save_diagnostics::SaveDiagnosticsPlugin;
 use crate::ui::{self, ChatLogicPlugin, ChatViewPlugin};
 
@@ -69,8 +70,18 @@ pub fn build_logic(app: &mut App, handle: ClientHandle) {
 }
 
 /// Try the saved session once, as the app starts. With none, the sign-in panel stays.
-fn restore_saved_session(mut requests: MessageWriter<AutoRestoreRequested>) {
-    requests.write(AutoRestoreRequested);
+///
+/// Where the secret store needs a passphrase the restore waits for it: the prompt sends the
+/// request once the store is open.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn restore_saved_session(
+    vault: Option<Res<VaultHandle>>,
+    mut requests: MessageWriter<AutoRestoreRequested>,
+) {
+    if vault.is_none() {
+        requests.write(AutoRestoreRequested);
+    }
 }
 
 /// The whole app on top of Bevy's default plugins: [`build_logic`], the views, the 3D scene
