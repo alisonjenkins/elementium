@@ -7,6 +7,7 @@ pub mod composer;
 pub mod focus;
 pub mod layout;
 pub mod panel;
+pub mod panel_pointer;
 pub mod passphrase;
 pub mod recovery;
 pub mod room_list;
@@ -20,6 +21,7 @@ use crate::client_bridge::{ClientBridgePlugin, EncryptionBridgePlugin};
 use call_bar::{CallBarPlugin, CallBarViewPlugin};
 use composer::ComposerPlugin;
 use focus::FocusPlugin;
+use panel_pointer::PanelPointerPlugin;
 use passphrase::{PassphrasePlugin, PassphraseViewPlugin};
 use recovery::{RecoveryPlugin, RecoveryViewPlugin};
 use room_list::{RoomListPlugin, RoomListViewPlugin};
@@ -66,6 +68,7 @@ impl Plugin for ChatViewPlugin {
             VerificationViewPlugin,
             RecoveryViewPlugin,
             CallBarViewPlugin,
+            PanelPointerPlugin,
         ));
     }
 }

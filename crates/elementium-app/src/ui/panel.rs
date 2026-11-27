@@ -4,8 +4,8 @@
 //!
 //! [`spawn_panel`] makes the camera, image and quad and returns a [`Panel`]. A screen puts
 //! its UI root under [`Panel::ui_camera`] with `UiTargetCamera`. Keyboard input and focus
-//! work as in a 2D UI. Pointing is wired up per panel, starting with the call bar: see
-//! [`panel_pixel`].
+//! work as in a 2D UI. The mouse reaches the UI through [`super::panel_pointer`]; the call bar
+//! also hit-tests with [`panel_pixel`].
 
 use bevy::camera::{NormalizedRenderTarget, RenderTarget};
 use bevy::prelude::*;
