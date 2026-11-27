@@ -68,6 +68,14 @@ fn main() -> AppExit {
     app.add_plugins(elementium_app::call::owner::CallOwnerPlugin::new(
         elementium_app::call::owner::UnwiredCallBuilder,
     ));
+    // The join hint says whether the open room already has a call. A `fake` build has no
+    // homeserver to read it from and keeps the default "start a call".
+    #[cfg(all(not(feature = "fake"), not(target_arch = "wasm32")))]
+    app.add_plugins(
+        elementium_app::call::presence_feed::CallPresencePlugin::new(
+            elementium_app::call::presence_feed::ClientPresence::new(handle.port()),
+        ),
+    );
     // Where the secret store needs a passphrase, the app asks for it before anything else.
     if let Some(vault) = vault {
         app.insert_resource(VaultHandle(vault));
