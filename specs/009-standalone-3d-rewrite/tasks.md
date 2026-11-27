@@ -236,7 +236,7 @@ with continuous far-end video.
 - [x] T096 [P] [US2] Test key distribution: current key to a joiner only; new key to the rest after a leave, switched after the captured delay; in crates/elementium-matrixrtc/tests/keys.rs
 - [x] T097 [P] [US2] Test the call state machine in data-model.md, with each `Joining` sub-step failing separately, in crates/elementium-app/tests/call_state.rs
 - [x] T098 [P] [US2] Test that each media-health field in contracts/call-diagnostics.md (fps, PLI rate, jitter, loss, RTT, audio underruns and overruns) is emitted with the right value from a scripted stream, in crates/elementium-webrtc/tests/media_health.rs
-- [ ] T099 [P] [US2] Test that join, publish, subscribe and key exchange each open a span with the call's and track's correlation ids, in crates/elementium-app/tests/call_spans.rs
+- [x] T099 [P] [US2] Test that join, publish, subscribe and key exchange each open a span with the call's and track's correlation ids, in crates/elementium-app/tests/call_spans.rs
 - [ ] T100 [US2] Write headless Bevy tests for video tiles and call controls (mute, camera, device change, leave) against the fakes, in crates/elementium-app/tests/call_ui.rs
 - [x] T181 [P] [US2] Test that audio capture overruns and playout underruns raised in elementium-media reach the `outbound_audio` and `inbound_audio` call-diagnostics fields, using the fake mic and a starved playout buffer, in crates/elementium-webrtc/tests/media_health.rs (added 2026-11-27, decided overnight, review)
 - [x] T183 [P] [US2] Test that a failed membership removal or media release in `Leaving` raises a leave-failed event and the machine still reaches `Idle`, with the failure logged, in crates/elementium-app/tests/call_state.rs (added 2026-11-27, decided overnight, review)
