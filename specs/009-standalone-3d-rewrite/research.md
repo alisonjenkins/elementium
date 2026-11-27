@@ -935,6 +935,24 @@ Survivors were then killed with tests, or excluded in .cargo/mutants.toml with a
 (11 entries: app 1, keyring 1, webrtc 1, codec 2, media 3, screen 3). elementium-client's
 survivors are not yet worked. A confirming in-diff rerun records the after figures below.
 
+**elementium-client after** (2026-11-27, `-f` over the survivor files, `--timeout 180`,
+53 min, on fcb24a0):
+
+| Crate | Caught | Missed | Unviable | Timeout | Caught % |
+|---|---:|---:|---:|---:|---:|
+| elementium-client | 37 | 5 | 28 | 4 | 88.1 |
+
+Four of the five missed were the wasm32 body of `boxed`, whose exclusion was pinned to the
+wrong line. b207a61 re-anchors it and five other line-pinned exclusions that later commits
+had moved. 3ddffa4 adds in-crate tests that kill three more (`try_next`, `is_terminal`,
+`request_state`); each was checked by applying the mutant by hand. Not re-run after those
+two commits. Two survivors are left, decided overnight, review:
+
+- verification.rs `inner_states`: deleting the `QrV1` arm is missed. The mock homeserver
+  has no cross-signing, so no test reaches a QR flow.
+- verification.rs `Driver::step`: `==` to `!=` in the duplicate-state check hangs (timeout).
+  A test needs a fake SDK state stream.
+
 ## R15. Protocol versions targeted (constitution VII)
 
 **Decision**: target the latest stable Matrix spec and the latest revisions of the
