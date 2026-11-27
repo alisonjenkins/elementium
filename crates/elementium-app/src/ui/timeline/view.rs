@@ -10,7 +10,8 @@ use crate::call::controls::ControlsStatus;
 use crate::client_bridge::{AuthState, OutgoingState, RoomOpenState};
 use crate::ui::call_bar::view_model;
 use crate::ui::composer::{self, composer_notice};
-use crate::ui::layout;
+use crate::ui::fit::FitChat;
+use crate::ui::layout::{self, ChatPanel};
 use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
 };
@@ -109,9 +110,11 @@ fn spawn_view(
         2,
         PanelLook::Glass,
     );
-    commands
-        .entity(quad)
-        .insert((TimelineQuad, Visibility::Hidden));
+    commands.entity(quad).insert((
+        TimelineQuad,
+        FitChat(ChatPanel::Timeline),
+        Visibility::Hidden,
+    ));
     commands.spawn((
         card(Node {
             width: percent(100),

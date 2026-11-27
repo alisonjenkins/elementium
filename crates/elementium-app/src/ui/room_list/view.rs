@@ -9,8 +9,9 @@ use elementium_client::RoomSummary;
 
 use super::RoomSelection;
 use crate::client_bridge::{AuthState, OpenRoomRequested, RoomsState};
+use crate::ui::fit::FitChat;
 use crate::ui::focus::{FocusStop, UiFocus};
-use crate::ui::layout;
+use crate::ui::layout::{self, ChatPanel};
 use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
 };
@@ -58,9 +59,11 @@ fn spawn_view(
         1,
         PanelLook::Glass,
     );
-    commands
-        .entity(quad)
-        .insert((RoomListQuad, Visibility::Hidden));
+    commands.entity(quad).insert((
+        RoomListQuad,
+        FitChat(ChatPanel::RoomList),
+        Visibility::Hidden,
+    ));
     commands
         .spawn((
             card(Node {

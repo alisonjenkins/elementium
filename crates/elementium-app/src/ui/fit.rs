@@ -1,21 +1,27 @@
-//! Keeps the signed-out screens inside the window as it changes shape.
+//! Keeps the screens inside the window as it changes shape.
 //!
 //! Each quad marked [`FitToView`] is scaled about the view centre by
 //! [`layout::fit_scale`] for the window's aspect, so the logo and the panel under it shrink
-//! together in a narrow window and stay at full size in a wide one. A headset has no primary
-//! window, so there the quads keep their place in the world.
+//! together in a narrow window and stay at full size in a wide one. Each quad marked
+//! [`FitChat`] goes where [`layout::chat_layout`] puts it: side by side in a wide window,
+//! stacked in a tall one. A headset has no primary window, so there the quads keep their
+//! place in the world.
 //!
 //! The pointer finds a panel by its [`PanelSurface`], so that moves with the quad.
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
-use super::layout::{self, SIGNED_OUT};
+use super::layout::{self, ChatPanel, SIGNED_OUT};
 use super::panel::{PanelSpec, PanelSurface};
 
 /// Scale this quad with the signed-out group; the spec is where it sits at full size.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct FitToView(pub PanelSpec);
+
+/// Place this quad as the given chat panel, for the window's shape.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct FitChat(pub ChatPanel);
 
 /// Runs [`fit_to_window`] every frame. Needs a window to have any effect.
 #[derive(Debug, Default, Clone, Copy)]
@@ -25,7 +31,7 @@ impl Plugin for FitPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             PostUpdate,
-            fit_to_window.before(TransformSystems::Propagate),
+            (fit_to_window, fit_chat_to_window).before(TransformSystems::Propagate),
         );
     }
 }
@@ -71,6 +77,22 @@ fn fit_to_window(
     for (fit, transform, surface) in &mut quads {
         if place(transform, surface, layout::fitted(&fit.0, scale)) {
             debug!(scale, aspect, "fitting signed-out quad");
+        }
+    }
+}
+
+fn fit_chat_to_window(
+    window: Option<Single<&Window, With<PrimaryWindow>>>,
+    mut quads: Query<(&FitChat, &mut Transform, Option<&mut PanelSurface>)>,
+) {
+    let Some(aspect) = window_aspect(window) else {
+        return;
+    };
+    let chat = layout::chat_layout(aspect);
+    for (fit, transform, surface) in &mut quads {
+        let wanted = layout::fitted(&chat.spec(fit.0), chat.scale);
+        if place(transform, surface, wanted) {
+            debug!(scale = chat.scale, aspect, panel = ?fit.0, "fitting chat quad");
         }
     }
 }
@@ -150,6 +172,47 @@ mod tests {
                 Handle::<Image>::Uuid(Uuid::from_u128(1), default()).into(),
             ),
         }
+    }
+
+    #[test]
+    fn a_portrait_window_stacks_the_chat_panels() {
+        let mut app = app_with_window(900, 1600);
+        let room_list = app
+            .world_mut()
+            .spawn((FitChat(ChatPanel::RoomList), layout::ROOM_LIST.transform))
+            .id();
+        let timeline = app
+            .world_mut()
+            .spawn((FitChat(ChatPanel::Timeline), layout::TIMELINE.transform))
+            .id();
+        app.update();
+        let x = |entity| {
+            app.world()
+                .get::<Transform>(entity)
+                .map(|t| t.translation.x)
+        };
+        let y = |entity| {
+            app.world()
+                .get::<Transform>(entity)
+                .map(|t| t.translation.y)
+        };
+        assert_eq!(x(room_list), Some(0.0));
+        assert_eq!(x(timeline), Some(0.0));
+        assert!(y(room_list) > y(timeline));
+    }
+
+    #[test]
+    fn a_wide_window_leaves_the_chat_side_by_side() {
+        let mut app = app_with_window(1920, 1080);
+        let timeline = app
+            .world_mut()
+            .spawn((FitChat(ChatPanel::Timeline), layout::TIMELINE.transform))
+            .id();
+        app.update();
+        assert_eq!(
+            app.world().get::<Transform>(timeline).copied(),
+            Some(layout::TIMELINE.transform)
+        );
     }
 
     #[test]
