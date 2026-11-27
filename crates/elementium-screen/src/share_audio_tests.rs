@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use elementium_media::pipewire_nodes::{AudioSourceClass, PipewireAudioSource};
 use elementium_platform::{
-    AudioScope, ShareAudioBackend, ShareAudioCaps, ShareAudioError, ShareSource,
+    AudioScope, ShareAudioBackend, ShareAudioCaps, ShareAudioError, ShareSource, WindowOwner,
+    WindowOwnerResolver,
 };
 
-use super::{PipewireShareAudio, scope_for_source, select_node};
+use super::{PipewireShareAudio, scope_for_source, select_node, share_audio_choices};
 
 const OWN_PID: u32 = 100;
 
@@ -69,7 +70,7 @@ fn caps_offer_application_audio_but_not_a_desktop_mix_that_would_echo() {
 #[test]
 fn a_window_takes_the_audio_of_the_application_named_in_its_title() {
     let nodes = [sink(1), app(2, "Zen", Some(7)), app(3, "mpv", Some(8))];
-    let scope = scope_for_source(&window("Some page - Zen Browser"), &nodes, OWN_PID);
+    let scope = scope_for_source(&window("Some page - Zen Browser"), &nodes, OWN_PID, None);
     assert_eq!(
         scope,
         AudioScope::Application {
@@ -82,14 +83,14 @@ fn a_window_takes_the_audio_of_the_application_named_in_its_title() {
 #[test]
 fn a_window_with_no_matching_application_carries_no_audio() {
     let nodes = [sink(1), app(2, "mpv", Some(8))];
-    let scope = scope_for_source(&window("Terminal"), &nodes, OWN_PID);
+    let scope = scope_for_source(&window("Terminal"), &nodes, OWN_PID, None);
     assert_eq!(scope, AudioScope::NoAudio);
 }
 
 #[test]
 fn elementiums_own_stream_is_never_matched() {
     let nodes = [app(2, "Elementium", Some(OWN_PID))];
-    let scope = scope_for_source(&window("Elementium"), &nodes, OWN_PID);
+    let scope = scope_for_source(&window("Elementium"), &nodes, OWN_PID, None);
     assert_eq!(scope, AudioScope::NoAudio);
 }
 
@@ -97,7 +98,7 @@ fn elementiums_own_stream_is_never_matched() {
 fn a_monitor_carries_no_audio_because_the_mix_would_include_our_playback() {
     let nodes = [sink(1), app(2, "Zen", Some(7))];
     assert_eq!(
-        scope_for_source(&monitor(), &nodes, OWN_PID),
+        scope_for_source(&monitor(), &nodes, OWN_PID, None),
         AudioScope::NoAudio
     );
 }
@@ -105,7 +106,7 @@ fn a_monitor_carries_no_audio_because_the_mix_would_include_our_playback() {
 #[test]
 fn the_longest_matching_name_wins() {
     let nodes = [app(2, "Zen", Some(7)), app(3, "Zen Browser", Some(9))];
-    let scope = scope_for_source(&window("Zen Browser"), &nodes, OWN_PID);
+    let scope = scope_for_source(&window("Zen Browser"), &nodes, OWN_PID, None);
     assert_eq!(
         scope,
         AudioScope::Application {
@@ -178,4 +179,159 @@ fn scope_for_asks_the_graph_it_was_given() {
             stream: None
         }
     );
+}
+
+fn stream(node_id: u32, serial: u64, pid: Option<u32>, media: &str) -> PipewireAudioSource {
+    PipewireAudioSource {
+        serial,
+        media_name: media.to_owned(),
+        application_name: "Browser".to_owned(),
+        ..app(node_id, "Browser", pid)
+    }
+}
+
+fn owner(pid: u32, title: &str) -> WindowOwner {
+    WindowOwner {
+        pid,
+        app_id: Some("browser".to_owned()),
+        title: Some(title.to_owned()),
+    }
+}
+
+fn picked(name: &str, key: &str) -> AudioScope {
+    AudioScope::Application {
+        name: name.to_owned(),
+        stream: Some(key.to_owned()),
+    }
+}
+
+#[test]
+fn the_owners_tab_named_in_the_window_title_is_picked() {
+    let nodes = [
+        stream(2, 21, Some(7), "Cooking video"),
+        stream(3, 22, Some(7), "Music player"),
+        stream(4, 23, Some(8), "Music player"),
+    ];
+    let scope = scope_for_source(
+        &window("Shared window"),
+        &nodes,
+        OWN_PID,
+        Some(&owner(7, "Music player - Browser")),
+    );
+    assert_eq!(scope, picked("Browser: Music player", "22"));
+}
+
+#[test]
+fn an_owner_found_by_its_client_pid_is_matched() {
+    let mut node = stream(2, 21, None, "");
+    node.client_pid = Some(7);
+    let scope = scope_for_source(&window("x"), &[node], OWN_PID, Some(&owner(7, "Anything")));
+    assert_eq!(scope, picked("Browser", "21"));
+}
+
+#[test]
+fn an_owner_with_one_stream_gets_it_whatever_the_title() {
+    let nodes = [
+        stream(2, 21, Some(7), "Lecture"),
+        stream(3, 22, Some(8), "Other"),
+    ];
+    let scope = scope_for_source(&window("x"), &nodes, OWN_PID, Some(&owner(7, "Untitled")));
+    assert_eq!(scope, picked("Browser: Lecture", "21"));
+}
+
+#[test]
+fn an_owner_with_several_tabs_and_no_title_match_carries_no_audio() {
+    let nodes = [
+        stream(2, 21, Some(7), "Tab one"),
+        stream(3, 22, Some(7), "Tab two"),
+    ];
+    let scope = scope_for_source(&window("x"), &nodes, OWN_PID, Some(&owner(7, "Settings")));
+    assert_eq!(scope, AudioScope::NoAudio);
+}
+
+#[test]
+fn an_owner_with_no_stream_carries_no_audio_even_if_another_app_matches_the_title() {
+    let nodes = [app(2, "Zen", Some(8))];
+    let scope = scope_for_source(&window("Zen"), &nodes, OWN_PID, Some(&owner(7, "Zen")));
+    assert_eq!(scope, AudioScope::NoAudio);
+}
+
+#[test]
+fn our_own_stream_is_excluded_by_its_client_pid_too() {
+    let mut ours = stream(2, 21, None, "Call");
+    ours.client_pid = Some(OWN_PID);
+    assert!(share_audio_choices(&[ours.clone()], OWN_PID, None).is_empty());
+    let scope = AudioScope::Application {
+        name: "Browser".into(),
+        stream: Some("21".into()),
+    };
+    assert!(select_node(&scope, &[ours], OWN_PID).is_err());
+}
+
+#[test]
+fn choices_list_the_owners_streams_first_and_never_a_sink() {
+    let nodes = [
+        sink(1),
+        stream(2, 21, Some(8), "Elsewhere"),
+        stream(3, 22, Some(7), "Mine"),
+    ];
+    assert_eq!(
+        share_audio_choices(&nodes, OWN_PID, Some(&owner(7, "Mine"))),
+        [
+            picked("Browser: Mine", "22"),
+            picked("Browser: Elsewhere", "21")
+        ]
+    );
+}
+
+#[test]
+fn a_stream_scope_selects_by_serial_not_by_name() {
+    let nodes = [
+        stream(2, 21, Some(7), "Tab one"),
+        stream(3, 22, Some(7), "Tab two"),
+    ];
+    assert_eq!(
+        select_node(&picked("Browser: Tab two", "22"), &nodes, OWN_PID)
+            .map(|n| n.node_id)
+            .ok(),
+        Some(3)
+    );
+}
+
+#[test]
+fn a_stream_with_no_serial_is_keyed_by_its_node_id() {
+    let nodes = [stream(5, 0, Some(7), "Tab")];
+    assert_eq!(
+        share_audio_choices(&nodes, OWN_PID, None),
+        [picked("Browser: Tab", "node-5")]
+    );
+    assert!(select_node(&picked("Browser: Tab", "node-5"), &nodes, OWN_PID).is_ok());
+}
+
+struct Owns(WindowOwner);
+
+impl WindowOwnerResolver for Owns {
+    fn owner_of(&self, _source: &ShareSource) -> Option<WindowOwner> {
+        Some(self.0.clone())
+    }
+}
+
+#[test]
+fn the_backend_asks_its_resolver_and_offers_nothing_for_a_monitor() {
+    let backend = PipewireShareAudio::with_lister(
+        Arc::new(|| {
+            Ok(vec![
+                stream(2, 21, Some(7), "Tab one"),
+                stream(3, 22, Some(7), "Tab two"),
+            ])
+        }),
+        OWN_PID,
+    )
+    .with_window_owner(Arc::new(Owns(owner(7, "Tab two - Browser"))));
+    assert_eq!(
+        backend.scope_for(&window("x")),
+        picked("Browser: Tab two", "22")
+    );
+    assert_eq!(backend.choices(&window("x")).len(), 2);
+    assert!(backend.choices(&monitor()).is_empty());
 }

@@ -529,14 +529,22 @@ pub fn start_x11_share(_source_id: Option<&str>) -> Result<ShareSession, ShareEr
 ///
 /// # Matching a window to an application
 ///
-/// The portal names no process for a window, so a window is matched to the application whose
-/// stream name or description appears in the window's title, ignoring case. When several
-/// match, the longest name wins. That is a heuristic: when it finds nothing the answer is
-/// `NoAudio`, never a guess.
+/// The portal names no process for a window, so the compositor is asked through a
+/// [`elementium_platform::WindowOwnerResolver`]. With an owner, the share takes that process's stream whose
+/// `media.name` (a browser's tab title) appears in the window title, or its only stream when it
+/// has one; several streams and no title match is `NoAudio` until the user picks one.
+///
+/// Without an owner, a window is matched to the application whose stream name or description
+/// appears in the window's title, ignoring case, the longest name winning. That is a
+/// heuristic: when it finds nothing the answer is `NoAudio`, never a guess.
+///
+/// [`elementium_platform::ShareAudioBackend::choices`] lists every other application's stream, the owner's first, so
+/// the user can pick when the guess is wrong or absent.
 #[cfg(target_os = "linux")]
 pub struct PipewireShareAudio {
     lister: AudioLister,
     own_pid: u32,
+    owner: std::sync::Arc<dyn elementium_platform::WindowOwnerResolver + Send + Sync>,
 }
 
 #[cfg(target_os = "linux")]
@@ -563,7 +571,28 @@ impl PipewireShareAudio {
     /// For tests, which have no `PipeWire` graph.
     #[must_use]
     pub fn with_lister(lister: AudioLister, own_pid: u32) -> Self {
-        Self { lister, own_pid }
+        Self {
+            lister,
+            own_pid,
+            owner: std::sync::Arc::new(elementium_platform::NoWindowOwner),
+        }
+    }
+
+    /// Ask `owner` which process a shared window belongs to.
+    #[must_use]
+    pub fn with_window_owner(
+        self,
+        owner: std::sync::Arc<dyn elementium_platform::WindowOwnerResolver + Send + Sync>,
+    ) -> Self {
+        Self { owner, ..self }
+    }
+
+    fn nodes(&self) -> Vec<elementium_media::pipewire_nodes::PipewireAudioSource> {
+        // Not knowing the graph is not a reason to send audio nobody chose: no audio.
+        (self.lister)().unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not list PipeWire audio nodes; the share carries no audio");
+            Vec::new()
+        })
     }
 }
 
@@ -574,13 +603,15 @@ impl Default for PipewireShareAudio {
     }
 }
 
-/// The scope sharing `source` would carry, given the audio nodes that exist.
+/// The scope sharing `source` would carry, given the audio nodes that exist and, when the
+/// compositor said, the process that owns the window.
 #[cfg(target_os = "linux")]
 #[must_use]
 pub fn scope_for_source(
     source: &elementium_platform::ShareSource,
     nodes: &[elementium_media::pipewire_nodes::PipewireAudioSource],
     own_pid: u32,
+    owner: Option<&elementium_platform::WindowOwner>,
 ) -> elementium_platform::AudioScope {
     use elementium_platform::{AudioScope, ShareSource};
 
@@ -588,6 +619,9 @@ pub fn scope_for_source(
         // A monitor would take the desktop mix, which includes our own playback.
         return AudioScope::NoAudio;
     };
+    if let Some(owner) = owner {
+        return owner_stream(owner, nodes, own_pid).map_or(AudioScope::NoAudio, stream_scope);
+    }
     let title = title.to_lowercase();
     application_streams(nodes, own_pid)
         .filter(|node| {
@@ -602,7 +636,96 @@ pub fn scope_for_source(
         })
 }
 
-/// Playback streams of other applications: never a sink, never one of ours.
+/// The stream of `owner` the share should carry: the one whose `media.name` is in the window
+/// title (the longest when several are), else its only stream. `None` when it has several and
+/// the title names none, so the user picks rather than hearing the wrong tab.
+#[cfg(target_os = "linux")]
+fn owner_stream<'a>(
+    owner: &elementium_platform::WindowOwner,
+    nodes: &'a [elementium_media::pipewire_nodes::PipewireAudioSource],
+    own_pid: u32,
+) -> Option<&'a elementium_media::pipewire_nodes::PipewireAudioSource> {
+    let streams: Vec<_> = owned_streams(nodes, own_pid, owner.pid).collect();
+    let title = owner.title.as_deref().unwrap_or_default().to_lowercase();
+    let named = streams
+        .iter()
+        .filter(|node| !node.media_name.is_empty() && title.contains(&node.media_name.to_lowercase()))
+        .max_by_key(|node| node.media_name.len());
+    match (named, streams.as_slice()) {
+        (Some(node), _) => Some(node),
+        (None, [only]) => Some(only),
+        (None, _) => None,
+    }
+}
+
+/// The streams of process `pid`, by the pid the stream reports or the one its client connected
+/// with.
+#[cfg(target_os = "linux")]
+fn owned_streams(
+    nodes: &[elementium_media::pipewire_nodes::PipewireAudioSource],
+    own_pid: u32,
+    pid: u32,
+) -> impl Iterator<Item = &elementium_media::pipewire_nodes::PipewireAudioSource> {
+    application_streams(nodes, own_pid)
+        .filter(move |node| node.application_pid == Some(pid) || node.client_pid == Some(pid))
+}
+
+/// The key [`AudioScope::Application::stream`] carries for `node`: its serial, which is never
+/// reused, or its node id when it reported none.
+#[cfg(target_os = "linux")]
+fn stream_key(node: &elementium_media::pipewire_nodes::PipewireAudioSource) -> String {
+    if node.serial == 0 {
+        format!("node-{}", node.node_id)
+    } else {
+        node.serial.to_string()
+    }
+}
+
+/// What the user is told a stream is: the application, then what it is playing.
+#[cfg(target_os = "linux")]
+fn stream_label(node: &elementium_media::pipewire_nodes::PipewireAudioSource) -> String {
+    let app = [&node.application_name, &node.description, &node.name]
+        .into_iter()
+        .find(|label| !label.is_empty())
+        .map_or("", String::as_str);
+    match (app.is_empty(), node.media_name.is_empty()) {
+        (_, true) => app.to_owned(),
+        (true, false) => node.media_name.clone(),
+        (false, false) => format!("{app}: {}", node.media_name),
+    }
+}
+
+/// The scope that captures exactly `node`.
+#[cfg(target_os = "linux")]
+fn stream_scope(
+    node: &elementium_media::pipewire_nodes::PipewireAudioSource,
+) -> elementium_platform::AudioScope {
+    elementium_platform::AudioScope::Application {
+        name: stream_label(node),
+        stream: Some(stream_key(node)),
+    }
+}
+
+/// Every stream the user may switch the share to: other applications' playback, those of
+/// `owner` first.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn share_audio_choices(
+    nodes: &[elementium_media::pipewire_nodes::PipewireAudioSource],
+    own_pid: u32,
+    owner: Option<&elementium_platform::WindowOwner>,
+) -> Vec<elementium_platform::AudioScope> {
+    let is_owners = |node: &&elementium_media::pipewire_nodes::PipewireAudioSource| {
+        owner.is_some_and(|owner| {
+            node.application_pid == Some(owner.pid) || node.client_pid == Some(owner.pid)
+        })
+    };
+    let (mut first, rest): (Vec<_>, Vec<_>) = application_streams(nodes, own_pid).partition(is_owners);
+    first.extend(rest);
+    first.into_iter().map(stream_scope).collect()
+}
+
+/// Playback streams of other applications: never a sink, never one of ours, by either pid.
 #[cfg(target_os = "linux")]
 fn application_streams(
     nodes: &[elementium_media::pipewire_nodes::PipewireAudioSource],
@@ -611,7 +734,9 @@ fn application_streams(
     use elementium_media::pipewire_nodes::AudioSourceClass;
 
     nodes.iter().filter(move |node| {
-        node.class == AudioSourceClass::AppStream && node.application_pid != Some(own_pid)
+        node.class == AudioSourceClass::AppStream
+            && node.application_pid != Some(own_pid)
+            && node.client_pid != Some(own_pid)
     })
 }
 
@@ -632,13 +757,17 @@ pub fn select_node<'a>(
 > {
     use elementium_platform::{AudioScope, ShareAudioError};
 
-    let AudioScope::Application { name, .. } = scope else {
+    let AudioScope::Application { name, stream } = scope else {
         return Err(ShareAudioError::ScopeUnavailable {
             scope: scope.clone(),
         });
     };
     application_streams(nodes, own_pid)
-        .find(|node| &node.name == name)
+        .find(|node| {
+            stream
+                .as_ref()
+                .map_or_else(|| &node.name == name, |key| stream_key(node) == *key)
+        })
         .ok_or_else(|| ShareAudioError::ScopeUnavailable {
             scope: scope.clone(),
         })
@@ -657,12 +786,25 @@ impl elementium_platform::ShareAudioBackend for PipewireShareAudio {
         &self,
         source: &elementium_platform::ShareSource,
     ) -> elementium_platform::AudioScope {
-        // Not knowing the graph is not a reason to send audio nobody chose: no audio.
-        let nodes = (self.lister)().unwrap_or_else(|error| {
-            tracing::warn!(%error, "could not list PipeWire audio nodes; the share carries no audio");
-            Vec::new()
-        });
-        scope_for_source(source, &nodes, self.own_pid)
+        let owner = self.owner.owner_of(source);
+        tracing::info!(
+            owner_pid = owner.as_ref().map(|owner| owner.pid),
+            owner_app_id = owner.as_ref().and_then(|owner| owner.app_id.as_deref()),
+            "share audio window owner"
+        );
+        scope_for_source(source, &self.nodes(), self.own_pid, owner.as_ref())
+    }
+
+    fn choices(
+        &self,
+        source: &elementium_platform::ShareSource,
+    ) -> Vec<elementium_platform::AudioScope> {
+        if !matches!(source, elementium_platform::ShareSource::Window { .. }) {
+            // The same echo rule as `scope_for`: a monitor share carries no audio.
+            return Vec::new();
+        }
+        let owner = self.owner.owner_of(source);
+        share_audio_choices(&self.nodes(), self.own_pid, owner.as_ref())
     }
 
     fn start(
