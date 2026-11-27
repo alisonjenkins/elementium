@@ -9,8 +9,10 @@ pub enum EndReason {
     WindowDestroyed,
     /// Capture kept failing for long enough that it will not recover.
     SustainedCaptureFailure,
-    /// The `PipeWire` stream entered its error state.
+    /// The `PipeWire` stream entered its error state, or dropped back to `Unconnected`.
     StreamFailed,
+    /// The portal ended the `ScreenCast` session (the user chose "stop sharing").
+    PortalSessionClosed,
 }
 
 impl EndReason {
@@ -19,6 +21,7 @@ impl EndReason {
             Self::WindowDestroyed => "window_destroyed",
             Self::SustainedCaptureFailure => "sustained_capture_failure",
             Self::StreamFailed => "stream_failed",
+            Self::PortalSessionClosed => "portal_session_closed",
         }
     }
 }

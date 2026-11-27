@@ -12,7 +12,8 @@ elementium-types = { workspace = true }
 # Pixel-layout conversion: capture hands out planar YUV, xcap produces packed BGRA.
 elementium-codec = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
+futures-util = { workspace = true }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync"] }
 tracing = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
