@@ -1,0 +1,471 @@
+//! In-call controls: mute, camera on and off, and device change (T110, FR-015).
+//!
+//! [`CallControls`] owns the microphone and camera captures and keeps them in step with what
+//! the [`CallSession`] publishes. Muting or turning the camera off stops the capture (so the
+//! device is released) and unpublishes the track; the call itself stays up. Changing a device
+//! starts the new capture first, so a device that fails to open leaves the old one running,
+//! then republishes the track.
+
+use bevy::prelude::*;
+use elementium_matrixrtc::sfu_grant::SfuGrantProvider;
+use elementium_platform::call_media::{CallMediaBackend, TrackKind};
+use elementium_platform::capture::{AudioFrameSink, CaptureHandle, VideoFrameSink};
+use elementium_platform::devices::{AudioDeviceError, AudioDevices, CameraBackend, CameraError};
+use std::time::Duration;
+use thiserror::Error;
+
+use super::session::{CallSession, CallSessionError, LeaveReport, MembershipPort};
+
+/// What the user asked of the call controls. A UI writes these; whatever owns the
+/// [`CallControls`] applies them with [`CallControls::apply`].
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub enum CallControlRequest {
+    SetMuted(bool),
+    SetCameraOn(bool),
+    /// `None` is the system default input.
+    ChangeMicrophone(Option<String>),
+    /// `None` is the system default camera.
+    ChangeCamera(Option<String>),
+    Leave,
+}
+
+/// What the controls show right now.
+#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
+pub struct ControlsStatus {
+    /// Microphone is capturing and published.
+    pub microphone_live: bool,
+    pub camera_live: bool,
+    pub microphone_device: Option<String>,
+    pub camera_device: Option<String>,
+}
+
+/// Registers the request message and the status resource. The system that applies requests
+/// belongs to whoever owns the session.
+pub struct ControlsPlugin;
+
+impl Plugin for ControlsPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_message::<CallControlRequest>()
+            .init_resource::<ControlsStatus>();
+    }
+}
+
+/// Why a control failed. One variant per failure site.
+#[derive(Debug, Error)]
+pub enum ControlsError {
+    #[error("opening the microphone {device:?} failed")]
+    Microphone {
+        device: Option<String>,
+        #[source]
+        source: AudioDeviceError,
+    },
+    #[error("opening the camera {device:?} failed")]
+    Camera {
+        device: Option<String>,
+        #[source]
+        source: CameraError,
+    },
+    #[error("cannot {operation} {track:?} in the call")]
+    Session {
+        operation: &'static str,
+        track: TrackKind,
+        #[source]
+        source: CallSessionError,
+    },
+    #[error("leaving the call failed")]
+    Leave(#[source] CallSessionError),
+}
+
+/// One local source: the device it uses and, while live, its running capture.
+#[derive(Debug, Default)]
+struct Source {
+    device: Option<String>,
+    capture: Option<CaptureHandle>,
+}
+
+impl Source {
+    const fn live(&self) -> bool {
+        self.capture.is_some()
+    }
+}
+
+pub struct CallControls<A, C> {
+    audio: A,
+    camera: C,
+    audio_sink: AudioFrameSink,
+    video_sink: VideoFrameSink,
+    microphone: Source,
+    camera_source: Source,
+}
+
+impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
+    /// Nothing is capturing until [`Self::begin`] or an enabling control.
+    #[must_use]
+    pub fn new(
+        audio: A,
+        camera: C,
+        audio_sink: AudioFrameSink,
+        video_sink: VideoFrameSink,
+    ) -> Self {
+        Self {
+            audio,
+            camera,
+            audio_sink,
+            video_sink,
+            microphone: Source::default(),
+            camera_source: Source::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn status(&self) -> ControlsStatus {
+        ControlsStatus {
+            microphone_live: self.microphone.live(),
+            camera_live: self.camera_source.live(),
+            microphone_device: self.microphone.device.clone(),
+            camera_device: self.camera_source.device.clone(),
+        }
+    }
+
+    /// Starts capture for every local track the session published on join, so what is sent
+    /// matches what the session lists. A track whose capture fails is unpublished again.
+    ///
+    /// # Errors
+    /// The first failure; the other source is still attempted first.
+    pub async fn begin<M, G, S>(
+        &mut self,
+        session: &mut CallSession<M, G, S>,
+    ) -> Result<(), ControlsError>
+    where
+        M: CallMediaBackend,
+        G: SfuGrantProvider,
+        S: MembershipPort,
+    {
+        let published = |kind| session.published().iter().any(|(k, _)| *k == kind);
+        let (want_mic, want_camera) = (
+            published(TrackKind::Microphone),
+            published(TrackKind::Camera),
+        );
+        let mut first = None;
+        if want_mic && let Err(error) = self.start_microphone(session).await {
+            // A track nobody captures for would send silence; take it down.
+            let cleanup = unpublish(session, TrackKind::Microphone).await.err();
+            first = Some(error);
+            first = first.or(cleanup);
+        }
+        if want_camera && let Err(error) = self.start_camera(session).await {
+            let cleanup = unpublish(session, TrackKind::Camera).await.err();
+            first = first.or(Some(error)).or(cleanup);
+        }
+        first.map_or(Ok(()), Err)
+    }
+
+    /// Mutes or unmutes: stops or starts microphone capture and its track. The call stays up.
+    ///
+    /// # Errors
+    /// [`ControlsError`] when the device will not open or the transport refuses; the
+    /// microphone is then not live.
+    pub async fn set_muted<M, G, S>(
+        &mut self,
+        session: &mut CallSession<M, G, S>,
+        muted: bool,
+    ) -> Result<(), ControlsError>
+    where
+        M: CallMediaBackend,
+        G: SfuGrantProvider,
+        S: MembershipPort,
+    {
+        if muted {
+            self.stop_microphone(session).await
+        } else {
+            self.start_microphone(session).await
+        }
+    }
+
+    /// Turns the camera on or off: starts or stops capture and its track.
+    ///
+    /// # Errors
+    /// As [`Self::set_muted`].
+    pub async fn set_camera_on<M, G, S>(
+        &mut self,
+        session: &mut CallSession<M, G, S>,
+        on: bool,
+    ) -> Result<(), ControlsError>
+    where
+        M: CallMediaBackend,
+        G: SfuGrantProvider,
+        S: MembershipPort,
+    {
+        if on {
+            self.start_camera(session).await
+        } else {
+            self.stop_camera(session).await
+        }
+    }
+
+    /// Switches the microphone to `device`. While muted this only remembers the choice for
+    /// the next unmute. While live the new device opens first; if it fails the old one keeps
+    /// running. Then the track is republished.
+    ///
+    /// # Errors
+    /// [`ControlsError`]; after a failed republish the microphone is not live.
+    pub async fn change_microphone<M, G, S>(
+        &mut self,
+        session: &mut CallSession<M, G, S>,
+        device: Option<String>,
+    ) -> Result<(), ControlsError>
+    where
+        M: CallMediaBackend,
+        G: SfuGrantProvider,
+        S: MembershipPort,
+    {
+        if !self.microphone.live() {
+            self.microphone.device = device;
+            return Ok(());
+        }
+        let capture = open_microphone(&self.audio, &self.audio_sink, device.clone()).await?;
+        // Unpublish first so a failed switch does not leave two tracks sending.
+        unpublish(session, TrackKind::Microphone).await?;
+        self.microphone = Source {
+            device,
+            capture: Some(capture),
+        };
+        self.publish_or_stop_microphone(session).await
+    }
+
+    /// Switches the camera to `device`; see [`Self::change_microphone`].
+    ///
+    /// # Errors
+    /// As [`Self::change_microphone`].
+    pub async fn change_camera<M, G, S>(
+        &mut self,
+        session: &mut CallSession<M, G, S>,
+        device: Option<String>,
+    ) -> Result<(), ControlsError>
+    where
+        M: CallMediaBackend,
+        G: SfuGrantProvider,
+        S: MembershipPort,
+    {
+        if !self.camera_source.live() {
+            self.camera_source.device = device;
+            return Ok(());
+        }
+        let capture = open_camera(&self.camera, &self.video_sink, device.clone()).await?;
+        unpublish(session, TrackKind::Camera).await?;
+        self.camera_source = Source {
+            device,
+            capture: Some(capture),
+        };
+        self.publish_or_stop_camera(session).await
+    }
+
+    /// Stops both captures, then leaves through [`CallSession::leave`].
+    ///
+    /// # Errors
+    /// [`ControlsError::Leave`] when there is nothing to leave; the captures are stopped
+    /// regardless.
+    pub async fn leave<M, G, S>(
+        &mut self,
+        session: &mut CallSession<M, G, S>,
+        now: Duration,
+    ) -> Result<LeaveReport, ControlsError>
+    where
+        M: CallMediaBackend,
+        G: SfuGrantProvider,
+        S: MembershipPort,
+    {
+        self.microphone.capture = None;
+        self.camera_source.capture = None;
+        session.leave(now).await.map_err(ControlsError::Leave)
+    }
+
+    /// Runs one request. Only [`CallControlRequest::Leave`] yields a report.
+    ///
+    /// # Errors
+    /// Whatever the control behind `request` returns.
+    pub async fn apply<M, G, S>(
+        &mut self,
+        session: &mut CallSession<M, G, S>,
+        request: CallControlRequest,
+        now: Duration,
+    ) -> Result<Option<LeaveReport>, ControlsError>
+    where
+        M: CallMediaBackend,
+        G: SfuGrantProvider,
+        S: MembershipPort,
+    {
+        match request {
+            CallControlRequest::SetMuted(muted) => self.set_muted(session, muted).await,
+            CallControlRequest::SetCameraOn(on) => self.set_camera_on(session, on).await,
+            CallControlRequest::ChangeMicrophone(device) => {
+                self.change_microphone(session, device).await
+            }
+            CallControlRequest::ChangeCamera(device) => self.change_camera(session, device).await,
+            CallControlRequest::Leave => return self.leave(session, now).await.map(Some),
+        }
+        .map(|()| None)
+    }
+
+    async fn start_microphone<M, G, S>(
+        &mut self,
+        session: &mut CallSession<M, G, S>,
+    ) -> Result<(), ControlsError>
+    where
+        M: CallMediaBackend,
+        G: SfuGrantProvider,
+        S: MembershipPort,
+    {
+        if !self.microphone.live() {
+            let capture = open_microphone(
+                &self.audio,
+                &self.audio_sink,
+                self.microphone.device.clone(),
+            )
+            .await?;
+            self.microphone.capture = Some(capture);
+        }
+        self.publish_or_stop_microphone(session).await
+    }
+
+    async fn stop_microphone<M, G, S>(
+        &mut self,
+        session: &mut CallSession<M, G, S>,
+    ) -> Result<(), ControlsError>
+    where
+        M: CallMediaBackend,
+        G: SfuGrantProvider,
+        S: MembershipPort,
+    {
+        // Capture first: the audio must stop even if the transport then refuses.
+        self.microphone.capture = None;
+        unpublish(session, TrackKind::Microphone).await
+    }
+
+    async fn publish_or_stop_microphone<M, G, S>(
+        &mut self,
+        session: &mut CallSession<M, G, S>,
+    ) -> Result<(), ControlsError>
+    where
+        M: CallMediaBackend,
+        G: SfuGrantProvider,
+        S: MembershipPort,
+    {
+        let published = publish(session, TrackKind::Microphone).await;
+        if published.is_err() {
+            self.microphone.capture = None;
+        }
+        published
+    }
+
+    async fn start_camera<M, G, S>(
+        &mut self,
+        session: &mut CallSession<M, G, S>,
+    ) -> Result<(), ControlsError>
+    where
+        M: CallMediaBackend,
+        G: SfuGrantProvider,
+        S: MembershipPort,
+    {
+        if !self.camera_source.live() {
+            let capture = open_camera(
+                &self.camera,
+                &self.video_sink,
+                self.camera_source.device.clone(),
+            )
+            .await?;
+            self.camera_source.capture = Some(capture);
+        }
+        self.publish_or_stop_camera(session).await
+    }
+
+    async fn stop_camera<M, G, S>(
+        &mut self,
+        session: &mut CallSession<M, G, S>,
+    ) -> Result<(), ControlsError>
+    where
+        M: CallMediaBackend,
+        G: SfuGrantProvider,
+        S: MembershipPort,
+    {
+        self.camera_source.capture = None;
+        unpublish(session, TrackKind::Camera).await
+    }
+
+    async fn publish_or_stop_camera<M, G, S>(
+        &mut self,
+        session: &mut CallSession<M, G, S>,
+    ) -> Result<(), ControlsError>
+    where
+        M: CallMediaBackend,
+        G: SfuGrantProvider,
+        S: MembershipPort,
+    {
+        let published = publish(session, TrackKind::Camera).await;
+        if published.is_err() {
+            self.camera_source.capture = None;
+        }
+        published
+    }
+}
+
+async fn publish<M, G, S>(
+    session: &mut CallSession<M, G, S>,
+    track: TrackKind,
+) -> Result<(), ControlsError>
+where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+{
+    session
+        .publish(track)
+        .await
+        .map(|_id| ())
+        .map_err(|source| ControlsError::Session {
+            operation: "publish",
+            track,
+            source,
+        })
+}
+
+async fn unpublish<M, G, S>(
+    session: &mut CallSession<M, G, S>,
+    track: TrackKind,
+) -> Result<(), ControlsError>
+where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+{
+    session
+        .unpublish(track)
+        .await
+        .map_err(|source| ControlsError::Session {
+            operation: "unpublish",
+            track,
+            source,
+        })
+}
+
+async fn open_microphone<A: AudioDevices>(
+    audio: &A,
+    sink: &AudioFrameSink,
+    device: Option<String>,
+) -> Result<CaptureHandle, ControlsError> {
+    audio
+        .start_capture(device.clone(), sink.clone())
+        .await
+        .map_err(|source| ControlsError::Microphone { device, source })
+}
+
+async fn open_camera<C: CameraBackend>(
+    camera: &C,
+    sink: &VideoFrameSink,
+    device: Option<String>,
+) -> Result<CaptureHandle, ControlsError> {
+    camera
+        .start(device.clone(), sink.clone())
+        .await
+        .map_err(|source| ControlsError::Camera { device, source })
+}

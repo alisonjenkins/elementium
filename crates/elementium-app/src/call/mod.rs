@@ -1,5 +1,6 @@
 //! Call state and the call scene (US1).
 
+pub mod controls;
 pub mod diagnostics;
 pub mod session;
 pub mod state;
