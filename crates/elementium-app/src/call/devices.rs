@@ -173,7 +173,7 @@ impl CameraBackend for CallCamera {
 }
 
 #[cfg(feature = "test-control")]
-mod synthetic {
+pub(super) mod synthetic {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
@@ -214,17 +214,31 @@ mod synthetic {
     /// Deliver a frame to `sink` every `1/FPS` s until the handle is stopped.
     pub fn start(sink: VideoFrameSink) -> CaptureHandle {
         tracing::warn!("synthetic media: the camera is a generated pattern; no camera is opened");
+        paced(
+            "camera-synthetic",
+            Duration::from_millis(1000 / FPS),
+            move |count, micros| (*sink)(frame(count.wrapping_mul(STEP), micros)),
+        )
+    }
+
+    /// Call `tick(count, micros_since_start)` every `period` on a thread of its own until the
+    /// returned handle is stopped.
+    pub fn paced(
+        name: &str,
+        period: Duration,
+        mut tick: impl FnMut(u32, u64) + Send + 'static,
+    ) -> CaptureHandle {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
+        let label = name.to_owned();
         let thread = std::thread::Builder::new()
-            .name("camera-synthetic".to_owned())
+            .name(name.to_owned())
             .spawn(move || {
                 let begun = Instant::now();
-                let period = Duration::from_millis(1000 / FPS);
                 let mut count: u32 = 0;
                 while !flag.load(Ordering::Relaxed) {
                     let micros = u64::try_from(begun.elapsed().as_micros()).unwrap_or(u64::MAX);
-                    (*sink)(frame(count.wrapping_mul(STEP), micros));
+                    tick(count, micros);
                     count = count.wrapping_add(1);
                     // A fixed schedule from the start instant, so the rate does not drift.
                     let due = period.saturating_mul(count);
@@ -237,7 +251,7 @@ mod synthetic {
             stop.store(true, Ordering::Relaxed);
             match thread {
                 Ok(handle) => handle.join().map_err(|_| CaptureStopError::Backend {
-                    source: "synthetic camera thread panicked".into(),
+                    source: format!("synthetic {label} thread panicked").into(),
                 }),
                 Err(error) => Err(CaptureStopError::Backend {
                     source: Box::new(error),
