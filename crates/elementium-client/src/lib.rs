@@ -24,6 +24,7 @@ mod http;
 pub mod recovery;
 mod rooms;
 mod session;
+mod session_watch;
 mod timeline;
 #[cfg(not(target_arch = "wasm32"))]
 mod to_device;
@@ -47,6 +48,7 @@ pub use rooms::{
     map_sync_state,
 };
 pub use session::{AccountSession, AuthKind, SessionMeta, SessionSecrets, SignedIn};
+pub use session_watch::{SessionEnded, SessionWatch};
 pub use timeline::{
     Decryption, EventItem, EventRef, ItemBody, ItemContent, SendState, Sender, TimelineHandle,
     TimelineItem, TimelineSender, Trust, UtdReason, map_content, map_send_state, map_timeline_item,
