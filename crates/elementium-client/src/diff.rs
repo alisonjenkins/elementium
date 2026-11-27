@@ -145,3 +145,18 @@ impl<T> ListMirror<T> {
         Ok(changed)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn try_next_is_none_on_an_empty_channel_then_yields_each_batch_once() {
+        let (tx, rx) = mpsc::unbounded_channel::<Vec<ListDiff<u8>>>();
+        let mut updates = ListUpdates::new(rx);
+        assert_eq!(updates.try_next(), None);
+        assert!(tx.send(vec![ListDiff::Clear]).is_ok());
+        assert_eq!(updates.try_next(), Some(vec![ListDiff::Clear]));
+        assert_eq!(updates.try_next(), None);
+    }
+}
