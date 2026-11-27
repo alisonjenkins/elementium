@@ -1,10 +1,11 @@
-//! Opt-in OTLP export of traces and logs (research R13), native builds only.
+//! Opt-in OTLP export of traces, logs and call metrics (research R13), native builds only.
 //!
 //! Active only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set; otherwise [`start`] returns
 //! `Ok(None)` after one env read. Export is http/protobuf from the SDK's own batch threads,
 //! so it needs no tokio runtime of its own, and it is redacted ([`redact`]) before anything is
 //! queued, so no unredacted text leaves the process.
 
+pub mod metrics;
 pub mod redact;
 
 use std::future::Future;
@@ -14,12 +15,16 @@ use std::time::Duration;
 
 use elementium_types::CorrelationId;
 use opentelemetry::KeyValue;
+use opentelemetry::metrics::MeterProvider as _;
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
 use opentelemetry_otlp::{Protocol, WithExportConfig as _};
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::logs::{BatchLogProcessor, LogBatch, LogExporter, SdkLoggerProvider};
+use opentelemetry_sdk::metrics::data::ResourceMetrics;
+use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
+use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider, Temporality};
 use opentelemetry_sdk::trace::{BatchSpanProcessor, SdkTracerProvider, SpanData, SpanExporter};
 use tracing::Subscriber;
 use tracing_subscriber::Layer;
@@ -40,6 +45,9 @@ const SUPPORTED_PROTOCOL: &str = "http/protobuf";
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long closing the app waits for the final flush before giving up.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+/// How often gauges are exported. The call diagnostics line itself is 10 s apart, so a
+/// faster rate would only repeat values.
+const METRIC_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Why export could not start. The app carries on without it.
 #[derive(Debug, thiserror::Error)]
@@ -59,6 +67,7 @@ pub struct Otlp {
     endpoint: String,
     traces: SdkTracerProvider,
     logs: SdkLoggerProvider,
+    metrics: SdkMeterProvider,
 }
 
 /// The protocol the environment asked for when it is not the one built in, so the app can
@@ -121,6 +130,25 @@ pub fn start(correlation_id: &CorrelationId) -> Result<Option<Otlp>, OtlpError> 
         .with_log_processor(
             BatchLogProcessor::builder(WarnOnce::new(log_exporter, &failed, &endpoint)).build(),
         )
+        .with_resource(resource.clone())
+        .build();
+
+    let metric_exporter = opentelemetry_otlp::MetricExporter::builder()
+        .with_http()
+        .with_protocol(Protocol::HttpBinary)
+        .with_timeout(EXPORT_TIMEOUT)
+        .build()
+        .map_err(|source| OtlpError::Exporter {
+            signal: "metric",
+            endpoint: endpoint.clone(),
+            source,
+        })?;
+    let metrics = SdkMeterProvider::builder()
+        .with_reader(
+            PeriodicReader::builder(WarnOnce::new(metric_exporter, &failed, &endpoint))
+                .with_interval(METRIC_INTERVAL)
+                .build(),
+        )
         .with_resource(resource)
         .build();
 
@@ -128,6 +156,7 @@ pub fn start(correlation_id: &CorrelationId) -> Result<Option<Otlp>, OtlpError> 
         endpoint,
         traces,
         logs,
+        metrics,
     }))
 }
 
@@ -137,7 +166,8 @@ impl Otlp {
         &self.endpoint
     }
 
-    /// The layers that feed the providers: spans to traces, events to logs.
+    /// The layers that feed the providers: spans to traces, events to logs, call
+    /// diagnostics events to gauges.
     ///
     /// The export path's own HTTP stack logs through `tracing` too; those targets are kept
     /// out, or each export would produce the records that the next export carries.
@@ -153,7 +183,10 @@ impl Otlp {
         let events =
             OpenTelemetryTracingBridge::new(&RedactingLoggerProvider::new(self.logs.clone()))
                 .with_filter(filter_fn(|meta| !is_export_noise(meta.target())));
-        vec![Box::new(spans), Box::new(events)]
+        let calls = metrics::CallMetricsLayer::new(self.metrics.meter("elementium")).with_filter(
+            filter_fn(|meta| meta.target() == metrics::CALL_DIAGNOSTICS_TARGET),
+        );
+        vec![Box::new(spans), Box::new(events), Box::new(calls)]
     }
 }
 
@@ -180,7 +213,8 @@ impl Drop for Otlp {
         let (done, results) = std::sync::mpsc::channel();
         let traces = self.traces.clone();
         let logs = self.logs.clone();
-        let jobs: [(&str, Box<dyn FnOnce() -> OTelSdkResult + Send>); 2] = [
+        let metrics = self.metrics.clone();
+        let jobs: [(&str, Box<dyn FnOnce() -> OTelSdkResult + Send>); 3] = [
             (
                 "trace",
                 Box::new(move || traces.shutdown_with_timeout(SHUTDOWN_TIMEOUT)),
@@ -188,6 +222,10 @@ impl Drop for Otlp {
             (
                 "log",
                 Box::new(move || logs.shutdown_with_timeout(SHUTDOWN_TIMEOUT)),
+            ),
+            (
+                "metric",
+                Box::new(move || metrics.shutdown_with_timeout(SHUTDOWN_TIMEOUT)),
             ),
         ];
         let mut started = 0_u8;
@@ -287,6 +325,26 @@ impl<E: LogExporter> LogExporter for WarnOnce<E> {
 
     fn set_resource(&mut self, resource: &Resource) {
         self.inner.set_resource(resource);
+    }
+}
+
+impl<E: PushMetricExporter> PushMetricExporter for WarnOnce<E> {
+    async fn export(&self, metrics: &ResourceMetrics) -> OTelSdkResult {
+        let result = self.inner.export(metrics).await;
+        self.note(&result);
+        result
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        self.inner.force_flush()
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        self.inner.shutdown_with_timeout(timeout)
+    }
+
+    fn temporality(&self) -> Temporality {
+        self.inner.temporality()
     }
 }
 
