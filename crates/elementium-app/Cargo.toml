@@ -135,3 +135,7 @@ required-features = ["fake"]
 [[test]]
 name = "share_audio"
 required-features = ["fake"]
+
+[[test]]
+name = "share_signals"
+required-features = ["fake"]
