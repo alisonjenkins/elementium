@@ -108,6 +108,23 @@ pub enum CallSessionError {
         #[source]
         source: SessionError,
     },
+    #[error("cannot {operation} {track:?}: not connected to the SFU")]
+    NoMedia {
+        operation: &'static str,
+        track: TrackKind,
+    },
+    #[error("publishing {track:?} failed")]
+    Publish {
+        track: TrackKind,
+        #[source]
+        source: SessionError,
+    },
+    #[error("unpublishing {track:?} failed")]
+    Unpublish {
+        track: TrackKind,
+        #[source]
+        source: SessionError,
+    },
     #[error("the state machine asked for reconnect attempt {attempt}, which is not wired yet")]
     ReconnectNotWired { attempt: u32 },
 }
@@ -261,6 +278,63 @@ where
                 source,
             }),
         }
+    }
+
+    /// Starts sending `track` mid-call. Publishing a kind that is already published returns its
+    /// existing id.
+    ///
+    /// # Errors
+    /// [`CallSessionError::NoMedia`] without a media session, or
+    /// [`CallSessionError::Publish`] when the transport refuses.
+    pub async fn publish(&mut self, track: TrackKind) -> Result<TrackId, CallSessionError> {
+        if let Some((_, id)) = self.published.iter().find(|(kind, _)| *kind == track) {
+            return Ok(id.clone());
+        }
+        let Some(media) = self.media.as_ref() else {
+            return Err(CallSessionError::NoMedia {
+                operation: "publish",
+                track,
+            });
+        };
+        let id = media
+            .publish(track)
+            .instrument(tracing::info_span!("call.publish", call_id = %self.call_id, kind = ?track))
+            .await
+            .map_err(|source| CallSessionError::Publish { track, source })?;
+        tracing::info!(call_id = %self.call_id, ?track, track_id = ?id, "published local track");
+        self.published.push((track, id.clone()));
+        Ok(id)
+    }
+
+    /// Stops sending `track` mid-call; the call stays up. Unpublishing a kind that is not
+    /// published does nothing.
+    ///
+    /// # Errors
+    /// [`CallSessionError::NoMedia`] without a media session, or
+    /// [`CallSessionError::Unpublish`] when the transport refuses; the track then stays listed.
+    pub async fn unpublish(&mut self, track: TrackKind) -> Result<(), CallSessionError> {
+        let Some(position) = self.published.iter().position(|(kind, _)| *kind == track) else {
+            return Ok(());
+        };
+        let Some(media) = self.media.as_ref() else {
+            return Err(CallSessionError::NoMedia {
+                operation: "unpublish",
+                track,
+            });
+        };
+        let Some((_, id)) = self.published.get(position) else {
+            return Ok(());
+        };
+        media
+            .unpublish(id.clone())
+            .instrument(
+                tracing::info_span!("call.unpublish", call_id = %self.call_id, kind = ?track),
+            )
+            .await
+            .map_err(|source| CallSessionError::Unpublish { track, source })?;
+        tracing::info!(call_id = %self.call_id, ?track, "unpublished local track");
+        self.published.remove(position);
+        Ok(())
     }
 
     /// Leaves: removes membership, unpublishes every track and drops the media session, which
