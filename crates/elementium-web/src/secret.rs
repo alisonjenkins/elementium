@@ -196,6 +196,45 @@ impl WebSecretStore {
         }
     }
 
+    /// Whether database `database` holds a store, so a caller can ask for a new passphrase or
+    /// for the existing one. A database that does not exist yet is created empty by the
+    /// check and reads as no store.
+    ///
+    /// # Errors
+    ///
+    /// [`UnlockError::Backend`] when the database cannot be read.
+    pub async fn exists(database: &str) -> Result<bool, UnlockError> {
+        let backend = |source: &idb::Error| UnlockError::Backend {
+            database: database.to_owned(),
+            source: StorageError::from_idb(source),
+        };
+        let db = open(database).await.map_err(|e| backend(&e))?;
+        let stored = read_header(&db).await;
+        db.close();
+        stored
+            .map(|header| header.is_some())
+            .map_err(|e| backend(&e))
+    }
+
+    /// Delete database `database` with every secret in it. Close every open store on it
+    /// first: the browser holds the delete back while a connection is open.
+    ///
+    /// # Errors
+    ///
+    /// [`UnlockError::Backend`] when the browser refuses the delete.
+    pub async fn destroy(database: &str) -> Result<(), UnlockError> {
+        let backend = |source: &idb::Error| UnlockError::Backend {
+            database: database.to_owned(),
+            source: StorageError::from_idb(source),
+        };
+        Factory::new()
+            .map_err(|e| backend(&e))?
+            .delete(database)
+            .map_err(|e| backend(&e))?
+            .await
+            .map_err(|e| backend(&e))
+    }
+
     async fn read_sealed(&self, key: &str) -> Result<Option<Vec<u8>>, idb::Error> {
         let tx = self
             .db

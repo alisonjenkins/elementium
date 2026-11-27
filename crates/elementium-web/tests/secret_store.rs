@@ -194,3 +194,40 @@ async fn stored_bytes_do_not_contain_the_secret() {
     db.close();
     destroy(&name).await;
 }
+
+#[wasm_bindgen_test]
+async fn exists_tells_a_sealed_database_from_an_empty_one() {
+    let name = fresh_name("exists");
+    assert!(!WebSecretStore::exists(&name).await.unwrap());
+    let store = WebSecretStore::create(&name, PASSPHRASE, cheap())
+        .await
+        .unwrap();
+    drop(store);
+    assert!(WebSecretStore::exists(&name).await.unwrap());
+    destroy(&name).await;
+}
+
+#[wasm_bindgen_test]
+async fn destroy_removes_the_store_so_a_new_passphrase_can_create_one() {
+    let name = fresh_name("destroy");
+    let store = WebSecretStore::create(&name, PASSPHRASE, cheap())
+        .await
+        .unwrap();
+    store
+        .set("token", SecretValue::new(b"secret".to_vec()))
+        .await
+        .unwrap();
+    // The browser holds the delete back while a connection is open.
+    drop(store);
+    WebSecretStore::destroy(&name).await.unwrap();
+    assert!(!WebSecretStore::exists(&name).await.unwrap());
+    let again = WebSecretStore::create(&name, "another passphrase", cheap())
+        .await
+        .unwrap();
+    assert!(matches!(
+        again.get("token").await,
+        Err(SecretGetError::NotFound { .. })
+    ));
+    drop(again);
+    destroy(&name).await;
+}
