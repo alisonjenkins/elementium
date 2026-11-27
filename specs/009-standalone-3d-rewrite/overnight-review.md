@@ -38,9 +38,13 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 These are ticked tasks whose code exists but is not yet joined up. Ranked by how much
 they block.
 
-1. Nothing in the real app consumes `CallJoinRequested`. So test control can ask for a
-   call, but the app does not start one, and `participants` stays 0. This blocks T116,
-   T117 and T127.
+1. The app now consumes `CallJoinRequested` (`call/owner.rs`, merge 8ac81c4), but only a
+   `fake` build can join. No `HttpPort` adapter exists, and `ClientPort` exposes no
+   homeserver, device id or access token. So `HttpMembership`, `LegacyGrant` and
+   `DelegatedGrant` cannot run, and a real join goes to Failed (`MembershipNotSent`). No
+   room-membership feed fills the participants port yet. This still blocks T116, T117 and
+   T127. The owner's choices (one call at a time, Camera and Microphone only, zero session
+   clock) are marked "decided overnight, review".
 2. LiveKit does not fill the frame slots, so remote video does not reach the 3D scene.
 3. Some call plugins are not added to `CallPlugin`, and `call_lines_layer` is not
    registered.
