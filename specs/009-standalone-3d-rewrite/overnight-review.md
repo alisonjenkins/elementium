@@ -46,6 +46,10 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 | Call keys | On a leave we rotate and send the new key to everyone left, then switch after `DEFAULT_KEY_SWITCH_DELAY_MS`. A joiner gets the current key |
 | Call keys | An unknown device is a failed send. There is no plaintext or all-devices fallback |
 | Call keys | Some accessors and the client and app key tests were not run red first |
+| Web stats (T148) | Received fps is the `framesDecoded` rate, because `getStats()` has no rendered-frame counter |
+| Web stats (T148) | Outbound loss is lost over packets sent in the window. RTT falls back to the selected candidate pair when there is no receiver report |
+| Web stats (T148) | Playout underruns are `synthesizedSamplesEvents`. Overruns have no browser counter and stay empty |
+| Web stats (T148) | The output types are redefined in elementium-web, named after elementium-platform's. Not yet fed from a real `RTCPeerConnection` (T147) |
 | Web E2EE (T140) | The browser encrypts frames with `elementium-e2ee` itself, compiled to wasm32, not WebCrypto. One framing implementation for both, and WebCrypto is async, which a per-frame transform can't use |
 | Web E2EE (T140) | `elementium-e2ee` now uses `web_time::Instant` (std on native) and aes-gcm without default features. No framing or crypto change; its 55 tests pass |
 | Web E2EE (T140) | `rand = "0.8"` in `elementium-e2ee` is unused. While it stays, the crate alone does not build for wasm32; it does through `elementium-web`. Removing it fixes that |
