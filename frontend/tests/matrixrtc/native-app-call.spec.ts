@@ -47,6 +47,8 @@ const APP_PASSWORD = "test-password-1";
 
 const LISTEN_MS = 15_000;
 const MAX_GAP_MS = 300;
+/** Audio packets (20 ms each) that must arrive between two polls before the signal is "flowing". */
+const MIN_FLOWING_PACKETS = 25;
 /** Element Call rotates for a joiner only when its key is older than this; wait past it. */
 const KEY_AGE_MS = 12_000;
 /** Decoded frames wanted from a 5 s window of the application's 15 fps picture. */
@@ -111,6 +113,39 @@ async function keysFor(p: Participant, prefix: string) {
 
 const appKeyEvents = (message: string) =>
   app.events.filter((e) => e.message === message).length;
+
+/**
+ * What the listener actually had in front of it, for a failure message: per inbound track the
+ * sample count, the loudest peak, and how many of each ladder's tones it heard; per stream the
+ * packets and samples that arrived during the window, and the keys installed so far. "0/6"
+ * alone cannot tell no audio, wrong audio and a window that opened too early apart.
+ */
+async function heardReport(
+  tracks: Awaited<ReturnType<typeof readProbe>>,
+  before: Awaited<ReturnType<typeof inboundAudio>>,
+  after: Awaited<ReturnType<typeof inboundAudio>>,
+): Promise<string> {
+  const lines = tracks.map((t) => {
+    const loud = t.observations.reduce((m, o) => Math.max(m, o.db), -160);
+    const heard = Object.values(LADDERS)
+      .map((l) => `${l.name} ${assess(t.observations, l).tonesSeen}/${l.tones.length}`)
+      .join(", ");
+    return `    track ${t.trackId.slice(0, 8)}: ${t.observations.length} samples, peak ${loud.toFixed(0)}dB, heard ${heard}`;
+  });
+  const streams = after.map((a) => {
+    const b = before.find((x) => x.ssrc === a.ssrc);
+    return (
+      `    ssrc ${a.ssrc}: +${a.packetsReceived - (b?.packetsReceived ?? 0)} packets, ` +
+      `+${a.totalSamplesReceived - (b?.totalSamplesReceived ?? 0)} samples, ` +
+      `+${a.concealedSamples - (b?.concealedSamples ?? 0)} concealed ` +
+      `(${a.silentConcealedSamples - (b?.silentConcealedSamples ?? 0)} silent)`
+    );
+  });
+  const keys = (await keysInstalled(peerB))
+    .map((k) => `${k.participantIdentity.slice(0, 12)}#${k.keyIndex}@${(k.at / 1000).toFixed(0)}s`)
+    .join(" ");
+  return ["  heard:", ...lines, "  stats over the window:", ...streams, `  keys installed (seconds since page load): ${keys || "none"}`].join("\n");
+}
 
 test.describe.serial("the new app in a call with Element Call", () => {
   test.skip(
@@ -179,6 +214,23 @@ test.describe.serial("the new app in a call with Element Call", () => {
 
   test("Element Call hears the application's tone ladder, intact and in order", async () => {
     test.setTimeout(LISTEN_MS + 4 * 60 * 1000);
+    // An attached track is a negotiated one, not a flowing one. The application reports its
+    // microphone "published" when the track is announced, but the publisher connection to the
+    // SFU can take 5-20 s more to come up (seen in `target/app-logs`: "publishing track" to
+    // "publisher answer applied"), and until it does nothing is written to the wire. A window
+    // opened at attach caught as little as 1.4 s of the ladder, and sometimes none. Wait for
+    // audio to actually arrive, then measure.
+    let seen = 0;
+    await until(
+      "audio from the application is arriving at Element Call",
+      async () => {
+        const total = (await inboundAudio(peerB)).reduce((n, s) => n + s.packetsReceived, 0);
+        const flowing = total - seen >= MIN_FLOWING_PACKETS;
+        seen = total;
+        return flowing ? null : `${total} audio packets received so far`;
+      },
+      120_000,
+    );
     await until(
       "Element Call has the application's audio track to listen to",
       async () => {
@@ -187,14 +239,17 @@ test.describe.serial("the new app in a call with Element Call", () => {
       },
       120_000,
     );
+    const statsBefore = await inboundAudio(peerB);
     await wait(LISTEN_MS);
+    const statsAfter = await inboundAudio(peerB);
     const tracks = await readProbe(peerB);
     const ours = tracks
       .map((t) => assess(t.observations, LADDERS.elementium))
       .reduce((a, b) => (a.tonesSeen >= b.tonesSeen ? a : b));
     expect(
       ours.tonesSeen,
-      `Element Call did not receive the application's signal:\n${describeVerdict(ours)}`,
+      `Element Call did not receive the application's signal:\n${describeVerdict(ours)}\n` +
+        (await heardReport(tracks, statsBefore, statsAfter)),
     ).toBe(LADDERS.elementium.tones.length);
     expect(ours.orderErrors.length, describeVerdict(ours)).toBe(0);
     expect(ours.longestGapMs, describeVerdict(ours)).toBeLessThanOrEqual(MAX_GAP_MS);
