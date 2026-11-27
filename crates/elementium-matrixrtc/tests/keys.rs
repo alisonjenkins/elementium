@@ -343,6 +343,7 @@ fn refuses_malformed_key_objects() {
     );
     let mut no_member = incoming(&b(), 0, &key_bytes(1));
     no_member.as_object_mut().unwrap().remove("member_id");
+    no_member.as_object_mut().unwrap().remove("member");
     assert_eq!(
         ring.receive(EVENT_TYPE, &b(), &no_member).unwrap_err(),
         KeyError::MissingField("member_id")
@@ -496,4 +497,31 @@ fn a_received_to_device_message_never_prints_its_content() {
     let shown = format!("{received:?}");
     assert!(!shown.contains("SECRET"), "{shown}");
     assert!(shown.contains("@a:x") && shown.contains("DEV"));
+}
+
+#[test]
+fn receives_the_shape_element_call_sends_over_the_homeserver() {
+    // What the Element Call widget builds for `io.element.call.encryption_keys` as served on the
+    // local stack: no `member_id` and no `media_key`, only `keys` and a `member` object. Found
+    // by the native app refusing every key a real participant sent it.
+    let key = key_bytes(70);
+    let content = json!({
+        "keys": {"index": 3, "key": b64(&key)},
+        "room_id": ROOM,
+        "member": {"claimed_device_id": b().device_id, "id": "opaque-membership-id"},
+        "session": {"call_id": "", "application": "m.call", "scope": "m.room"},
+        "sent_ts": 1_700_000_000_000_u64,
+    });
+    let mut ring = ring_for_a();
+    let received = ring.receive(EVENT_TYPE, &b(), &content).unwrap();
+    assert_eq!(received.index, 3);
+    assert!(ring.remote_key(&b(), 3).is_some());
+
+    let mut forged = content;
+    forged["member"]["claimed_device_id"] = json!(carol().device_id);
+    assert_eq!(
+        ring.receive(EVENT_TYPE, &b(), &forged).unwrap_err(),
+        KeyError::SenderMismatch,
+        "a claimed device other than the Olm-authenticated sender's"
+    );
 }

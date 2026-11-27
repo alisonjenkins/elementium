@@ -28,8 +28,6 @@ use elementium_matrixrtc::sfu_grant::delegated::DelegatedGrant;
 use elementium_matrixrtc::sfu_grant::legacy::LegacyGrant;
 use elementium_matrixrtc::sfu_grant::select::SelectingGrant;
 use elementium_matrixrtc::transports;
-use elementium_media::camera::PipewireCameraBackend;
-use elementium_media::device_enumeration::CpalAudioDevices;
 use elementium_platform::call_media::{ParticipantId, TrackKind};
 use elementium_platform::capture::{AudioFrameSink, VideoFrameSink};
 use elementium_platform::{BoxFuture, Traced};
@@ -38,6 +36,7 @@ use elementium_webrtc::LiveKitCallMedia;
 use futures_channel::mpsc::UnboundedReceiver;
 
 use super::controls::{CallControlRequest, CallControls};
+use super::devices::{CallAudio, CallCamera};
 use super::keys::{KeyExchange, TokioClock};
 use super::owner::{CallBuilder, CallParts, SharedStatus, fail_until_left, run_call};
 use super::participants::{POLL_INTERVAL, RoomStateParticipants};
@@ -131,8 +130,8 @@ type Parts = CallParts<
     Traced<LiveKitCallMedia>,
     Grants,
     HttpMembership<elementium_client::ClientHttp>,
-    Traced<CpalAudioDevices>,
-    Traced<PipewireCameraBackend>,
+    Traced<CallAudio>,
+    Traced<CallCamera>,
     RoomStateParticipants<elementium_client::ClientHttp>,
     elementium_client::ClientToDevice,
 >;
@@ -217,8 +216,8 @@ fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> P
             },
         ),
         controls: CallControls::new(
-            Traced::new(CpalAudioDevices, id.clone()),
-            Traced::new(PipewireCameraBackend, id),
+            Traced::new(CallAudio::from_env(), id.clone()),
+            Traced::new(CallCamera::from_env(), id),
             audio_sink,
             video_sink,
         ),

@@ -1,6 +1,8 @@
 //! Call state and the call scene (US1).
 
 pub mod controls;
+#[cfg(target_os = "linux")]
+pub mod devices;
 pub mod diagnostics;
 pub mod keys;
 pub mod owner;

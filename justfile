@@ -126,6 +126,21 @@ test-app-call:
     cd frontend && ELEMENTIUM_APP_CALL=1 pnpm exec playwright test \
         tests/matrixrtc/app-call.spec.ts --reporter=list --workers=1
 
+# The new desktop application (Bevy) in a call with Element Call, on the local stack.
+#
+# Builds `elementium-app` with its test control, starts it on a virtual display (Xvfb, no
+# window on this desktop) and signs it in, joins it to a room with Element Call participants
+# in Chromium, and checks audio and video both ways and the key on a join and a leave.
+#
+# NOTHING ON THIS MACHINE IS OPENED: the application's camera is a generated picture and its
+# microphone a tone file (ELEMENTIUM_TEST_SYNTHETIC_MEDIA, honoured only by a `test-control`
+# build), it gets a private runtime directory so it cannot reach PipeWire, and the spec fails
+# if the process holds any /dev/video* or /dev/snd/* file.
+test-native-call:
+    cargo build -p elementium-app --features test-control
+    cd frontend && ELEMENTIUM_NATIVE_CALL=1 ELEMENTIUM_SKIP_PUBLISHER_BUILD=1 pnpm exec playwright test \
+        tests/matrixrtc/native-app-call.spec.ts --reporter=list --workers=1 --retries=0
+
 # Is the audio that comes out the other end the audio that went in?
 #
 # `just test-app-call` measures that audio flows. This measures that it is the *same audio*:
