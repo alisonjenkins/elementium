@@ -16,8 +16,8 @@
 //!
 //! Decided overnight, review: a screen share is two more tracks with their own queues and
 //! workers. The picture is VP8 at its native size up to 1920x1080 (larger is shrunk to fit),
-//! paced to about 15 fps because a capture can deliver 60 and text does not need it; the
-//! pacing drops the early frame and counts it. Its audio is Opus, stereo when the capture is
+//! at the capture's 30 fps. Every picture the capture delivers is encoded; only a full queue
+//! (an encoder that cannot keep up) drops one, and counts it. Its audio is Opus, stereo when the capture is
 //! stereo (the encoder is rebuilt if the channel count changes) and mono otherwise.
 //!
 //! Decided overnight, review: a screen capture delivers a frame only when the screen changes,
@@ -88,8 +88,6 @@ struct VideoProfile {
     max_size: (u32, u32),
     bitrate_kbps: u32,
     max_framerate: u32,
-    /// A frame closer than this to the last encoded one is dropped, whatever the capture rate.
-    min_frame_gap: Duration,
     /// When the source sends nothing for this long, the last picture is encoded again.
     idle_repeat: Option<Duration>,
 }
@@ -100,7 +98,6 @@ const CAMERA_VIDEO: VideoProfile = VideoProfile {
     max_size: (1280, 720),
     bitrate_kbps: 1_500,
     max_framerate: 30,
-    min_frame_gap: Duration::ZERO,
     idle_repeat: None,
 };
 
@@ -109,9 +106,8 @@ const SCREEN_VIDEO: VideoProfile = VideoProfile {
     track: TrackKind::Screen,
     max_size: (1920, 1080),
     bitrate_kbps: 2_500,
-    max_framerate: 15,
-    // 15 fps is 66.7 ms; a little less so a steady 15 fps source is never thinned.
-    min_frame_gap: Duration::from_millis(60),
+    // The capture's own rate. Every picture it delivers is encoded; only a full queue drops.
+    max_framerate: 30,
     // A screencast sends a frame only when something on screen changes, so a still window
     // gives one picture. Repeating it lets a receiver that missed it, or asked for a keyframe,
     // get a picture within half a second.
@@ -285,8 +281,6 @@ struct TrackCounters {
     write_failures: AtomicU64,
     /// Captured while no transport was bound, so never encoded.
     skipped_unbound: AtomicU64,
-    /// Arrived sooner after the last encoded picture than the track's frame rate allows.
-    paced: AtomicU64,
     first_encoded: OnceLock<Instant>,
 }
 
@@ -364,7 +358,6 @@ struct AudioStage {
 struct Encoded<T> {
     packets: Vec<T>,
     failed: u64,
-    paced: u64,
 }
 
 impl AudioStage {
@@ -381,7 +374,6 @@ impl AudioStage {
         let mut out = Encoded {
             packets: Vec::new(),
             failed: 0,
-            paced: 0,
         };
         let channels = if self.profile.stereo && frame.channels == 2 {
             2
@@ -448,7 +440,6 @@ struct VideoStage {
     encoder: Option<NegotiatedEncoder>,
     size: (u32, u32),
     last_keyframe: Option<Instant>,
-    last_encoded: Option<Instant>,
     /// A receiver asked for a keyframe and none has gone out since.
     keyframe_pending: bool,
     keyframe_asks: u64,
@@ -475,7 +466,6 @@ impl VideoStage {
             encoder: None,
             size: (0, 0),
             last_keyframe: None,
-            last_encoded: None,
             keyframe_pending: false,
             keyframe_asks: 0,
             keyframe_answers: 0,
@@ -522,7 +512,7 @@ impl VideoStage {
     }
 
     /// `asked`: a receiver wants a keyframe since the last picture. Recorded even when this
-    /// picture is dropped, so the ask outlives pacing.
+    /// picture fails, so the ask is answered by the next one.
     fn push(
         &mut self,
         frame: &VideoFrame,
@@ -533,7 +523,6 @@ impl VideoStage {
         let mut out = Encoded {
             packets: Vec::new(),
             failed: 0,
-            paced: 0,
         };
         let wanted = usize::try_from(frame.width)
             .unwrap_or(usize::MAX)
@@ -543,14 +532,6 @@ impl VideoStage {
             out.failed = 1;
             return out;
         }
-        if self
-            .last_encoded
-            .is_some_and(|at| now.saturating_duration_since(at) < self.profile.min_frame_gap)
-        {
-            out.paced = 1;
-            return out;
-        }
-        self.last_encoded = Some(now);
         let mut picture = rgba_to_i420(frame.width, frame.height, &frame.data);
         let size = fit(self.profile.max_size, frame.width, frame.height);
         if size != (frame.width, frame.height) {
@@ -670,7 +651,6 @@ fn run_video(
         counters
             .encode_failures
             .fetch_add(out.failed, Ordering::Relaxed);
-        counters.paced.fetch_add(out.paced, Ordering::Relaxed);
         if !out.packets.is_empty() {
             // Before the first packet of a size, so the far end is told what is coming.
             let (width, height) = stage.size;
@@ -849,9 +829,7 @@ fn video_stats(
         track: source,
         frames_captured: counters.captured.load(Ordering::Relaxed),
         frames_encoded: counters.encoded.load(Ordering::Relaxed),
-        frames_dropped_pacer: queue
-            .dropped()
-            .saturating_add(counters.paced.load(Ordering::Relaxed)),
+        frames_dropped_pacer: queue.dropped(),
         keyframes_encoded: counters.keyframes.load(Ordering::Relaxed),
         keyframe_requests_received: 0,
         keyframe_requests_answered: 0,
@@ -1048,24 +1026,20 @@ mod tests {
     }
 
     #[test]
-    fn a_screen_picture_that_follows_too_soon_is_paced_out() {
-        let mut stage = VideoStage::new(SCREEN_VIDEO);
-        let start = Instant::now();
-        let first = stage.push(&picture(64, 48), start, false);
-        assert!(!first.packets.is_empty(), "the first picture is sent");
-        let early = stage.push(&picture(64, 48), start + Duration::from_millis(16), false);
-        assert_eq!((early.packets.len(), early.paced), (0, 1));
-        let on_time = stage.push(&picture(64, 48), start + Duration::from_millis(70), false);
-        assert!(!on_time.packets.is_empty() && on_time.paced == 0);
-    }
-
-    #[test]
-    fn the_camera_is_not_paced() {
-        let mut stage = VideoStage::new(CAMERA_VIDEO);
-        let start = Instant::now();
-        stage.push(&picture(64, 48), start, false);
-        let next = stage.push(&picture(64, 48), start + Duration::from_millis(1), false);
-        assert_eq!(next.paced, 0);
+    fn every_picture_a_60_fps_capture_delivers_is_sent() {
+        for profile in [CAMERA_VIDEO, SCREEN_VIDEO] {
+            let mut stage = VideoStage::new(profile);
+            let start = Instant::now();
+            for frame in 0..10_u64 {
+                let at = start + Duration::from_millis(16 * frame);
+                let out = stage.push(&picture(64, 48), at, false);
+                assert!(
+                    !out.packets.is_empty(),
+                    "{}: picture {frame} was not sent",
+                    profile.label
+                );
+            }
+        }
     }
 
     /// Whether the 64x48 picture pushed at `at`, with `asked`, came out a keyframe.
@@ -1117,18 +1091,6 @@ mod tests {
             !sent_keyframe(&mut stage, at(1_600), false),
             "and only once"
         );
-    }
-
-    #[test]
-    fn an_ask_that_arrives_on_a_paced_out_picture_is_not_lost() {
-        let start = Instant::now();
-        let mut stage = VideoStage::new(SCREEN_VIDEO);
-        sent_keyframe(&mut stage, start, false);
-        let at = |ms| start + Duration::from_millis(ms);
-        assert!(!sent_keyframe(&mut stage, at(1_000), false));
-        let paced = stage.push(&picture(64, 48), at(1_010), true);
-        assert_eq!(paced.paced, 1, "this picture is thinned out");
-        assert!(sent_keyframe(&mut stage, at(1_100), false));
     }
 
     fn buffer(channels: u16) -> AudioFrame {
