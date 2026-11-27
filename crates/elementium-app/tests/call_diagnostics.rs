@@ -29,6 +29,7 @@ fn video(track: VideoTrackSource) -> OutboundVideoStats {
             api: "vaapi".into(),
         },
         fps_sent: 29.96,
+        fps_captured: 4.04,
         packet_loss_pct: Some(0.5),
         rtt_ms: Some(42.0),
     }
@@ -146,6 +147,7 @@ fn outbound_video_reports_every_field() {
             ("write_failures", "6"),
             ("encoder_kind", "hardware:vaapi"),
             ("fps_sent", "30.0"),
+            ("fps_captured", "4.0"),
             ("packet_loss_pct", "0.5"),
             ("rtt_ms", "42.0"),
         ],

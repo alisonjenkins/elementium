@@ -767,6 +767,7 @@ pub fn outbound_video_stats(
             codec: PUBLISH_VIDEO_CODEC.to_owned(),
         },
         fps_sent: health.fps_sent.unwrap_or(0.0),
+        fps_captured: 0.0,
         packet_loss_pct: health.packet_loss_pct,
         rtt_ms: health.rtt_ms,
     }

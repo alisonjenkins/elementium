@@ -306,11 +306,60 @@ struct TrackCounters {
     keyframe_asks: AtomicU64,
     keyframe_answers: AtomicU64,
     first_encoded: OnceLock<Instant>,
+    /// Pictures the capture handed over, and frames sent, over the last second.
+    capture_rate: RateMeter,
+    send_rate: RateMeter,
+}
+
+/// How long a rate is measured over before it is reported.
+const RATE_WINDOW: Duration = Duration::from_secs(1);
+
+/// Events per second over the last whole window. A source that stops reads 0 once a window
+/// has passed without it, rather than keeping the rate it last had.
+#[derive(Default)]
+struct RateMeter(Mutex<RateWindow>);
+
+#[derive(Default)]
+struct RateWindow {
+    start: Option<Instant>,
+    count: u32,
+    last: f32,
+}
+
+impl RateWindow {
+    /// The rate of the open window, once it is a whole window long.
+    fn closed_rate(&self, now: Instant) -> Option<f32> {
+        let elapsed = now.saturating_duration_since(self.start?);
+        (elapsed >= RATE_WINDOW).then(|| {
+            f32::from(u16::try_from(self.count).unwrap_or(u16::MAX)) / elapsed.as_secs_f32()
+        })
+    }
+}
+
+impl RateMeter {
+    fn tick(&self, now: Instant) {
+        let mut window = lock(&self.0);
+        if let Some(rate) = window.closed_rate(now) {
+            *window = RateWindow {
+                start: Some(now),
+                count: 0,
+                last: rate,
+            };
+        }
+        window.start.get_or_insert(now);
+        window.count = window.count.saturating_add(1);
+    }
+
+    fn rate(&self, now: Instant) -> f32 {
+        let window = lock(&self.0);
+        window.closed_rate(now).unwrap_or(window.last)
+    }
 }
 
 impl TrackCounters {
     fn record_encoded(&self, bytes: usize, keyframe: bool) {
         self.first_encoded.get_or_init(Instant::now);
+        self.send_rate.tick(Instant::now());
         bump(&self.encoded);
         self.bytes
             .fetch_add(u64::try_from(bytes).unwrap_or(u64::MAX), Ordering::Relaxed);
@@ -319,10 +368,10 @@ impl TrackCounters {
         }
     }
 
-    /// Average (kbit/s, frames/s) since the first frame was encoded.
-    fn rates(&self) -> (u32, f32) {
+    /// Average kbit/s since the first frame was encoded.
+    fn kbps(&self) -> u32 {
         let Some(first) = self.first_encoded.get() else {
-            return (0, 0.0);
+            return 0;
         };
         let elapsed = first.elapsed();
         let millis = u64::try_from(elapsed.as_millis())
@@ -335,10 +384,7 @@ impl TrackCounters {
             .saturating_mul(8)
             .checked_div(millis)
             .unwrap_or(0);
-        let frames =
-            f32::from(u16::try_from(self.encoded.load(Ordering::Relaxed)).unwrap_or(u16::MAX));
-        let seconds = elapsed.as_secs_f32().max(0.001);
-        (u32::try_from(kbps).unwrap_or(u32::MAX), frames / seconds)
+        u32::try_from(kbps).unwrap_or(u32::MAX)
     }
 }
 
@@ -844,7 +890,9 @@ fn audio_sink(
 ) -> AudioFrameSink {
     let (queue, shared) = (Arc::clone(queue), Arc::clone(shared));
     Arc::new(move |frame| {
-        bump(&counters(&shared).captured);
+        let counted = counters(&shared);
+        bump(&counted.captured);
+        counted.capture_rate.tick(Instant::now());
         if let Some(dropped) = queue.push(frame)
             && logs(dropped)
         {
@@ -865,7 +913,9 @@ fn video_sink(
 ) -> VideoFrameSink {
     let (queue, shared) = (Arc::clone(queue), Arc::clone(shared));
     Arc::new(move |frame| {
-        bump(&counters(&shared).captured);
+        let counted = counters(&shared);
+        bump(&counted.captured);
+        counted.capture_rate.tick(Instant::now());
         if let Some(dropped) = queue.push(frame)
             && logs(dropped)
         {
@@ -901,7 +951,7 @@ fn video_stats(
     if counters.captured.load(Ordering::Relaxed) == 0 {
         return None;
     }
-    let (bitrate_actual_kbps, fps_sent) = counters.rates();
+    let now = Instant::now();
     Some(OutboundVideoStats {
         track: source,
         frames_captured: counters.captured.load(Ordering::Relaxed),
@@ -911,13 +961,14 @@ fn video_stats(
         keyframe_requests_received: counters.keyframe_asks.load(Ordering::Relaxed),
         keyframe_requests_answered: counters.keyframe_answers.load(Ordering::Relaxed),
         bitrate_target_kbps: profile.bitrate_kbps,
-        bitrate_actual_kbps,
+        bitrate_actual_kbps: counters.kbps(),
         encrypt_failures: 0,
         write_failures: counters.write_failures.load(Ordering::Relaxed),
         encoder_kind: CodecImpl::Software {
             codec: "vp8".to_owned(),
         },
-        fps_sent,
+        fps_sent: counters.send_rate.rate(now),
+        fps_captured: counters.capture_rate.rate(now),
         packet_loss_pct: None,
         rtt_ms: None,
     })
@@ -1358,6 +1409,31 @@ mod tests {
             ),
             (1, 1)
         );
+    }
+
+    #[test]
+    fn a_rate_meter_reads_the_last_second_and_falls_to_nothing_when_its_source_stops() {
+        let meter = RateMeter::default();
+        let start = Instant::now();
+        assert!(meter.rate(start) == 0.0, "no ticks yet");
+        for frame in 0..=30_u32 {
+            meter.tick(start + Duration::from_millis(u64::from(frame) * 1000 / 30));
+        }
+        let steady = meter.rate(start + Duration::from_millis(1010));
+        assert!((28.0..=32.0).contains(&steady), "rate {steady}");
+        assert!(
+            meter.rate(start + Duration::from_secs(3)) < 1.0,
+            "a stopped source still reads as running"
+        );
+    }
+
+    #[test]
+    fn a_still_screen_reports_few_captures_but_a_steady_send_rate() {
+        let (pipeline, _recorder) = one_picture(TrackKind::Screen);
+        std::thread::sleep(Duration::from_millis(1300));
+        let line = screen_stats(&pipeline);
+        assert!(line.fps_captured < 2.0, "captured {}", line.fps_captured);
+        assert!(line.fps_sent >= 20.0, "sent {}", line.fps_sent);
     }
 
     #[test]

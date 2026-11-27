@@ -69,7 +69,8 @@ fn write_outbound_video(line: &mut String, v: &OutboundVideoStats) {
         "video_out track={track} frames_captured={} frames_encoded={} frames_dropped_pacer={} \
          keyframes_encoded={} keyframe_requests_received={} keyframe_requests_answered={} \
          bitrate_target_kbps={} bitrate_actual_kbps={} encrypt_failures={} write_failures={} \
-         encoder_kind={} fps_sent={:.1} packet_loss_pct={} rtt_ms={}",
+         encoder_kind={} fps_sent={:.1} fps_captured={:.1} \
+         packet_loss_pct={} rtt_ms={}",
         v.frames_captured,
         v.frames_encoded,
         v.frames_dropped_pacer,
@@ -82,6 +83,7 @@ fn write_outbound_video(line: &mut String, v: &OutboundVideoStats) {
         v.write_failures,
         token(&v.encoder_kind.to_string()),
         v.fps_sent,
+        v.fps_captured,
         optional(v.packet_loss_pct),
         optional(v.rtt_ms),
     );

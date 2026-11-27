@@ -24,7 +24,8 @@ Applying constitution II: every counter that comes in pairs separates "never ask
 | `encrypt_failures` | frames that failed E2EE |
 | `write_failures` | frames the transport refused |
 | `encoder_kind` | `hardware:<api>` \| `software:<codec>` |
-| `fps_sent` | frames per second sent over the window |
+| `fps_sent` | frames per second sent over the last second |
+| `fps_captured` | pictures per second the capture handed over, over the last second; below `fps_sent` while a still share repeats its last picture (the browser build reports 0) |
 | `packet_loss_pct` / `rtt_ms` | from the SFU's receiver reports |
 
 ## Per outbound audio track

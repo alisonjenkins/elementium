@@ -149,6 +149,9 @@ pub struct OutboundVideoStats {
     pub write_failures: u64,
     pub encoder_kind: CodecImpl,
     pub fps_sent: f32,
+    /// Pictures per second the capture handed over, over the same window. Below `fps_sent`
+    /// when a still source's last picture is being repeated.
+    pub fps_captured: f32,
     /// `None` until the SFU has sent a receiver report.
     pub packet_loss_pct: Option<f32>,
     /// `None` until the SFU has sent a receiver report.

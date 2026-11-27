@@ -243,6 +243,7 @@ fn screen_video() -> OutboundVideoStats {
             codec: "h264".into(),
         },
         fps_sent: 14.9,
+        fps_captured: 2.5,
         packet_loss_pct: Some(0.2),
         rtt_ms: Some(31.0),
     }
@@ -287,6 +288,7 @@ fn the_screen_tracks_report_the_scope_and_every_media_health_field() {
         "bitrate_actual_kbps=2400",
         "write_failures=1",
         "fps_sent=14.9",
+        "fps_captured=2.5",
         "packet_loss_pct=0.2",
         "rtt_ms=31.0",
         "audio_out source=screen_audio",
