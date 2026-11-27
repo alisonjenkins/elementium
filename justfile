@@ -286,6 +286,10 @@ check-no-platform-cfg:
 check-crate-boundaries:
     ./scripts/check-crate-boundaries.sh
 
+# Delete target/ of worktrees already merged into the current branch (--dry-run, --remove-worktree)
+clean-merged *args:
+    ./scripts/clean-merged-worktrees.sh {{args}}
+
 # Run clippy lints
 lint:
     cargo clippy --workspace -- -D warnings
