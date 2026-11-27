@@ -25,6 +25,11 @@ exclude_re = [
     # on a host with no usable GPU. The GPU check that decides whether it runs is tested in
     # tests/startup_error.rs. Decided overnight, review.
     "src/main\\.rs:[0-9:]+: replace explain with \\(\\)",
+    # write_temp removes a leftover temp file and ignores NotFound. With the guard always true,
+    # any other remove_file error is ignored too, but the create_private_file call after it
+    # (create_new, mode 0o600) fails on the same path, so the export still returns an error.
+    # Decided overnight, review.
+    "diagnostics_export\\.rs:109:23: replace match guard error\\.kind\\(\\) == io::ErrorKind::NotFound with true",
 
     # elementium-keyring
     # `owned_by_current_user` has a cfg(not(unix)) body that is compiled out on Linux, so the
