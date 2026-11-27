@@ -2,11 +2,14 @@
 
 use bevy::prelude::*;
 
+pub mod indicator;
 pub mod picker;
 
 /// Registers the share resources and systems. The systems arrive with US2.
 pub struct SharePlugin;
 
 impl Plugin for SharePlugin {
-    fn build(&self, _app: &mut App) {}
+    fn build(&self, app: &mut App) {
+        app.init_resource::<indicator::ShareIndicatorState>();
+    }
 }
