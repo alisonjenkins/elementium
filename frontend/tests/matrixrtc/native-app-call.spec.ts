@@ -24,7 +24,7 @@ import { startElementWeb, freshSessions, type Credentials } from "./element-web"
 import { inboundVideo, joinCall, keysInstalled, leaveCall, type Participant } from "./element-call";
 import { launchTonePublisher, openRoom, readProbe, startProbe } from "./audio-probe";
 import { startNativeApp, type NativeApp } from "./native-app";
-import { fakeMicEnv } from "./fake-audio";
+import { fakeMicEnv, silentPlaybackEnv } from "./fake-audio";
 import { LADDERS, assess, describe as describeVerdict, ladderWav } from "./tone-ladder";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -89,7 +89,8 @@ test.describe.serial("the new app in a call with Element Call", () => {
     const env = JSON.parse(await readFile(FIXTURE, "utf8")) as Fixture;
     roomId = env.room_id;
 
-    const micEnv = await fakeMicEnv(LADDERS.elementium);
+    // Bevy opens an output device of its own at start-up; send it to ALSA's null device.
+    const micEnv = { ...(await fakeMicEnv(LADDERS.elementium)), ...(await silentPlaybackEnv()) };
     const [, whoB, whoC] = await freshSessions(3);
     if (!whoB || !whoC) throw new Error("this needs two participants besides the application");
 
@@ -138,7 +139,7 @@ test.describe.serial("the new app in a call with Element Call", () => {
   test("it opens no real camera or microphone", async () => {
     expect(
       app.openDeviceHandles(),
-      "the application holds a device file open; synthetic media must keep it off hardware",
+      "the application holds a camera or capture device open; synthetic media must keep it off hardware",
     ).toEqual([]);
   });
 

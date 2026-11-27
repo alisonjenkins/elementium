@@ -13,7 +13,7 @@
  * microphone must be the WAV named by `ELEMENTIUM_FAKE_MIC`. On top of that the process gets a
  * private `XDG_RUNTIME_DIR`, so it cannot reach this session's PipeWire or PulseAudio sockets,
  * and no Wayland variables, so its window opens on Xvfb and nowhere else. The launcher then
- * *checks*: `openDeviceHandles` lists any `/dev/video*` or `/dev/snd/*` file the process
+ * *checks*: `openDeviceHandles` lists any `/dev/video*` or ALSA capture device the process
  * holds, and the spec fails if there is one.
  *
  * # Nothing here prints a raw log line
@@ -58,7 +58,7 @@ export interface NativeApp {
   control: TestControl;
   /** Where this run's redacted log is being written. */
   logPath: string;
-  /** Device files the application process holds open right now. Empty means none. */
+  /** Cameras and capture (microphone) devices the application holds open now. Empty means none. */
   openDeviceHandles: () => string[];
   stop: () => Promise<void>;
 }
@@ -129,8 +129,10 @@ export async function startNativeApp(options: StartOptions): Promise<NativeApp> 
   const consumeStream = (chunk: Buffer) => {
     for (const line of chunk.toString("utf8").split("\n")) {
       if (line.trim() === "" || SECRET.test(line)) continue;
-      // Stderr carries the same events as the log file, in a plain format; keep it only as
-      // context for a failure to *start*, never parsed.
+      // Stderr carries the same events as the log file, in a plain format: those lines are
+      // dropped. What is kept is what is not an event -- a panic, a loader error -- as context
+      // for a failure to *start*.
+      if (/^\s*(\x1b\[[0-9;]*m)?\d{4}-\d\d-\d\dT/.test(line)) continue;
       other.push(line.trimEnd().slice(0, 300));
       if (other.length > 200) other.shift();
     }
@@ -148,6 +150,11 @@ export async function startNativeApp(options: StartOptions): Promise<NativeApp> 
     XDG_SESSION_TYPE: "x11",
     // A dead bus, so the keyring falls back to its file and nothing reaches a desktop service.
     DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent",
+    // Xvfb has no DRI3, so a hardware Vulkan driver cannot present to it; lavapipe (software
+    // Vulkan) can, and keeps the real GPU out of it. NixOS puts the driver files here.
+    VK_DRIVER_FILES:
+      process.env["ELEMENTIUM_VULKAN_ICD"] ?? "/run/opengl-driver/share/vulkan/icd.d/lvp_icd.x86_64.json",
+    VK_LOADER_LAYERS_DISABLE: "~implicit~",
     RUST_LOG: "info,wgpu=warn,naga=warn,elementium_webrtc=debug",
     ...options.env,
   };
@@ -248,7 +255,7 @@ export async function startNativeApp(options: StartOptions): Promise<NativeApp> 
         for (const fd of fds) {
           try {
             const target = readlinkSync(`/proc/${pid}/fd/${fd}`);
-            if (target.startsWith("/dev/video") || target.startsWith("/dev/snd/")) held.push(target);
+            if (/^\/dev\/video|^\/dev\/snd\/pcmC\d+D\d+c$/.test(target)) held.push(target);
           } catch {
             /* closed meanwhile */
           }
