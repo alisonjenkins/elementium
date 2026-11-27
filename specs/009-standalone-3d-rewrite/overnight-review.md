@@ -81,6 +81,8 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 | Web call media (T147) | A browser without the E2EE transform API cannot join (Signalling error). There is no reconnect: a failed peer connection or a closed socket ends the call |
 | Web call media (T147) | Tested in headless Chromium against a scripted in-page SFU with synthetic media only. Not run against a real LiveKit server, Firefox, inbound E2EE through the session, or H.264 receive. Outbound audio stats and inbound frame counts are missing |
 | Web capture (fix) | `MediaStreamTrack::clone()` is the JS clone, which made a new live track. `capture_handle` used it, so a camera, mic or screen could stay in use after stopping. Fixed in d703866; there is no test, because a browser cannot list live clones |
+| Call plugins (gap 3) | `assembly::add_call_plugins` adds `CallPlugin`, `TilesPlugin` and `SharePlugin`. `TilesPlugin` is not inside `CallPlugin`, because it needs `Assets<Image>` and several tests run `CallPlugin` on `MinimalPlugins` |
+| Call diagnostics (gap 3) | Call lines go to their own ring of 360 lines, so a chatty log cannot push them out. Saved diagnostics include the call section. Native only: the browser build has its own diagnostics buffer and its `Logging::call_lines()` is empty |
 
 ## 3. Known gaps
 
@@ -100,8 +102,8 @@ they block.
    `{room_id}-sub-video` buffer is still written for the examples and tests that read it,
    which copies each decoded frame once more (~3.5 MB at 720p). `RoomEvent::TrackSubscribed`
    still carries empty sids.
-3. Some call plugins are not added to `CallPlugin`, and `call_lines_layer` is not
-   registered.
+3. Tiles never spawn in the real app. `TilesPlugin` is now added (merge ceeb60d), but
+   nothing in the call owner calls `TileRoster::set`, so the roster stays empty.
 4. The Linux capture backends now raise `CaptureEnd` (merge of `009-capture-end`): X11 after
    a window is unlisted for 3 frames or capture fails for 90, Wayland when the PipeWire
    stream enters its error state. Still open: the portal session's `Closed` signal and a
