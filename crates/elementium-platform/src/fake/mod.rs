@@ -16,6 +16,7 @@ use crate::BoxFuture;
 use crate::call_media::{
     CallMediaBackend, CallMediaCaps, CallState, CallStats, ConnectError, FrameKey, FrameSlot,
     MediaSession, ParticipantId, SessionError, SfuGrant, TrackId, TrackKind, TransportStats,
+    UnsupportedMedia,
 };
 use crate::capture::{AudioFrameSink, CaptureHandle, VideoFrameSink};
 use crate::codec::{
@@ -490,9 +491,16 @@ pub struct FakeCallMedia {
     /// One slot per track id a session handed out, shared with every session this backend
     /// created.
     frames: Arc<Mutex<HashMap<TrackId, FrameSlot>>>,
+    /// Reports waiting for a session to hand them out, shared with every session.
+    unsupported: Arc<Mutex<Vec<UnsupportedMedia>>>,
 }
 
 impl FakeCallMedia {
+    /// Queue a report that `media` cannot be shown; a session returns it once.
+    pub fn report_unsupported(&self, media: UnsupportedMedia) {
+        lock(&self.unsupported).push(media);
+    }
+
     /// Deliver `frame` as the newest decoded frame of `track_id`, replacing one nobody took.
     /// Returns `false` when no session handed out that track id.
     pub fn push_frame(&self, track_id: &TrackId, frame: VideoFrame) -> bool {
@@ -518,6 +526,7 @@ impl CallMediaBackend for FakeCallMedia {
         let refusal = self.connect.take();
         let fail = Arc::clone(&self.session);
         let frames = Arc::clone(&self.frames);
+        let unsupported = Arc::clone(&self.unsupported);
         Box::pin(async move {
             if let Some(error) = refusal {
                 return Err(error);
@@ -525,6 +534,7 @@ impl CallMediaBackend for FakeCallMedia {
             let session: Box<dyn MediaSession> = Box::new(FakeMediaSession {
                 fail,
                 frames,
+                unsupported,
                 published: Mutex::new(Vec::new()),
                 keys: Mutex::new(Vec::new()),
                 next_id: AtomicU64::new(1),
@@ -538,6 +548,7 @@ impl CallMediaBackend for FakeCallMedia {
 struct FakeMediaSession {
     fail: Arc<Script<SessionError>>,
     frames: Arc<Mutex<HashMap<TrackId, FrameSlot>>>,
+    unsupported: Arc<Mutex<Vec<UnsupportedMedia>>>,
     published: Mutex<Vec<TrackId>>,
     keys: Mutex<Vec<(ParticipantId, u8)>>,
     next_id: AtomicU64,
@@ -609,6 +620,10 @@ impl MediaSession for FakeMediaSession {
 
     fn frame_slot(&self, track_id: &TrackId) -> Option<FrameSlot> {
         lock(&self.frames).get(track_id).cloned()
+    }
+
+    fn take_unsupported_media(&self) -> Vec<UnsupportedMedia> {
+        std::mem::take(&mut *lock(&self.unsupported))
     }
 
     fn stats(&self) -> TransportStats {

@@ -238,6 +238,23 @@ impl FrameSlot {
     }
 }
 
+/// Why a participant's media cannot be shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnsupportedReason {
+    /// They send a codec this client cannot decode. `codec` is the name they announced.
+    Codec { codec: String },
+    /// They use an encryption setting this client does not implement. `setting` names it.
+    Encryption { setting: String },
+}
+
+/// One participant's track that arrived in a form this client cannot show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsupportedMedia {
+    pub participant: ParticipantId,
+    pub track: TrackKind,
+    pub reason: UnsupportedReason,
+}
+
 /// A joined call's media transport.
 pub trait MediaSession: MaybeSend + MaybeSync {
     /// Start sending `track`.
@@ -285,6 +302,12 @@ pub trait MediaSession: MaybeSend + MaybeSync {
     fn frame_slot(&self, _track_id: &TrackId) -> Option<FrameSlot> {
         None
     }
+
+    /// Tracks that arrived in a form this client cannot show, since the last call. Each is
+    /// returned once.
+    fn take_unsupported_media(&self) -> Vec<UnsupportedMedia> {
+        Vec::new()
+    }
 }
 
 impl<T: MediaSession + ?Sized> MediaSession for Box<T> {
@@ -319,6 +342,10 @@ impl<T: MediaSession + ?Sized> MediaSession for Box<T> {
 
     fn frame_slot(&self, track_id: &TrackId) -> Option<FrameSlot> {
         (**self).frame_slot(track_id)
+    }
+
+    fn take_unsupported_media(&self) -> Vec<UnsupportedMedia> {
+        (**self).take_unsupported_media()
     }
 }
 

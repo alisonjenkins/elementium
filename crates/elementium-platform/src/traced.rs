@@ -15,7 +15,7 @@ use tracing::{Instrument, Span};
 use crate::BoxFuture;
 use crate::call_media::{
     CallMediaBackend, CallMediaCaps, ConnectError, FrameKey, FrameSlot, MediaSession,
-    ParticipantId, SessionError, SfuGrant, TrackId, TrackKind, TransportStats,
+    ParticipantId, SessionError, SfuGrant, TrackId, TrackKind, TransportStats, UnsupportedMedia,
 };
 use crate::capture::{AudioFrameSink, CaptureHandle, VideoFrameSink};
 use crate::codec::{
@@ -293,6 +293,10 @@ impl<B: MediaSession> MediaSession for Traced<B> {
 
     fn frame_slot(&self, track_id: &TrackId) -> Option<FrameSlot> {
         self.inner.frame_slot(track_id)
+    }
+
+    fn take_unsupported_media(&self) -> Vec<UnsupportedMedia> {
+        self.inner.take_unsupported_media()
     }
 }
 
