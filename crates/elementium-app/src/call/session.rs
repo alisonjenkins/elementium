@@ -1,0 +1,391 @@
+//! Runs the call state machine against the real ports (T107).
+//!
+//! [`CallSession`] owns a [`CallMachine`] and carries out each [`CallAction`] it returns:
+//! membership through [`MembershipPort`], the SFU grant through [`SfuGrantProvider`], the media
+//! connection through [`CallMediaBackend`]. Every outcome goes back to the machine as an event.
+//! A plain async driver: no Bevy, and time is passed in by the caller.
+
+use std::future::Future;
+use std::time::Duration;
+
+use elementium_matrixrtc::http::HttpPort;
+use elementium_matrixrtc::membership_send::{self, JoinParams, SendError};
+use elementium_matrixrtc::sfu_grant::{GrantRequest, SfuGrantProvider};
+use elementium_platform::call_media::{
+    CallMediaBackend, MediaSession, ParticipantId, SessionError, SfuGrant, TrackId, TrackKind,
+};
+use thiserror::Error;
+
+use super::state::{
+    CallAction, CallError, CallEvent, CallMachine, CallState, InvalidTransition, JoinStep,
+    LeaveStep, ReconnectPolicy,
+};
+
+/// Sends and removes our call membership event.
+pub trait MembershipPort: Sync {
+    /// # Errors
+    /// [`SendError`] when the join event did not reach the room.
+    fn send_join(&self) -> impl Future<Output = Result<(), SendError>> + Send;
+
+    /// # Errors
+    /// [`SendError`] when the leave event did not reach the room.
+    fn send_leave(&self) -> impl Future<Output = Result<(), SendError>> + Send;
+}
+
+/// [`MembershipPort`] over the homeserver HTTP port, using `elementium-matrixrtc`'s senders.
+#[derive(Debug, Clone)]
+pub struct HttpMembership<P> {
+    pub port: P,
+    pub homeserver: String,
+    pub room_id: String,
+    pub user_id: String,
+    pub device_id: String,
+    pub livekit_service_url: String,
+    pub livekit_alias: String,
+    pub intent: String,
+    pub expires_ms: u64,
+}
+
+impl<P: HttpPort> MembershipPort for HttpMembership<P> {
+    async fn send_join(&self) -> Result<(), SendError> {
+        let params = JoinParams {
+            user_id: &self.user_id,
+            device_id: &self.device_id,
+            livekit_service_url: &self.livekit_service_url,
+            livekit_alias: &self.livekit_alias,
+            intent: &self.intent,
+            expires_ms: self.expires_ms,
+        };
+        membership_send::send_join(&self.port, &self.homeserver, &self.room_id, &params)
+            .await
+            .map(|_event_id| ())
+    }
+
+    async fn send_leave(&self) -> Result<(), SendError> {
+        membership_send::send_leave(
+            &self.port,
+            &self.homeserver,
+            &self.room_id,
+            &self.user_id,
+            &self.device_id,
+        )
+        .await
+        .map(|_event_id| ())
+    }
+}
+
+/// What a session needs to know about the call it joins.
+#[derive(Debug, Clone)]
+pub struct CallSessionConfig {
+    pub grant_request: GrantRequest,
+    /// Local tracks to publish once the SFU is connected.
+    pub publish: Vec<TrackKind>,
+    pub reconnect: ReconnectPolicy,
+}
+
+/// Why a [`CallSession`] operation failed. One variant per failure site.
+#[derive(Debug, Error)]
+pub enum CallSessionError {
+    #[error("joining failed")]
+    JoinFailed(#[source] CallError),
+    #[error("cannot {operation} in this call state")]
+    InvalidState {
+        operation: &'static str,
+        #[source]
+        source: InvalidTransition,
+    },
+    #[error("cannot subscribe to {track:?} from {participant:?}: not connected to the SFU")]
+    NotConnected {
+        participant: ParticipantId,
+        track: TrackKind,
+    },
+    #[error("subscribing to {track:?} from {participant:?} failed")]
+    Subscribe {
+        participant: ParticipantId,
+        track: TrackKind,
+        #[source]
+        source: SessionError,
+    },
+    #[error("the state machine asked for reconnect attempt {attempt}, which is not wired yet")]
+    ReconnectNotWired { attempt: u32 },
+}
+
+/// Outcome of a join that reached `Connected`.
+#[derive(Debug, Default)]
+pub struct JoinReport {
+    pub published: Vec<(TrackKind, TrackId)>,
+    /// Tracks the transport refused. The call stays up without them.
+    pub publish_failed: Vec<(TrackKind, SessionError)>,
+}
+
+/// A leave cleanup that failed. The call still ended.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LeaveFailure {
+    pub step: LeaveStep,
+    pub reason: String,
+}
+
+/// Outcome of a leave. The session is `Idle` again whatever `failures` holds.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LeaveReport {
+    pub failures: Vec<LeaveFailure>,
+}
+
+pub struct CallSession<M, G, S> {
+    machine: CallMachine,
+    backend: M,
+    grants: G,
+    membership: S,
+    config: CallSessionConfig,
+    grant: Option<SfuGrant>,
+    media: Option<Box<dyn MediaSession>>,
+    published: Vec<(TrackKind, TrackId)>,
+    publish_failed: Vec<(TrackKind, SessionError)>,
+    subscribed: Vec<(ParticipantId, TrackKind, TrackId)>,
+    leave_failures: Vec<LeaveFailure>,
+}
+
+impl<M, G, S> CallSession<M, G, S>
+where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+{
+    #[must_use]
+    pub fn new(backend: M, grants: G, membership: S, config: CallSessionConfig) -> Self {
+        Self {
+            machine: CallMachine::new(config.reconnect),
+            backend,
+            grants,
+            membership,
+            config,
+            grant: None,
+            media: None,
+            published: Vec::new(),
+            publish_failed: Vec::new(),
+            subscribed: Vec::new(),
+            leave_failures: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub const fn state(&self) -> &CallState {
+        self.machine.state()
+    }
+
+    /// Tracks published to the SFU right now.
+    #[must_use]
+    pub fn published(&self) -> &[(TrackKind, TrackId)] {
+        &self.published
+    }
+
+    /// Remote tracks subscribed to right now.
+    #[must_use]
+    pub fn subscribed(&self) -> &[(ParticipantId, TrackKind, TrackId)] {
+        &self.subscribed
+    }
+
+    /// Joins: sends membership, gets a grant, connects, then publishes the configured tracks.
+    ///
+    /// # Errors
+    /// [`CallSessionError::JoinFailed`] when a join step failed; the machine is then `Failed`
+    /// and [`Self::leave`] cleans up. [`CallSessionError::InvalidState`] when not `Idle`.
+    pub async fn join(&mut self, now: Duration) -> Result<JoinReport, CallSessionError> {
+        self.publish_failed.clear();
+        self.feed(now, CallEvent::JoinRequested, "join").await?;
+        if let CallState::Failed(error) = self.machine.state() {
+            return Err(CallSessionError::JoinFailed(error.clone()));
+        }
+        self.publish_local_tracks().await;
+        Ok(JoinReport {
+            published: self.published.clone(),
+            publish_failed: std::mem::take(&mut self.publish_failed),
+        })
+    }
+
+    /// Starts receiving `track` from `participant`.
+    ///
+    /// # Errors
+    /// [`CallSessionError::NotConnected`] without a media session, or
+    /// [`CallSessionError::Subscribe`] when the transport refuses.
+    pub async fn subscribe(
+        &mut self,
+        participant: ParticipantId,
+        track: TrackKind,
+    ) -> Result<TrackId, CallSessionError> {
+        let Some(media) = self.media.as_ref() else {
+            return Err(CallSessionError::NotConnected { participant, track });
+        };
+        match media.subscribe(participant.clone(), track).await {
+            Ok(track_id) => {
+                tracing::info!(
+                    ?participant,
+                    ?track,
+                    ?track_id,
+                    "subscribed to remote track"
+                );
+                self.subscribed.push((participant, track, track_id.clone()));
+                Ok(track_id)
+            }
+            Err(source) => Err(CallSessionError::Subscribe {
+                participant,
+                track,
+                source,
+            }),
+        }
+    }
+
+    /// Leaves: removes membership, unpublishes every track and drops the media session, which
+    /// releases camera and microphone. A failed cleanup is reported, not retried.
+    ///
+    /// # Errors
+    /// [`CallSessionError::InvalidState`] when there is nothing to leave (`Idle` or `Leaving`).
+    pub async fn leave(&mut self, now: Duration) -> Result<LeaveReport, CallSessionError> {
+        self.leave_failures.clear();
+        self.feed(now, CallEvent::LeaveRequested, "leave").await?;
+        Ok(LeaveReport {
+            failures: std::mem::take(&mut self.leave_failures),
+        })
+    }
+
+    /// Applies `event`, then runs the resulting actions and feeds back their outcomes until the
+    /// machine has nothing left to do.
+    async fn feed(
+        &mut self,
+        now: Duration,
+        event: CallEvent,
+        operation: &'static str,
+    ) -> Result<(), CallSessionError> {
+        let mut pending = self
+            .machine
+            .handle(now, event)
+            .map_err(|source| CallSessionError::InvalidState { operation, source })?;
+        pending.reverse();
+        while let Some(action) = pending.pop() {
+            let outcome = self.run(action).await?;
+            let mut next = self.machine.handle(now, outcome).map_err(|source| {
+                CallSessionError::InvalidState {
+                    operation: "report an action outcome",
+                    source,
+                }
+            })?;
+            if matches!(self.machine.state(), CallState::Failed(_)) {
+                // The remaining join steps are moot once one has failed.
+                pending.clear();
+            }
+            next.reverse();
+            pending.extend(next);
+        }
+        Ok(())
+    }
+
+    async fn run(&mut self, action: CallAction) -> Result<CallEvent, CallSessionError> {
+        Ok(match action {
+            CallAction::SendMembership => match self.membership.send_join().await {
+                Ok(()) => CallEvent::StepDone(JoinStep::Membership),
+                Err(error) => step_failed(JoinStep::Membership, &error),
+            },
+            CallAction::FetchJwt => match self.grants.grant(&self.config.grant_request).await {
+                Ok(grant) => {
+                    self.grant = Some(SfuGrant {
+                        url: grant.url,
+                        token: grant.jwt.expose().to_owned(),
+                    });
+                    CallEvent::StepDone(JoinStep::Jwt)
+                }
+                Err(error) => step_failed(JoinStep::Jwt, &error),
+            },
+            CallAction::ConnectSfu => self.connect_sfu().await,
+            CallAction::Reconnect { attempt } => {
+                return Err(CallSessionError::ReconnectNotWired { attempt });
+            }
+            CallAction::RemoveMembership => match self.membership.send_leave().await {
+                Ok(()) => CallEvent::MembershipRemoved,
+                Err(error) => self.leave_step_failed(LeaveStep::Membership, error.to_string()),
+            },
+            CallAction::ReleaseMedia => self.release_media().await,
+        })
+    }
+
+    async fn connect_sfu(&mut self) -> CallEvent {
+        let Some(grant) = self.grant.take() else {
+            return CallEvent::StepFailed {
+                step: JoinStep::Sfu,
+                reason: "no SFU grant to connect with".to_owned(),
+            };
+        };
+        match self.backend.connect(grant).await {
+            Ok(session) => {
+                self.media = Some(session);
+                CallEvent::StepDone(JoinStep::Sfu)
+            }
+            Err(error) => step_failed(JoinStep::Sfu, &error),
+        }
+    }
+
+    async fn publish_local_tracks(&mut self) {
+        let Some(media) = self.media.as_ref() else {
+            return;
+        };
+        for &kind in &self.config.publish {
+            match media.publish(kind).await {
+                Ok(track_id) => {
+                    tracing::info!(?kind, ?track_id, "published local track");
+                    self.published.push((kind, track_id));
+                }
+                Err(error) => {
+                    tracing::warn!(?kind, %error, "publishing local track failed; call continues without it");
+                    self.publish_failed.push((kind, error));
+                }
+            }
+        }
+    }
+
+    /// Unpublishes every track, then drops the media session whether or not that worked: the
+    /// capture devices belong to it, so dropping is what releases them.
+    async fn release_media(&mut self) -> CallEvent {
+        let mut failed = Vec::new();
+        if let Some(media) = self.media.as_ref() {
+            for (kind, track_id) in std::mem::take(&mut self.published) {
+                if let Err(error) = media.unpublish(track_id.clone()).await {
+                    failed.push(format!("unpublish {kind:?} {track_id:?}: {error}"));
+                }
+            }
+        }
+        self.subscribed.clear();
+        self.grant = None;
+        self.media = None;
+        if failed.is_empty() {
+            CallEvent::MediaReleased
+        } else {
+            self.leave_step_failed(LeaveStep::Media, failed.join("; "))
+        }
+    }
+
+    fn leave_step_failed(&mut self, step: LeaveStep, reason: String) -> CallEvent {
+        self.leave_failures.push(LeaveFailure {
+            step,
+            reason: reason.clone(),
+        });
+        CallEvent::LeaveStepFailed { step, reason }
+    }
+}
+
+fn step_failed(step: JoinStep, error: &dyn std::error::Error) -> CallEvent {
+    CallEvent::StepFailed {
+        step,
+        reason: error_chain(error),
+    }
+}
+
+/// The error and its sources on one line, so the machine's reason names the root cause.
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
