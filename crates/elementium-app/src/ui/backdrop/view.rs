@@ -1,5 +1,5 @@
-//! Puts the backdrop and the logo in the 3D scene while signed out, and lights them with
-//! bloom. Needs the render plugins.
+//! Puts the backdrop and the logo in the 3D scene, and lights them with bloom while signed
+//! out. Signed in, only the drifting photons stay, behind the chat. Needs the render plugins.
 
 use bevy::camera::Hdr;
 use bevy::math::Affine2;
@@ -38,7 +38,7 @@ const SPECTRUM: [(f32, f32, f32); 6] = [
 /// Photon colours, in turn.
 const PHOTON_COLOURS: [(f32, f32, f32); 3] = [(1.6, 2.6, 4.0), (0.6, 2.4, 3.0), (2.6, 0.9, 3.2)];
 
-/// Everything in the backdrop, shown only while signed out.
+/// Everything in the backdrop.
 #[derive(Component)]
 struct BackdropRoot;
 
@@ -52,6 +52,11 @@ struct PhotonOf(Photon);
 #[derive(Component)]
 struct Prism;
 
+/// The prism, its light and rays: the sign-in screen's centrepiece. Without bloom its beams are
+/// flat bars, so it goes once the chat is on.
+#[derive(Component)]
+struct SignedOutOnly;
+
 #[derive(Component)]
 struct Beam;
 
@@ -62,7 +67,7 @@ struct Ring {
     speed: f32,
 }
 
-type Shown = Or<(With<BackdropRoot>, With<LogoQuad>)>;
+type Shown = Or<(With<SignedOutOnly>, With<LogoQuad>)>;
 
 /// The backdrop's view. Needs the render plugins.
 #[derive(Debug, Default, Clone, Copy)]
@@ -155,6 +160,7 @@ fn spawn_backdrop(
                 MeshMaterial3d(glass),
                 Transform::from_translation(PRISM_AT),
                 Prism,
+                SignedOutOnly,
             ));
             root.spawn((
                 PointLight {
@@ -164,12 +170,14 @@ fn spawn_backdrop(
                     ..default()
                 },
                 Transform::from_translation(PRISM_AT + Vec3::new(-1.0, 1.5, 2.0)),
+                SignedOutOnly,
             ));
             root.spawn((
                 Mesh3d(meshes.add(beam)),
                 MeshMaterial3d(white),
                 beam_at,
                 Beam,
+                SignedOutOnly,
             ));
             let exit = PRISM_AT + Vec3::new(0.35, 0.05, 0.0);
             for (index, colour) in (0_u8..).zip(SPECTRUM) {
@@ -180,6 +188,7 @@ fn spawn_backdrop(
                     Mesh3d(meshes.add(ray)),
                     MeshMaterial3d(glow(&mut materials, colour)),
                     at,
+                    SignedOutOnly,
                 ));
             }
             for (ring_colour, (axis, speed)) in ring_colours.into_iter().zip([
@@ -191,6 +200,7 @@ fn spawn_backdrop(
                     MeshMaterial3d(ring_colour),
                     Transform::from_translation(PRISM_AT),
                     Ring { axis, speed },
+                    SignedOutOnly,
                 ));
             }
             for (seed, colour) in (0..PHOTONS).zip(speck_colours.iter().cycle()) {
@@ -296,8 +306,8 @@ fn show_only_when_signed_out(auth: Res<AuthState>, mut shown: Query<&mut Visibil
     }
 }
 
-/// The scene camera blooms the bright backdrop while signed out. The chat has no backdrop,
-/// so it goes without the extra passes.
+/// The scene camera blooms the bright backdrop while signed out. Behind the chat only the
+/// faint photons stay, so it goes without the extra passes.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 fn bloom_while_signed_out(
@@ -324,5 +334,43 @@ fn bloom_while_signed_out(
             commands.entity(camera).remove::<(Bloom, Hdr)>();
             debug!("bloom off");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client_port::AccountInfo;
+    use elementium_client::CorrelationId;
+
+    fn shown_after(auth: AuthState) -> (Visibility, Visibility) {
+        let mut app = App::new();
+        app.insert_resource(auth)
+            .add_systems(Update, show_only_when_signed_out);
+        let prism = app.world_mut().spawn((SignedOutOnly, Visibility::Inherited)).id();
+        let photon = app.world_mut().spawn(Visibility::Inherited).id();
+        app.update();
+        let world = app.world();
+        (
+            *world.get::<Visibility>(prism).unwrap_or(&Visibility::Inherited),
+            *world.get::<Visibility>(photon).unwrap_or(&Visibility::Hidden),
+        )
+    }
+
+    #[test]
+    fn signed_in_hides_the_prism_and_keeps_the_photons() {
+        let auth = AuthState::SignedIn(AccountInfo {
+            user_id: "@someone:example.org".to_owned(),
+            session_id: CorrelationId::new(),
+        });
+        assert_eq!(shown_after(auth), (Visibility::Hidden, Visibility::Inherited));
+    }
+
+    #[test]
+    fn signed_out_shows_the_prism() {
+        assert_eq!(
+            shown_after(AuthState::default()),
+            (Visibility::Inherited, Visibility::Inherited)
+        );
     }
 }
