@@ -2,7 +2,7 @@
 
 use elementium_app::ui::layout::{
     CALL_BAR, OVERLAY_Z, PARTICIPANTS, PASSPHRASE, RECOVERY, ROOM_LIST, SIGN_IN, STAGE, TIMELINE,
-    VERIFICATION, fits_in_view, overlaps,
+    VERIFICATION, covered_from_top, fits_in_view, overlaps,
 };
 
 /// A 16:9 window, the narrowest the layout promises to fit.
@@ -87,4 +87,18 @@ fn a_panel_nearer_the_camera_overlaps_where_it_looks_larger() {
 fn the_passphrase_prompt_takes_the_sign_in_panels_place() {
     // Sign-in is hidden while the prompt shows, so the two never compete for the space.
     assert!(overlaps(&PASSPHRASE, &SIGN_IN));
+}
+
+#[test]
+fn the_stage_hides_the_top_of_the_timeline_and_nothing_of_the_room_list() {
+    let hidden = covered_from_top(&TIMELINE, &STAGE);
+    assert!((0.3..0.6).contains(&hidden), "{hidden}");
+    assert!(covered_from_top(&ROOM_LIST, &STAGE).abs() < f32::EPSILON);
+}
+
+#[test]
+fn a_panel_over_the_foot_of_another_hides_none_of_its_top() {
+    // The participant list covers the foot of the room list, which needs no room at the top.
+    assert!(overlaps(&ROOM_LIST, &PARTICIPANTS));
+    assert!(covered_from_top(&ROOM_LIST, &PARTICIPANTS).abs() < f32::EPSILON);
 }

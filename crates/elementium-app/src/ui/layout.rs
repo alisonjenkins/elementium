@@ -102,6 +102,26 @@ pub fn fits_in_view(spec: &PanelSpec, aspect: f32) -> bool {
     min.x >= -half_width && max.x <= half_width && min.y >= -half_height && max.y <= half_height
 }
 
+/// How much of `under`'s height, from its top and as a fraction, `over` hides when seen
+/// from the camera. Zero when they do not overlap.
+#[must_use]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+pub fn covered_from_top(under: &PanelSpec, over: &PanelSpec) -> f32 {
+    let (under_min, under_max) = seen_bounds(under);
+    let (over_min, over_max) = seen_bounds(over);
+    let apart = over_max.x <= under_min.x
+        || over_min.x >= under_max.x
+        || over_max.y <= under_min.y
+        || over_min.y >= under_max.y;
+    if apart || over_max.y < under_max.y {
+        return 0.0;
+    }
+    ((under_max.y - over_min.y) / (under_max.y - under_min.y)).clamp(0.0, 1.0)
+}
+
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "f32 geometry has no overflow to guard"
