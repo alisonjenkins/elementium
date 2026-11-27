@@ -4625,7 +4625,9 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "argon2",
+ "elementium-e2ee",
  "elementium-platform",
+ "elementium-types",
  "getrandom 0.2.17",
  "idb",
  "js-sys",
