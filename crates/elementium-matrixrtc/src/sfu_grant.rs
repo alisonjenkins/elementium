@@ -6,6 +6,7 @@
 
 pub mod delegated;
 pub mod legacy;
+pub mod select;
 
 use std::fmt;
 use std::future::Future;
