@@ -11,6 +11,7 @@ description = "Browser implementations of the platform traits, for wasm32"
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "std"] }
 elementium-e2ee = { workspace = true }
+elementium-platform = { workspace = true }
 elementium-types = { workspace = true }
 getrandom = "0.2"
 regex = "1"
@@ -22,7 +23,6 @@ zeroize = "1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.2", features = ["js"] }
-elementium-platform = { workspace = true }
 idb = "0.6"
 js-sys = "0.3.107"
 # elementium-types' uuid has no randomness source on wasm32; matrix-sdk's `js` feature
@@ -31,7 +31,41 @@ uuid = { workspace = true, features = ["js"] }
 wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4"
 tracing-web = "0.1.4"
-web-sys = { version = "0.3.107", features = ["Blob", "BlobPropertyBag", "Document", "HtmlAnchorElement", "HtmlElement", "RtcRtpReceiver", "RtcRtpSender", "Url", "Window"] }
+web-sys = { version = "0.3.107", features = [
+    "AudioBuffer",
+    "AudioBufferSourceNode",
+    "AudioContext",
+    "AudioDestinationNode",
+    "AudioNode",
+    "AudioProcessingEvent",
+    "Blob",
+    "BlobPropertyBag",
+    "CanvasRenderingContext2d",
+    "DisplayMediaStreamConstraints",
+    "Document",
+    "DomException",
+    "HtmlAnchorElement",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "HtmlMediaElement",
+    "HtmlVideoElement",
+    "ImageData",
+    "MediaDeviceInfo",
+    "MediaDeviceKind",
+    "MediaDevices",
+    "MediaStream",
+    "MediaStreamAudioSourceNode",
+    "MediaStreamConstraints",
+    "MediaStreamTrack",
+    "MediaTrackSettings",
+    "Navigator",
+    "Performance",
+    "RtcRtpReceiver",
+    "RtcRtpSender",
+    "ScriptProcessorNode",
+    "Url",
+    "Window",
+] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3.80"
