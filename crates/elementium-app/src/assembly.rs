@@ -27,8 +27,6 @@ pub enum SetupError {
     NoSecretStore,
     #[error("This system has no place to keep Elementium's data.")]
     NoDataDir,
-    #[error("Signing in is not available in the browser build yet.")]
-    BrowserNotReady,
 }
 
 /// Build the real client over `secrets`, keeping its store at `store` and the signed-in
