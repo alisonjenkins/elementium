@@ -116,14 +116,16 @@ fn the_quad_shows_the_tiles_image_and_only_the_local_one_is_mirrored() {
         let image = &tiles.iter().find(|(l, _)| *l == local).unwrap().1;
         assert_eq!(material.base_color_texture.as_ref(), Some(image));
         assert!(material.unlit);
-        assert_eq!(material.uv_transform != Affine2::IDENTITY, local);
         assert_eq!(
-            material
-                .uv_transform
-                .transform_point2(Vec2::new(0.0, 0.5))
-                .x,
-            if local { 1.0 } else { 0.0 }
+            !material.uv_transform.abs_diff_eq(Affine2::IDENTITY, 1e-6),
+            local
         );
+        let left_edge_u = material
+            .uv_transform
+            .transform_point2(Vec2::new(0.0, 0.5))
+            .x;
+        let expected = if local { 1.0 } else { 0.0 };
+        assert!((left_edge_u - expected).abs() < 1e-6, "u = {left_edge_u}");
     }
 }
 

@@ -97,7 +97,11 @@ fn add_quads(
 
 /// Puts each tile's quad in its cell, at the shape of its picture.
 // Bevy systems take their parameters by value.
-#[allow(clippy::needless_pass_by_value)]
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
 fn lay_out(
     roster: Res<TileRoster>,
     images: Res<Assets<Image>>,
@@ -145,6 +149,10 @@ impl Plugin for StagePlugin {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "tests index fixed-length grids they just built"
+)]
 mod tests {
     use super::*;
 
