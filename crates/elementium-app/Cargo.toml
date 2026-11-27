@@ -188,3 +188,15 @@ required-features = ["fake"]
 [[test]]
 name = "ui_participants"
 required-features = ["fake"]
+
+[[test]]
+name = "call_reconnect"
+required-features = ["fake"]
+
+[[test]]
+name = "share_reconnect"
+required-features = ["fake"]
+
+[[test]]
+name = "share_audio_switch"
+required-features = ["fake"]
