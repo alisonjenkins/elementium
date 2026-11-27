@@ -74,6 +74,13 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 | Web media (T145, T146) | Video frames come from a hidden `<video>` plus a canvas on `requestAnimationFrame`, not `MediaStreamTrackProcessor`, which Firefox lacks. A hidden tab slows it. Audio uses the deprecated `ScriptProcessorNode`; an `AudioWorklet` is the follow-up |
 | Web media (T145, T146) | A dismissed picker and a blocked permission both raise `NotAllowedError`. A message containing "by system" maps to PermissionDenied, anything else to Cancelled |
 | Web media (T146) | Share audio is offered only on Chromium (user-agent check). `ShareAudioBackend::start` has no source id, so it takes the latest pick's audio track |
+| Web call media (T147) | Joins with `sdk=rust` and `protocol=9`. A failed connect is classified by fetching `/rtc/validate`: 401 or 403 is Unauthorized, a network failure is Unreachable, anything else is Signalling |
+| Web call media (T147) | The trait passes only a track kind, so the caller injects a `TrackProvider` that returns the `MediaStreamTrack` for a kind. Nothing in the app provides one yet, so `PlatformBackends` has no browser call media (rest of T150) |
+| Web call media (T147) | `publish` waits up to 10 s for `TrackPublished` before adding the transceiver. `unpublish` removes the track and renegotiates; native only mutes |
+| Web call media (T147) | VP8 is forced with `setCodecPreferences`. The receive codec is read from the SFU's offer SDP; a codec other than VP8, H.264 or audio is reported as unsupported media |
+| Web call media (T147) | A browser without the E2EE transform API cannot join (Signalling error). There is no reconnect: a failed peer connection or a closed socket ends the call |
+| Web call media (T147) | Tested in headless Chromium against a scripted in-page SFU with synthetic media only. Not run against a real LiveKit server, Firefox, inbound E2EE through the session, or H.264 receive. Outbound audio stats and inbound frame counts are missing |
+| Web capture (fix) | `MediaStreamTrack::clone()` is the JS clone, which made a new live track. `capture_handle` used it, so a camera, mic or screen could stay in use after stopping. Fixed in d703866; there is no test, because a browser cannot list live clones |
 
 ## 3. Known gaps
 
