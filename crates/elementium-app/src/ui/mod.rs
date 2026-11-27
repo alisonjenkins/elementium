@@ -4,6 +4,7 @@ use bevy::prelude::*;
 
 pub mod call_bar;
 pub mod composer;
+pub mod fit;
 pub mod focus;
 pub mod layout;
 pub mod logo;
@@ -20,6 +21,7 @@ pub mod verification;
 use crate::client_bridge::{ClientBridgePlugin, EncryptionBridgePlugin};
 use call_bar::{CallBarPlugin, CallBarViewPlugin};
 use composer::ComposerPlugin;
+use fit::FitPlugin;
 use focus::FocusPlugin;
 use passphrase::{PassphrasePlugin, PassphraseViewPlugin};
 use recovery::{RecoveryPlugin, RecoveryViewPlugin};
@@ -60,6 +62,7 @@ pub struct ChatViewPlugin;
 impl Plugin for ChatViewPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((
+            FitPlugin,
             SignInViewPlugin,
             PassphraseViewPlugin,
             RoomListViewPlugin,
