@@ -22,8 +22,6 @@ export const PULSE_EVERY_MS = 2_000;
 
 /** A tone counts as present in a block at this amplitude (A is sent at 0.1, B and the beep at 0.3). */
 export const TONE_PRESENT = 0.03;
-/** A beep or the second application is a clear tone, not a leak: at least this loud. */
-export const LOUD = 0.1;
 /** The mean brightness (0..1) above which a picture is the white flash (the field is ~0.2). */
 export const FLASH_LUMA = 0.6;
 
@@ -163,9 +161,17 @@ export function shareTrackIndex(tracks: readonly (readonly AudioBlock[])[]): num
   return best;
 }
 
+/**
+ * Blocks per stretch in which application A must be heard at least once (12 x 21 ms = 256 ms).
+ * The browser's source node under-runs now and then and delivers a silent block between two
+ * full ones (about one block in ten on a clean local call), so "present in every block" would
+ * measure the probe. A stretch with no A at all is a real gap.
+ */
+export const STRETCH_BLOCKS = 12;
+
 export interface Heard {
   blocks: number;
-  /** Fraction of blocks in which application A's tone is present. */
+  /** Fraction of stretches of `STRETCH_BLOCKS` blocks in which application A's tone is present. */
   aPresent: number;
   /** Blocks in which the second application's tone is loud enough to be heard, and its peak. */
   bBlocks: number;
@@ -174,16 +180,24 @@ export interface Heard {
 
 /** What the share's audio track carried. */
 export function heard(blocks: readonly AudioBlock[]): Heard {
-  const present = blocks.filter((b) => b.a >= TONE_PRESENT).length;
+  let stretches = 0;
+  let heardStretches = 0;
+  for (let i = 0; i + STRETCH_BLOCKS <= blocks.length; i += STRETCH_BLOCKS) {
+    stretches++;
+    if (blocks.slice(i, i + STRETCH_BLOCKS).some((b) => b.a >= TONE_PRESENT)) heardStretches++;
+  }
   return {
     blocks: blocks.length,
-    aPresent: blocks.length === 0 ? 0 : present / blocks.length,
+    aPresent: stretches === 0 ? 0 : heardStretches / stretches,
     bBlocks: blocks.filter((b) => b.b >= TONE_PRESENT).length,
     bPeak: blocks.reduce((m, b) => Math.max(m, b.b), 0),
   };
 }
 
-/** The onsets of beeps in `blocks` and of flashes in the `width`-wide pictures. */
+/** A beep is on in a block at this amplitude (the beep is sent at 0.3). */
+export const LOUD = 0.1;
+
+/** The onsets of beeps in `blocks`, and of flashes in the `width`-wide pictures. */
 export const beepOnsets = (blocks: readonly AudioBlock[]) =>
   onsets(blocks.map((b) => ({ atMs: b.atMs, on: b.beep >= LOUD })), PULSE_EVERY_MS / 2);
 

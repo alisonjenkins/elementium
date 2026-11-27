@@ -129,6 +129,13 @@ describe("which applications are heard", () => {
     expect(h.bBlocks).toBe(0);
   });
 
+  test("a silent block now and then is the probe's, but a long silence is a gap", () => {
+    const blocks = audio(5, 0, false).map((b, i) => (i % 9 === 0 ? { ...b, a: 0 } : b));
+    expect(heard(blocks).aPresent).toBe(1);
+    const gap = audio(5, 0, false).map((b, i) => (i >= 40 && i < 60 ? { ...b, a: 0 } : b));
+    expect(heard(gap).aPresent).toBeLessThan(0.95);
+  });
+
   test("the whole desktop is caught: B shows", () => {
     const h = heard(audio(5, 0, true));
     expect(h.bBlocks).toBe(h.blocks);
