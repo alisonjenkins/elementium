@@ -244,11 +244,13 @@ mod tests {
         let size = VOLUME.size();
         let mut min_x = f32::INFINITY;
         let mut max_x = f32::NEG_INFINITY;
+        let mut min_phase = f32::INFINITY;
         let mut max_phase = 0.0_f32;
         for seed in 0..500 {
             let photon = Photon::from_seed(seed);
             min_x = min_x.min(photon.origin.x);
             max_x = max_x.max(photon.origin.x);
+            min_phase = min_phase.min(photon.phase);
             max_phase = max_phase.max(photon.phase);
         }
         assert!(
@@ -259,7 +261,11 @@ mod tests {
             max_x > (-0.25f32).mul_add(size.x, VOLUME.max.x),
             "max_x {max_x}"
         );
-        assert!(max_phase > 5.0, "max_phase {max_phase}");
+        assert!(min_phase < 1.0, "min_phase {min_phase}");
+        assert!(
+            max_phase > 5.0 && max_phase < std::f32::consts::TAU,
+            "max_phase {max_phase}"
+        );
     }
 
     #[test]
