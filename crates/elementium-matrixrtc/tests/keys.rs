@@ -458,3 +458,42 @@ async fn logs_carry_indices_and_counts_but_never_key_material() {
         "refused input leaked: {logs}"
     );
 }
+
+#[test]
+fn pending_switch_deadline_is_exposed_until_the_switch_fires() {
+    let mut ring = ring_for_a();
+    assert_eq!(ring.pending_switch_at_ms(), None);
+    ring.rotate(1_000);
+    assert_eq!(ring.pending_switch_at_ms(), Some(1_000 + DELAY));
+    ring.poll_switch(1_000 + DELAY);
+    assert_eq!(ring.pending_switch_at_ms(), None);
+}
+
+#[test]
+fn a_boxed_key_source_generates_through_the_inner_source() {
+    let mut boxed: Box<dyn KeySource> = Box::new(Counter(7));
+    assert_eq!(boxed.generate().expose_bytes(), key_bytes(7));
+    assert_eq!(boxed.generate().expose_bytes(), key_bytes(8));
+}
+
+#[test]
+fn own_keys_are_readable_by_index_for_the_media_session() {
+    let mut ring = ring_for_a();
+    assert_eq!(ring.own_key(0).unwrap().expose_bytes(), key_bytes(0));
+    assert!(ring.own_key(1).is_none());
+    ring.rotate(0);
+    assert_eq!(ring.own_key(1).unwrap().expose_bytes(), key_bytes(1));
+}
+
+#[test]
+fn a_received_to_device_message_never_prints_its_content() {
+    let received = elementium_matrixrtc::to_device::ReceivedToDevice {
+        event_type: EVENT_TYPE.to_owned(),
+        user_id: "@a:x".to_owned(),
+        device_id: "DEV".to_owned(),
+        content: json!({"media_key": {"index": 1, "key": "SECRETSECRETSECRET"}}),
+    };
+    let shown = format!("{received:?}");
+    assert!(!shown.contains("SECRET"), "{shown}");
+    assert!(shown.contains("@a:x") && shown.contains("DEV"));
+}

@@ -10,12 +10,19 @@
 //! (`transports::discover`) and the first one is used. The delegated grant is tried first and the
 //! legacy one is the fallback (`SelectingGrant`), as the contract's R15 says.
 //!
+//! Decided overnight, review: the call key exchange runs over the account's Olm to-device port and
+//! its feed of decrypted key events. The feed starts when the call is assembled, before the
+//! membership event goes out, so a key a peer sends in reply is not missed.
+//!
 //! Not wired yet: the capture and playback frame sinks drop their frames (the slots that carry
-//! frames to the 3D scene are a separate task), and there is no reconnect or key exchange.
+//! frames to the 3D scene are a separate task), and there is no reconnect.
 
 use std::sync::Arc;
 
 use elementium_client::CallAccount;
+use elementium_matrixrtc::keys::{
+    CallKeyRing, DEFAULT_KEY_SWITCH_DELAY_MS, KeySource, OsKeySource,
+};
 use elementium_matrixrtc::sfu_grant::GrantRequest;
 use elementium_matrixrtc::sfu_grant::delegated::DelegatedGrant;
 use elementium_matrixrtc::sfu_grant::legacy::LegacyGrant;
@@ -31,6 +38,7 @@ use elementium_webrtc::LiveKitCallMedia;
 use futures_channel::mpsc::UnboundedReceiver;
 
 use super::controls::{CallControlRequest, CallControls};
+use super::keys::{KeyExchange, TokioClock};
 use super::owner::{CallBuilder, CallParts, SharedStatus, fail_until_left, run_call};
 use super::participants::{POLL_INTERVAL, RoomStateParticipants};
 use super::session::{CallSession, CallSessionConfig, HttpMembership};
@@ -126,18 +134,41 @@ type Parts = CallParts<
     Traced<CpalAudioDevices>,
     Traced<PipewireCameraBackend>,
     RoomStateParticipants<elementium_client::ClientHttp>,
+    elementium_client::ClientToDevice,
 >;
 
 /// Everything one call runs on. Opens no device and no socket: the session and controls do that
 /// when the call starts.
 fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> Parts {
+    let (incoming, feed_guard) = account.key_feed().into_parts();
     let CallAccount {
         homeserver,
         user_id,
         device_id,
         http,
+        to_device,
+        ..
     } = account;
     let id = CorrelationId::default();
+    let own = ParticipantId {
+        user_id: user_id.clone(),
+        device_id: device_id.clone(),
+    };
+    let source: Box<dyn KeySource> = Box::new(OsKeySource);
+    let keys = KeyExchange {
+        port: to_device,
+        incoming,
+        ring: CallKeyRing::new(
+            room_id,
+            &user_id,
+            &device_id,
+            source,
+            DEFAULT_KEY_SWITCH_DELAY_MS,
+        ),
+        own,
+        clock: Arc::new(TokioClock::new()),
+        hold: Some(Box::new(feed_guard)),
+    };
     let grants = SelectingGrant::new(
         DelegatedGrant::new(http.clone(), homeserver.clone()),
         LegacyGrant::new(
@@ -192,5 +223,6 @@ fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> P
             video_sink,
         ),
         participants,
+        keys,
     }
 }

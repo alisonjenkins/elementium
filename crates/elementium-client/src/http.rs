@@ -9,6 +9,8 @@ use elementium_matrixrtc::http::{HttpError, HttpPort, HttpRequest, HttpResponse,
 use matrix_sdk::Client;
 use url::Url;
 
+use crate::to_device::{CallKeyFeed, ClientToDevice};
+
 /// Sends [`HttpRequest`]s with the SDK's HTTP client.
 ///
 /// The access token is attached only to an `authenticated` request whose URL has the
@@ -42,6 +44,9 @@ pub struct CallAccount {
     pub user_id: String,
     pub device_id: String,
     pub http: ClientHttp,
+    /// Sends Olm-encrypted to-device messages as this device.
+    pub to_device: ClientToDevice,
+    client: Client,
 }
 
 /// Why no [`CallAccount`] could be made.
@@ -63,7 +68,16 @@ impl CallAccount {
             user_id: user_id.to_string(),
             device_id: device_id.to_string(),
             http: ClientHttp::new(client.clone()),
+            to_device: ClientToDevice::new(client.clone()),
+            client: client.clone(),
         })
+    }
+
+    /// Starts a feed of the decrypted call key events this device receives. Start it before
+    /// the membership event is sent, so no key sent in reply is missed; drop it to stop.
+    #[must_use]
+    pub fn key_feed(&self) -> CallKeyFeed {
+        CallKeyFeed::start(&self.client)
     }
 }
 

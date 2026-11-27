@@ -2,6 +2,7 @@
 
 pub mod controls;
 pub mod diagnostics;
+pub mod keys;
 pub mod owner;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod participants;

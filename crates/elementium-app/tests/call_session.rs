@@ -459,3 +459,29 @@ async fn publishing_needs_a_connection_and_a_refusal_keeps_the_list() {
     assert!(matches!(refused, Err(CallSessionError::Unpublish { .. })));
     assert_eq!(session.published().len(), 2);
 }
+
+#[tokio::test]
+async fn a_frame_key_needs_a_connection_and_a_refusal_is_reported() {
+    let (mut session, rig) = rig();
+    let early = session.set_frame_key(alice(), 0, FrameKey::new(vec![1; 16]));
+    assert!(matches!(
+        early,
+        Err(CallSessionError::KeyNotConnected { .. })
+    ));
+
+    session.join(NOW).await.unwrap();
+    session
+        .set_frame_key(alice(), 0, FrameKey::new(vec![1; 16]))
+        .unwrap();
+
+    rig.fake.session.set(SessionError::KeyRejected { index: 2 });
+    let refused = session.set_frame_key(alice(), 2, FrameKey::new(vec![1; 16]));
+    assert!(matches!(
+        refused,
+        Err(CallSessionError::FrameKey {
+            index: 2,
+            source: SessionError::KeyRejected { index: 2 },
+            ..
+        })
+    ));
+}
