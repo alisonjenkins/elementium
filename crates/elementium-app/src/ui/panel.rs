@@ -42,7 +42,39 @@ pub struct PanelSurface {
     pub target: NormalizedRenderTarget,
 }
 
-/// Create a panel. `order` ranks its camera among the others; each panel needs its own.
+/// How a panel's surface meets the scene behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PanelLook {
+    /// A solid panel on the window's background colour.
+    #[default]
+    Opaque,
+    /// Only what the UI draws is shown; the rest lets the scene through. The UI gives itself
+    /// a translucent fill to read as glass.
+    Glass,
+}
+
+impl PanelLook {
+    /// What the panel's camera clears its image to before drawing the UI.
+    #[must_use]
+    pub const fn clear_color(self) -> Color {
+        match self {
+            Self::Opaque => super::BACKGROUND,
+            Self::Glass => Color::NONE,
+        }
+    }
+
+    /// How the quad blends its image over the scene. UI drawn over a cleared-to-transparent
+    /// image comes out premultiplied by its alpha, so glass blends it that way.
+    #[must_use]
+    pub const fn alpha_mode(self) -> AlphaMode {
+        match self {
+            Self::Opaque => AlphaMode::Opaque,
+            Self::Glass => AlphaMode::Premultiplied,
+        }
+    }
+}
+
+/// Create an opaque panel. `order` ranks its camera among the others; each panel needs its own.
 pub fn spawn_panel(
     commands: &mut Commands,
     images: &mut Assets<Image>,
@@ -50,6 +82,27 @@ pub fn spawn_panel(
     materials: &mut Assets<StandardMaterial>,
     spec: PanelSpec,
     order: isize,
+) -> Panel {
+    spawn_panel_with(
+        commands,
+        images,
+        meshes,
+        materials,
+        spec,
+        order,
+        PanelLook::Opaque,
+    )
+}
+
+/// Create a panel with the given look. See [`spawn_panel`].
+pub fn spawn_panel_with(
+    commands: &mut Commands,
+    images: &mut Assets<Image>,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    spec: PanelSpec,
+    order: isize,
+    look: PanelLook,
 ) -> Panel {
     let image = images.add(Image::new_target_texture(
         spec.pixels.x,
@@ -62,7 +115,7 @@ pub fn spawn_panel(
             Camera2d,
             Camera {
                 order: order.saturating_neg().saturating_sub(1),
-                clear_color: super::BACKGROUND.into(),
+                clear_color: look.clear_color().into(),
                 ..default()
             },
             RenderTarget::Image(image.clone().into()),
@@ -74,6 +127,7 @@ pub fn spawn_panel(
             MeshMaterial3d(materials.add(StandardMaterial {
                 base_color_texture: Some(image.clone()),
                 unlit: true,
+                alpha_mode: look.alpha_mode(),
                 ..default()
             })),
             spec.transform,
@@ -144,6 +198,20 @@ mod tests {
 
     fn from_front(x: f32, y: f32) -> Ray3d {
         Ray3d::new(Vec3::new(x, y, 2.0), Dir3::NEG_Z)
+    }
+
+    #[test]
+    fn the_default_look_is_the_old_opaque_panel() {
+        let look = PanelLook::default();
+        assert_eq!(look, PanelLook::Opaque);
+        assert_eq!(look.clear_color(), crate::ui::BACKGROUND);
+        assert_eq!(look.alpha_mode(), AlphaMode::Opaque);
+    }
+
+    #[test]
+    fn glass_clears_to_transparent_and_blends_premultiplied() {
+        assert!(PanelLook::Glass.clear_color().alpha().abs() < f32::EPSILON);
+        assert_eq!(PanelLook::Glass.alpha_mode(), AlphaMode::Premultiplied);
     }
 
     #[test]
