@@ -1309,9 +1309,14 @@ impl platform::MediaSession for LiveKitMediaSession {
     }
 
     fn stats(&self) -> platform::TransportStats {
-        // Only what this layer can state truthfully. Per-track counters live in the
-        // capture and transport threads and are not yet wired to the session; they are
-        // left empty or zero rather than guessed.
+        // Inbound counts come from the subscriber loop; outbound ones from the app's
+        // media pipeline. Fields nobody measures stay `None` or zero rather than guessed.
+        let inbound = self
+            .video
+            .inbound_tracks()
+            .iter()
+            .map(inbound_stats)
+            .collect();
         let (state, participants) =
             self.state
                 .lock()
@@ -1330,8 +1335,41 @@ impl platform::MediaSession for LiveKitMediaSession {
                 participants: u32::try_from(participants).unwrap_or(u32::MAX),
                 ..platform::CallStats::default()
             },
+            inbound,
             ..platform::TransportStats::default()
         }
+    }
+}
+
+/// One inbound track as the platform reports it. An owner the room has not resolved yet is
+/// named by its `mid`, never guessed.
+fn inbound_stats(track: &crate::livekit::InboundTrack) -> platform::InboundTrackStats {
+    let participant = track.identity.as_deref().map_or_else(
+        || platform::ParticipantId {
+            user_id: "unresolved".to_owned(),
+            device_id: track.mid.clone(),
+        },
+        |identity| {
+            let (user_id, device_id) = identity.rsplit_once(':').unwrap_or((identity, ""));
+            platform::ParticipantId {
+                user_id: user_id.to_owned(),
+                device_id: device_id.to_owned(),
+            }
+        },
+    );
+    platform::InboundTrackStats {
+        participant,
+        frames_received: track.count.received,
+        // Decryption happens in the transport, before the room sees a frame.
+        frames_decrypted: track.count.received,
+        frames_decoded: track.count.decoded,
+        decrypt_failures_no_key: 0,
+        decrypt_failures_bad_key: 0,
+        keyframe_requests_sent: 0,
+        fps_shown: None,
+        jitter_ms: None,
+        packet_loss_pct: None,
+        playout_underruns: None,
     }
 }
 

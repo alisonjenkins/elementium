@@ -38,6 +38,25 @@ struct Inner {
     slots: HashMap<(String, TrackSource), FrameSlot>,
     /// Frames that had no known owner and were discarded.
     unrouted: u64,
+    /// Per `mid`: what has arrived and what decoded.
+    inbound: HashMap<String, InboundCount>,
+}
+
+/// What one inbound track (one `mid`) has been through, as counted by the subscriber loop.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InboundCount {
+    pub is_video: bool,
+    pub received: u64,
+    pub decoded: u64,
+}
+
+/// One inbound track with its owner, when the offer has named one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboundTrack {
+    pub mid: String,
+    /// The `LiveKit` identity, `None` until the offer and roster name the owner.
+    pub identity: Option<String>,
+    pub count: InboundCount,
 }
 
 /// Whether `source` is one this router carries frames for.
@@ -137,6 +156,44 @@ impl RemoteVideoRouter {
             slot.put(frame);
             true
         })
+    }
+
+    /// Count one inbound frame of `mid`, decoded or not. Decided overnight, review: counted
+    /// here, beside the owner map, because the subscriber loop already holds this router and
+    /// the counters need the same mid-to-identity resolution.
+    pub fn count_inbound(&self, mid: &str, is_video: bool, decoded: bool) {
+        let one = InboundCount {
+            is_video,
+            received: 1,
+            decoded: u64::from(decoded),
+        };
+        self.lock()
+            .inbound
+            .entry(mid.to_owned())
+            .and_modify(|c| {
+                c.received = c.received.saturating_add(one.received);
+                c.decoded = c.decoded.saturating_add(one.decoded);
+            })
+            .or_insert(one);
+    }
+
+    /// Every inbound track counted so far, with its owner where known.
+    #[must_use]
+    pub fn inbound_tracks(&self) -> Vec<InboundTrack> {
+        let inner = self.lock();
+        inner
+            .inbound
+            .iter()
+            .map(|(mid, count)| InboundTrack {
+                mid: mid.clone(),
+                identity: inner
+                    .mids
+                    .get(mid)
+                    .and_then(|(participant, _)| inner.identities.get(participant))
+                    .cloned(),
+                count: *count,
+            })
+            .collect()
     }
 
     /// How many frames were dropped for want of a known owner.
@@ -274,5 +331,31 @@ mod tests {
                 .map(|f| f.timestamp_us),
             Some(2)
         );
+    }
+
+    #[test]
+    fn inbound_counts_name_their_owner_once_the_roster_resolves_it() {
+        let router = RemoteVideoRouter::default();
+        router.count_inbound("0", true, false);
+        router.count_inbound("0", true, true);
+        let before = router.inbound_tracks();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before.first().and_then(|t| t.identity.clone()), None);
+
+        router.note_mid("0", Some("PA_a|TR_a"));
+        router.note_participant(&participant("PA_a", "@a:x:A", &[("TR_a", camera())]));
+        let after = router.inbound_tracks();
+        let seen: Vec<_> = after
+            .iter()
+            .map(|t| {
+                (
+                    t.identity.clone(),
+                    t.count.received,
+                    t.count.decoded,
+                    t.count.is_video,
+                )
+            })
+            .collect();
+        assert_eq!(seen, vec![(Some("@a:x:A".to_owned()), 2, 1, true)]);
     }
 }

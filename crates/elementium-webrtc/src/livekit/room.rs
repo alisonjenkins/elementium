@@ -1441,6 +1441,7 @@ fn process_transport_events(
                 data: opus_data,
                 contiguous: _,
             })) => {
+                let before = decoded_audio_count;
                 decoded_audio_count = decode_and_play_subscriber_audio(
                     &mid,
                     &opus_data,
@@ -1448,12 +1449,15 @@ fn process_transport_events(
                     player.as_ref(),
                     decoded_audio_count,
                 );
+                video_router.count_inbound(&mid, false, decoded_audio_count > before);
             }
             Some(TransportEvent::SubscriberEvent(PcEvent::VideoData {
                 mid,
                 data: video_data,
                 codec,
             })) => {
+                let tally = decoded_video.entry(mid.clone()).or_insert((0, 0));
+                let before = tally.0;
                 decode_and_show_subscriber_video(
                     &mid,
                     &video_data,
@@ -1462,8 +1466,9 @@ fn process_transport_events(
                     video_frames,
                     video_router,
                     &video_track_key,
-                    decoded_video.entry(mid.clone()).or_insert((0, 0)),
+                    tally,
                 );
+                video_router.count_inbound(&mid, true, tally.0 > before);
             }
             Some(TransportEvent::SubscriberEvent(PcEvent::RemoteTrackAdded {
                 mid,
