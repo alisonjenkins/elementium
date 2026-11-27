@@ -28,6 +28,28 @@ impl fmt::Debug for ToDeviceMessage {
     }
 }
 
+/// One to-device message that arrived, already decrypted. The sender is the Olm-authenticated
+/// device, never a claim from the content.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ReceivedToDevice {
+    pub event_type: String,
+    pub user_id: String,
+    pub device_id: String,
+    /// May hold secrets (call keys). Never printed by `Debug`.
+    pub content: serde_json::Value,
+}
+
+impl fmt::Debug for ReceivedToDevice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReceivedToDevice")
+            .field("event_type", &self.event_type)
+            .field("user_id", &self.user_id)
+            .field("device_id", &self.device_id)
+            .field("content", &"<redacted>")
+            .finish()
+    }
+}
+
 /// The message was not handed to the homeserver (no Olm session, device unknown, transport).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("to-device send failed: {reason}")]

@@ -484,3 +484,16 @@ fn own_keys_are_readable_by_index_for_the_media_session() {
     ring.rotate(0);
     assert_eq!(ring.own_key(1).unwrap().expose_bytes(), key_bytes(1));
 }
+
+#[test]
+fn a_received_to_device_message_never_prints_its_content() {
+    let received = elementium_matrixrtc::to_device::ReceivedToDevice {
+        event_type: EVENT_TYPE.to_owned(),
+        user_id: "@a:x".to_owned(),
+        device_id: "DEV".to_owned(),
+        content: json!({"media_key": {"index": 1, "key": "SECRETSECRETSECRET"}}),
+    };
+    let shown = format!("{received:?}");
+    assert!(!shown.contains("SECRET"), "{shown}");
+    assert!(shown.contains("@a:x") && shown.contains("DEV"));
+}
