@@ -3,6 +3,8 @@
 // The workspace's `expect_used` ban is aimed at the shipping paths, not at assertions.
 #![allow(clippy::expect_used)]
 
+use std::time::Duration;
+
 use elementium_client::verification::{VerificationHandle, VerificationState, mapping};
 use elementium_client::{CorrelationId, VerificationError};
 use futures_util::StreamExt;
@@ -188,7 +190,9 @@ async fn request_then_cancel_reports_requested_then_cancelled() {
     assert_eq!(states.next().await, Some(VerificationState::Requested));
 
     handle.cancel().await.expect("cancel");
-    let cancelled = states.next().await;
+    let cancelled = tokio::time::timeout(Duration::from_secs(20), states.next())
+        .await
+        .expect("a cancelled state arrives");
     assert!(
         matches!(
             &cancelled,
