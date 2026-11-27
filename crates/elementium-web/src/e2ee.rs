@@ -90,6 +90,42 @@ impl FrameCodec {
     }
 }
 
+/// Bindings to `e2ee_glue.js`.
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod glue {
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen(module = "/src/e2ee_glue.js")]
+    extern "C" {
+        #[wasm_bindgen(js_name = postToMain)]
+        pub fn post_to_main(message: &JsValue);
+
+        #[wasm_bindgen(js_name = pipeThrough)]
+        pub fn pipe_through(readable: &JsValue, writable: &JsValue, on_frame: &JsValue);
+
+        #[wasm_bindgen(js_name = frameData)]
+        pub fn frame_data(frame: &JsValue) -> js_sys::Uint8Array;
+
+        #[wasm_bindgen(js_name = enqueueFrame)]
+        pub fn enqueue_frame(controller: &JsValue, frame: &JsValue, bytes: &[u8]);
+    }
+}
+
+/// Run one `RTCEncodedAudioFrame` / `RTCEncodedVideoFrame` through `transform`: forward it with
+/// its payload replaced, or drop it. Returns whether the frame was forwarded.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn process_js_frame(
+    transform: &FrameTransform,
+    frame: &wasm_bindgen::JsValue,
+    controller: &wasm_bindgen::JsValue,
+) -> bool {
+    let payload = glue::frame_data(frame).to_vec();
+    transform.process(&payload).is_some_and(|out| {
+        glue::enqueue_frame(controller, frame, &out);
+        true
+    })
+}
+
 // Manual impl: the context holds key material, which must not reach a log or a panic message.
 impl fmt::Debug for FrameCodec {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
