@@ -125,6 +125,10 @@ name = "call_unsupported"
 required-features = ["fake"]
 
 [[test]]
+name = "call_real_builder"
+required-features = ["fake"]
+
+[[test]]
 name = "share_cancel"
 required-features = ["fake"]
 

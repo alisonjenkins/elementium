@@ -5,6 +5,8 @@ pub mod diagnostics;
 pub mod owner;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod participants;
+#[cfg(target_os = "linux")]
+pub mod real;
 pub mod session;
 pub mod state;
 pub mod tiles;

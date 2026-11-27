@@ -54,13 +54,18 @@ fn main() -> AppExit {
             elementium_app::share::SharePlugin,
             elementium_app::xr::XrPlugin,
         ));
-    // Decided overnight, review: only a `fake` build runs calls over the fakes; the real
-    // builder waits for a homeserver HTTP adapter (see `call::owner::UnwiredCallBuilder`).
+    // Decided overnight, review: only a `fake` build runs calls over the fakes. A real Linux
+    // build joins over the signed-in client; other targets have no media back-end yet and keep
+    // the builder that fails the call with a reason.
     #[cfg(feature = "fake")]
     app.add_plugins(elementium_app::call::owner::CallOwnerPlugin::new(
         elementium_app::call::owner::fake::FakeCallBuilder,
     ));
-    #[cfg(not(feature = "fake"))]
+    #[cfg(all(not(feature = "fake"), target_os = "linux"))]
+    app.add_plugins(elementium_app::call::owner::CallOwnerPlugin::new(
+        elementium_app::call::real::RealCallBuilder::new(handle.port()),
+    ));
+    #[cfg(all(not(feature = "fake"), not(target_os = "linux")))]
     app.add_plugins(elementium_app::call::owner::CallOwnerPlugin::new(
         elementium_app::call::owner::UnwiredCallBuilder,
     ));
