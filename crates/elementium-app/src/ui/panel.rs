@@ -4,10 +4,10 @@
 //!
 //! [`spawn_panel`] makes the camera, image and quad and returns a [`Panel`]. A screen puts
 //! its UI root under [`Panel::ui_camera`] with `UiTargetCamera`. Keyboard input and focus
-//! work as in a 2D UI. Pointing is wired up per panel, starting with the call bar: see
-//! [`panel_pixel`].
+//! work as in a 2D UI. The mouse reaches the UI through [`super::panel_pointer`]; the call bar
+//! also hit-tests with [`panel_pixel`].
 
-use bevy::camera::RenderTarget;
+use bevy::camera::{NormalizedRenderTarget, RenderTarget};
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 
@@ -33,6 +33,14 @@ pub struct Panel {
 /// Marks the quad of a panel.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct PanelQuad;
+
+/// What the pointer needs to know about a panel's quad: where it is, and which image its UI is
+/// drawn into. Pointer events aimed at that image reach the panel's UI.
+#[derive(Component, Debug, Clone)]
+pub struct PanelSurface {
+    pub spec: PanelSpec,
+    pub target: NormalizedRenderTarget,
+}
 
 /// Create a panel. `order` ranks its camera among the others; each panel needs its own.
 pub fn spawn_panel(
@@ -64,12 +72,16 @@ pub fn spawn_panel(
         .spawn((
             Mesh3d(meshes.add(Rectangle::new(spec.world.x, spec.world.y))),
             MeshMaterial3d(materials.add(StandardMaterial {
-                base_color_texture: Some(image),
+                base_color_texture: Some(image.clone()),
                 unlit: true,
                 ..default()
             })),
             spec.transform,
             PanelQuad,
+            PanelSurface {
+                spec,
+                target: NormalizedRenderTarget::Image(image.into()),
+            },
         ))
         .id();
     Panel { ui_camera, quad }
@@ -97,6 +109,16 @@ pub fn ensure_scene_camera(world: &mut World) {
     reason = "f32 geometry has no overflow to guard"
 )]
 pub fn panel_pixel(spec: &PanelSpec, ray: Ray3d) -> Option<Vec2> {
+    panel_hit(spec, ray).map(|(pixel, _)| pixel)
+}
+
+/// As [`panel_pixel`], with the distance along `ray` to the quad, to rank overlapping panels.
+#[must_use]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+pub fn panel_hit(spec: &PanelSpec, ray: Ray3d) -> Option<(Vec2, f32)> {
     let normal = Dir3::new(spec.transform.rotation * Vec3::Z).ok()?;
     let distance = ray.intersect_plane(spec.transform.translation, InfinitePlane3d::new(normal))?;
     let local = spec
@@ -107,7 +129,7 @@ pub fn panel_pixel(spec: &PanelSpec, ray: Ray3d) -> Option<Vec2> {
         .truncate();
     let unit = Vec2::new(local.x / spec.world.x + 0.5, 0.5 - local.y / spec.world.y);
     ((0.0..=1.0).contains(&unit.x) && (0.0..=1.0).contains(&unit.y))
-        .then(|| unit * spec.pixels.as_vec2())
+        .then(|| (unit * spec.pixels.as_vec2(), distance))
 }
 
 #[cfg(test)]
@@ -146,5 +168,13 @@ mod tests {
         assert_eq!(panel_pixel(&SPEC, from_front(1.0, 0.6)), None);
         let away = Ray3d::new(Vec3::new(1.0, 0.0, 2.0), Dir3::Z);
         assert_eq!(panel_pixel(&SPEC, away), None);
+    }
+
+    #[test]
+    fn a_hit_reports_its_distance() {
+        assert_eq!(
+            panel_hit(&SPEC, from_front(1.0, 0.0)),
+            Some((Vec2::new(100.0, 50.0), 2.0))
+        );
     }
 }
