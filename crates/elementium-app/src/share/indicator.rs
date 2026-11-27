@@ -90,6 +90,13 @@ impl ShareIndicatorState {
         self.shown = None;
     }
 
+    /// The share's audio stopped while its picture goes on: stop promising it.
+    pub fn audio_ended(&mut self) {
+        if let Some(shown) = &mut self.shown {
+            shown.audio = AudioIndicator::None;
+        }
+    }
+
     #[must_use]
     pub const fn current(&self) -> Option<&ShareIndicator> {
         self.shown.as_ref()

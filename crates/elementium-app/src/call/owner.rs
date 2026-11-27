@@ -184,6 +184,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
                 if let Err(error) = session.tick(keys.now()).await {
                     tracing::warn!(%error, "reconnect attempt could not start");
                 }
+                controls.end_share_if_not_restored(&mut session).await;
                 report(&session, &controls);
                 continue;
             }
@@ -212,6 +213,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
                         report(&session, &controls);
                     }
                     if reconnect_if_lost(&mut session, keys.now()).await {
+                        controls.end_share_if_not_restored(&mut session).await;
                         report(&session, &controls);
                     }
                     continue;
