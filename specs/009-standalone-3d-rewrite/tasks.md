@@ -332,7 +332,7 @@ US2 checks; share says "audio unavailable" where the browser supplies none.
 - [x] T138 [P] [US4] Add a `web-check` recipe in justfile that builds `elementium-app` for `wasm32-unknown-unknown` without the `dev` feature and fails on any warning, and run it red
 - [x] T139 [P] [US4] Test that the web `SecretStore` refuses to unlock with a wrong passphrase and reports which failure occurred, in crates/elementium-web/tests/secret_store.rs (wasm-bindgen-test)
 - [ ] T140 [P] [US4] Test that a frame encrypted by the web E2EE path decrypts with `elementium-e2ee`, and the other way round, in crates/elementium-web/tests/e2ee_framing.rs (wasm-bindgen-test)
-- [ ] T141 [P] [US4] Test that the web tracing layer writes to the console and the diagnostics buffer after redaction, and that export produces a download, in crates/elementium-web/tests/tracing_web.rs
+- [x] T141 [P] [US4] Test that the web tracing layer writes to the console and the diagnostics buffer after redaction, and that export produces a download, in crates/elementium-web/tests/tracing_web.rs
 - [ ] T142 [P] [US4] Test that `RTCPeerConnection.getStats()` reports map to the media-health fields, in crates/elementium-web/tests/media_health.rs
 
 ### Implementation for User Story 4
@@ -345,7 +345,7 @@ US2 checks; share says "audio unavailable" where the browser supplies none.
 - [ ] T148 [US4] Map `getStats()` to the media-health fields in crates/elementium-web/src/stats.rs
 - [ ] T149 [US4] Implement frame E2EE through `RTCRtpScriptTransform`, falling back to `createEncodedStreams`, with the `elementium-e2ee` framing, in crates/elementium-web/src/e2ee.rs and its worker crates/elementium-web/src/e2ee_worker.rs
 - [ ] T150 [US4] Add the wasm32 arm to `PlatformBackends` in crates/elementium-app/src/platform.rs
-- [ ] T151 [US4] Add the browser tracing layer (research R13 candidate, checked first) and the export-as-download in crates/elementium-web/src/tracing_layer.rs and crates/elementium-web/src/download.rs
+- [x] T151 [US4] Add the browser tracing layer (research R13 candidate, checked first) and the export-as-download in crates/elementium-web/src/tracing_layer.rs and crates/elementium-web/src/download.rs
 - [ ] T152 [US4] Add the host page web/index.html, which explains a missing capability (no WebGPU, no insertable streams) instead of showing a blank page, and a `web-build` recipe in justfile using the tool chosen in T013. The recipe needs `wasm-bindgen-cli` equal to the `wasm-bindgen` crate in Cargo.lock (0.2.130 at T013), which the locked nixpkgs lacks (it has 0.2.126): bump nixpkgs or build the CLI in flake.nix, never `cargo install` (R1 criterion 3). The page ships its own fonts covering Latin with diacritics and CJK, since the browser build has no system fonts and Bevy's default font draws them as boxes (R1 criterion 1)
 - [ ] T153 [US4] Add frontend/tests/web/web-client.spec.ts, which runs the US1 and US2 checks against the web build in Chromium and Firefox with Element Call as the far end
 - [ ] T154 [US4] Run `just mutants-diff` over the changes to elementium-web (as R14 decided) and elementium-client (a full `just mutants` for any never run before); kill every surviving mutant with a test or justify it in .cargo/mutants.toml; record each crate's caught percentage in research R14, then `just mutants-mark-clean` (constitution III). Then re-check research R15 against upstream; if a pinned revision or release moved, re-capture the fixtures and re-run the conformance tests (constitution VII)
