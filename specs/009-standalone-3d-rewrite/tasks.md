@@ -251,7 +251,7 @@ with continuous far-end video.
 - [x] T180 [US2] Implement path selection in crates/elementium-matrixrtc/src/sfu_grant/select.rs: prefer delegated when the homeserver advertises it, fall back to legacy otherwise, and log the path and the reason (constitution II)
 - [x] T104 [US2] Implement membership read, send, leave and (where supported) delayed leave in crates/elementium-matrixrtc/src/membership.rs
 - [x] T105 [US2] Implement `CallKeyRing` and encrypted to-device key send and receive in crates/elementium-matrixrtc/src/keys.rs
-- [ ] T106 [US2] Implement the call state machine, including reconnect, in crates/elementium-app/src/call/state.rs
+- [x] T106 [US2] Implement the call state machine, including reconnect, in crates/elementium-app/src/call/state.rs
 - [ ] T184 [US2] Add a leave-failed event to the call state machine in crates/elementium-app/src/call/state.rs, so `Leaving` cannot hang when removal or release fails; T107 raises it (depends on T106, T183)
 - [ ] T107 [US2] Wire join, publish, subscribe and leave through `CallMediaBackend` in crates/elementium-app/src/call/session.rs, releasing camera and microphone on leave
 - [ ] T108 [US2] Open spans with call and track correlation ids for each step of join, publish, subscribe and key exchange in crates/elementium-app/src/call/session.rs and crates/elementium-matrixrtc/src/membership.rs
