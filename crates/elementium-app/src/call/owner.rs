@@ -29,7 +29,7 @@ use std::time::Duration;
 use bevy::prelude::*;
 use elementium_matrixrtc::sfu_grant::SfuGrantProvider;
 use elementium_matrixrtc::to_device::{ReceivedToDevice, ToDevicePort};
-use elementium_platform::call_media::{CallMediaBackend, ParticipantId, TrackKind};
+use elementium_platform::call_media::{CallMediaBackend, ParticipantId, TrackKind, TransportStats};
 use elementium_platform::devices::{AudioDevices, CameraBackend};
 use elementium_platform::{BoxFuture, MaybeSend, MaybeSync};
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -37,6 +37,7 @@ use futures_util::StreamExt as _;
 use futures_util::future::{Either, select};
 
 use super::controls::{CallControlRequest, CallControls, ControlsPlugin, ControlsStatus};
+use super::diagnostics::DiagnosticsReporter;
 use super::keys::{KeyExchange, KeyState};
 use super::session::{CallSession, MembershipPort};
 use super::state::{CallError, CallState, JoiningProgress, ReconnectPhase};
@@ -124,6 +125,8 @@ pub trait CallBuilder: Send + Sync + 'static {
 
 /// Runs a call: join, start capture, subscribe to participants as they appear, apply controls
 /// until the call is left.
+// One loop over what the connected call can hear; splitting it would only move the arms.
+#[allow(clippy::too_many_lines)]
 pub async fn run_call<M, G, S, A, C, P, T>(
     parts: CallParts<M, G, S, A, C, P, T>,
     room_id: String,
@@ -163,7 +166,8 @@ pub async fn run_call<M, G, S, A, C, P, T>(
     join_and_begin(&mut session, &mut controls, &keys, &room_id).await;
     report(&session, &controls);
 
-    let mut known: Vec<ParticipantId> = Vec::new();
+    let (mut known, mut diagnostics) =
+        (Vec::<ParticipantId>::new(), DiagnosticsReporter::default());
     loop {
         let waiting_until = match session.state() {
             CallState::Reconnecting {
@@ -203,7 +207,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
                     continue;
                 }
                 Heard::Tick => {
-                    keys.switch_if_due(&session);
+                    tick_media(&session, &controls, &mut keys, &mut diagnostics);
                     if reconnect_if_lost(&mut session, keys.now()).await {
                         report(&session, &controls);
                     }
@@ -215,6 +219,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
         };
         let Some(request) = request else {
             // Bevy dropped its end: the app is closing. Release the call properly.
+            diagnostics.finish(&call_stats(&session, &controls));
             if let Err(error) = controls.leave(&mut session, keys.now()).await {
                 tracing::warn!(%error, "leaving at shutdown failed");
             }
@@ -222,6 +227,9 @@ pub async fn run_call<M, G, S, A, C, P, T>(
             return;
         };
         let leaving = request == CallControlRequest::Leave;
+        if leaving {
+            diagnostics.finish(&call_stats(&session, &controls));
+        }
         match controls.apply(&mut session, request, keys.now()).await {
             Ok(Some(left)) => {
                 for failure in &left.failures {
@@ -236,6 +244,44 @@ pub async fn run_call<M, G, S, A, C, P, T>(
             return;
         }
     }
+}
+
+/// The connected call's periodic work that needs no await: key switch, media binding and
+/// the diagnostics line. Not async so the controls are never held across a suspension.
+fn tick_media<M, G, S, A, C, T>(
+    session: &CallSession<M, G, S>,
+    controls: &CallControls<A, C>,
+    keys: &mut KeyState<T>,
+    diagnostics: &mut DiagnosticsReporter,
+) where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+    A: AudioDevices,
+    C: CameraBackend,
+    T: ToDevicePort,
+{
+    keys.switch_if_due(session);
+    controls.sync_media(session);
+    diagnostics.tick(keys.now(), || call_stats(session, controls));
+}
+
+/// What the call's diagnostics line reports: the transport's counters and the media
+/// pipeline's own.
+fn call_stats<M, G, S, A, C>(
+    session: &CallSession<M, G, S>,
+    controls: &CallControls<A, C>,
+) -> TransportStats
+where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+    A: AudioDevices,
+    C: CameraBackend,
+{
+    let mut stats = session.transport_stats();
+    controls.add_media_stats(&mut stats);
+    stats
 }
 
 /// Joins, then starts local capture. A failed join leaves the session `Failed`; the user leaves

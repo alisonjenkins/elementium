@@ -8,9 +8,10 @@
 
 use bevy::prelude::*;
 use elementium_matrixrtc::sfu_grant::SfuGrantProvider;
-use elementium_platform::call_media::{CallMediaBackend, TrackKind};
+use elementium_platform::call_media::{CallMediaBackend, MediaWriter, TrackKind, TransportStats};
 use elementium_platform::capture::{AudioFrameSink, CaptureHandle, VideoFrameSink};
 use elementium_platform::devices::{AudioDeviceError, AudioDevices, CameraBackend, CameraError};
+use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
 
@@ -76,6 +77,18 @@ pub enum ControlsError {
     Leave(#[source] CallSessionError),
 }
 
+/// What the call's media pipeline takes from the controls' owner: where encoded frames go,
+/// and a way to read what the pipeline has done for the diagnostics line.
+pub trait MediaTap: Send + Sync {
+    /// Point the pipeline at the transport's writer; `None` when there is no transport.
+    /// Called again whenever the session may have changed it, so it must be cheap when the
+    /// writer is the one already bound.
+    fn bind(&self, writer: Option<Arc<dyn MediaWriter>>);
+
+    /// Add the outbound counters the pipeline keeps to `stats`.
+    fn add_stats(&self, stats: &mut TransportStats);
+}
+
 /// One local source: the device it uses and, while live, its running capture.
 #[derive(Debug, Default)]
 struct Source {
@@ -96,6 +109,7 @@ pub struct CallControls<A, C> {
     video_sink: VideoFrameSink,
     microphone: Source,
     camera_source: Source,
+    media: Option<Arc<dyn MediaTap>>,
 }
 
 impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
@@ -114,6 +128,35 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             video_sink,
             microphone: Source::default(),
             camera_source: Source::default(),
+            media: None,
+        }
+    }
+
+    /// Have `tap` told where frames go, and asked for counters. The sinks given to
+    /// [`Self::new`] are expected to feed the same pipeline.
+    #[must_use]
+    pub fn with_media_tap(mut self, tap: Arc<dyn MediaTap>) -> Self {
+        self.media = Some(tap);
+        self
+    }
+
+    /// Points the media pipeline at the session's current transport. Cheap, so the call loop
+    /// repeats it and a reconnect's new transport is picked up.
+    pub fn sync_media<M, G, S>(&self, session: &CallSession<M, G, S>)
+    where
+        M: CallMediaBackend,
+        G: SfuGrantProvider,
+        S: MembershipPort,
+    {
+        if let Some(tap) = &self.media {
+            tap.bind(session.media_writer());
+        }
+    }
+
+    /// Adds the media pipeline's counters to `stats`.
+    pub fn add_media_stats(&self, stats: &mut TransportStats) {
+        if let Some(tap) = &self.media {
+            tap.add_stats(stats);
         }
     }
 
@@ -141,6 +184,8 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
         G: SfuGrantProvider,
         S: MembershipPort,
     {
+        // Before any capture starts, so the first frames have somewhere to go.
+        self.sync_media(session);
         let published = |kind| session.published().iter().any(|(k, _)| *k == kind);
         let (want_mic, want_camera) = (
             published(TrackKind::Microphone),
