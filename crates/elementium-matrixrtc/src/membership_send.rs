@@ -113,6 +113,22 @@ pub fn state_request(
     }
 }
 
+/// The authenticated `GET /_matrix/client/v3/rooms/{room}/state` request: every state event of
+/// the room, which [`crate::membership::active_members`] reads.
+#[must_use]
+pub fn room_state_request(homeserver: &str, room_id: &str) -> HttpRequest {
+    HttpRequest {
+        method: Method::Get,
+        url: format!(
+            "{}/_matrix/client/v3/rooms/{}/state",
+            homeserver.trim_end_matches('/'),
+            encode_segment(room_id),
+        ),
+        authenticated: true,
+        body: None,
+    }
+}
+
 async fn put_state<P: HttpPort>(
     port: &P,
     homeserver: &str,
