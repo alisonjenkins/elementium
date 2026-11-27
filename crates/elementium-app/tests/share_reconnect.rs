@@ -216,6 +216,25 @@ async fn a_share_stopped_while_reconnecting_is_not_published_when_the_call_recov
 }
 
 #[tokio::test]
+async fn a_share_stopped_and_started_again_while_reconnecting_is_published_once() {
+    let (fake, mut session, mut controls) = call().await;
+    share(&mut session, &mut controls).await;
+    lose_connection(&fake, &mut session).await;
+
+    request(
+        &mut session,
+        &mut controls,
+        CallControlRequest::StopScreenShare,
+    )
+    .await;
+    share(&mut session, &mut controls).await;
+    recover(&mut session, &mut controls).await;
+
+    assert_eq!(kinds(&session), [TrackKind::Screen, TrackKind::ScreenAudio]);
+    assert!(controls.status().screen_live);
+}
+
+#[tokio::test]
 async fn a_microphone_muted_while_reconnecting_is_not_published_when_the_call_recovers() {
     let (fake, mut session, mut controls) = call().await;
     request(
