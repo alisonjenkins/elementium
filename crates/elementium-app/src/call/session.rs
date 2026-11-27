@@ -14,7 +14,9 @@ use elementium_matrixrtc::sfu_grant::{GrantRequest, SfuGrantProvider};
 use elementium_platform::call_media::{
     CallMediaBackend, MediaSession, ParticipantId, SessionError, SfuGrant, TrackId, TrackKind,
 };
+use elementium_types::CorrelationId;
 use thiserror::Error;
+use tracing::Instrument as _;
 
 use super::state::{
     CallAction, CallError, CallEvent, CallMachine, CallState, InvalidTransition, JoinStep,
@@ -132,6 +134,7 @@ pub struct LeaveReport {
 }
 
 pub struct CallSession<M, G, S> {
+    call_id: CorrelationId,
     machine: CallMachine,
     backend: M,
     grants: G,
@@ -154,6 +157,7 @@ where
     #[must_use]
     pub fn new(backend: M, grants: G, membership: S, config: CallSessionConfig) -> Self {
         Self {
+            call_id: CorrelationId::new(),
             machine: CallMachine::new(config.reconnect),
             backend,
             grants,
@@ -166,6 +170,12 @@ where
             subscribed: Vec::new(),
             leave_failures: Vec::new(),
         }
+    }
+
+    /// The correlation id every span and event of this call carries.
+    #[must_use]
+    pub const fn call_id(&self) -> &CorrelationId {
+        &self.call_id
     }
 
     #[must_use]
@@ -191,6 +201,11 @@ where
     /// [`CallSessionError::JoinFailed`] when a join step failed; the machine is then `Failed`
     /// and [`Self::leave`] cleans up. [`CallSessionError::InvalidState`] when not `Idle`.
     pub async fn join(&mut self, now: Duration) -> Result<JoinReport, CallSessionError> {
+        let span = tracing::info_span!("call.join", call_id = %self.call_id);
+        self.join_inner(now).instrument(span).await
+    }
+
+    async fn join_inner(&mut self, now: Duration) -> Result<JoinReport, CallSessionError> {
         self.publish_failed.clear();
         self.feed(now, CallEvent::JoinRequested, "join").await?;
         if let CallState::Failed(error) = self.machine.state() {
@@ -216,8 +231,21 @@ where
         let Some(media) = self.media.as_ref() else {
             return Err(CallSessionError::NotConnected { participant, track });
         };
-        match media.subscribe(participant.clone(), track).await {
+        let span = tracing::info_span!(
+            "call.subscribe",
+            call_id = %self.call_id,
+            track_id = %CorrelationId::new(),
+            kind = ?track,
+            transport_track_id = tracing::field::Empty,
+        );
+        let result = media
+            .subscribe(participant.clone(), track)
+            .instrument(span.clone())
+            .await;
+        match result {
             Ok(track_id) => {
+                span.record("transport_track_id", track_id.0.as_str());
+                let _entered = span.enter();
                 tracing::info!(
                     ?participant,
                     ?track,
@@ -281,11 +309,21 @@ where
 
     async fn run(&mut self, action: CallAction) -> Result<CallEvent, CallSessionError> {
         Ok(match action {
-            CallAction::SendMembership => match self.membership.send_join().await {
+            CallAction::SendMembership => match self
+                .membership
+                .send_join()
+                .instrument(tracing::info_span!("call.join.membership", call_id = %self.call_id))
+                .await
+            {
                 Ok(()) => CallEvent::StepDone(JoinStep::Membership),
                 Err(error) => step_failed(JoinStep::Membership, &error),
             },
-            CallAction::FetchJwt => match self.grants.grant(&self.config.grant_request).await {
+            CallAction::FetchJwt => match self
+                .grants
+                .grant(&self.config.grant_request)
+                .instrument(tracing::info_span!("call.join.jwt", call_id = %self.call_id))
+                .await
+            {
                 Ok(grant) => {
                     self.grant = Some(SfuGrant {
                         url: grant.url,
@@ -314,7 +352,8 @@ where
                 reason: "no SFU grant to connect with".to_owned(),
             };
         };
-        match self.backend.connect(grant).await {
+        let span = tracing::info_span!("call.join.sfu", call_id = %self.call_id);
+        match self.backend.connect(grant).instrument(span).await {
             Ok(session) => {
                 self.media = Some(session);
                 CallEvent::StepDone(JoinStep::Sfu)
@@ -328,12 +367,22 @@ where
             return;
         };
         for &kind in &self.config.publish {
-            match media.publish(kind).await {
+            let span = tracing::info_span!(
+                "call.publish",
+                call_id = %self.call_id,
+                track_id = %CorrelationId::new(),
+                kind = ?kind,
+                transport_track_id = tracing::field::Empty,
+            );
+            match media.publish(kind).instrument(span.clone()).await {
                 Ok(track_id) => {
+                    span.record("transport_track_id", track_id.0.as_str());
+                    let _entered = span.enter();
                     tracing::info!(?kind, ?track_id, "published local track");
                     self.published.push((kind, track_id));
                 }
                 Err(error) => {
+                    let _entered = span.enter();
                     tracing::warn!(?kind, %error, "publishing local track failed; call continues without it");
                     self.publish_failed.push((kind, error));
                 }
