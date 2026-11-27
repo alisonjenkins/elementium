@@ -41,7 +41,8 @@ use super::{
     add_track_request, classify_validate_status, connect_error, decode_response, encode_request,
     identity_of, inbound_track_stats, is_video, join_url, local_track_id, log_safe_url,
     outbound_video_stats, parse_candidate, parse_remote_track_id, participant_of_identity,
-    receive_format, remote_track_id, split_stream_id, trickle_request, validate_url,
+    receive_format, remote_track_id, section_codecs, split_stream_id, trickle_request,
+    validate_url,
 };
 use crate::browser_pump::{StopPump, pump_video};
 use crate::e2ee::E2eeOptions;
@@ -497,6 +498,8 @@ struct Inner {
     slots: RefCell<HashMap<(String, TrackKind), FrameSlot>>,
     remotes: RefCell<Vec<Rc<RemoteTrack>>>,
     unresolved: RefCell<Vec<PendingReceiver>>,
+    /// The primary codec per `mid` of the SFU's latest offer.
+    offer_codecs: RefCell<HashMap<String, String>>,
     stats: RefCell<StatsCache>,
     state: Cell<CallState>,
     closed: Cell<bool>,
@@ -698,7 +701,11 @@ impl Inner {
         let stream = event.streams().get(0).dyn_into::<MediaStream>().ok();
         let stream_id = stream.as_ref().map(MediaStream::id).unwrap_or_default();
         let video = track.kind() == "video";
-        let mime = negotiated_mime(&receiver, video);
+        let mime = event
+            .transceiver()
+            .mid()
+            .and_then(|mid| self.offer_codecs.borrow().get(&mid).cloned())
+            .or_else(|| negotiated_mime(&receiver, video));
         let format = mime.as_deref().map_or_else(
             || {
                 if video {
@@ -914,6 +921,7 @@ impl Inner {
     }
 
     async fn on_offer(&self, sdp: &str) -> Result<(), WebMediaError> {
+        self.offer_codecs.borrow_mut().extend(section_codecs(sdp));
         self.subscriber.set_remote(RtcSdpType::Offer, sdp).await?;
         let answer = JsFuture::from(self.subscriber.pc.create_answer())
             .await
@@ -1375,6 +1383,7 @@ impl WebCallMedia {
             slots: RefCell::new(HashMap::new()),
             remotes: RefCell::new(Vec::new()),
             unresolved: RefCell::new(Vec::new()),
+            offer_codecs: RefCell::new(HashMap::new()),
             stats: RefCell::new(StatsCache::default()),
             state: Cell::new(CallState::Connected),
             closed: Cell::new(false),

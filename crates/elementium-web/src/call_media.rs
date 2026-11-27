@@ -675,6 +675,71 @@ pub fn receive_format(mime: &str) -> ReceiveFormat {
     }
 }
 
+/// Codecs that ride along with a media codec and are never the media itself.
+const AUXILIARY_CODECS: [&str; 7] = [
+    "rtx",
+    "red",
+    "ulpfec",
+    "flexfec-03",
+    "telephone-event",
+    "cn",
+    "ulpfec/rtx",
+];
+
+/// The primary codec of each audio and video section of `sdp`, by `a=mid`, as a mime type
+/// (`video/VP9`): the first payload type in the `m=` line that is not an auxiliary one.
+///
+/// Read from the SFU's offer before it is applied, because the receiver's own parameters do
+/// not list codecs yet when `ontrack` fires.
+#[must_use]
+pub fn section_codecs(sdp: &str) -> HashMap<String, String> {
+    struct Section {
+        media: String,
+        payloads: Vec<String>,
+        names: HashMap<String, String>,
+        mid: Option<String>,
+    }
+    fn finish(section: Option<Section>, out: &mut HashMap<String, String>) {
+        let Some(section) = section else { return };
+        let Some(mid) = section.mid else { return };
+        let primary = section.payloads.iter().find_map(|pt| {
+            let name = section.names.get(pt)?;
+            let lower = name.to_ascii_lowercase();
+            (!AUXILIARY_CODECS.contains(&lower.as_str())).then(|| name.clone())
+        });
+        if let Some(name) = primary {
+            out.insert(mid, format!("{}/{name}", section.media));
+        }
+    }
+
+    let mut out = HashMap::new();
+    let mut current: Option<Section> = None;
+    for line in sdp.lines().map(str::trim_end) {
+        if let Some(rest) = line.strip_prefix("m=") {
+            finish(current.take(), &mut out);
+            let mut parts = rest.split_whitespace();
+            let media = parts.next().unwrap_or_default();
+            current = matches!(media, "audio" | "video").then(|| Section {
+                media: media.to_owned(),
+                payloads: parts.skip(2).map(str::to_owned).collect(),
+                names: HashMap::new(),
+                mid: None,
+            });
+        } else if let Some(section) = current.as_mut() {
+            if let Some(mid) = line.strip_prefix("a=mid:") {
+                section.mid = Some(mid.to_owned());
+            } else if let Some(map) = line.strip_prefix("a=rtpmap:")
+                && let Some((pt, encoding)) = map.split_once(' ')
+                && let Some(name) = encoding.split('/').next()
+            {
+                section.names.insert(pt.to_owned(), name.to_owned());
+            }
+        }
+    }
+    finish(current, &mut out);
+    out
+}
+
 // ---------------------------------------------------------------------------------------
 // Stats mapping
 // ---------------------------------------------------------------------------------------
@@ -930,6 +995,31 @@ mod tests {
         let from_livekit = r#"{"candidate":"candidate:2 1 udp 1 1.2.3.4 9 typ host","sdpMid":"1","sdpMLineIndex":1,"usernameFragment":"abcd"}"#;
         let parsed = parse_candidate(from_livekit).unwrap().unwrap();
         assert_eq!(parsed.username_fragment.as_deref(), Some("abcd"));
+    }
+
+    #[test]
+    fn the_primary_codec_of_each_section_is_read_from_the_offer() {
+        let sdp = "v=0\r\n\
+m=audio 9 UDP/TLS/RTP/SAVPF 111 63 9 0\r\n\
+a=mid:0\r\n\
+a=rtpmap:111 opus/48000/2\r\n\
+a=rtpmap:63 red/48000/2\r\n\
+m=video 9 UDP/TLS/RTP/SAVPF 98 99 100 101\r\n\
+a=mid:1\r\n\
+a=rtpmap:98 VP9/90000\r\n\
+a=rtpmap:99 rtx/90000\r\n\
+a=rtpmap:100 H264/90000\r\n\
+m=video 9 UDP/TLS/RTP/SAVPF 96\r\n\
+a=mid:2\r\n\
+a=rtpmap:96 rtx/90000\r\n\
+m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n\
+a=mid:3\r\n";
+        let codecs = section_codecs(sdp);
+        assert_eq!(codecs.get("0").map(String::as_str), Some("audio/opus"));
+        assert_eq!(codecs.get("1").map(String::as_str), Some("video/VP9"));
+        assert_eq!(codecs.get("2"), None, "only an auxiliary codec");
+        assert_eq!(codecs.get("3"), None, "not media");
+        assert!(section_codecs("garbage").is_empty());
     }
 
     #[test]
