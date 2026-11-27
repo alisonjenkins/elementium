@@ -3,8 +3,8 @@
 # worktrees do not run more cargo builds than the machine can hold.
 #
 # Before taking a slot it waits for:
-#   - RAM: at least BUILD_MIN_RAM_GB available (a dev build of the app peaks
-#     near 10 GiB);
+#   - RAM: at least BUILD_MIN_RAM_GB available (a chosen margin, not a
+#     measured per-build peak);
 #   - disk: if /home has under BUILD_MIN_FREE_GB free it first deletes the
 #     target/ of merged worktrees, and it only waits if free space is still
 #     under BUILD_HARD_FREE_GB.
