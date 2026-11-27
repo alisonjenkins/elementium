@@ -87,6 +87,7 @@ struct State {
     recovery_passphrase: Option<String>,
     flow_active: bool,
     incoming: Option<String>,
+    session_ended: bool,
     failures: HashMap<Operation, Failure>,
     next_local: u64,
 }
@@ -131,6 +132,7 @@ impl FakeClient {
                 recovery_passphrase: None,
                 flow_active: false,
                 incoming: None,
+                session_ended: false,
                 failures: HashMap::new(),
                 next_local: 0,
             })),
@@ -444,6 +446,21 @@ impl FakeClient {
         state.flow_active = true;
         state.verification = VerificationState::Requested;
         state.incoming = Some(user_id.to_owned());
+    }
+
+    /// Test helper: the homeserver ends the session, as when a token refresh is refused. The
+    /// account is signed out and nothing is saved. Read it with [`Self::take_session_ended`].
+    pub fn end_session(&self) {
+        let mut state = self.state();
+        state.session = None;
+        state.saved = None;
+        state.session_ended = true;
+    }
+
+    /// Whether the session ended since the last call.
+    #[must_use]
+    pub fn take_session_ended(&self) -> bool {
+        std::mem::take(&mut self.state().session_ended)
     }
 
     /// The user id of a request that arrived and has not been taken yet.
