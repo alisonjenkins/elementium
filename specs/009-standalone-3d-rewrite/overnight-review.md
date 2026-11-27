@@ -280,3 +280,35 @@ Three fixes, one at a time, each merged into local `main` by fast-forward. Nothi
   changed.
 - Decided overnight, review: I could not run a signed-in exit, because that needs your
   sign-in. Please close the app once after a call and check the terminal for a panic.
+
+### 6.2 Screen-share frame rate
+
+Merged into local `main` at a6ca941, on top of the login redesign (b495478).
+
+- The pacer is gone. Every picture the capture delivers is encoded and sent. The capture
+  already ran at 30 fps (`DEFAULT_CAPTURE_FPS`), so nothing changed there.
+- A still screen no longer goes quiet. niri sends a picture only when something changes,
+  so the share now repeats its last picture every 1/30 s until a new one arrives.
+- The repeat reuses the last converted and scaled I420 picture. Only the encode runs again.
+- A keyframe request (PLI) on a still screen is answered by the next repeat, so within
+  ~33 ms rather than at the next change.
+- The camera does not repeat. A still camera sends its picture once, as before.
+- A picture captured while no transport is bound is kept and sent once one binds.
+- Queue overflow (the encoder falling behind) is still counted, as `frames_dropped_pacer`.
+- New counters on the native build: `keyframe_requests_received`,
+  `keyframe_requests_answered` and `fps_captured`.
+- `fps_sent` and `fps_captured` are now measured over the last whole second, not
+  averaged since the first frame. A share that stops reads 0 within a second.
+- Every field reaches OTLP as `elementium.call.<field>`, so Grafana gets
+  `elementium.call.fps_captured` and `elementium.call.fps_sent`.
+- Decided overnight, review: on a still screen this sends ~30 small frames a second. That
+  costs a little bandwidth, but keeps receivers smooth and PLI fast. If you would rather
+  repeat less often (say 5 fps), it is one field: `SCREEN_VIDEO.max_framerate` drives both.
+  That would slow PLI answers too.
+- Decided overnight, review: the browser build reports `fps_captured` as 0, because it has
+  no capture-side count.
+- I reused my worktree from the first task. The 009-0b-mutants and mut-confirm worktrees
+  were left in place.
+- `cargo fmt --all` fails on this machine (`elementium-screen/src/macos.rs` is missing on
+  Linux), and `cargo fmt -p` reformats ~50 files the change does not touch. Those
+  reformats were thrown away. Worth one formatting commit on its own.
