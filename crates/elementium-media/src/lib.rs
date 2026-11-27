@@ -1,5 +1,6 @@
 pub mod audio_capture;
 pub mod audio_debug_dump;
+pub mod audio_events;
 pub mod audio_playback;
 pub mod auto_gain;
 pub mod camera;

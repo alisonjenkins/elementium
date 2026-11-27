@@ -15,12 +15,14 @@ use elementium_codec::{
     EncoderConfig, NegotiatedEncoder, OpusEncoder, OpusEncoderConfig, VideoCodec, VideoEncoder,
 };
 use elementium_media::audio_capture::AudioCapturer;
+use elementium_media::audio_events::AudioCaptureEvents;
 use elementium_media::device_enumeration;
 use elementium_types::observability::CorrelationId;
 use elementium_types::{
     AudioFrame, MediaConstraints, MediaDevice, MediaTrackKey, NetworkLossEstimate, TrackId,
 };
 use elementium_webrtc::engine::{IoCommand, VideoFrameBuffer};
+use elementium_webrtc::video_pipeline::PcDiagnostics;
 
 use super::webrtc::WebRtcState;
 use super::{IpcErr, LockExt};
@@ -48,6 +50,11 @@ pub enum PipelineExtras {
         /// gone before the next one opens the same device. Screen-share audio reads from
         /// `PipeWire`, which does not have this contention, so it leaves this `None`.
         release_rx: Option<std::sync::mpsc::Receiver<()>>,
+        /// What the capture loop counts as it runs, shared with whichever peer
+        /// connection reports this track's call diagnostics. Created with the first
+        /// pipeline for a track and inherited by its replacements, so a connection that
+        /// was handed these keeps reading the live counts across a device change.
+        events: AudioCaptureEvents,
     },
     Video {
         /// Set when a receiver sends an RTCP keyframe request (PLI/FIR).
@@ -119,6 +126,16 @@ pub struct PipelineHandle {
 }
 
 impl PipelineHandle {
+    /// Have `diagnostics` report this pipeline's capture counters on its `outbound_audio`
+    /// line, if this is an audio pipeline. Attaching again replaces what was attached.
+    pub fn report_capture_to(&self, diagnostics: &PcDiagnostics) {
+        if let PipelineExtras::Audio { events, .. } = &self.extras {
+            diagnostics
+                .outbound_audio(self.key)
+                .attach_capture_events(events.clone());
+        }
+    }
+
     /// The keyframe flag and codec, if this is a video pipeline.
     #[must_use]
     pub const fn video(&self) -> Option<(&Arc<std::sync::atomic::AtomicBool>, &Arc<ActiveCodec>)> {
@@ -380,6 +397,10 @@ pub fn start_screen_share_audio_pipeline(
 
     let previous = stop_pipeline_inheriting_connection(&media_state.pipelines, key);
     let connection = connection_for_new_pipeline(previous.connection, media_state);
+    let events = previous
+        .capture_events
+        .unwrap_or_else(AudioCaptureEvents::with_overruns);
+    let thread_events = events.clone();
 
     let encode_tx: Arc<Mutex<Option<tokio_mpsc::Sender<IoCommand>>>> =
         Arc::new(Mutex::new(connection));
@@ -403,6 +424,7 @@ pub fn start_screen_share_audio_pipeline(
             &encode_tx_clone,
             &muted_clone,
             &stop_rx,
+            &thread_events,
         );
     });
 
@@ -421,6 +443,7 @@ pub fn start_screen_share_audio_pipeline(
                 extras: PipelineExtras::Audio {
                     loss_estimate,
                     release_rx: None,
+                    events,
                 },
             },
         );
@@ -1167,6 +1190,8 @@ struct StoppedPipeline {
     /// (see [`PipelineExtras::Audio::release_rx`]). The caller waits on this before opening
     /// the same device again, rather than racing the old capturer's drop.
     release_rx: Option<std::sync::mpsc::Receiver<()>>,
+    /// The old audio pipeline's capture counters, for its replacement to keep counting into.
+    capture_events: Option<AudioCaptureEvents>,
 }
 
 /// The connection a freshly-started pipeline should feed.
@@ -1188,12 +1213,14 @@ fn connection_for_new_pipeline(
     })
 }
 
-/// The two channels `audio_capture_loop` needs to hand a pipeline over cleanly, bundled so
-/// the function stays within the workspace's argument-count lint: a stop signal in, and a
-/// release acknowledgement out once the capturer backing it has actually dropped.
+/// What `audio_capture_loop` needs to hand a pipeline over cleanly, bundled so the function
+/// stays within the workspace's argument-count lint: a stop signal in, a release
+/// acknowledgement out once the capturer backing it has actually dropped, and the counters
+/// the loop reports its frames to.
 struct AudioCaptureHandoff {
     stop_rx: std::sync::mpsc::Receiver<()>,
     release_tx: std::sync::mpsc::Sender<()>,
+    events: AudioCaptureEvents,
 }
 
 /// The longest a new microphone pipeline waits for the previous one to confirm its capturer
@@ -1266,6 +1293,7 @@ fn start_audio_pipeline(
             "Audio capture attached to a live call on startup"
         );
     }
+    let events = previous.capture_events.unwrap_or_default();
 
     let encode_tx: Arc<Mutex<Option<tokio_mpsc::Sender<IoCommand>>>> =
         Arc::new(Mutex::new(connection));
@@ -1284,6 +1312,7 @@ fn start_audio_pipeline(
     let handoff = AudioCaptureHandoff {
         stop_rx,
         release_tx,
+        events: events.clone(),
     };
 
     // Inherits the call's correlation span so every event the thread emits carries the
@@ -1314,6 +1343,7 @@ fn start_audio_pipeline(
                 extras: PipelineExtras::Audio {
                     loss_estimate,
                     release_rx: Some(release_rx),
+                    events,
                 },
             },
         );
@@ -1345,6 +1375,7 @@ fn stop_pipeline_inheriting_connection(
             existed: false,
             connection: None,
             release_rx: None,
+            capture_events: None,
         };
     };
     let Some(old) = guard.remove(&key) else {
@@ -1352,18 +1383,22 @@ fn stop_pipeline_inheriting_connection(
             existed: false,
             connection: None,
             release_rx: None,
+            capture_events: None,
         };
     };
     let _ = old.stop_tx.send(());
     let connection = old.encode_tx.lock().ok().and_then(|c| c.clone());
-    let release_rx = match old.extras {
-        PipelineExtras::Audio { release_rx, .. } => release_rx,
-        PipelineExtras::Video { .. } => None,
+    let (release_rx, capture_events) = match old.extras {
+        PipelineExtras::Audio {
+            release_rx, events, ..
+        } => (release_rx, Some(events)),
+        PipelineExtras::Video { .. } => (None, None),
     };
     StoppedPipeline {
         existed: true,
         connection,
         release_rx,
+        capture_events,
     }
 }
 
@@ -3632,6 +3667,8 @@ struct FrameEncodeCtx<'a> {
     opus_rate: u32,
     channels: u16,
     frame_samples: usize,
+    /// Where captured, encoded and dropped frames are counted for call diagnostics.
+    events: &'a AudioCaptureEvents,
 }
 
 /// Encode one 20ms frame and hand it to the peer connection, updating counters.
@@ -3674,6 +3711,9 @@ fn encode_and_send_frame(
         }
         return;
     }
+    // After the attach check, like `encoded`, so the two count the same frames: capture
+    // with no call (a lobby preview) would otherwise read as encode loss on the call's line.
+    ctx.events.captured.record();
 
     let audio_frame = AudioFrame {
         sample_rate: ctx.opus_rate,
@@ -3685,6 +3725,7 @@ fn encode_and_send_frame(
     match ctx.encoder.encode(&audio_frame) {
         Ok(encoded_frame) => {
             stats.encoded = stats.encoded.saturating_add(1);
+            ctx.events.encoded.record();
             stats.last_encoded_len = encoded_frame.len();
             stats.record_packet(encoded_frame.len(), peak);
             stats.record_pacing(std::time::Instant::now());
@@ -4016,6 +4057,7 @@ fn audio_capture_loop(
                     opus_rate,
                     channels: OUTBOUND_CHANNELS,
                     frame_samples,
+                    events: &handoff.events,
                 };
                 encode_and_send_frame(key, &mut ctx, frame_data, encode_tx, &mut stats);
 
@@ -4057,10 +4099,17 @@ fn screen_share_audio_capture_loop(
     encode_tx: &Arc<Mutex<Option<tokio_mpsc::Sender<IoCommand>>>>,
     muted: &Arc<std::sync::atomic::AtomicBool>,
     stop_rx: &std::sync::mpsc::Receiver<()>,
+    events: &AudioCaptureEvents,
 ) {
     use elementium_media::pipewire_audio::{PipewireAudioCapture, TARGET_SAMPLE_RATE};
 
-    let capturer = match PipewireAudioCapture::start(node_id, source_kind) {
+    // Buffers the capture queue dropped for want of room are counted straight into the
+    // call-diagnostics overruns.
+    let capturer = match PipewireAudioCapture::start_counting(
+        node_id,
+        source_kind,
+        events.overruns.clone().unwrap_or_default(),
+    ) {
         Ok(c) => c,
         Err(e) => {
             tracing::error!(node_id, reason = %e, "failed to start share audio capture");
@@ -4121,6 +4170,7 @@ fn screen_share_audio_capture_loop(
 
         while accumulator.len() >= frame_samples {
             let frame_data: Vec<f32> = accumulator.drain(..frame_samples).collect();
+            events.captured.record();
             let audio_frame = AudioFrame {
                 sample_rate: opus_rate,
                 channels: OUTBOUND_CHANNELS,
@@ -4129,6 +4179,7 @@ fn screen_share_audio_capture_loop(
             };
             match encoder.encode(&audio_frame) {
                 Ok(packet) => {
+                    events.encoded.record();
                     if deliver(encode_tx, IoCommand::WriteAudio(key, packet)) == Delivery::Sent {
                         frames_out = frames_out.saturating_add(1);
                     }

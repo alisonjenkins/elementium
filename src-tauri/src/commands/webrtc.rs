@@ -211,10 +211,18 @@ fn adopt_idle_pipelines(media_state: &MediaState, state: &WebRtcState, pc_id: &s
     let Ok(engine) = state.0.lock() else {
         return;
     };
-    let Some(io_cmd_tx) = engine.get(pc_id).map(|managed| managed.io_cmd_tx.clone()) else {
+    let Some((io_cmd_tx, pc_handle)) = engine
+        .get(pc_id)
+        .map(|managed| (managed.io_cmd_tx.clone(), managed.handle.clone()))
+    else {
         return;
     };
     drop(engine);
+    // Reporting is optional: a poisoned lock here must not stop the pipelines being adopted.
+    let diagnostics = pc_handle
+        .lock_str("adopt_idle_pipelines")
+        .ok()
+        .map(|pc| Arc::clone(&pc.diagnostics));
 
     // Every idle pipeline, not two named ones. A user who starts a share before the call
     // connects has three or four running, and adopting only "the camera" and "the
@@ -227,6 +235,9 @@ fn adopt_idle_pipelines(media_state: &MediaState, state: &WebRtcState, pc_id: &s
             && slot.is_none()
         {
             *slot = Some(io_cmd_tx.clone());
+            if let Some(diagnostics) = &diagnostics {
+                handle.report_capture_to(diagnostics);
+            }
             tracing::info!(
                 pc_id,
                 key = %handle.key,
@@ -306,6 +317,10 @@ pub async fn create_offer(
     // connection on the other end, and the user joins a call in which they are silent and
     // invisible while everything reports success. That is the loudest possible symptom
     // reached by the quietest possible path.
+    let diagnostics = handle
+        .lock_str("create_offer")
+        .ok()
+        .map(|pc| Arc::clone(&pc.diagnostics));
     let mut attached = 0_usize;
     match media_state.pipelines.lock() {
         Ok(pipelines) => {
@@ -318,6 +333,9 @@ pub async fn create_offer(
                         tracing::info!(pc_id = %pc_id, key = %handle.key, "Connecting capture pipeline to peer connection");
                         *encode_guard = Some(io_cmd_tx.clone());
                         attached = attached.saturating_add(1);
+                        if let Some(diagnostics) = &diagnostics {
+                            handle.report_capture_to(diagnostics);
+                        }
                     }
                     Err(_) => {
                         tracing::error!(

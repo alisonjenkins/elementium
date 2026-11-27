@@ -11,6 +11,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use elementium_media::audio_events::{AudioCaptureEvents, EventCounter};
+use elementium_media::audio_playback::{JitterConfig, TrackQueues, mix_tracks_into};
 use elementium_observability_test::{CapturedEvent, LogCapture};
 use elementium_types::MediaTrackKey;
 use elementium_webrtc::engine::{DIAGNOSTICS_INTERVAL, DiagnosticsReporter};
@@ -224,4 +226,139 @@ fn inbound_audio_reports_underruns_and_jitter() {
     assert_field(inb, "playout_underruns", "3");
     assert_field(inb, "jitter_ms", "10.0");
     assert_field(inb, "packet_loss_pct", "0.0");
+}
+
+/// The capture loop counts into the `AudioCaptureEvents` it was handed, never into the
+/// peer connection's counters: it starts before any connection exists. Once a connection
+/// attaches them, every total counted before and after shows on the line.
+#[test]
+fn outbound_audio_reports_what_the_capture_pipeline_counted() {
+    let events = AudioCaptureEvents::with_overruns();
+    let overruns = events
+        .overruns
+        .clone()
+        .expect("with_overruns has a counter");
+    for _ in 0..300 {
+        events.captured.record();
+    }
+    for _ in 0..299 {
+        events.encoded.record();
+    }
+    overruns.record();
+
+    let diagnostics = Arc::new(PcDiagnostics::default());
+    diagnostics
+        .outbound_audio(MediaTrackKey::microphone())
+        .attach_capture_events(events.clone());
+
+    for _ in 0..200 {
+        events.captured.record();
+    }
+    for _ in 0..199 {
+        events.encoded.record();
+    }
+    overruns.record();
+
+    let lines = one_window(&diagnostics);
+    let out = line(&lines, "outbound_audio");
+    assert_field(out, "frames_captured", "500");
+    assert_field(out, "frames_encoded", "498");
+    assert_field(out, "capture_overruns", "2");
+}
+
+/// A capture path with no overrun point (the `cpal` microphone's channel is unbounded)
+/// reports frames but leaves `capture_overruns` absent rather than claiming zero.
+#[test]
+fn a_capture_path_that_cannot_overrun_reports_no_overruns() {
+    let events = AudioCaptureEvents::default();
+    events.captured.record();
+    let diagnostics = Arc::new(PcDiagnostics::default());
+    diagnostics
+        .outbound_audio(MediaTrackKey::microphone())
+        .attach_capture_events(events);
+
+    let lines = one_window(&diagnostics);
+    let out = line(&lines, "outbound_audio");
+
+    assert_field(out, "frames_captured", "1");
+    assert_eq!(out.field("capture_overruns"), None);
+}
+
+/// A microphone no capture pipeline reports for stays absent rather than reading zero.
+#[test]
+fn an_unattached_audio_track_reports_no_capture_fields() {
+    let diagnostics = Arc::new(PcDiagnostics::default());
+    let mic = diagnostics.outbound_audio(MediaTrackKey::microphone());
+    mic.set_source("microphone");
+
+    let lines = one_window(&diagnostics);
+    let out = line(&lines, "outbound_audio");
+
+    assert_eq!(out.field("capture_overruns"), None);
+    assert_eq!(out.field("frames_captured"), None);
+}
+
+/// Feed one remote track's frame into the playout mixer the way the output callback does,
+/// then take one callback's worth of audio out.
+fn play_one_callback(
+    queues: &mut TrackQueues,
+    track_id: &str,
+    underruns: &EventCounter,
+    frame: &[f32],
+    wanted: usize,
+) {
+    let track = queues.entry(track_id.to_owned()).or_default();
+    track.observe_underruns(underruns.clone());
+    track.push(frame.iter().copied(), &JitterConfig::none());
+    let mut output = vec![0.0_f32; wanted];
+    mix_tracks_into(&mut output, queues, &JitterConfig::none());
+}
+
+/// A speaker that wanted 6 samples three times and was given 4 each time ran dry three
+/// times; a callback it was fully fed for is not an underrun.
+#[test]
+fn a_starved_playout_buffer_reaches_the_inbound_audio_line() {
+    let diagnostics = Arc::new(PcDiagnostics::default());
+    let underruns = EventCounter::default();
+    diagnostics
+        .inbound_audio("0")
+        .attach_playout_underruns(underruns.clone());
+
+    let mut queues = TrackQueues::new();
+    for _ in 0..3 {
+        play_one_callback(&mut queues, "pc-0", &underruns, &[0.1_f32; 4], 6);
+    }
+    play_one_callback(&mut queues, "pc-0", &underruns, &[0.1_f32; 6], 6);
+
+    let lines = one_window(&diagnostics);
+    let inb = line(&lines, "inbound_audio");
+    assert_field(inb, "playout_underruns", "3");
+}
+
+/// Two remote tracks starve independently: each mid's line shows its own count.
+#[test]
+fn playout_underruns_are_counted_per_track() {
+    let diagnostics = Arc::new(PcDiagnostics::default());
+    let fed = EventCounter::default();
+    let starved = EventCounter::default();
+    diagnostics
+        .inbound_audio("0")
+        .attach_playout_underruns(fed.clone());
+    diagnostics
+        .inbound_audio("1")
+        .attach_playout_underruns(starved.clone());
+
+    let mut queues = TrackQueues::new();
+    play_one_callback(&mut queues, "pc-0", &fed, &[0.1_f32; 4], 4);
+    play_one_callback(&mut queues, "pc-1", &starved, &[0.1_f32; 2], 4);
+
+    let lines = one_window(&diagnostics);
+    let underruns_of = |mid: &str| {
+        lines
+            .iter()
+            .find(|e| e.field("scope") == Some("inbound_audio") && e.field("mid") == Some(mid))
+            .and_then(|e| e.field("playout_underruns"))
+    };
+    assert_eq!(underruns_of("0"), Some("0"));
+    assert_eq!(underruns_of("1"), Some("1"));
 }
