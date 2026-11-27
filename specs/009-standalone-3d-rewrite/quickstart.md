@@ -103,7 +103,7 @@ contracts/matrixrtc-wire.md.
 |---|---|
 | US1 | Desktop app: sign in as `tester1`, open a room, send and receive, verify against a second session, restore from recovery key. SC-002–SC-004. |
 | US2 | `just call-peers` puts Element Call peers in a room. Join from the new app, run 10 minutes, read far-end keyframe requests (SC-005). |
-| US3 | Share one application window with audio to an Element Call peer; check the indicator names scope before audio is published; 10 minutes for SC-006. |
+| US3 | Share one application window with audio to an Element Call peer; check the indicator names scope before audio is published; 10 minutes for SC-006. Automated with a synthetic window: `ELEMENTIUM_SHARE_WATCH_MS=600000` and `native-app-share.spec.ts` (T127, see overnight-review section 2); the platform's per-application audio filter is only checked by hand. |
 | US4 | wasm build in Chromium and Firefox; same US1 and US2 checks; share shows "audio unavailable" where the browser supplies none. |
 | US5 | Monado first, then Steam Frame hardware (manual): US1 and US2 at native refresh rate. |
 
