@@ -1,7 +1,6 @@
 //! The view: draws the panel on a texture-backed quad. Needs the render plugins.
 
-use bevy::input::mouse::MouseScrollUnit;
-use bevy::picking::events::{PointerClick, PointerScroll};
+use bevy::picking::events::PointerClick;
 use bevy::prelude::*;
 use bevy::ui::UiTargetCamera;
 
@@ -10,12 +9,11 @@ use crate::client_bridge::{AuthState, OpenRoomRequested, RoomsState};
 use crate::ui::focus::{FocusStop, UiFocus};
 use crate::ui::layout;
 use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel};
+use crate::ui::wheel_scroll::scroll_with_wheel;
 const PANEL: PanelSpec = layout::ROOM_LIST;
 
 const ROW_FONT: f32 = 28.0;
 const SELECTED_BACKGROUND: Color = Color::srgb(0.2, 0.35, 0.75);
-/// How far one wheel notch moves the list: about one row.
-const PIXELS_PER_LINE: f32 = 48.0;
 
 #[derive(Component)]
 struct RoomRows;
@@ -66,21 +64,7 @@ fn spawn_view(
             UiTargetCamera(ui_camera),
             RoomRows,
         ))
-        .observe(scroll_rows);
-}
-
-/// The wheel over the list scrolls it. Bevy clamps the offset to the content when it lays out.
-// Bevy systems take their parameters by value.
-#[allow(clippy::needless_pass_by_value)]
-fn scroll_rows(scroll: On<PointerScroll>, mut lists: Query<&mut ScrollPosition, With<RoomRows>>) {
-    let Ok(mut position) = lists.get_mut(scroll.entity) else {
-        return;
-    };
-    let lines = match scroll.unit {
-        MouseScrollUnit::Line => scroll.y * PIXELS_PER_LINE,
-        MouseScrollUnit::Pixel => scroll.y,
-    };
-    position.0.y = (position.0.y - lines).max(0.0);
+        .observe(scroll_with_wheel);
 }
 
 /// A click on a row opens that room, as Enter on the selected row does.

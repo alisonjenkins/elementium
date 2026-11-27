@@ -17,6 +17,7 @@ pub mod sign_in;
 pub mod startup_error;
 pub mod timeline;
 pub mod verification;
+pub mod wheel_scroll;
 
 use crate::client_bridge::{ClientBridgePlugin, EncryptionBridgePlugin};
 use call_bar::{CallBarPlugin, CallBarViewPlugin};
