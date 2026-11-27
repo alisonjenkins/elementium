@@ -10,9 +10,10 @@
 
 mod common;
 
+use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::Once;
 
 use common::{FakeToDevice, entry};
 use elementium_matrixrtc::keys::{
@@ -373,12 +374,16 @@ fn ring_debug_shows_no_key_bytes() {
     assert!(!format!("{message:?}").contains(&b64(&key_bytes(0))));
 }
 
-#[derive(Clone)]
-struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+thread_local! {
+    static LOGS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
 
-impl io::Write for SharedBuf {
+/// Appends into the calling thread's buffer, so parallel tests never see each other's logs.
+struct ThreadBuf;
+
+impl io::Write for ThreadBuf {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        LOGS.with(|logs| logs.borrow_mut().extend_from_slice(buf));
         Ok(buf.len())
     }
 
@@ -389,16 +394,17 @@ impl io::Write for SharedBuf {
 
 #[tokio::test]
 async fn logs_carry_indices_and_counts_but_never_key_material() {
-    let captured = Arc::new(Mutex::new(Vec::new()));
-    let sink = SharedBuf(Arc::clone(&captured));
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(Level::TRACE)
-        .with_ansi(false)
-        .with_writer(move || sink.clone())
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
-    // Other tests in this binary may already have cached "no subscriber" for these call sites.
-    tracing::callsite::rebuild_interest_cache();
+    // Global, not set_default: a test on another thread can otherwise cache "no subscriber"
+    // for these call sites while this one runs.
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(Level::TRACE)
+            .with_ansi(false)
+            .with_writer(|| ThreadBuf)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).expect("no other global subscriber");
+    });
 
     let mut ring = ring_for_a();
     let port = FakeToDevice::new(&["CAROLDEV"]);
@@ -417,7 +423,7 @@ async fn logs_carry_indices_and_counts_but_never_key_material() {
     )
     .unwrap_err();
 
-    let logs = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+    let logs = String::from_utf8(LOGS.with(|logs| logs.borrow().clone())).unwrap();
     assert!(logs.contains("call key sent"), "send is logged: {logs}");
     assert!(
         logs.contains("call key received"),
