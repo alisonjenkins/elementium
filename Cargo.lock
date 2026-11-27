@@ -4535,6 +4535,7 @@ name = "elementium-matrixrtc"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "elementium-observability-test",
  "elementium-types",
  "rand 0.8.8",
  "serde_json",
