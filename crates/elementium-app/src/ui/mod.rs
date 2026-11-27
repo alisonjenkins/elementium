@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 
+pub mod backdrop;
 pub mod call_bar;
 pub mod composer;
 pub mod fit;
@@ -24,6 +25,7 @@ pub mod verification;
 pub mod wheel_scroll;
 
 use crate::client_bridge::{ClientBridgePlugin, EncryptionBridgePlugin};
+use backdrop::BackdropViewPlugin;
 use call_bar::{CallBarPlugin, CallBarViewPlugin};
 use composer::ComposerPlugin;
 use fit::FitPlugin;
@@ -71,6 +73,7 @@ impl Plugin for ChatViewPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((
             FocusRingViewPlugin,
+            BackdropViewPlugin,
             FitPlugin,
             SignInViewPlugin,
             PassphraseViewPlugin,
@@ -85,10 +88,13 @@ impl Plugin for ChatViewPlugin {
     }
 }
 
-/// Window clear colour.
+/// An opaque panel's fill.
 pub const BACKGROUND: Color = Color::srgb(0.08, 0.08, 0.12);
+
+/// Window clear colour: deep navy, so the backdrop's light reads as glowing in the dark.
+pub const SCENE_BACKGROUND: Color = Color::srgb(0.01, 0.015, 0.05);
 
 /// Registers the UI systems.
 pub fn plugin(app: &mut App) {
-    app.insert_resource(ClearColor(BACKGROUND));
+    app.insert_resource(ClearColor(SCENE_BACKGROUND));
 }
