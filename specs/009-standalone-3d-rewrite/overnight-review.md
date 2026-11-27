@@ -42,6 +42,10 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 | Web tracing (T141) | The web redaction pattern also covers `passphrase`. The native one does not |
 | Web tracing (T141) | Web log lines have no timestamps, because `SystemTime` panics on wasm32 |
 | Web tracing (T151) | The download's object URL is revoked right after `click()`. Firefox can cancel a download revoked that early; a short delay before revoking is the usual fix. Only Chromium was tested |
+| Call keys | Keys are accepted from any Olm-authenticated sender whose `member_id` matches, not only participants already seen in room state, so a key that arrives before the poll is kept |
+| Call keys | On a leave we rotate and send the new key to everyone left, then switch after `DEFAULT_KEY_SWITCH_DELAY_MS`. A joiner gets the current key |
+| Call keys | An unknown device is a failed send. There is no plaintext or all-devices fallback |
+| Call keys | Some accessors and the client and app key tests were not run red first |
 | Web E2EE (T140) | The browser encrypts frames with `elementium-e2ee` itself, compiled to wasm32, not WebCrypto. One framing implementation for both, and WebCrypto is async, which a per-frame transform can't use |
 | Web E2EE (T140) | `elementium-e2ee` now uses `web_time::Instant` (std on native) and aes-gcm without default features. No framing or crypto change; its 55 tests pass |
 | Web E2EE (T140) | `rand = "0.8"` in `elementium-e2ee` is unused. While it stays, the crate alone does not build for wasm32; it does through `elementium-web`. Removing it fixes that |
@@ -65,8 +69,12 @@ they block.
    registered.
 4. Real capture backends do not raise `CaptureEnd`. Share sinks are not fed to the
    transport, and nothing in the app polls for the end of a share.
-5. The call session does not wire `Reconnect`, has no key exchange (`set_frame_key`) and
-   does not handle `Reconnecting`.
+5. Key exchange is wired (merge 179a30f): keys go out Olm-encrypted to one device each and
+   are taken only from decrypted events. Still open: the call session does not wire
+   `Reconnect` or handle `Reconnecting`. `CallSession::join` publishes tracks before our key
+   is set, so the first frames may go out with no key. Joins and leaves are seen only by
+   the 5 s state poll, so a leaver keeps the old key for up to 5 s plus the switch delay.
+   `FrameKey` in elementium-platform is a plain `Vec<u8>`, not zeroized.
 6. Spans named in T107 and T111 are only partly emitted.
 7. QR verification is only tested as Unsupported and InvalidQr. The mock homeserver has no
    cross-signing.
