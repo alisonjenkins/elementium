@@ -134,3 +134,10 @@ fn fitting_keeps_each_panel_on_its_own_plane() {
     );
     assert!((moved.scale.x - 0.5).abs() < f32::EPSILON);
 }
+
+#[test]
+fn a_panel_placed_too_close_to_the_camera_no_longer_fits_in_view() {
+    let mut near = SIGN_IN;
+    near.transform.translation.z = 1.5;
+    assert!(fits_in_view(&SIGN_IN, ASPECT) && !fits_in_view(&near, ASPECT));
+}
