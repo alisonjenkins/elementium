@@ -39,3 +39,36 @@ fn dropping_the_executor_does_not_wait_for_a_blocked_task() {
         "dropping the executor waited for a task that was still blocked"
     );
 }
+
+/// Hands work to a blocking thread when dropped, as the client store's connection pool does,
+/// then says it got that far.
+struct HandsOffOnDrop(mpsc::Sender<()>);
+
+impl Drop for HandsOffOnDrop {
+    fn drop(&mut self) {
+        drop(tokio::task::spawn_blocking(|| {}));
+        let _ = self.0.send(());
+    }
+}
+
+#[test]
+fn a_task_still_holding_the_session_when_the_executor_stops_is_dropped_without_a_panic() {
+    let executor = Executor::new().expect("executor");
+    let (dropped_tx, dropped_rx) = mpsc::channel::<()>();
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    executor.spawn(async move {
+        let _held = HandsOffOnDrop(dropped_tx);
+        let _ = started_tx.send(());
+        std::future::pending::<()>().await;
+    });
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the task never started");
+
+    drop(executor);
+
+    // A panic in the drop would stop it before it reports, so the report is the check.
+    dropped_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the stopped executor did not drop the task cleanly");
+}
