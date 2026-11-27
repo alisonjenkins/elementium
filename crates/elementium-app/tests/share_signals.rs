@@ -273,6 +273,7 @@ fn the_screen_tracks_report_the_scope_and_every_media_health_field() {
         &mut stats,
         &AudioScope::Application {
             name: WINDOW_TITLE.to_owned(),
+            stream: None,
         },
     );
     let line = format_line(&stats, false);

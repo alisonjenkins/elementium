@@ -183,6 +183,7 @@ async fn application_audio_publishes_once_the_indicator_shows_it() {
 
     let scope = AudioScope::Application {
         name: "Terminal".to_owned(),
+        stream: None,
     };
     assert_eq!(share_audio.scope(), &scope);
     assert_eq!(backend.started(), [scope], "the shown scope was captured");

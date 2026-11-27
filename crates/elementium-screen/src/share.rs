@@ -598,6 +598,7 @@ pub fn scope_for_source(
         .max_by_key(|node| node.name.len())
         .map_or(AudioScope::NoAudio, |node| AudioScope::Application {
             name: node.name.clone(),
+            stream: None,
         })
 }
 
@@ -631,7 +632,7 @@ pub fn select_node<'a>(
 > {
     use elementium_platform::{AudioScope, ShareAudioError};
 
-    let AudioScope::Application { name } = scope else {
+    let AudioScope::Application { name, .. } = scope else {
         return Err(ShareAudioError::ScopeUnavailable {
             scope: scope.clone(),
         });

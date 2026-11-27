@@ -50,7 +50,8 @@ fn a_window_share_states_application_audio() {
     assert_eq!(
         indicator.audio,
         AudioIndicator::Application {
-            name: "Terminal".to_owned()
+            name: "Terminal".to_owned(),
+            stream: None
         }
     );
     assert!(indicator.text().contains("Terminal"));
@@ -117,7 +118,8 @@ fn audio_may_not_publish_until_the_indicator_is_shown() {
     assert_eq!(
         state.current().map(|i| i.audio.clone()),
         Some(AudioIndicator::Application {
-            name: "Terminal".to_owned()
+            name: "Terminal".to_owned(),
+            stream: None
         })
     );
 

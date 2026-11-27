@@ -201,7 +201,8 @@ fn scope_follows_what_the_share_actually_carries() {
     assert_eq!(
         scope_for_source(&window, true),
         AudioScope::Application {
-            name: "Docs".to_owned()
+            name: "Docs".to_owned(),
+            stream: None
         }
     );
     assert_eq!(scope_for_source(&monitor, false), AudioScope::NoAudio);

@@ -130,7 +130,8 @@ fn share_audio_window_gets_application_scope_only_when_supported() {
     assert_eq!(
         supported.scope_for(&window),
         AudioScope::Application {
-            name: "Game".to_owned()
+            name: "Game".to_owned(),
+            stream: None
         }
     );
 

@@ -192,6 +192,7 @@ impl ShareAudioBackend for FakeShareAudio {
         match source {
             ShareSource::Window { title, .. } if self.caps.application => AudioScope::Application {
                 name: title.clone(),
+                stream: None,
             },
             ShareSource::Monitor { .. } if self.caps.system_mix => AudioScope::SystemMix,
             ShareSource::Window { .. } | ShareSource::Monitor { .. } => AudioScope::NoAudio,

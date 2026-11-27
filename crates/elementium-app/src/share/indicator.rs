@@ -19,7 +19,11 @@ pub enum VideoIndicator {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AudioIndicator {
     /// Only this application's audio.
-    Application { name: String },
+    Application {
+        name: String,
+        /// The backend's key for the one stream captured, carried to [`AudioScope`].
+        stream: Option<String>,
+    },
     /// Everything the desktop plays.
     SystemMix,
     /// No audio goes with the share.
@@ -41,7 +45,9 @@ impl ShareIndicator {
             ShareSource::Window { title, .. } => VideoIndicator::Window { title },
         };
         let audio = match scope {
-            AudioScope::Application { name } => AudioIndicator::Application { name },
+            AudioScope::Application { name, stream } => {
+                AudioIndicator::Application { name, stream }
+            }
             AudioScope::SystemMix => AudioIndicator::SystemMix,
             AudioScope::NoAudio => AudioIndicator::None,
         };
@@ -65,7 +71,7 @@ impl ShareIndicator {
             VideoIndicator::Window { title } => format!("Sharing window \"{title}\""),
         };
         let audio = match &self.audio {
-            AudioIndicator::Application { name } => format!("audio: only {name}"),
+            AudioIndicator::Application { name, .. } => format!("audio: only {name}"),
             AudioIndicator::SystemMix => "audio: all system sound".to_owned(),
             AudioIndicator::None => "no audio".to_owned(),
         };

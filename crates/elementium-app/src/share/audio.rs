@@ -109,9 +109,10 @@ impl ShareAudio {
 #[must_use]
 pub fn scope_shown(indicator: &ShareIndicator) -> Option<AudioScope> {
     match &indicator.audio {
-        AudioIndicator::Application { name } => {
-            Some(AudioScope::Application { name: name.clone() })
-        }
+        AudioIndicator::Application { name, stream } => Some(AudioScope::Application {
+            name: name.clone(),
+            stream: stream.clone(),
+        }),
         AudioIndicator::SystemMix => Some(AudioScope::SystemMix),
         AudioIndicator::None => None,
     }

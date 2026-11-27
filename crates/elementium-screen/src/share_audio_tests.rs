@@ -62,7 +62,13 @@ fn caps_offer_application_audio_but_not_a_desktop_mix_that_would_echo() {
 fn a_window_takes_the_audio_of_the_application_named_in_its_title() {
     let nodes = [sink(1), app(2, "Zen", Some(7)), app(3, "mpv", Some(8))];
     let scope = scope_for_source(&window("Some page - Zen Browser"), &nodes, OWN_PID);
-    assert_eq!(scope, AudioScope::Application { name: "Zen".into() });
+    assert_eq!(
+        scope,
+        AudioScope::Application {
+            name: "Zen".into(),
+            stream: None
+        }
+    );
 }
 
 #[test]
@@ -95,7 +101,8 @@ fn the_longest_matching_name_wins() {
     assert_eq!(
         scope,
         AudioScope::Application {
-            name: "Zen Browser".into()
+            name: "Zen Browser".into(),
+            stream: None
         }
     );
 }
@@ -103,7 +110,10 @@ fn the_longest_matching_name_wins() {
 #[test]
 fn an_application_scope_selects_that_applications_stream() {
     let nodes = [sink(1), app(2, "Zen", Some(7)), app(3, "mpv", Some(8))];
-    let scope = AudioScope::Application { name: "mpv".into() };
+    let scope = AudioScope::Application {
+        name: "mpv".into(),
+        stream: None,
+    };
     assert_eq!(
         select_node(&scope, &nodes, OWN_PID).map(|n| n.node_id).ok(),
         Some(3)
@@ -113,7 +123,10 @@ fn an_application_scope_selects_that_applications_stream() {
 #[test]
 fn an_application_scope_never_selects_our_own_stream() {
     let nodes = [app(2, "Zen", Some(OWN_PID))];
-    let scope = AudioScope::Application { name: "Zen".into() };
+    let scope = AudioScope::Application {
+        name: "Zen".into(),
+        stream: None,
+    };
     assert!(matches!(
         select_node(&scope, &nodes, OWN_PID),
         Err(ShareAudioError::ScopeUnavailable { .. })
@@ -124,6 +137,7 @@ fn an_application_scope_never_selects_our_own_stream() {
 fn an_application_with_no_stream_is_unavailable() {
     let scope = AudioScope::Application {
         name: "gone".into(),
+        stream: None,
     };
     assert!(matches!(
         select_node(&scope, &[sink(1)], OWN_PID),
@@ -151,6 +165,9 @@ fn scope_for_asks_the_graph_it_was_given() {
         PipewireShareAudio::with_lister(Arc::new(|| Ok(vec![app(2, "Zen", Some(7))])), OWN_PID);
     assert_eq!(
         backend.scope_for(&window("Zen")),
-        AudioScope::Application { name: "Zen".into() }
+        AudioScope::Application {
+            name: "Zen".into(),
+            stream: None
+        }
     );
 }

@@ -17,7 +17,13 @@ pub struct ShareAudioCaps {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AudioScope {
     /// Only this application's audio.
-    Application { name: String },
+    Application {
+        /// What the user is told is shared.
+        name: String,
+        /// The backend's key for one stream of that application, when it has several (one per
+        /// browser tab, say). `None`: the backend picks by `name`.
+        stream: Option<String>,
+    },
     /// The whole desktop mix.
     SystemMix,
     /// The share carries no audio. Starting capture with this scope is refused.

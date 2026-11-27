@@ -101,6 +101,7 @@ pub fn scope_for_source(source: &ShareSource, has_audio: bool) -> AudioScope {
         ShareSource::Monitor { .. } => AudioScope::SystemMix,
         ShareSource::Window { title, .. } => AudioScope::Application {
             name: title.clone(),
+            stream: None,
         },
     }
 }

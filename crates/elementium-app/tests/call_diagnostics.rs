@@ -192,6 +192,7 @@ fn screen_audio_reports_scope_kind_without_the_application_name() {
         AudioTrackSource::ScreenAudio,
         Some(AudioScope::Application {
             name: "Private Game Title".into(),
+            stream: None,
         }),
     )];
     let line = format_line(&s, false);
