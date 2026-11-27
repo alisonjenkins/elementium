@@ -12,6 +12,7 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::prelude::*;
 
 use crate::diagnostics_buffer::{self, DiagnosticsBuffer};
+use crate::diagnostics_export::{CallDiagnosticsLines, call_lines_layer};
 use crate::logging::{redacting_json_layer, redacting_layer};
 
 /// Where the log goes and how much of it is kept.
@@ -54,6 +55,7 @@ pub enum SetupError {
 pub struct Tracing {
     dispatch: Dispatch,
     diagnostics: DiagnosticsBuffer,
+    call_lines: CallDiagnosticsLines,
     correlation_id: CorrelationId,
     app_span: Span,
     // Flushes the log file's background writer when the app drops this.
@@ -72,6 +74,11 @@ impl Tracing {
     }
 
     #[must_use]
+    pub const fn call_lines(&self) -> &CallDiagnosticsLines {
+        &self.call_lines
+    }
+
+    #[must_use]
     pub const fn correlation_id(&self) -> &CorrelationId {
         &self.correlation_id
     }
@@ -84,7 +91,8 @@ impl Tracing {
 
 /// Build the subscriber without installing it.
 ///
-/// Sinks, in order: the JSON log file, the diagnostics ring buffer, stderr. Each is built
+/// Sinks, in order: the JSON log file, the diagnostics ring buffer, the call diagnostics
+/// lines, stderr. Each is built
 /// through the redacting layers in [`crate::logging`], so redaction runs before any of them
 /// sees a line. The app-instance span is opened here so that every later event carries the
 /// instance's [`CorrelationId`].
@@ -100,11 +108,13 @@ pub fn build(config: &TracingConfig) -> Result<Tracing, SetupError> {
     let file = open_private_log(&config.log_path)?;
     let (file_writer, log_guard) = tracing_appender::non_blocking(file);
     let diagnostics = DiagnosticsBuffer::new(config.buffer_capacity);
+    let call_lines = CallDiagnosticsLines::default();
 
     let subscriber = tracing_subscriber::registry()
         .with(filter)
         .with(redacting_json_layer(file_writer))
         .with(diagnostics_buffer::layer(&diagnostics))
+        .with(call_lines_layer(&call_lines))
         .with(redacting_layer(std::io::stderr));
     let dispatch = Dispatch::new(subscriber);
 
@@ -118,6 +128,7 @@ pub fn build(config: &TracingConfig) -> Result<Tracing, SetupError> {
     Ok(Tracing {
         dispatch,
         diagnostics,
+        call_lines,
         correlation_id,
         app_span,
         _log_guard: log_guard,

@@ -15,6 +15,7 @@ use bevy::prelude::*;
 use elementium_app::assembly::{self, SetupError, build, build_logic, real_port_from};
 use elementium_app::client_bridge::{AuthState, ClientHandle, RoomsState, SignInError};
 use elementium_app::client_port::FakePort;
+use elementium_app::diagnostics_export::CallDiagnosticsLines;
 use elementium_app::ui::panel::ensure_scene_camera;
 use elementium_app::ui::{ChatLogicPlugin, ChatViewPlugin};
 use elementium_client::fake::{FakeClient, Operation};
@@ -115,7 +116,12 @@ fn the_full_build_adds_the_views_the_scene_and_save_diagnostics() {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins);
     let buffer = elementium_app::diagnostics_buffer::DiagnosticsBuffer::new(10);
-    build(&mut app, handle(&client()), Some(buffer));
+    build(
+        &mut app,
+        handle(&client()),
+        Some(buffer),
+        CallDiagnosticsLines::default(),
+    );
 
     assert!(app.is_plugin_added::<ChatLogicPlugin>());
     assert!(app.is_plugin_added::<ChatViewPlugin>());

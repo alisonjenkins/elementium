@@ -14,6 +14,7 @@ use elementium_platform::SecretStore;
 use crate::client_bridge::{AutoRestoreRequested, ClientHandle};
 use crate::client_port::{RealPort, RealPortConfig};
 use crate::diagnostics_buffer::DiagnosticsBuffer;
+use crate::diagnostics_export::CallDiagnosticsLines;
 use crate::runtime::RuntimePlugin;
 use crate::session_meta::SessionMetaFile;
 use crate::ui::panel::ensure_scene_camera;
@@ -61,6 +62,18 @@ pub fn real_port(secrets: Option<Box<dyn SecretStore>>) -> Result<RealPort, Setu
     )
 }
 
+/// The call and share plugins, as `main` runs them.
+///
+/// [`crate::call::tiles::TilesPlugin`] needs `Assets<Image>`, so add the asset plugins first.
+/// The call owner is added by `main`, which alone knows the back-end.
+pub fn add_call_plugins(app: &mut App) {
+    app.add_plugins((
+        crate::call::CallPlugin,
+        crate::call::tiles::TilesPlugin,
+        crate::share::SharePlugin,
+    ));
+}
+
 /// Everything that needs no window or GPU.
 pub fn build_logic(app: &mut App, handle: ClientHandle) {
     app.add_plugins((RuntimePlugin, ChatLogicPlugin))
@@ -74,14 +87,19 @@ fn restore_saved_session(mut requests: MessageWriter<AutoRestoreRequested>) {
 }
 
 /// The whole app on top of Bevy's default plugins: [`build_logic`], the views, the 3D scene
-/// and, given a buffer, Save diagnostics.
-pub fn build(app: &mut App, handle: ClientHandle, diagnostics: Option<DiagnosticsBuffer>) {
+/// and, given a buffer, Save diagnostics with `call_lines` as its call section.
+pub fn build(
+    app: &mut App,
+    handle: ClientHandle,
+    diagnostics: Option<DiagnosticsBuffer>,
+    call_lines: CallDiagnosticsLines,
+) {
     build_logic(app, handle);
     app.add_plugins(ChatViewPlugin)
         .add_plugins(ui::plugin)
         .add_systems(Startup, (ensure_scene_camera, spawn_light));
     if let Some(buffer) = diagnostics {
-        app.add_plugins(SaveDiagnosticsPlugin::new(buffer));
+        app.add_plugins(SaveDiagnosticsPlugin::new(buffer).with_call_lines(call_lines));
     }
     #[cfg(feature = "test-control")]
     app.add_plugins(crate::test_control::TestControlPlugin::from_env());
