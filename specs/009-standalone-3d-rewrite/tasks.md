@@ -259,7 +259,7 @@ with continuous far-end video.
 - [ ] T110 [P] [US2] Add mute, camera on and off, and device change (FR-015) in crates/elementium-app/src/call/controls.rs
 - [ ] T111 [P] [US2] Emit the per-call diagnostics line from contracts/call-diagnostics.md in crates/elementium-app/src/call/diagnostics.rs
 - [x] T112 [US2] Add the media-health fields from contracts/call-diagnostics.md in crates/elementium-webrtc/src/video_pipeline.rs, crates/elementium-webrtc/src/audio_pipeline.rs and crates/elementium-webrtc/src/peer_connection.rs (FR-025)
-- [ ] T182 [US2] Call `record_capture_overrun`, `record_playout_underrun` and the outbound audio frame counters from crates/elementium-media/src/audio_capture.rs and crates/elementium-media/src/audio_playback.rs, so real calls report them (depends on T112, T181)
+- [x] T182 [US2] Call `record_capture_overrun`, `record_playout_underrun` and the outbound audio frame counters from crates/elementium-media/src/audio_capture.rs and crates/elementium-media/src/audio_playback.rs, so real calls report them (depends on T112, T181)
 - [ ] T113 [US2] Include recent calls' diagnostics lines in the export in crates/elementium-app/src/diagnostics_export.rs
 - [ ] T114 [P] [US2] Tell the user whose media cannot be shown when a participant uses an unsupported codec or encryption setting, in crates/elementium-app/src/call/unsupported.rs
 - [ ] T115 [US2] Extend the test control interface with join, leave and media state in crates/elementium-app/src/test_control.rs, and drive it from frontend/tests/matrixrtc/elementium-app.ts
