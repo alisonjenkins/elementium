@@ -346,6 +346,15 @@ impl<S: KeySource> CallKeyRing<S> {
         self.send_index(port, index, remaining).await
     }
 
+    #[tracing::instrument(
+        name = "call_key.send",
+        skip_all,
+        fields(
+            call_id = self.call_id.as_ref().map(tracing::field::display),
+            key_index = index,
+            recipients = to.len(),
+        )
+    )]
     async fn send_index<P: ToDevicePort>(
         &self,
         port: &P,
@@ -396,6 +405,14 @@ impl<S: KeySource> CallKeyRing<S> {
     ///
     /// # Errors
     /// A [`KeyError`] naming what is wrong with the event; nothing is stored then.
+    #[tracing::instrument(
+        name = "call_key.receive",
+        skip_all,
+        fields(
+            call_id = self.call_id.as_ref().map(tracing::field::display),
+            key_index = tracing::field::Empty,
+        )
+    )]
     pub fn receive(
         &mut self,
         event_type: &str,
@@ -420,6 +437,7 @@ impl<S: KeySource> CallKeyRing<S> {
             return Err(KeyError::SenderMismatch);
         }
         let (index, key) = parse_key_object(content)?;
+        tracing::Span::current().record("key_index", index);
         self.remote_keys
             .entry(sender.clone())
             .or_default()
