@@ -20,6 +20,12 @@
 //! paced to about 15 fps because a capture can deliver 60 and text does not need it; the
 //! pacing drops the early frame and counts it. Its audio is Opus, stereo when the capture is
 //! stereo (the encoder is rebuilt if the channel count changes) and mono otherwise.
+//!
+//! Decided overnight, review: a video track's announced size is the size its encoder sends.
+//! Pictures are shrunk to fit the profile's cap with the aspect ratio kept, and every sent
+//! size is even. The worker reports the sent size to the writer before the first packet of
+//! that size, and again whenever it changes (a resized window, another monitor); the
+//! transport turns that into the SFU's `UpdateVideoTrack`.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -389,13 +395,17 @@ struct VideoStage {
     keyframe_answers: u64,
 }
 
-/// The size `width`x`height` is sent at: itself, or shrunk to fit `max`.
+/// The size `width`x`height` is sent at: itself, or shrunk to fit `max`, keeping the aspect
+/// ratio, and in both cases even (encoders subsample chroma by two, and a receiver sees the
+/// size the encoder was given).
 fn fit(max: (u32, u32), width: u32, height: u32) -> (u32, u32) {
     let ratio = |size: u32, max: u32| {
         f32::from(u16::try_from(size).unwrap_or(u16::MAX))
             / f32::from(u16::try_from(max).unwrap_or(u16::MAX))
     };
-    scaled_dimensions(width, height, ratio(width, max.0).max(ratio(height, max.1)))
+    let (width, height) =
+        scaled_dimensions(width, height, ratio(width, max.0).max(ratio(height, max.1)));
+    (width.max(2) & !1, height.max(2) & !1)
 }
 
 impl VideoStage {
@@ -584,6 +594,11 @@ fn run_video(
             .encode_failures
             .fetch_add(out.failed, Ordering::Relaxed);
         counters.paced.fetch_add(out.paced, Ordering::Relaxed);
+        if !out.packets.is_empty() {
+            // Before the first packet of a size, so the far end is told what is coming.
+            let (width, height) = stage.size;
+            writer.announce_video_size(stage.profile.track, width, height);
+        }
         for (packet, keyframe) in out.packets {
             counters.record_encoded(packet.len(), keyframe);
             shared.write(counters, stage.profile.track, packet);
@@ -838,6 +853,8 @@ impl MediaTap for MediaPipeline {
 }
 
 #[cfg(test)]
+// Panicking on a failed setup or a missing frame is how these tests fail.
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -874,6 +891,36 @@ mod tests {
         let (w, h) = fit(max, 3840, 2160);
         assert_eq!((w, h), (1280, 720));
         assert!(w.is_multiple_of(2) && h.is_multiple_of(2));
+    }
+
+    #[test]
+    fn the_sent_size_is_even_and_keeps_the_aspect_ratio() {
+        assert_eq!(
+            fit(CAMERA_VIDEO.max_size, 641, 361),
+            (640, 360),
+            "odd, within the cap"
+        );
+        assert_eq!(fit(SCREEN_VIDEO.max_size, 1, 1), (2, 2));
+        for (cap, width, height) in [
+            (SCREEN_VIDEO.max_size, 2560, 1440),
+            (SCREEN_VIDEO.max_size, 3440, 1440),
+            (SCREEN_VIDEO.max_size, 1440, 3440),
+            (SCREEN_VIDEO.max_size, 5120, 2880),
+            (CAMERA_VIDEO.max_size, 2000, 1500),
+        ] {
+            let (w, h) = fit(cap, width, height);
+            assert!(
+                w <= cap.0 && h <= cap.1,
+                "{width}x{height} -> {w}x{h} exceeds {cap:?}"
+            );
+            assert!(w.is_multiple_of(2) && h.is_multiple_of(2), "{w}x{h} is odd");
+            let before = f64::from(width) / f64::from(height);
+            let after = f64::from(w) / f64::from(h);
+            assert!(
+                (before - after).abs() / before < 0.01,
+                "{width}x{height} -> {w}x{h} changed the aspect ratio"
+            );
+        }
     }
 
     #[test]
@@ -1007,5 +1054,87 @@ mod tests {
         assert_eq!(stage.channels, 1);
         assert_eq!(stage.push(&buffer(2)).packets.len(), 1);
         assert_eq!(stage.channels, 2);
+    }
+
+    /// Records what a transport would be given: each written frame and each announced size.
+    #[derive(Default)]
+    struct Recorder {
+        written: Mutex<Vec<(TrackKind, Vec<u8>)>>,
+        announced: Mutex<Vec<(TrackKind, (u32, u32))>>,
+    }
+
+    impl MediaWriter for Recorder {
+        fn write(
+            &self,
+            track: TrackKind,
+            media: PlaintextMedia,
+        ) -> Result<(), elementium_platform::call_media::WriteError> {
+            lock(&self.written).push((track, media.as_bytes().to_vec()));
+            Ok(())
+        }
+
+        fn announce_video_size(&self, track: TrackKind, width: u32, height: u32) {
+            lock(&self.announced).push((track, (width, height)));
+        }
+    }
+
+    /// The size a VP8 keyframe says it is: 14 bits each, after the 3-byte tag and start code.
+    fn keyframe_size(frame: &[u8]) -> Option<(u32, u32)> {
+        let header = frame.get(..10)?;
+        (header.get(3..6)? == [0x9d, 0x01, 0x2a]).then_some(())?;
+        let field = |at: usize| -> Option<u32> {
+            let raw = u16::from_le_bytes(header.get(at..at.checked_add(2)?)?.try_into().ok()?);
+            Some(u32::from(raw & 0x3fff))
+        };
+        Some((field(6)?, field(8)?))
+    }
+
+    /// The size announced for `track` equals the size its first encoded picture declares.
+    fn announced_equals_encoded(track: TrackKind, sent: (u32, u32), expected: (u32, u32)) {
+        let pipeline = MediaPipeline::start().unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let writer: Arc<dyn MediaWriter> = Arc::<Recorder>::clone(&recorder);
+        pipeline.bind(Some(writer));
+        let sink = match track {
+            TrackKind::Screen => pipeline.screen_sink(),
+            _ => pipeline.video_sink(),
+        };
+        sink(picture(sent.0, sent.1));
+        let started = Instant::now();
+        while lock(&recorder.written).is_empty() && started.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let written = lock(&recorder.written).clone();
+        let (_, first) = written.first().unwrap();
+        assert_eq!(
+            keyframe_size(first),
+            Some(expected),
+            "what the encoder declares"
+        );
+        assert_eq!(
+            lock(&recorder.announced).first(),
+            Some(&(track, expected)),
+            "what the transport was told, before the first frame"
+        );
+    }
+
+    #[test]
+    fn a_small_camera_announces_its_own_size() {
+        announced_equals_encoded(TrackKind::Camera, (320, 240), (320, 240));
+    }
+
+    #[test]
+    fn a_synthetic_screen_announces_its_own_size() {
+        announced_equals_encoded(TrackKind::Screen, (640, 360), (640, 360));
+    }
+
+    #[test]
+    fn an_oversized_screen_is_capped_and_announces_the_capped_size() {
+        announced_equals_encoded(TrackKind::Screen, (2560, 1440), (1920, 1080));
+    }
+
+    #[test]
+    fn a_wide_screen_keeps_its_aspect_ratio_when_capped() {
+        announced_equals_encoded(TrackKind::Screen, (3440, 1440), (1920, 804));
     }
 }
