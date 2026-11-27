@@ -1,5 +1,10 @@
 #![recursion_limit = "256"]
-#![allow(clippy::panic, clippy::expect_used, clippy::unwrap_used)]
+#![allow(
+    clippy::panic,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::indexing_slicing
+)]
 //! The `ToDevicePort` adapter and the call key feed over the signed-in client: a message is
 //! Olm-encrypted to one device and arrives decrypted at the other client; nothing readable is
 //! sent; a plaintext event or an unknown device is never trusted or served.
