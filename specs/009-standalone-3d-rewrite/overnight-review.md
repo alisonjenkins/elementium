@@ -32,6 +32,17 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 | R12 | No debug-info change was kept. Every setup gained under 20% |
 | Web build (T138) | `just web-check` passes. For the app, `future_not_send` and `arc_with_non_send_sync` are allowed by `-A` flags in the recipe, to keep target cfgs out of the source outside platform.rs. The client crate allows them in its lib.rs on wasm32 instead |
 | Web build (T138) | The client still has 5 per-function `future_not_send` allows that the crate-wide one makes redundant |
+| Dev shell | `flake.nix` builds wasm-bindgen-cli 0.2.130 (the version `Cargo.lock` pins) and adds headless Chromium and chromedriver, so `cargo test --target wasm32-unknown-unknown` runs browser tests. The nixpkgs input is unchanged |
+| Web secrets (T144) | The secret's name is bound into the encryption, so a value copied under another name fails to open |
+| Web secrets (T144) | Secret names are stored in plain text. Only values are encrypted |
+| Web secrets (T144) | `create` refuses to overwrite an existing store. An empty passphrase is refused |
+| Web secrets (T144) | Unlocking runs Argon2 on the page thread, so the page freezes while it runs. A worker would fix it |
+| Web secrets (T144) | Deleting the database while a store is open hangs; the test closes the store first |
+| Web tracing (T141) | `redact.rs` and `diagnostics_buffer.rs` are copied from the app, not shared. Native and web redaction can drift until both move into one crate |
+| Web tracing (T141) | The web redaction pattern also covers `passphrase`. The native one does not |
+| Web tracing (T141) | Web log lines have no timestamps, because `SystemTime` panics on wasm32 |
+| Web tracing (T151) | The download's object URL is revoked right after `click()`. Firefox can cancel a download revoked that early; a short delay before revoking is the usual fix. Only Chromium was tested |
+| Web tracing (T141) | The test plants a token, `Bearer`, a password and a passphrase. No message body is planted: keeping bodies out of logs rests on not logging them |
 
 ## 3. Known gaps
 
