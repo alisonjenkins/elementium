@@ -183,6 +183,11 @@ pub struct CallSession<M, G, S> {
     published: Vec<(TrackKind, TrackId)>,
     publish_failed: Vec<(TrackKind, SessionError)>,
     subscribed: Vec<(ParticipantId, TrackKind, TrackId)>,
+    /// What a reconnect still has to put back. Filled from the live lists when an attempt
+    /// starts and kept across failed attempts, so a retry restores the same tracks; emptied
+    /// by the attempt that succeeds.
+    to_republish: Vec<TrackKind>,
+    to_resubscribe: Vec<(ParticipantId, TrackKind)>,
     /// Latest key per participant and index, kept so a later media session can be given them.
     frame_keys: Mutex<Vec<StoredKey>>,
     leave_failures: Vec<LeaveFailure>,
@@ -208,6 +213,8 @@ where
             published: Vec::new(),
             publish_failed: Vec::new(),
             subscribed: Vec::new(),
+            to_republish: Vec::new(),
+            to_resubscribe: Vec::new(),
             frame_keys: Mutex::new(Vec::new()),
             leave_failures: Vec::new(),
         }
@@ -595,16 +602,22 @@ where
     /// logged and dropped from the lists; the call carries on without it.
     async fn reconnect(&mut self, attempt: u32) -> CallEvent {
         tracing::info!(call_id = %self.call_id, attempt, "reconnecting to the SFU");
-        let was_published: Vec<TrackKind> = self.published.iter().map(|(kind, _)| *kind).collect();
-        let was_subscribed: Vec<(ParticipantId, TrackKind)> = self
-            .subscribed
-            .iter()
-            .map(|(participant, kind, _)| (participant.clone(), *kind))
-            .collect();
+        for (kind, _) in self.published.drain(..) {
+            if !self.to_republish.contains(&kind) {
+                self.to_republish.push(kind);
+            }
+        }
+        for (participant, kind, _) in self.subscribed.drain(..) {
+            if !self
+                .to_resubscribe
+                .iter()
+                .any(|(p, k)| *p == participant && *k == kind)
+            {
+                self.to_resubscribe.push((participant, kind));
+            }
+        }
         self.media = None;
         self.grant = None;
-        self.published.clear();
-        self.subscribed.clear();
 
         match self
             .grants
@@ -628,12 +641,12 @@ where
             return CallEvent::ReconnectFailed;
         }
         self.install_stored_keys();
-        for kind in was_published {
+        for kind in std::mem::take(&mut self.to_republish) {
             if let Err(error) = self.publish(kind).await {
                 tracing::warn!(call_id = %self.call_id, ?kind, %error, "reconnect: republishing failed; call continues without it");
             }
         }
-        for (participant, kind) in was_subscribed {
+        for (participant, kind) in std::mem::take(&mut self.to_resubscribe) {
             if let Err(error) = self.subscribe(participant, kind).await {
                 tracing::warn!(call_id = %self.call_id, %error, "reconnect: resubscribing failed; call continues without it");
             }
@@ -681,6 +694,8 @@ where
             }
         }
         self.subscribed.clear();
+        self.to_republish.clear();
+        self.to_resubscribe.clear();
         self.grant = None;
         self.media = None;
         if failed.is_empty() {

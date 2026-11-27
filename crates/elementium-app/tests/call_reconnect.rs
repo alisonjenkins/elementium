@@ -145,6 +145,27 @@ fn a_reconnect_that_fails_is_retried_after_a_back_off() {
 }
 
 #[test]
+fn tracks_survive_a_failed_attempt_and_go_out_on_the_attempt_that_connects() {
+    let harness = FakeCallHarness::new(vec![peer()]);
+    let mut app = connected_call(&harness);
+    let published_before = harness.published().len();
+
+    harness.refuse_connects(1);
+    harness.drop_transport();
+
+    assert!(
+        run_until(&mut app, |w| harness.connects() == 2
+            && state(w) == CallState::Connected),
+        "the second attempt connects"
+    );
+    assert_eq!(
+        harness.published().len(),
+        published_before * 2,
+        "the retry publishes what the first attempt had to give up"
+    );
+}
+
+#[test]
 fn a_call_whose_attempts_all_fail_ends_failed() {
     let harness = FakeCallHarness::new(vec![peer()]);
     let mut app = connected_call(&harness);
