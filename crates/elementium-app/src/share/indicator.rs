@@ -30,6 +30,16 @@ pub enum AudioIndicator {
     None,
 }
 
+impl AudioIndicator {
+    fn for_scope(scope: AudioScope) -> Self {
+        match scope {
+            AudioScope::Application { name, stream } => Self::Application { name, stream },
+            AudioScope::SystemMix => Self::SystemMix,
+            AudioScope::NoAudio => Self::None,
+        }
+    }
+}
+
 /// What the user is told while a share is active.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareIndicator {
@@ -44,14 +54,19 @@ impl ShareIndicator {
             ShareSource::Monitor { name, .. } => VideoIndicator::Monitor { name },
             ShareSource::Window { title, .. } => VideoIndicator::Window { title },
         };
-        let audio = match scope {
-            AudioScope::Application { name, stream } => {
-                AudioIndicator::Application { name, stream }
-            }
-            AudioScope::SystemMix => AudioIndicator::SystemMix,
-            AudioScope::NoAudio => AudioIndicator::None,
-        };
-        Self { video, audio }
+        Self {
+            video,
+            audio: AudioIndicator::for_scope(scope),
+        }
+    }
+
+    /// The same share, now carrying `scope`.
+    #[must_use]
+    pub fn with_audio(self, scope: AudioScope) -> Self {
+        Self {
+            audio: AudioIndicator::for_scope(scope),
+            ..self
+        }
     }
 
     /// The same share once its audio is known not to be published.

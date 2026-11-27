@@ -25,7 +25,7 @@ use elementium_matrixrtc::sfu_grant::SfuGrantProvider;
 use elementium_platform::call_media::{CallMediaBackend, MediaWriter, TrackKind, TransportStats};
 use elementium_platform::capture::{AudioFrameSink, CaptureHandle, VideoFrameSink};
 use elementium_platform::devices::{AudioDeviceError, AudioDevices, CameraBackend, CameraError};
-use elementium_platform::{ScreenCaptureBackend, ShareAudioBackend};
+use elementium_platform::{AudioScope, ScreenCaptureBackend, ShareAudioBackend};
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
@@ -49,6 +49,9 @@ pub enum CallControlRequest {
     /// Ask the platform for a monitor or window and share it, with its audio when it has any.
     StartScreenShare,
     StopScreenShare,
+    /// Switch what the live share's audio carries to one of
+    /// [`ControlsStatus::screen_audio_choices`].
+    SetShareAudio(AudioScope),
     Leave,
 }
 
@@ -64,6 +67,9 @@ pub struct ControlsStatus {
     pub screen_indicator: Option<ShareIndicator>,
     /// Why the last start of a share did not happen, until the next start or stop.
     pub screen_error: Option<String>,
+    /// What the live share's audio may be switched to, [`AudioScope::NoAudio`] first; empty
+    /// while nothing is shared.
+    pub screen_audio_choices: Vec<AudioScope>,
     pub microphone_device: Option<String>,
     pub camera_device: Option<String>,
 }
@@ -109,6 +115,10 @@ pub enum ControlsError {
     ScreenCancelled,
     #[error("starting the screen share failed")]
     ScreenStart(#[source] ShareStartError),
+    #[error("{scope:?} is not one of the share's audio choices")]
+    ShareAudioNotOffered { scope: AudioScope },
+    #[error("switching the share's audio failed")]
+    ShareAudio(#[source] audio::ShareAudioStartError),
     #[error("leaving the call failed")]
     Leave(#[source] CallSessionError),
 }
@@ -167,6 +177,7 @@ pub struct CallControls<A, C> {
     screen_backends: Option<ScreenBackends>,
     indicator: ShareIndicatorState,
     screen_error: Option<String>,
+    share_audio_choices: Vec<AudioScope>,
 }
 
 impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
@@ -191,6 +202,7 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             screen_backends: None,
             indicator: ShareIndicatorState::default(),
             screen_error: None,
+            share_audio_choices: Vec::new(),
         }
     }
 
@@ -288,6 +300,7 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
         S: MembershipPort,
     {
         self.indicator.clear();
+        self.share_audio_choices.clear();
         if let Some(share) = self.share.take()
             && let Err(error) = share.stop(session, reason).await
         {
@@ -331,6 +344,11 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
         };
         // Up before the first frame: the user is told what goes out before it does.
         let scope = backends.audio.scope_for(&source);
+        let mut choices = backends.audio.choices(&source);
+        if scope != AudioScope::NoAudio && !choices.contains(&scope) {
+            choices.insert(0, scope.clone());
+        }
+        self.share_audio_choices = choices;
         self.indicator
             .show(ShareIndicator::for_share(source.clone(), scope));
         let mut share =
@@ -338,6 +356,7 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
                 Ok(share) => share,
                 Err(error) => {
                     self.indicator.clear();
+                    self.share_audio_choices.clear();
                     return Err(ControlsError::ScreenStart(error));
                 }
             };
@@ -353,6 +372,55 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             }
         }
         self.share = Some(share);
+        Ok(())
+    }
+
+    /// Switches what the live share's audio carries: the old audio stops, the indicator shows
+    /// `scope`, then the new audio starts. Nothing to do without a share, or when the share
+    /// already carries `scope`.
+    ///
+    /// # Errors
+    /// [`ControlsError::ShareAudioNotOffered`] for a scope not in the choices, before anything
+    /// stops; [`ControlsError::ShareAudio`] when the new audio will not start, and the share then
+    /// goes on without audio.
+    pub async fn set_share_audio<M, G, S>(
+        &mut self,
+        session: &mut CallSession<M, G, S>,
+        scope: AudioScope,
+    ) -> Result<(), ControlsError>
+    where
+        M: CallMediaBackend,
+        G: SfuGrantProvider,
+        S: MembershipPort,
+    {
+        let (Some(backends), Some((_, audio_sink))) =
+            (self.screen_backends.clone(), self.screen_sinks())
+        else {
+            return Err(ControlsError::ScreenUnavailable);
+        };
+        let (Some(share), Some(shown)) = (self.share.as_mut(), self.indicator.current().cloned())
+        else {
+            return Ok(());
+        };
+        if audio::scope_shown(&shown).unwrap_or(AudioScope::NoAudio) == scope {
+            return Ok(());
+        }
+        if scope != AudioScope::NoAudio && !self.share_audio_choices.contains(&scope) {
+            return Err(ControlsError::ShareAudioNotOffered { scope });
+        }
+        if let Err(error) = share.stop_audio(session).await {
+            tracing::warn!(%error, "the old share audio did not stop cleanly");
+        }
+        // Shown before the new audio starts, so the user is told before it goes out.
+        self.indicator.show(shown.with_audio(scope));
+        match audio::start(&*backends.audio, session, &self.indicator, audio_sink).await {
+            Ok(Some(share_audio)) => share.attach_audio(share_audio),
+            Ok(None) => {}
+            Err(error) => {
+                self.indicator.audio_ended();
+                return Err(ControlsError::ShareAudio(error));
+            }
+        }
         Ok(())
     }
 
@@ -394,6 +462,13 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             screen_live: self.share.is_some(),
             screen_indicator: self.indicator.current().cloned(),
             screen_error: self.screen_error.clone(),
+            screen_audio_choices: if self.share.is_some() {
+                std::iter::once(AudioScope::NoAudio)
+                    .chain(self.share_audio_choices.iter().cloned())
+                    .collect()
+            } else {
+                Vec::new()
+            },
             microphone_device: self.microphone.device.clone(),
             camera_device: self.camera_source.device.clone(),
         }
@@ -581,6 +656,11 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
                 let started = self.start_screen_share(session).await;
                 self.screen_error = started.as_ref().err().map(error_chain);
                 started
+            }
+            CallControlRequest::SetShareAudio(scope) => {
+                let switched = self.set_share_audio(session, scope).await;
+                self.screen_error = switched.as_ref().err().map(error_chain);
+                switched
             }
             CallControlRequest::StopScreenShare => {
                 self.screen_error = None;
