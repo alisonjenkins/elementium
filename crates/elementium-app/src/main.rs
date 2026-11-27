@@ -48,12 +48,9 @@ fn main() -> AppExit {
     };
 
     let mut app = App::new();
-    app.add_plugins(platform::default_plugins(&logging))
-        .add_plugins((
-            elementium_app::call::CallPlugin,
-            elementium_app::share::SharePlugin,
-            elementium_app::xr::XrPlugin,
-        ));
+    app.add_plugins(platform::default_plugins(&logging));
+    assembly::add_call_plugins(&mut app);
+    app.add_plugins(elementium_app::xr::XrPlugin);
     // Decided overnight, review: only a `fake` build runs calls over the fakes. A real Linux
     // build joins over the signed-in client; other targets have no media back-end yet and keep
     // the builder that fails the call with a reason.

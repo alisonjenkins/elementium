@@ -61,6 +61,18 @@ pub fn real_port(secrets: Option<Box<dyn SecretStore>>) -> Result<RealPort, Setu
     )
 }
 
+/// The call and share plugins, as `main` runs them.
+///
+/// [`crate::call::tiles::TilesPlugin`] needs `Assets<Image>`, so add the asset plugins first.
+/// The call owner is added by `main`, which alone knows the back-end.
+pub fn add_call_plugins(app: &mut App) {
+    app.add_plugins((
+        crate::call::CallPlugin,
+        crate::call::tiles::TilesPlugin,
+        crate::share::SharePlugin,
+    ));
+}
+
 /// Everything that needs no window or GPU.
 pub fn build_logic(app: &mut App, handle: ClientHandle) {
     app.add_plugins((RuntimePlugin, ChatLogicPlugin))
