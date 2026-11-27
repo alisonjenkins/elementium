@@ -11,15 +11,19 @@
 //! reconnect) are skipped and counted instead of queued, and nothing here holds a transport.
 //!
 //! Decided overnight, review: the microphone is sent as mono 48 kHz in 20 ms Opus frames, the
-//! camera as VP8 at its own size, shrunk to fit 1280x720 and with a keyframe every 3 s. A
-//! receiver's picture-loss request is not wired to the encoder yet, so a late joiner waits up
-//! to one interval for a picture.
+//! camera as VP8 at its own size, shrunk to fit 1280x720 and with a keyframe every 3 s, or
+//! sooner when a receiver asks for one.
 //!
 //! Decided overnight, review: a screen share is two more tracks with their own queues and
 //! workers. The picture is VP8 at its native size up to 1920x1080 (larger is shrunk to fit),
 //! paced to about 15 fps because a capture can deliver 60 and text does not need it; the
 //! pacing drops the early frame and counts it. Its audio is Opus, stereo when the capture is
 //! stereo (the encoder is rebuilt if the channel count changes) and mono otherwise.
+//!
+//! Decided overnight, review: a screen capture delivers a frame only when the screen changes,
+//! so a still window gives one picture and a receiver that missed it, or asks for a keyframe,
+//! would see nothing. After 500 ms with no new frame the screen worker encodes its last picture
+//! again, which also answers any pending keyframe request.
 //!
 //! Decided overnight, review: a video track's announced size is the size its encoder sends.
 //! Pictures are shrunk to fit the profile's cap with the aspect ratio kept, and every sent
@@ -86,6 +90,8 @@ struct VideoProfile {
     max_framerate: u32,
     /// A frame closer than this to the last encoded one is dropped, whatever the capture rate.
     min_frame_gap: Duration,
+    /// When the source sends nothing for this long, the last picture is encoded again.
+    idle_repeat: Option<Duration>,
 }
 
 const CAMERA_VIDEO: VideoProfile = VideoProfile {
@@ -95,6 +101,7 @@ const CAMERA_VIDEO: VideoProfile = VideoProfile {
     bitrate_kbps: 1_500,
     max_framerate: 30,
     min_frame_gap: Duration::ZERO,
+    idle_repeat: None,
 };
 
 const SCREEN_VIDEO: VideoProfile = VideoProfile {
@@ -105,6 +112,10 @@ const SCREEN_VIDEO: VideoProfile = VideoProfile {
     max_framerate: 15,
     // 15 fps is 66.7 ms; a little less so a steady 15 fps source is never thinned.
     min_frame_gap: Duration::from_millis(60),
+    // A screencast sends a frame only when something on screen changes, so a still window
+    // gives one picture. Repeating it lets a receiver that missed it, or asked for a keyframe,
+    // get a picture within half a second.
+    idle_repeat: Some(Duration::from_millis(500)),
 };
 
 /// How one audio track is encoded.
@@ -616,13 +627,26 @@ fn run_video(
 ) {
     let counters = counters(shared);
     let mut stage = VideoStage::new(profile);
-    while let Some(frame) = queue.pop() {
+    let mut last: Option<VideoFrame> = None;
+    loop {
+        let fresh = profile.idle_repeat.map_or_else(
+            || queue.pop().map_or(Popped::Closed, Popped::Item),
+            |idle| queue.pop_within(idle),
+        );
+        let frame = match fresh {
+            Popped::Item(frame) => last.insert(frame),
+            Popped::Idle => match last.as_mut() {
+                Some(frame) => frame,
+                None => continue,
+            },
+            Popped::Closed => break,
+        };
         let Some(writer) = shared.writer() else {
             bump(&counters.skipped_unbound);
             continue;
         };
         let asked = writer.take_keyframe_request(stage.profile.track);
-        let out = stage.push(&frame, Instant::now(), asked);
+        let out = stage.push(frame, Instant::now(), asked);
         counters
             .encode_failures
             .fetch_add(out.failed, Ordering::Relaxed);
@@ -1106,6 +1130,7 @@ mod tests {
     struct Recorder {
         written: Mutex<Vec<(TrackKind, Vec<u8>)>>,
         announced: Mutex<Vec<(TrackKind, (u32, u32))>>,
+        keyframe_wanted: std::sync::atomic::AtomicBool,
     }
 
     impl MediaWriter for Recorder {
@@ -1120,6 +1145,10 @@ mod tests {
 
         fn announce_video_size(&self, track: TrackKind, width: u32, height: u32) {
             lock(&self.announced).push((track, (width, height)));
+        }
+
+        fn take_keyframe_request(&self, _track: TrackKind) -> bool {
+            self.keyframe_wanted.swap(false, Ordering::Relaxed)
         }
     }
 
@@ -1161,6 +1190,72 @@ mod tests {
             Some(&(track, expected)),
             "what the transport was told, before the first frame"
         );
+    }
+
+    /// Starts a bound pipeline, gives `track` one picture, and waits for its first packet.
+    fn one_picture(track: TrackKind) -> (MediaPipeline, Arc<Recorder>) {
+        let pipeline = MediaPipeline::start().unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let writer: Arc<dyn MediaWriter> = Arc::<Recorder>::clone(&recorder);
+        pipeline.bind(Some(writer));
+        let sink = match track {
+            TrackKind::Screen => pipeline.screen_sink(),
+            _ => pipeline.video_sink(),
+        };
+        sink(picture(320, 240));
+        assert!(wait_for_packets(&recorder, 1), "no first packet");
+        (pipeline, recorder)
+    }
+
+    /// Whether at least `count` packets were written within 5 s.
+    fn wait_for_packets(recorder: &Recorder, count: usize) -> bool {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(5) {
+            if lock(&recorder.written).len() >= count {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    #[test]
+    fn a_still_screen_keeps_sending_its_last_picture() {
+        let (_pipeline, recorder) = one_picture(TrackKind::Screen);
+        assert!(wait_for_packets(&recorder, 3), "no repeat while idle");
+    }
+
+    #[test]
+    fn a_still_screen_answers_a_keyframe_request_without_a_new_frame() {
+        let (_pipeline, recorder) = one_picture(TrackKind::Screen);
+        let before = lock(&recorder.written).len();
+        recorder.keyframe_wanted.store(true, Ordering::Relaxed);
+        assert!(wait_for_packets(&recorder, before.saturating_add(1)));
+        let started = Instant::now();
+        while recorder.keyframe_wanted.load(Ordering::Relaxed)
+            && started.elapsed() < Duration::from_secs(5)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !recorder.keyframe_wanted.load(Ordering::Relaxed),
+            "request never taken"
+        );
+        let after = lock(&recorder.written).clone();
+        assert!(
+            after
+                .iter()
+                .skip(before)
+                .any(|(_, packet)| keyframe_size(packet).is_some()),
+            "no keyframe after the request"
+        );
+    }
+
+    #[test]
+    fn a_still_camera_sends_its_picture_once() {
+        let (_pipeline, recorder) = one_picture(TrackKind::Camera);
+        std::thread::sleep(Duration::from_millis(1200));
+        assert_eq!(lock(&recorder.written).len(), 1);
     }
 
     #[test]
