@@ -26,6 +26,11 @@ use crate::session_meta::SessionMetaFile;
 /// How long to wait for the user to finish signing in in their browser.
 const SSO_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(5);
 
+/// How long opening a room waits for the first sync to bring it; a slow homeserver's first
+/// sync takes seconds, and a room that is still missing after this is not coming.
+#[cfg(not(target_arch = "wasm32"))]
+const ROOM_SYNC_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Shown to the user on the homeserver's consent page.
 const CLIENT_URI: &str = "https://github.com/alisonjenkins/elementium";
 
@@ -314,9 +319,20 @@ impl ClientPort for RealPort {
                     operation: "Subscribing to the room",
                     source: cause(&error),
                 })?;
-            let handle = TimelineHandle::open_by_id(&signed_in, &room_id, &signed_in.session_id)
-                .await
-                .map_err(|error| map_timeline("Opening the room", &room_id, &error))?;
+            // The browser build has no timer here to bound a wait with, so it looks once.
+            #[cfg(not(target_arch = "wasm32"))]
+            let opened = TimelineHandle::open_by_id_within(
+                &signed_in,
+                &room_id,
+                &signed_in.session_id,
+                ROOM_SYNC_WAIT,
+            )
+            .await;
+            #[cfg(target_arch = "wasm32")]
+            let opened =
+                TimelineHandle::open_by_id(&signed_in, &room_id, &signed_in.session_id).await;
+            let handle =
+                opened.map_err(|error| map_timeline("Opening the room", &room_id, &error))?;
             let sender = handle.sender();
             if let Some(live) = inner.live().as_mut() {
                 live.timeline = Some(OpenTimeline {
