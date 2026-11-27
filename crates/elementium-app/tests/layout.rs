@@ -1,7 +1,8 @@
 //! The panels' positions, checked against each other (no window, no GPU).
 
 use elementium_app::ui::layout::{
-    OVERLAY_Z, RECOVERY, ROOM_LIST, SIGN_IN, TIMELINE, VERIFICATION, fits_in_view, overlaps,
+    OVERLAY_Z, PASSPHRASE, RECOVERY, ROOM_LIST, SIGN_IN, TIMELINE, VERIFICATION, fits_in_view,
+    overlaps,
 };
 
 /// A 16:9 window, the narrowest the layout promises to fit.
@@ -22,7 +23,7 @@ fn the_overlays_are_in_front_of_the_chat() {
     for overlay in [VERIFICATION, RECOVERY] {
         assert!((overlay.transform.translation.z - OVERLAY_Z).abs() < 0.1);
     }
-    for chat in [SIGN_IN, ROOM_LIST, TIMELINE] {
+    for chat in [SIGN_IN, PASSPHRASE, ROOM_LIST, TIMELINE] {
         assert!(chat.transform.translation.z < OVERLAY_Z);
     }
 }
@@ -31,6 +32,7 @@ fn the_overlays_are_in_front_of_the_chat() {
 fn every_panel_fits_in_a_wide_window() {
     for (name, spec) in [
         ("sign-in", SIGN_IN),
+        ("passphrase", PASSPHRASE),
         ("room list", ROOM_LIST),
         ("timeline", TIMELINE),
         ("verification", VERIFICATION),
@@ -47,4 +49,10 @@ fn overlaps_tells_a_small_gap_from_a_small_overlap() {
     assert!(!overlaps(&ROOM_LIST, &right));
     right.transform.translation.x -= 0.02;
     assert!(overlaps(&ROOM_LIST, &right));
+}
+
+#[test]
+fn the_passphrase_prompt_takes_the_sign_in_panels_place() {
+    // Sign-in is hidden while the prompt shows, so the two never compete for the space.
+    assert!(overlaps(&PASSPHRASE, &SIGN_IN));
 }

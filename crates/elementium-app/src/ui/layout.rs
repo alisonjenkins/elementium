@@ -4,7 +4,8 @@
 //! each other instead of each file only knowing its own position.
 //!
 //! Three planes face the camera (looking down -Z from [`CAMERA_Z`]):
-//! - z = 0, signed out: the sign-in panel alone.
+//! - z = 0, signed out: the sign-in panel alone, or in its place the passphrase prompt while
+//!   the browser's secret store is shut.
 //! - z = 0, signed in: the room list and the timeline, side by side.
 //! - z = [`OVERLAY_Z`]: verification and recovery, in front of the chat when they are on.
 //!
@@ -26,6 +27,9 @@ pub const SIGN_IN: PanelSpec = PanelSpec {
     world: Vec2::new(1.2, 0.8),
     transform: Transform::from_xyz(0.0, 0.0, 0.0),
 };
+
+/// The passphrase prompt takes the sign-in panel's place: sign-in is hidden while it shows.
+pub const PASSPHRASE: PanelSpec = SIGN_IN;
 
 pub const ROOM_LIST: PanelSpec = PanelSpec {
     pixels: UVec2::new(720, 960),

@@ -6,6 +6,7 @@ pub mod composer;
 pub mod focus;
 pub mod layout;
 pub mod panel;
+pub mod passphrase;
 pub mod recovery;
 pub mod room_list;
 pub mod save_diagnostics;
@@ -17,6 +18,7 @@ pub mod verification;
 use crate::client_bridge::{ClientBridgePlugin, EncryptionBridgePlugin};
 use composer::ComposerPlugin;
 use focus::FocusPlugin;
+use passphrase::{PassphrasePlugin, PassphraseViewPlugin};
 use recovery::{RecoveryPlugin, RecoveryViewPlugin};
 use room_list::{RoomListPlugin, RoomListViewPlugin};
 use sign_in::{SignInPlugin, SignInViewPlugin};
@@ -35,6 +37,7 @@ impl Plugin for ChatLogicPlugin {
         app.add_plugins((
             ClientBridgePlugin,
             FocusPlugin,
+            PassphrasePlugin,
             SignInPlugin,
             RoomListPlugin,
             TimelineLogicPlugin,
@@ -54,6 +57,7 @@ impl Plugin for ChatViewPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((
             SignInViewPlugin,
+            PassphraseViewPlugin,
             RoomListViewPlugin,
             TimelineViewPlugin,
             VerificationViewPlugin,

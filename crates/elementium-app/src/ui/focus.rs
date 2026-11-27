@@ -13,6 +13,7 @@ use bevy::prelude::*;
 
 use crate::client_bridge::{AuthState, BridgeSet, RoomOpenState};
 use crate::ui::composer::ComposerInput;
+use crate::ui::passphrase::PassphraseField;
 use crate::ui::recovery::RecoveryInput;
 use crate::ui::save_diagnostics::SaveDiagnostics;
 use crate::ui::sign_in::SignInField;
@@ -30,6 +31,10 @@ pub enum FocusStop {
     Verification,
     /// The recovery panel, while it is open: its text field has the keyboard.
     Recovery,
+    /// The passphrase prompt's passphrase field, while the secret store is shut.
+    Passphrase,
+    /// The passphrase prompt's repeat field, shown when a new passphrase is chosen.
+    PassphraseConfirm,
 }
 
 impl FocusStop {
@@ -48,7 +53,16 @@ impl FocusStop {
             | Self::Timeline
             | Self::Composer
             | Self::Verification
-            | Self::Recovery => None,
+            | Self::Recovery
+            | Self::Passphrase
+            | Self::PassphraseConfirm => None,
+        }
+    }
+
+    const fn of_passphrase_field(field: PassphraseField) -> Self {
+        match field {
+            PassphraseField::Passphrase => Self::Passphrase,
+            PassphraseField::Confirm => Self::PassphraseConfirm,
         }
     }
 
@@ -79,11 +93,27 @@ impl Default for UiFocus {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FocusSet;
 
+/// What the passphrase prompt leaves of the focus model. While the secret store is shut,
+/// nothing else may take keys.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum GateStops {
+    /// No prompt, or the store is open: the stops are the chat's.
+    #[default]
+    Open,
+    /// The prompt is up but has no field to type in.
+    Closed,
+    /// The prompt asks for one passphrase.
+    Passphrase,
+    /// The prompt asks for a new passphrase twice.
+    PassphraseAndConfirm,
+}
+
 /// Which of the optional panels are open. An open panel is a stop; a closed one is not.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct OpenPanels {
     pub verification: bool,
     pub recovery: bool,
+    pub gate: GateStops,
 }
 
 /// The stops Tab walks, in order. The timeline and the composer exist once a room is open.
@@ -100,6 +130,14 @@ pub const fn stops(signed_in: bool, room_open: bool) -> &'static [FocusStop] {
 /// [`stops`] plus the open panels, which only exist while signed in.
 #[must_use]
 pub fn stops_with(signed_in: bool, room_open: bool, panels: OpenPanels) -> Vec<FocusStop> {
+    match panels.gate {
+        GateStops::Open => {}
+        GateStops::Closed => return Vec::new(),
+        GateStops::Passphrase => return vec![FocusStop::Passphrase],
+        GateStops::PassphraseAndConfirm => {
+            return vec![FocusStop::Passphrase, FocusStop::PassphraseConfirm];
+        }
+    }
     let mut all = stops(signed_in, room_open).to_vec();
     if signed_in {
         if panels.verification {
@@ -161,12 +199,13 @@ pub fn settle_with(
     room_open: bool,
     panels: OpenPanels,
 ) -> FocusStop {
-    if stops_with(signed_in, room_open, panels).contains(&current) {
+    let all = stops_with(signed_in, room_open, panels);
+    if all.is_empty() || all.contains(&current) {
         current
     } else if signed_in {
         FocusStop::RoomList
     } else {
-        FocusStop::Homeserver
+        all.first().copied().unwrap_or(FocusStop::Homeserver)
     }
 }
 
@@ -209,6 +248,7 @@ fn update_focus(
     fields: Query<(Entity, &SignInField)>,
     composers: Query<Entity, With<ComposerInput>>,
     recovery_inputs: Query<Entity, With<RecoveryInput>>,
+    passphrase_inputs: Query<(Entity, &PassphraseField)>,
 ) {
     let signed_in = matches!(*auth, AuthState::SignedIn(_));
     let room_open = matches!(*open, RoomOpenState::Open(_));
@@ -224,6 +264,12 @@ fn update_focus(
                 .get(entity)
                 .map(|(_, field)| FocusStop::of_field(*field))
                 .ok()
+                .or_else(|| {
+                    passphrase_inputs
+                        .get(entity)
+                        .map(|(_, field)| FocusStop::of_passphrase_field(*field))
+                        .ok()
+                })
                 .or_else(|| composers.contains(entity).then_some(FocusStop::Composer))
                 .or_else(|| {
                     recovery_inputs
@@ -260,6 +306,11 @@ fn update_focus(
     let target = match stop {
         FocusStop::Composer => composers.iter().next(),
         FocusStop::Recovery => recovery_inputs.iter().next(),
+        FocusStop::Passphrase | FocusStop::PassphraseConfirm => {
+            passphrase_inputs.iter().find_map(|(entity, field)| {
+                (FocusStop::of_passphrase_field(*field) == stop).then_some(entity)
+            })
+        }
         _ => stop.sign_in_field().and_then(|wanted| {
             fields
                 .iter()

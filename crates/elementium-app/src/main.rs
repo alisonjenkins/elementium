@@ -4,6 +4,7 @@ use std::num::NonZeroU8;
 
 use bevy::prelude::*;
 use elementium_app::platform::{PlatformBackends, show_startup_dialog};
+use elementium_app::ui::passphrase::VaultHandle;
 use elementium_app::ui::startup_error::check_gpu;
 use elementium_app::{assembly, platform};
 
@@ -34,6 +35,7 @@ fn main() -> AppExit {
         None => builder,
     };
     let backends = builder.build();
+    let vault = backends.vault;
     let handle = match platform::real_client_handle(backends.secrets) {
         Ok(handle) => handle,
         Err(error) => {
@@ -66,6 +68,10 @@ fn main() -> AppExit {
     app.add_plugins(elementium_app::call::owner::CallOwnerPlugin::new(
         elementium_app::call::owner::UnwiredCallBuilder,
     ));
+    // Where the secret store needs a passphrase, the app asks for it before anything else.
+    if let Some(vault) = vault {
+        app.insert_resource(VaultHandle(vault));
+    }
     assembly::build(
         &mut app,
         handle,
