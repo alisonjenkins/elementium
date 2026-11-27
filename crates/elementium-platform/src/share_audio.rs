@@ -54,6 +54,13 @@ pub trait ShareAudioBackend: MaybeSend + MaybeSync {
     /// The scope sharing `source` would carry. Asked before anything is published.
     fn scope_for(&self, source: &ShareSource) -> AudioScope;
 
+    /// The scopes the user may switch the share of `source` to while it runs, besides
+    /// [`AudioScope::NoAudio`], which is always offered. Each must pass the caps check, and
+    /// none may carry Elementium's own playback. Empty when there is nothing to choose.
+    fn choices(&self, _source: &ShareSource) -> Vec<AudioScope> {
+        Vec::new()
+    }
+
     /// Start delivering audio of `scope` to `sink`.
     ///
     /// # Errors
