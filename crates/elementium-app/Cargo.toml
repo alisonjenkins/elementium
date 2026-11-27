@@ -107,3 +107,7 @@ required-features = ["fake"]
 [[test]]
 name = "call_spans"
 required-features = ["fake"]
+
+[[test]]
+name = "call_ui"
+required-features = ["fake"]
