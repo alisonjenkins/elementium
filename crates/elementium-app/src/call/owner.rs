@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use bevy::prelude::*;
 use elementium_matrixrtc::sfu_grant::SfuGrantProvider;
+use elementium_matrixrtc::to_device::{ReceivedToDevice, ToDevicePort};
 use elementium_platform::call_media::{CallMediaBackend, ParticipantId, TrackKind};
 use elementium_platform::devices::{AudioDevices, CameraBackend};
 use elementium_platform::{BoxFuture, MaybeSend, MaybeSync};
@@ -31,6 +32,7 @@ use futures_util::StreamExt as _;
 use futures_util::future::{Either, select};
 
 use super::controls::{CallControlRequest, CallControls, ControlsPlugin, ControlsStatus};
+use super::keys::{KeyExchange, KeyState};
 use super::session::{CallSession, MembershipPort};
 use super::state::{CallError, CallState, JoiningProgress};
 use super::{CallJoinRequested, CallPlugin, CallStatus};
@@ -90,10 +92,12 @@ pub trait ParticipantsPort: MaybeSend + MaybeSync {
 }
 
 /// Everything one call runs on.
-pub struct CallParts<M, G, S, A, C, P> {
+pub struct CallParts<M, G, S, A, C, P, T> {
     pub session: CallSession<M, G, S>,
     pub controls: CallControls<A, C>,
     pub participants: P,
+    /// The frame key exchange with the other participants (contract section 4).
+    pub keys: KeyExchange<T>,
 }
 
 /// Builds and runs the task of one call. Object safe, so the app picks the implementation once.
@@ -110,8 +114,8 @@ pub trait CallBuilder: Send + Sync + 'static {
 
 /// Runs a call: join, start capture, subscribe to participants as they appear, apply controls
 /// until the call is left.
-pub async fn run_call<M, G, S, A, C, P>(
-    parts: CallParts<M, G, S, A, C, P>,
+pub async fn run_call<M, G, S, A, C, P, T>(
+    parts: CallParts<M, G, S, A, C, P, T>,
     room_id: String,
     mut requests: UnboundedReceiver<CallControlRequest>,
     status: SharedStatus,
@@ -122,12 +126,17 @@ pub async fn run_call<M, G, S, A, C, P>(
     A: AudioDevices,
     C: CameraBackend,
     P: ParticipantsPort,
+    T: ToDevicePort + MaybeSend,
 {
     let CallParts {
         mut session,
         mut controls,
         participants,
+        keys,
     } = parts;
+    let (incoming, mut keys) = keys.split();
+    let mut incoming = Some(incoming);
+    keys.tag(session.call_id().clone());
     let report = |session: &CallSession<M, G, S>, controls: &CallControls<A, C>| {
         status.set(CallSnapshot {
             call: CallStatus {
@@ -145,6 +154,8 @@ pub async fn run_call<M, G, S, A, C, P>(
             for (track, error) in &joined.publish_failed {
                 tracing::warn!(?track, %error, "call continues without a local track");
             }
+            // Our key goes on the media session before capture starts publishing frames under it.
+            keys.install_own(&session);
             if let Err(error) = controls.begin(&mut session).await {
                 tracing::warn!(%error, "starting local capture failed; call continues");
             }
@@ -158,19 +169,26 @@ pub async fn run_call<M, G, S, A, C, P>(
     loop {
         let connected = matches!(session.state(), CallState::Connected);
         let request = if connected {
-            let heard = {
-                let next = Box::pin(requests.next());
-                let changed = participants.changed(&known);
-                match select(next, changed).await {
-                    Either::Left((request, _)) => Heard::Request(request),
-                    Either::Right((now_in_call, _)) => Heard::Participants(now_in_call),
-                }
-            };
+            let heard = hear(&mut requests, &participants, &known, &mut incoming, &keys).await;
             match heard {
                 Heard::Request(request) => request,
                 Heard::Participants(now_in_call) => {
+                    keys.participants_changed(&known, &now_in_call).await;
                     subscribe_new(&mut session, &mut known, now_in_call).await;
                     report(&session, &controls);
+                    continue;
+                }
+                Heard::Key(Some(event)) => {
+                    keys.received(&session, &event);
+                    continue;
+                }
+                Heard::Key(None) => {
+                    tracing::warn!("the call key feed ended; no more keys will arrive");
+                    incoming = None;
+                    continue;
+                }
+                Heard::Tick => {
+                    keys.switch_if_due(&session);
                     continue;
                 }
             }
@@ -206,6 +224,44 @@ pub async fn run_call<M, G, S, A, C, P>(
 enum Heard {
     Request(Option<CallControlRequest>),
     Participants(Vec<ParticipantId>),
+    Key(Option<ReceivedToDevice>),
+    Tick,
+}
+
+/// Waits for whatever the connected call hears first.
+async fn hear<P: ParticipantsPort, T: ToDevicePort>(
+    requests: &mut UnboundedReceiver<CallControlRequest>,
+    participants: &P,
+    known: &[ParticipantId],
+    incoming: &mut Option<UnboundedReceiver<ReceivedToDevice>>,
+    keys: &KeyState<T>,
+) -> Heard {
+    let next = Box::pin(requests.next());
+    let changed = participants.changed(known);
+    let key = Box::pin(next_key(incoming));
+    let wait = keys.switch_wait();
+    let tick = Box::pin(async {
+        match wait {
+            Some(wait) => keys.wait(wait).await,
+            None => std::future::pending().await,
+        }
+    });
+    match select(select(next, changed), select(key, tick)).await {
+        Either::Left((Either::Left((request, _)), _)) => Heard::Request(request),
+        Either::Left((Either::Right((now_in_call, _)), _)) => Heard::Participants(now_in_call),
+        Either::Right((Either::Left((event, _)), _)) => Heard::Key(event),
+        Either::Right((Either::Right(((), _)), _)) => Heard::Tick,
+    }
+}
+
+/// The next key event; waits forever once the feed has ended.
+async fn next_key(
+    incoming: &mut Option<UnboundedReceiver<ReceivedToDevice>>,
+) -> Option<ReceivedToDevice> {
+    match incoming {
+        Some(feed) => feed.next().await,
+        None => std::future::pending().await,
+    }
 }
 
 fn joining(room_id: &str) -> CallSnapshot {
@@ -454,13 +510,23 @@ pub mod fake {
         GrantRequest, Jwt, SfuGrant as GrantReply, SfuGrantError,
     };
     use elementium_platform::capture::{AudioFrameSink, VideoFrameSink};
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use elementium_matrixrtc::keys::{CallKeyRing, KeySource, OsKeySource};
+    use elementium_matrixrtc::to_device::{ToDeviceError, ToDeviceMessage, ToDevicePort};
+    use elementium_platform::call_media::{
+        CallMediaBackend, CallMediaCaps, ConnectError, FrameKey, MediaSession, SessionError,
+        SfuGrant, TrackId, TransportStats,
+    };
     use elementium_platform::fake::{FakeAudioDevices, FakeCallMedia, FakeCamera};
+    use futures_channel::mpsc::{UnboundedSender, unbounded};
 
     use super::{
         BoxFuture, CallBuilder, CallControlRequest, CallControls, CallParts, CallSession,
-        MembershipPort, ParticipantId, ParticipantsPort, SfuGrantProvider, SharedStatus, TrackKind,
-        UnboundedReceiver, run_call,
+        KeyExchange, MembershipPort, ParticipantId, ParticipantsPort, ReceivedToDevice,
+        SfuGrantProvider, SharedStatus, TrackKind, UnboundedReceiver, run_call,
     };
+    use crate::call::keys::KeyClock;
     use crate::call::session::CallSessionConfig;
     use crate::call::state::ReconnectPolicy;
 
@@ -487,18 +553,280 @@ pub mod fake {
         }
     }
 
-    /// One invented remote participant, present from the start.
-    struct FakePeers(Vec<ParticipantId>);
+    /// A frame key the media session was given. The bytes are here so a test can compare keys;
+    /// this type has no `Debug` that shows them.
+    #[derive(Clone, PartialEq, Eq)]
+    pub struct InstalledKey {
+        pub participant: ParticipantId,
+        pub index: u8,
+        pub bytes: Vec<u8>,
+    }
 
-    impl ParticipantsPort for FakePeers {
+    impl std::fmt::Debug for InstalledKey {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("InstalledKey")
+                .field("participant", &self.participant)
+                .field("index", &self.index)
+                .field("bytes", &format_args!("<{} bytes>", self.bytes.len()))
+                .finish()
+        }
+    }
+
+    #[derive(Default)]
+    struct HarnessState {
+        peers: Vec<ParticipantId>,
+        sent: Vec<ToDeviceMessage>,
+        installed: Vec<InstalledKey>,
+        feed: Option<UnboundedSender<ReceivedToDevice>>,
+    }
+
+    fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// [`ParticipantsPort`] over the harness's participants, which a test can change.
+    struct HarnessPeers(Arc<Mutex<HarnessState>>);
+
+    impl ParticipantsPort for HarnessPeers {
         fn changed<'a>(&'a self, known: &'a [ParticipantId]) -> BoxFuture<'a, Vec<ParticipantId>> {
             Box::pin(async move {
-                if self.0 == known {
-                    std::future::pending().await
-                } else {
-                    self.0.clone()
+                loop {
+                    let now = lock(&self.0).peers.clone();
+                    if now != known {
+                        return now;
+                    }
+                    fake_clock().sleep(FAKE_POLL_MS).await;
                 }
             })
+        }
+    }
+
+    /// [`ToDevicePort`] that records what the exchange sends.
+    struct HarnessToDevice(Arc<Mutex<HarnessState>>);
+
+    impl ToDevicePort for HarnessToDevice {
+        async fn send(&self, message: ToDeviceMessage) -> Result<(), ToDeviceError> {
+            lock(&self.0).sent.push(message);
+            Ok(())
+        }
+    }
+
+    /// [`FakeCallMedia`] that also remembers the bytes of every frame key it is given.
+    struct RecordingMedia {
+        inner: FakeCallMedia,
+        state: Arc<Mutex<HarnessState>>,
+    }
+
+    impl CallMediaBackend for RecordingMedia {
+        fn capabilities(&self) -> CallMediaCaps {
+            self.inner.capabilities()
+        }
+
+        fn connect(
+            &self,
+            sfu: SfuGrant,
+        ) -> BoxFuture<'_, Result<Box<dyn MediaSession>, ConnectError>> {
+            let connecting = self.inner.connect(sfu);
+            let state = Arc::clone(&self.state);
+            Box::pin(async move {
+                let inner = connecting.await?;
+                let session: Box<dyn MediaSession> = Box::new(RecordingSession { inner, state });
+                Ok(session)
+            })
+        }
+    }
+
+    struct RecordingSession {
+        inner: Box<dyn MediaSession>,
+        state: Arc<Mutex<HarnessState>>,
+    }
+
+    impl MediaSession for RecordingSession {
+        fn publish(&self, track: TrackKind) -> BoxFuture<'_, Result<TrackId, SessionError>> {
+            self.inner.publish(track)
+        }
+
+        fn unpublish(&self, track_id: TrackId) -> BoxFuture<'_, Result<(), SessionError>> {
+            self.inner.unpublish(track_id)
+        }
+
+        fn subscribe(
+            &self,
+            participant: ParticipantId,
+            track: TrackKind,
+        ) -> BoxFuture<'_, Result<TrackId, SessionError>> {
+            self.inner.subscribe(participant, track)
+        }
+
+        fn set_frame_key(
+            &self,
+            participant: ParticipantId,
+            index: u8,
+            key: FrameKey,
+        ) -> Result<(), SessionError> {
+            let bytes = key.expose().to_vec();
+            self.inner.set_frame_key(participant.clone(), index, key)?;
+            lock(&self.state).installed.push(InstalledKey {
+                participant,
+                index,
+                bytes,
+            });
+            Ok(())
+        }
+
+        fn stats(&self) -> TransportStats {
+            self.inner.stats()
+        }
+    }
+
+    const FAKE_POLL_MS: u64 = 5;
+
+    /// Time for a fake call. On the web there is no tokio runtime, so nothing ever fires.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn fake_clock() -> Arc<dyn KeyClock> {
+        Arc::new(crate::call::keys::TokioClock::new())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn fake_clock() -> Arc<dyn KeyClock> {
+        struct Still;
+        impl KeyClock for Still {
+            fn now_ms(&self) -> u64 {
+                0
+            }
+
+            fn sleep(&self, _ms: u64) -> BoxFuture<'static, ()> {
+                Box::pin(std::future::pending())
+            }
+        }
+        Arc::new(Still)
+    }
+
+    const OWN_USER: &str = "@me:example.test";
+    const OWN_DEVICE: &str = "FAKEDEVICE";
+
+    /// Delay before a rotated key is used in a fake call.
+    ///
+    /// Decided overnight, review: short, so a test sees a rotation switch in milliseconds; the
+    /// real builder uses the contract's delay.
+    const FAKE_SWITCH_DELAY_MS: u64 = 100;
+
+    /// A fake call a test can watch and steer.
+    ///
+    /// It shows who is in the call, what key traffic it sent and which frame keys its media
+    /// session holds, and it can deliver keys from peers. Cloning shares the state; use the same
+    /// harness for the builder and the test.
+    #[derive(Clone, Default)]
+    pub struct FakeCallHarness {
+        state: Arc<Mutex<HarnessState>>,
+    }
+
+    impl std::fmt::Debug for FakeCallHarness {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("FakeCallHarness").finish_non_exhaustive()
+        }
+    }
+
+    impl FakeCallHarness {
+        /// A harness whose call starts with `participants` already in it.
+        #[must_use]
+        pub fn new(participants: Vec<ParticipantId>) -> Self {
+            let harness = Self::default();
+            lock(&harness.state).peers = participants;
+            harness
+        }
+
+        /// The local fake device, whose own frame key shows up in [`Self::frame_keys`].
+        #[must_use]
+        pub fn own(&self) -> ParticipantId {
+            ParticipantId {
+                user_id: OWN_USER.to_owned(),
+                device_id: OWN_DEVICE.to_owned(),
+            }
+        }
+
+        /// Replaces who else is in the call.
+        pub fn set_participants(&self, participants: Vec<ParticipantId>) {
+            lock(&self.state).peers = participants;
+        }
+
+        /// Every key message the call sent, in order.
+        #[must_use]
+        pub fn sent(&self) -> Vec<ToDeviceMessage> {
+            lock(&self.state).sent.clone()
+        }
+
+        /// Every frame key the media session was given, in order.
+        #[must_use]
+        pub fn frame_keys(&self) -> Vec<InstalledKey> {
+            lock(&self.state).installed.clone()
+        }
+
+        /// Hands the running call a key event as if a peer had sent it. `false` when no call is
+        /// running.
+        #[must_use]
+        pub fn deliver(&self, event: ReceivedToDevice) -> bool {
+            lock(&self.state)
+                .feed
+                .as_ref()
+                .is_some_and(|feed| feed.unbounded_send(event).is_ok())
+        }
+    }
+
+    impl CallBuilder for FakeCallHarness {
+        fn run(
+            &self,
+            room_id: String,
+            requests: UnboundedReceiver<CallControlRequest>,
+            status: SharedStatus,
+        ) -> BoxFuture<'static, ()> {
+            let audio_sink: AudioFrameSink = std::sync::Arc::new(|_frame| {});
+            let video_sink: VideoFrameSink = std::sync::Arc::new(|_frame| {});
+            let (feed, incoming) = unbounded();
+            lock(&self.state).feed = Some(feed);
+            let own = self.own();
+            let source: Box<dyn KeySource> = Box::new(OsKeySource);
+            let ring = CallKeyRing::new(
+                &room_id,
+                &own.user_id,
+                &own.device_id,
+                source,
+                FAKE_SWITCH_DELAY_MS,
+            );
+            let parts = CallParts {
+                session: CallSession::new(
+                    RecordingMedia {
+                        inner: FakeCallMedia::default(),
+                        state: Arc::clone(&self.state),
+                    },
+                    FakeGrants,
+                    FakeMembership,
+                    CallSessionConfig {
+                        grant_request: GrantRequest {
+                            room_id: room_id.clone(),
+                            device_id: OWN_DEVICE.to_owned(),
+                        },
+                        publish: vec![TrackKind::Camera, TrackKind::Microphone],
+                        reconnect: ReconnectPolicy::default(),
+                    },
+                ),
+                controls: CallControls::new(
+                    FakeAudioDevices::default(),
+                    FakeCamera::default(),
+                    audio_sink,
+                    video_sink,
+                ),
+                participants: HarnessPeers(Arc::clone(&self.state)),
+                keys: KeyExchange {
+                    port: HarnessToDevice(Arc::clone(&self.state)),
+                    incoming,
+                    ring,
+                    own,
+                    clock: fake_clock(),
+                    hold: None,
+                },
+            };
+            Box::pin(run_call(parts, room_id, requests, status))
         }
     }
 
@@ -514,34 +842,11 @@ pub mod fake {
             requests: UnboundedReceiver<CallControlRequest>,
             status: SharedStatus,
         ) -> BoxFuture<'static, ()> {
-            let audio_sink: AudioFrameSink = std::sync::Arc::new(|_frame| {});
-            let video_sink: VideoFrameSink = std::sync::Arc::new(|_frame| {});
-            let parts = CallParts {
-                session: CallSession::new(
-                    FakeCallMedia::default(),
-                    FakeGrants,
-                    FakeMembership,
-                    CallSessionConfig {
-                        grant_request: GrantRequest {
-                            room_id: room_id.clone(),
-                            device_id: "FAKEDEVICE".to_owned(),
-                        },
-                        publish: vec![TrackKind::Camera, TrackKind::Microphone],
-                        reconnect: ReconnectPolicy::default(),
-                    },
-                ),
-                controls: CallControls::new(
-                    FakeAudioDevices::default(),
-                    FakeCamera::default(),
-                    audio_sink,
-                    video_sink,
-                ),
-                participants: FakePeers(vec![ParticipantId {
-                    user_id: "@peer:example.test".to_owned(),
-                    device_id: "PEERDEVICE".to_owned(),
-                }]),
-            };
-            Box::pin(run_call(parts, room_id, requests, status))
+            FakeCallHarness::new(vec![ParticipantId {
+                user_id: "@peer:example.test".to_owned(),
+                device_id: "PEERDEVICE".to_owned(),
+            }])
+            .run(room_id, requests, status)
         }
     }
 }

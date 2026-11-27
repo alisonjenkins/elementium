@@ -147,3 +147,11 @@ required-features = ["fake"]
 [[test]]
 name = "share_signals"
 required-features = ["fake"]
+
+[[test]]
+name = "call_keys"
+required-features = ["fake"]
+
+[[test]]
+name = "call_keys_logs"
+required-features = ["fake"]

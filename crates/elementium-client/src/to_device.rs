@@ -81,7 +81,7 @@ impl ToDevicePort for ClientToDevice {
 /// The decrypted `io.element.call.encryption_keys` events this client receives, until dropped.
 pub struct CallKeyFeed {
     pub events: UnboundedReceiver<ReceivedToDevice>,
-    _handler: EventHandlerDropGuard,
+    handler: EventHandlerDropGuard,
 }
 
 impl std::fmt::Debug for CallKeyFeed {
@@ -108,7 +108,7 @@ impl CallKeyFeed {
         (
             self.events,
             FeedGuard {
-                _handler: self._handler,
+                _handler: self.handler,
             },
         )
     }
@@ -151,7 +151,7 @@ impl CallKeyFeed {
         );
         Self {
             events,
-            _handler: client.event_handler_drop_guard(handle),
+            handler: client.event_handler_drop_guard(handle),
         }
     }
 }
