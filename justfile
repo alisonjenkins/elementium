@@ -13,6 +13,11 @@ dev:
 app-dev:
     cargo run -p elementium-app --features dev
 
+# As app-dev, streaming traces, logs and call metrics to a local OTLP collector (docs/observability.md).
+# Override the endpoint with `just run-otlp http://host:4318`.
+run-otlp endpoint="http://127.0.0.1:4318":
+    OTEL_EXPORTER_OTLP_ENDPOINT={{endpoint}} cargo run -p elementium-app --features dev
+
 # Run against the local MatrixRTC stack in test-env/ rather than a real homeserver.
 #
 # Brings the stack up, points Element Web at it, and creates participants. Use this
