@@ -181,14 +181,47 @@
           ln -s ${pkgs.monado}/share $out/share
         '';
 
+        # wasm-bindgen-cli must equal the `wasm-bindgen` crate in Cargo.lock, and the locked
+        # nixpkgs carries an older one. Built here rather than bumping nixpkgs; never
+        # `cargo install`. When Cargo.lock moves, change `version` and refresh both hashes.
+        wasmBindgenCli = pkgs.rustPlatform.buildRustPackage rec {
+          pname = "wasm-bindgen-cli";
+          version = "0.2.130";
+          src = pkgs.fetchCrate {
+            inherit pname version;
+            hash = "sha256-9Og1O/6/VC3sc5hBjoIWBErmLW2UHGMsTQO+6+m/dng=";
+          };
+          cargoHash = "sha256-j81sUf1m5yXU4FJfGj7GV+hdqVCV8mRmNb0QIsMCjqw=";
+          nativeBuildInputs = [ pkgs.pkg-config ];
+          buildInputs = [ pkgs.openssl ];
+          # The crate's tests need a browser and the network.
+          doCheck = false;
+        };
+
         mkDevShell = { toolchain, extraPackages ? [ ], extraHook ? "" }: pkgs.mkShell {
           nativeBuildInputs = nativeBuildInputsFor toolchain;
           inherit buildInputs;
           # Dev-only tools, kept out of the package build's inputs. cargo-mutants checks
           # that the tests can fail (constitution III): `just mutants-diff`.
-          packages = [ pkgs.cargo-mutants monadoRuntime ] ++ extraPackages;
+          packages = [
+            pkgs.cargo-mutants
+            monadoRuntime
+            wasmBindgenCli
+            # Headless browser and driver for `wasm-bindgen-test-runner`; tests only.
+            pkgs.chromedriver
+            pkgs.chromium
+          ] ++ extraPackages;
 
           shellHook = ''
+            # `cargo test --target wasm32-unknown-unknown` runs tests in a headless browser.
+            export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="wasm-bindgen-test-runner"
+            # Pin the browser: chromedriver refuses a system Chrome of another version.
+            export WASM_BINDGEN_TEST_WEBDRIVER_JSON="${pkgs.writeText "webdriver.json" (builtins.toJSON {
+              "goog:chromeOptions" = {
+                binary = "${pkgs.chromium}/bin/chromium";
+                args = [ "--no-sandbox" ];
+              };
+            })}"
             export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath runtimeLibs}:$LD_LIBRARY_PATH"
             # A binary built with `--features dev` links Bevy as a dylib, and that dylib
             # needs the toolchain's own std dylib. `cargo run` sets this up; a binary

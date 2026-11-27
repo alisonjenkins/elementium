@@ -330,7 +330,7 @@ US2 checks; share says "audio unavailable" where the browser supplies none.
 ### Tests for User Story 4 (write first, run red)
 
 - [x] T138 [P] [US4] Add a `web-check` recipe in justfile that builds `elementium-app` for `wasm32-unknown-unknown` without the `dev` feature and fails on any warning, and run it red
-- [ ] T139 [P] [US4] Test that the web `SecretStore` refuses to unlock with a wrong passphrase and reports which failure occurred, in crates/elementium-web/tests/secret_store.rs (wasm-bindgen-test)
+- [x] T139 [P] [US4] Test that the web `SecretStore` refuses to unlock with a wrong passphrase and reports which failure occurred, in crates/elementium-web/tests/secret_store.rs (wasm-bindgen-test)
 - [ ] T140 [P] [US4] Test that a frame encrypted by the web E2EE path decrypts with `elementium-e2ee`, and the other way round, in crates/elementium-web/tests/e2ee_framing.rs (wasm-bindgen-test)
 - [ ] T141 [P] [US4] Test that the web tracing layer writes to the console and the diagnostics buffer after redaction, and that export produces a download, in crates/elementium-web/tests/tracing_web.rs
 - [ ] T142 [P] [US4] Test that `RTCPeerConnection.getStats()` reports map to the media-health fields, in crates/elementium-web/tests/media_health.rs
@@ -338,7 +338,7 @@ US2 checks; share says "audio unavailable" where the browser supplies none.
 ### Implementation for User Story 4
 
 - [x] T143 [US4] Create crates/elementium-web/Cargo.toml and crates/elementium-web/src/lib.rs (web-sys, wasm-bindgen), and add the crate to `members` in Cargo.toml
-- [ ] T144 [P] [US4] Implement the IndexedDB `SecretStore`, wrapped with a passphrase-derived key, in crates/elementium-web/src/secret.rs
+- [x] T144 [P] [US4] Implement the IndexedDB `SecretStore`, wrapped with a passphrase-derived key, in crates/elementium-web/src/secret.rs
 - [ ] T145 [P] [US4] Implement `AudioDevices` and `CameraBackend` over `getUserMedia` in crates/elementium-web/src/devices.rs
 - [ ] T146 [P] [US4] Implement `ScreenCaptureBackend` and `ShareAudioBackend` over `getDisplayMedia`, reporting no audio in caps where the browser supplies none, in crates/elementium-web/src/screen.rs
 - [ ] T147 [US4] Implement `CallMediaBackend` over `RTCPeerConnection` with LiveKit signalling on a browser WebSocket, using the shared `livekit-protocol` types, in crates/elementium-web/src/call_media.rs
