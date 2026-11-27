@@ -13,6 +13,7 @@ pub mod e2ee;
 pub mod e2ee_attach;
 pub mod e2ee_worker;
 pub mod redact;
+pub mod screen;
 #[cfg(target_arch = "wasm32")]
 pub mod secret;
 pub mod stats;
