@@ -23,6 +23,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::stats::{InboundHealth, OutboundHealth};
 
+#[cfg(target_arch = "wasm32")]
+mod browser;
+#[cfg(target_arch = "wasm32")]
+pub use browser::{
+    Dialed, SignalDialer, SignalEvent, SignalLink, TrackProvider, WebCallMedia, WebMediaSession,
+    WebSocketDialer,
+};
+
 /// What this client reports as its SDK in the join query. Decided overnight, review: the same
 /// value as the native client, so the SFU treats both alike.
 const SDK_NAME: &str = "rust";
