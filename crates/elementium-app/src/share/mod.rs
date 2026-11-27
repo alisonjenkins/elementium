@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 
+pub mod audio;
 pub mod indicator;
 pub mod picker;
 pub mod publish;

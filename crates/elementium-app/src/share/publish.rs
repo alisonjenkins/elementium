@@ -21,6 +21,7 @@ use elementium_types::CorrelationId;
 use thiserror::Error;
 use tracing::Instrument as _;
 
+use super::audio::{ShareAudio, ShareAudioStopError};
 use crate::call::session::{CallSession, CallSessionError, MembershipPort};
 
 /// The part of a call a share needs: publish and unpublish a track, and the call's id for
@@ -97,6 +98,8 @@ pub enum ShareStartError {
 /// the app can tell; this reports what the backend or transport said.
 #[derive(Debug, Error)]
 pub enum ShareStopError {
+    #[error("stopping the share audio failed")]
+    Audio(#[source] ShareAudioStopError),
     #[error("unpublishing the screen track failed")]
     Unpublish(#[source] CallSessionError),
     #[error("stopping the screen capture failed")]
@@ -110,6 +113,7 @@ pub struct ScreenShare {
     track_id: TrackId,
     capture: CaptureHandle,
     call_id: String,
+    audio: Option<ShareAudio>,
 }
 
 impl ScreenShare {
@@ -174,7 +178,18 @@ impl ScreenShare {
             track_id,
             capture,
             call_id,
+            audio: None,
         })
+    }
+
+    /// Tie the share's audio to the share: [`Self::stop`] stops it too.
+    pub fn attach_audio(&mut self, audio: ShareAudio) {
+        self.audio = Some(audio);
+    }
+
+    #[must_use]
+    pub const fn audio(&self) -> Option<&ShareAudio> {
+        self.audio.as_ref()
     }
 
     #[must_use]
@@ -213,14 +228,22 @@ impl ScreenShare {
             reason = reason.label(),
         );
         async {
+            let audio = match self.audio {
+                Some(audio) => audio.stop(transport).await,
+                None => Ok(()),
+            };
             let captured = self.capture.stop();
             let unpublished = transport.unpublish(TrackKind::Screen).await;
+            if let Err(error) = &audio {
+                tracing::warn!(%error, "share audio did not stop cleanly");
+            }
             if let Err(error) = &captured {
                 tracing::warn!(%error, "screen capture did not stop cleanly");
             }
             if let Err(error) = &unpublished {
                 tracing::warn!(%error, "screen track did not unpublish");
             }
+            audio.map_err(ShareStopError::Audio)?;
             unpublished.map_err(ShareStopError::Unpublish)?;
             captured.map_err(ShareStopError::Capture)?;
             tracing::info!("share stopped");
