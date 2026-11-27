@@ -125,15 +125,27 @@ impl<T: ToDevicePort> KeyState<T> {
         self.ring.set_call_id(call_id);
     }
 
-    /// Installs our current key on the media session. Called once the call is connected.
-    pub fn install_own<M, G, S>(&self, session: &CallSession<M, G, S>)
+    /// Hands our current key to `session` before it joins, so the join installs it between
+    /// the SFU connect and the first publish.
+    pub fn seed_own<M, G, S>(&self, session: &CallSession<M, G, S>)
     where
         M: CallMediaBackend,
         G: SfuGrantProvider,
         S: MembershipPort,
     {
         let index = self.ring.current_index();
-        self.install_own_at(session, index);
+        let Some(key) = self.ring.own_key(index) else {
+            tracing::warn!(
+                index,
+                "no own call key at this index; the call starts unkeyed"
+            );
+            return;
+        };
+        session.set_initial_frame_key(
+            self.own.clone(),
+            index,
+            FrameKey::new(key.expose_bytes().to_vec()),
+        );
     }
 
     fn install_own_at<M, G, S>(&self, session: &CallSession<M, G, S>, index: u8)

@@ -153,13 +153,13 @@ pub async fn run_call<M, G, S, A, C, P, T>(
     };
     status.set(joining(&room_id));
 
+    // Our key goes on the media session between the SFU connect and the first publish.
+    keys.seed_own(&session);
     match session.join(NOW).await {
         Ok(joined) => {
             for (track, error) in &joined.publish_failed {
                 tracing::warn!(?track, %error, "call continues without a local track");
             }
-            // Our key goes on the media session before capture starts publishing frames under it.
-            keys.install_own(&session);
             if let Err(error) = controls.begin(&mut session).await {
                 tracing::warn!(%error, "starting local capture failed; call continues");
             }

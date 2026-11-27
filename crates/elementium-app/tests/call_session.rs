@@ -34,6 +34,8 @@ const NOW: Duration = Duration::ZERO;
 struct Log {
     calls: Mutex<Vec<String>>,
     unpublish_attempts: Mutex<Vec<TrackId>>,
+    /// Publishes and key installs on media sessions, in order.
+    media_calls: Mutex<Vec<String>>,
     /// Set when the media session is dropped: capture is released.
     session_dropped: AtomicBool,
 }
@@ -41,6 +43,14 @@ struct Log {
 impl Log {
     fn note(&self, call: impl Into<String>) {
         self.calls.lock().unwrap().push(call.into());
+    }
+
+    fn note_media(&self, call: String) {
+        self.media_calls.lock().unwrap().push(call);
+    }
+
+    fn media_calls(&self) -> Vec<String> {
+        self.media_calls.lock().unwrap().clone()
     }
 
     fn calls(&self) -> Vec<String> {
@@ -89,6 +99,7 @@ impl Drop for SpySession {
 
 impl MediaSession for SpySession {
     fn publish(&self, track: TrackKind) -> BoxFuture<'_, Result<TrackId, SessionError>> {
+        self.log.note_media(format!("publish {track:?}"));
         self.inner.publish(track)
     }
 
@@ -115,6 +126,8 @@ impl MediaSession for SpySession {
         index: u8,
         key: FrameKey,
     ) -> Result<(), SessionError> {
+        self.log
+            .note_media(format!("set_frame_key {} {index}", participant.device_id));
         self.inner.set_frame_key(participant, index, key)
     }
 
@@ -484,4 +497,33 @@ async fn a_frame_key_needs_a_connection_and_a_refusal_is_reported() {
             ..
         })
     ));
+}
+
+#[tokio::test]
+async fn the_initial_own_key_is_installed_before_the_first_publish() {
+    let (mut session, rig) = rig();
+    session.set_initial_frame_key(alice(), 0, FrameKey::new(vec![1; 16]));
+
+    session.join(NOW).await.unwrap();
+
+    assert_eq!(
+        rig.log.media_calls(),
+        [
+            "set_frame_key ALICEDEV 0",
+            "publish Camera",
+            "publish Microphone"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_join_without_keys_publishes_without_installing_any() {
+    let (mut session, rig) = rig();
+
+    session.join(NOW).await.unwrap();
+
+    assert_eq!(
+        rig.log.media_calls(),
+        ["publish Camera", "publish Microphone"]
+    );
 }

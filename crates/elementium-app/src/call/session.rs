@@ -6,6 +6,7 @@
 //! A plain async driver: no Bevy, and time is passed in by the caller.
 
 use std::future::Future;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use elementium_matrixrtc::http::HttpPort;
@@ -165,6 +166,13 @@ pub struct LeaveReport {
     pub failures: Vec<LeaveFailure>,
 }
 
+/// A frame key the session installs on every media session it connects.
+struct StoredKey {
+    participant: ParticipantId,
+    index: u8,
+    key: FrameKey,
+}
+
 pub struct CallSession<M, G, S> {
     call_id: CorrelationId,
     machine: CallMachine,
@@ -177,6 +185,8 @@ pub struct CallSession<M, G, S> {
     published: Vec<(TrackKind, TrackId)>,
     publish_failed: Vec<(TrackKind, SessionError)>,
     subscribed: Vec<(ParticipantId, TrackKind, TrackId)>,
+    /// Latest key per participant and index, kept so a later media session can be given them.
+    frame_keys: Mutex<Vec<StoredKey>>,
     leave_failures: Vec<LeaveFailure>,
 }
 
@@ -200,6 +210,7 @@ where
             published: Vec::new(),
             publish_failed: Vec::new(),
             subscribed: Vec::new(),
+            frame_keys: Mutex::new(Vec::new()),
             leave_failures: Vec::new(),
         }
     }
@@ -250,6 +261,8 @@ where
         if let CallState::Failed(error) = self.machine.state() {
             return Err(CallSessionError::JoinFailed(error.clone()));
         }
+        // Frames must never leave unkeyed: the keys go on before the first track is published.
+        self.install_stored_keys();
         self.publish_local_tracks().await;
         Ok(JoinReport {
             published: self.published.clone(),
@@ -302,6 +315,51 @@ where
         }
     }
 
+    /// Sets the key `participant` uses at `index` for the next [`Self::join`], which installs it
+    /// after the SFU connects and before any track is published. Without a call to this, the
+    /// join publishes with whatever keys were set; with E2EE off none are, and nothing changes.
+    pub fn set_initial_frame_key(&self, participant: ParticipantId, index: u8, key: FrameKey) {
+        self.remember_key(participant, index, key);
+    }
+
+    fn remember_key(&self, participant: ParticipantId, index: u8, key: FrameKey) {
+        let mut keys = self
+            .frame_keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        keys.retain(|stored| !(stored.participant == participant && stored.index == index));
+        keys.push(StoredKey {
+            participant,
+            index,
+            key,
+        });
+    }
+
+    /// Gives the current media session every key the session holds. A refusal is logged, never
+    /// with key bytes, and the other keys are still installed.
+    fn install_stored_keys(&self) {
+        let Some(media) = self.media.as_ref() else {
+            return;
+        };
+        let keys = self
+            .frame_keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for stored in keys.iter() {
+            if let Err(error) =
+                media.set_frame_key(stored.participant.clone(), stored.index, stored.key.clone())
+            {
+                tracing::warn!(
+                    call_id = %self.call_id,
+                    participant = ?stored.participant,
+                    index = stored.index,
+                    %error,
+                    "installing a stored frame key failed"
+                );
+            }
+        }
+    }
+
     /// Installs the frame key `participant` uses at `index` on the media session.
     ///
     /// # Errors
@@ -318,12 +376,14 @@ where
             return Err(CallSessionError::KeyNotConnected { participant, index });
         };
         media
-            .set_frame_key(participant.clone(), index, key)
+            .set_frame_key(participant.clone(), index, key.clone())
             .map_err(|source| CallSessionError::FrameKey {
-                participant,
+                participant: participant.clone(),
                 index,
                 source,
-            })
+            })?;
+        self.remember_key(participant, index, key);
+        Ok(())
     }
 
     /// Starts sending `track` mid-call. Publishing a kind that is already published returns its
