@@ -14,6 +14,12 @@
 //! camera as VP8 at its own size, shrunk to fit 1280x720 and with a keyframe every 3 s. A
 //! receiver's picture-loss request is not wired to the encoder yet, so a late joiner waits up
 //! to one interval for a picture.
+//!
+//! Decided overnight, review: a screen share is two more tracks with their own queues and
+//! workers. The picture is VP8 at its native size up to 1920x1080 (larger is shrunk to fit),
+//! paced to about 15 fps because a capture can deliver 60 and text does not need it; the
+//! pacing drops the early frame and counts it. Its audio is Opus, stereo when the capture is
+//! stereo (the encoder is rebuilt if the channel count changes) and mono otherwise.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -46,14 +52,67 @@ const OPUS_FRAME_SAMPLES: usize = 960;
 const AUDIO_QUEUE: usize = 50;
 /// Raw frames are large (about 8 MB at 1080p), so only a few are kept.
 const VIDEO_QUEUE: usize = 4;
-/// The size the track is published as; larger pictures are scaled down to fit.
-const MAX_VIDEO_SIZE: (u32, u32) = (1280, 720);
-const VIDEO_BITRATE_KBPS: u32 = 1_500;
-const VIDEO_MAX_FRAMERATE: u32 = 30;
+/// A shared screen is 1080p and arrives faster than it is sent, so keep fewer.
+const SCREEN_QUEUE: usize = 2;
 /// How often a keyframe is forced while picture-loss requests are not wired.
 const KEYFRAME_INTERVAL: Duration = Duration::from_secs(3);
 /// A drop or failure is logged the first time and then once per this many.
 const LOG_EVERY: u64 = 100;
+
+/// How one video track is encoded.
+#[derive(Clone, Copy)]
+struct VideoProfile {
+    /// Names the track in logs.
+    label: &'static str,
+    track: TrackKind,
+    /// Larger pictures are scaled down to fit.
+    max_size: (u32, u32),
+    bitrate_kbps: u32,
+    max_framerate: u32,
+    /// A frame closer than this to the last encoded one is dropped, whatever the capture rate.
+    min_frame_gap: Duration,
+}
+
+const CAMERA_VIDEO: VideoProfile = VideoProfile {
+    label: "camera",
+    track: TrackKind::Camera,
+    max_size: (1280, 720),
+    bitrate_kbps: 1_500,
+    max_framerate: 30,
+    min_frame_gap: Duration::ZERO,
+};
+
+const SCREEN_VIDEO: VideoProfile = VideoProfile {
+    label: "screen",
+    track: TrackKind::Screen,
+    max_size: (1920, 1080),
+    bitrate_kbps: 2_500,
+    max_framerate: 15,
+    // 15 fps is 66.7 ms; a little less so a steady 15 fps source is never thinned.
+    min_frame_gap: Duration::from_millis(60),
+};
+
+/// How one audio track is encoded.
+#[derive(Clone, Copy)]
+struct AudioProfile {
+    /// Names the track in logs.
+    label: &'static str,
+    track: TrackKind,
+    /// Keep two channels when the capture has exactly two; otherwise fold to mono.
+    stereo: bool,
+}
+
+const MICROPHONE_AUDIO: AudioProfile = AudioProfile {
+    label: "microphone",
+    track: TrackKind::Microphone,
+    stereo: false,
+};
+
+const SCREEN_AUDIO: AudioProfile = AudioProfile {
+    label: "screen audio",
+    track: TrackKind::ScreenAudio,
+    stereo: true,
+};
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -151,6 +210,8 @@ struct TrackCounters {
     write_failures: AtomicU64,
     /// Captured while no transport was bound, so never encoded.
     skipped_unbound: AtomicU64,
+    /// Arrived sooner after the last encoded picture than the track's frame rate allows.
+    paced: AtomicU64,
     first_encoded: OnceLock<Instant>,
 }
 
@@ -192,6 +253,8 @@ struct Shared {
     writer: Mutex<Option<Arc<dyn MediaWriter>>>,
     audio: TrackCounters,
     video: TrackCounters,
+    screen: TrackCounters,
+    screen_audio: TrackCounters,
 }
 
 impl Shared {
@@ -213,29 +276,53 @@ impl Shared {
     }
 }
 
-/// Encodes captured audio to Opus: mono, 48 kHz, 20 ms frames.
-#[derive(Default)]
+/// Encodes captured audio to Opus: 48 kHz, 20 ms frames, mono or (when the profile allows and
+/// the capture is stereo) stereo.
 struct AudioStage {
+    profile: AudioProfile,
     encoder: Option<OpusEncoder>,
+    /// Channels of `encoder` and of `pending`.
+    channels: u16,
     pending: Vec<f32>,
 }
 
 struct Encoded<T> {
     packets: Vec<T>,
     failed: u64,
+    paced: u64,
 }
 
 impl AudioStage {
+    const fn new(profile: AudioProfile) -> Self {
+        Self {
+            profile,
+            encoder: None,
+            channels: 1,
+            pending: Vec::new(),
+        }
+    }
+
     fn push(&mut self, frame: &AudioFrame) -> Encoded<PlaintextMedia> {
         let mut out = Encoded {
             packets: Vec::new(),
             failed: 0,
+            paced: 0,
         };
-        if self.encoder.is_none() {
-            match OpusEncoder::with_config(OPUS_RATE, 1, OpusEncoderConfig::default()) {
-                Ok(encoder) => self.encoder = Some(encoder),
+        let channels = if self.profile.stereo && frame.channels == 2 {
+            2
+        } else {
+            1
+        };
+        if self.encoder.is_none() || self.channels != channels {
+            self.pending.clear();
+            match OpusEncoder::with_config(OPUS_RATE, channels, OpusEncoderConfig::default()) {
+                Ok(encoder) => {
+                    self.encoder = Some(encoder);
+                    self.channels = channels;
+                }
                 Err(error) => {
-                    tracing::error!(%error, "cannot create the microphone's Opus encoder");
+                    self.encoder = None;
+                    tracing::error!(%error, track = self.profile.label, "cannot create the Opus encoder");
                     out.failed = 1;
                     return out;
                 }
@@ -244,18 +331,27 @@ impl AudioStage {
         let Some(encoder) = self.encoder.as_mut() else {
             return out;
         };
-        let mono = downmix_to_mono(&frame.data, frame.channels);
-        if frame.sample_rate == OPUS_RATE {
-            self.pending.extend_from_slice(&mono);
+        let samples = if channels == 1 {
+            downmix_to_mono(&frame.data, frame.channels)
         } else {
-            self.pending
-                .extend(resample_interleaved(&mono, 1, frame.sample_rate, OPUS_RATE));
+            frame.data.clone()
+        };
+        if frame.sample_rate == OPUS_RATE {
+            self.pending.extend_from_slice(&samples);
+        } else {
+            self.pending.extend(resample_interleaved(
+                &samples,
+                channels,
+                frame.sample_rate,
+                OPUS_RATE,
+            ));
         }
-        while self.pending.len() >= OPUS_FRAME_SAMPLES {
-            let data: Vec<f32> = self.pending.drain(..OPUS_FRAME_SAMPLES).collect();
+        let per_frame = OPUS_FRAME_SAMPLES.saturating_mul(usize::from(channels));
+        while self.pending.len() >= per_frame {
+            let data: Vec<f32> = self.pending.drain(..per_frame).collect();
             let chunk = AudioFrame {
                 sample_rate: OPUS_RATE,
-                channels: 1,
+                channels,
                 data,
                 timestamp_us: frame.timestamp_us,
             };
@@ -272,31 +368,39 @@ impl AudioStage {
 }
 
 /// Encodes captured pictures to VP8.
-#[derive(Default)]
 struct VideoStage {
+    profile: VideoProfile,
     encoder: Option<NegotiatedEncoder>,
     size: (u32, u32),
     last_keyframe: Option<Instant>,
+    last_encoded: Option<Instant>,
 }
 
-/// The size `width`x`height` is sent at: itself, or shrunk to fit [`MAX_VIDEO_SIZE`].
-fn fit(width: u32, height: u32) -> (u32, u32) {
+/// The size `width`x`height` is sent at: itself, or shrunk to fit `max`.
+fn fit(max: (u32, u32), width: u32, height: u32) -> (u32, u32) {
     let ratio = |size: u32, max: u32| {
         f32::from(u16::try_from(size).unwrap_or(u16::MAX))
             / f32::from(u16::try_from(max).unwrap_or(u16::MAX))
     };
-    scaled_dimensions(
-        width,
-        height,
-        ratio(width, MAX_VIDEO_SIZE.0).max(ratio(height, MAX_VIDEO_SIZE.1)),
-    )
+    scaled_dimensions(width, height, ratio(width, max.0).max(ratio(height, max.1)))
 }
 
 impl VideoStage {
+    const fn new(profile: VideoProfile) -> Self {
+        Self {
+            profile,
+            encoder: None,
+            size: (0, 0),
+            last_keyframe: None,
+            last_encoded: None,
+        }
+    }
+
     fn push(&mut self, frame: &VideoFrame, now: Instant) -> Encoded<(PlaintextMedia, bool)> {
         let mut out = Encoded {
             packets: Vec::new(),
             failed: 0,
+            paced: 0,
         };
         let wanted = usize::try_from(frame.width)
             .unwrap_or(usize::MAX)
@@ -306,8 +410,16 @@ impl VideoStage {
             out.failed = 1;
             return out;
         }
+        if self
+            .last_encoded
+            .is_some_and(|at| now.saturating_duration_since(at) < self.profile.min_frame_gap)
+        {
+            out.paced = 1;
+            return out;
+        }
+        self.last_encoded = Some(now);
         let mut picture = rgba_to_i420(frame.width, frame.height, &frame.data);
-        let size = fit(frame.width, frame.height);
+        let size = fit(self.profile.max_size, frame.width, frame.height);
         if size != (frame.width, frame.height) {
             let Some(scaled) = scale_i420(&picture, size.0, size.1) else {
                 out.failed = 1;
@@ -319,22 +431,23 @@ impl VideoStage {
             let config = EncoderConfig {
                 width: size.0,
                 height: size.1,
-                bitrate_kbps: VIDEO_BITRATE_KBPS,
-                max_framerate: VIDEO_MAX_FRAMERATE,
+                bitrate_kbps: self.profile.bitrate_kbps,
+                max_framerate: self.profile.max_framerate,
             };
             match NegotiatedEncoder::new(VideoCodec::Vp8, config) {
                 Ok(encoder) => {
                     tracing::info!(
+                        track = self.profile.label,
                         width = size.0,
                         height = size.1,
-                        "camera VP8 encoder started"
+                        "VP8 encoder started"
                     );
                     self.encoder = Some(encoder);
                     self.size = size;
                     self.last_keyframe = None;
                 }
                 Err(error) => {
-                    tracing::error!(%error, "cannot create the camera's VP8 encoder");
+                    tracing::error!(%error, track = self.profile.label, "cannot create the VP8 encoder");
                     self.encoder = None;
                     out.failed = 1;
                     return out;
@@ -365,40 +478,54 @@ impl VideoStage {
     }
 }
 
-fn run_audio(queue: &DropOldest<AudioFrame>, shared: &Shared) {
-    let mut stage = AudioStage::default();
+/// Which of [`Shared`]'s counters a worker keeps.
+type CountersOf = fn(&Shared) -> &TrackCounters;
+
+fn run_audio(
+    queue: &DropOldest<AudioFrame>,
+    shared: &Shared,
+    profile: AudioProfile,
+    counters: CountersOf,
+) {
+    let counters = counters(shared);
+    let mut stage = AudioStage::new(profile);
     while let Some(frame) = queue.pop() {
         if shared.writer().is_none() {
-            bump(&shared.audio.skipped_unbound);
+            bump(&counters.skipped_unbound);
             continue;
         }
         let out = stage.push(&frame);
-        shared
-            .audio
+        counters
             .encode_failures
             .fetch_add(out.failed, Ordering::Relaxed);
         for packet in out.packets {
-            shared.audio.record_encoded(packet.len(), false);
-            shared.write(&shared.audio, TrackKind::Microphone, packet);
+            counters.record_encoded(packet.len(), false);
+            shared.write(counters, stage.profile.track, packet);
         }
     }
 }
 
-fn run_video(queue: &DropOldest<VideoFrame>, shared: &Shared) {
-    let mut stage = VideoStage::default();
+fn run_video(
+    queue: &DropOldest<VideoFrame>,
+    shared: &Shared,
+    profile: VideoProfile,
+    counters: CountersOf,
+) {
+    let counters = counters(shared);
+    let mut stage = VideoStage::new(profile);
     while let Some(frame) = queue.pop() {
         if shared.writer().is_none() {
-            bump(&shared.video.skipped_unbound);
+            bump(&counters.skipped_unbound);
             continue;
         }
         let out = stage.push(&frame, Instant::now());
-        shared
-            .video
+        counters
             .encode_failures
             .fetch_add(out.failed, Ordering::Relaxed);
+        counters.paced.fetch_add(out.paced, Ordering::Relaxed);
         for (packet, keyframe) in out.packets {
-            shared.video.record_encoded(packet.len(), keyframe);
-            shared.write(&shared.video, TrackKind::Camera, packet);
+            counters.record_encoded(packet.len(), keyframe);
+            shared.write(counters, stage.profile.track, packet);
         }
     }
 }
@@ -409,6 +536,8 @@ pub struct MediaPipeline {
     shared: Arc<Shared>,
     audio: Arc<DropOldest<AudioFrame>>,
     video: Arc<DropOldest<VideoFrame>>,
+    screen: Arc<DropOldest<VideoFrame>>,
+    screen_audio: Arc<DropOldest<AudioFrame>>,
     workers: Vec<JoinHandle<()>>,
 }
 
@@ -422,70 +551,187 @@ impl MediaPipeline {
             writer: Mutex::new(None),
             audio: TrackCounters::default(),
             video: TrackCounters::default(),
+            screen: TrackCounters::default(),
+            screen_audio: TrackCounters::default(),
         });
-        let audio = Arc::new(DropOldest::new(AUDIO_QUEUE));
-        let video = Arc::new(DropOldest::new(VIDEO_QUEUE));
         let mut pipeline = Self {
             shared: Arc::clone(&shared),
-            audio: Arc::clone(&audio),
-            video: Arc::clone(&video),
+            audio: Arc::new(DropOldest::new(AUDIO_QUEUE)),
+            video: Arc::new(DropOldest::new(VIDEO_QUEUE)),
+            screen: Arc::new(DropOldest::new(SCREEN_QUEUE)),
+            screen_audio: Arc::new(DropOldest::new(AUDIO_QUEUE)),
             workers: Vec::new(),
         };
+        let (audio, video) = (Arc::clone(&pipeline.audio), Arc::clone(&pipeline.video));
+        let (screen, screen_audio) = (
+            Arc::clone(&pipeline.screen),
+            Arc::clone(&pipeline.screen_audio),
+        );
+        let worker = |name: &str, run: Box<dyn FnOnce() + Send>| {
+            std::thread::Builder::new().name(name.to_owned()).spawn(run)
+        };
         let audio_shared = Arc::clone(&shared);
-        pipeline.workers.push(
-            std::thread::Builder::new()
-                .name("call-audio-encode".to_owned())
-                .spawn(move || run_audio(&audio, &audio_shared))?,
-        );
-        pipeline.workers.push(
-            std::thread::Builder::new()
-                .name("call-video-encode".to_owned())
-                .spawn(move || run_video(&video, &shared))?,
-        );
+        pipeline.workers.push(worker(
+            "call-audio-encode",
+            Box::new(move || {
+                run_audio(&audio, &audio_shared, MICROPHONE_AUDIO, |s| &s.audio);
+            }),
+        )?);
+        let video_shared = Arc::clone(&shared);
+        pipeline.workers.push(worker(
+            "call-video-encode",
+            Box::new(move || run_video(&video, &video_shared, CAMERA_VIDEO, |s| &s.video)),
+        )?);
+        let screen_shared = Arc::clone(&shared);
+        pipeline.workers.push(worker(
+            "call-screen-encode",
+            Box::new(move || run_video(&screen, &screen_shared, SCREEN_VIDEO, |s| &s.screen)),
+        )?);
+        pipeline.workers.push(worker(
+            "call-screen-audio-encode",
+            Box::new(move || {
+                run_audio(&screen_audio, &shared, SCREEN_AUDIO, |s| &s.screen_audio);
+            }),
+        )?);
         Ok(pipeline)
     }
 
     /// Where the microphone capture delivers frames. Never blocks.
     #[must_use]
     pub fn audio_sink(&self) -> AudioFrameSink {
-        let queue = Arc::clone(&self.audio);
-        let shared = Arc::clone(&self.shared);
-        Arc::new(move |frame| {
-            bump(&shared.audio.captured);
-            if let Some(dropped) = queue.push(frame)
-                && logs(dropped)
-            {
-                tracing::warn!(dropped, "microphone frames dropped: the encoder is behind");
-            }
-        })
+        audio_sink(&self.audio, &self.shared, |s| &s.audio, "microphone")
     }
 
     /// Where the camera capture delivers frames. Never blocks.
     #[must_use]
     pub fn video_sink(&self) -> VideoFrameSink {
-        let queue = Arc::clone(&self.video);
-        let shared = Arc::clone(&self.shared);
-        Arc::new(move |frame| {
-            bump(&shared.video.captured);
-            if let Some(dropped) = queue.push(frame)
-                && logs(dropped)
-            {
-                tracing::warn!(dropped, "camera frames dropped: the encoder is behind");
-            }
-        })
+        video_sink(&self.video, &self.shared, |s| &s.video, "camera")
     }
+
+    /// Where a screen share's picture is delivered. Never blocks.
+    #[must_use]
+    pub fn screen_sink(&self) -> VideoFrameSink {
+        video_sink(&self.screen, &self.shared, |s| &s.screen, "screen")
+    }
+
+    /// Where a screen share's audio is delivered. Never blocks.
+    #[must_use]
+    pub fn screen_audio_sink(&self) -> AudioFrameSink {
+        audio_sink(
+            &self.screen_audio,
+            &self.shared,
+            |s| &s.screen_audio,
+            "screen audio",
+        )
+    }
+}
+
+fn audio_sink(
+    queue: &Arc<DropOldest<AudioFrame>>,
+    shared: &Arc<Shared>,
+    counters: CountersOf,
+    label: &'static str,
+) -> AudioFrameSink {
+    let (queue, shared) = (Arc::clone(queue), Arc::clone(shared));
+    Arc::new(move |frame| {
+        bump(&counters(&shared).captured);
+        if let Some(dropped) = queue.push(frame)
+            && logs(dropped)
+        {
+            tracing::warn!(
+                dropped,
+                track = label,
+                "audio frames dropped: the encoder is behind"
+            );
+        }
+    })
+}
+
+fn video_sink(
+    queue: &Arc<DropOldest<VideoFrame>>,
+    shared: &Arc<Shared>,
+    counters: CountersOf,
+    label: &'static str,
+) -> VideoFrameSink {
+    let (queue, shared) = (Arc::clone(queue), Arc::clone(shared));
+    Arc::new(move |frame| {
+        bump(&counters(&shared).captured);
+        if let Some(dropped) = queue.push(frame)
+            && logs(dropped)
+        {
+            tracing::warn!(
+                dropped,
+                track = label,
+                "video frames dropped: the encoder is behind"
+            );
+        }
+    })
 }
 
 impl Drop for MediaPipeline {
     fn drop(&mut self) {
         self.audio.close();
         self.video.close();
+        self.screen.close();
+        self.screen_audio.close();
         for worker in self.workers.drain(..) {
             if worker.join().is_err() {
                 tracing::error!("a media encode worker panicked");
             }
         }
     }
+}
+
+fn video_stats(
+    source: VideoTrackSource,
+    profile: VideoProfile,
+    counters: &TrackCounters,
+    queue: &DropOldest<VideoFrame>,
+) -> Option<OutboundVideoStats> {
+    if counters.captured.load(Ordering::Relaxed) == 0 {
+        return None;
+    }
+    let (bitrate_actual_kbps, fps_sent) = counters.rates();
+    Some(OutboundVideoStats {
+        track: source,
+        frames_captured: counters.captured.load(Ordering::Relaxed),
+        frames_encoded: counters.encoded.load(Ordering::Relaxed),
+        frames_dropped_pacer: queue
+            .dropped()
+            .saturating_add(counters.paced.load(Ordering::Relaxed)),
+        keyframes_encoded: counters.keyframes.load(Ordering::Relaxed),
+        keyframe_requests_received: 0,
+        keyframe_requests_answered: 0,
+        bitrate_target_kbps: profile.bitrate_kbps,
+        bitrate_actual_kbps,
+        encrypt_failures: 0,
+        write_failures: counters.write_failures.load(Ordering::Relaxed),
+        encoder_kind: CodecImpl::Software {
+            codec: "vp8".to_owned(),
+        },
+        fps_sent,
+        packet_loss_pct: None,
+        rtt_ms: None,
+    })
+}
+
+fn audio_stats(
+    source: AudioTrackSource,
+    counters: &TrackCounters,
+    queue: &DropOldest<AudioFrame>,
+) -> Option<OutboundAudioStats> {
+    if counters.captured.load(Ordering::Relaxed) == 0 {
+        return None;
+    }
+    Some(OutboundAudioStats {
+        frames_captured: counters.captured.load(Ordering::Relaxed),
+        frames_encoded: counters.encoded.load(Ordering::Relaxed),
+        encrypt_failures: 0,
+        write_failures: counters.write_failures.load(Ordering::Relaxed),
+        source,
+        audio_scope: None,
+        capture_overruns: queue.dropped(),
+    })
 }
 
 impl MediaTap for MediaPipeline {
@@ -505,39 +751,28 @@ impl MediaTap for MediaPipeline {
 
     fn add_stats(&self, stats: &mut TransportStats) {
         let shared = &self.shared;
-        if shared.video.captured.load(Ordering::Relaxed) > 0 {
-            let (bitrate_actual_kbps, fps_sent) = shared.video.rates();
-            stats.outbound_video.push(OutboundVideoStats {
-                track: VideoTrackSource::Camera,
-                frames_captured: shared.video.captured.load(Ordering::Relaxed),
-                frames_encoded: shared.video.encoded.load(Ordering::Relaxed),
-                frames_dropped_pacer: self.video.dropped(),
-                keyframes_encoded: shared.video.keyframes.load(Ordering::Relaxed),
-                keyframe_requests_received: 0,
-                keyframe_requests_answered: 0,
-                bitrate_target_kbps: VIDEO_BITRATE_KBPS,
-                bitrate_actual_kbps,
-                encrypt_failures: 0,
-                write_failures: shared.video.write_failures.load(Ordering::Relaxed),
-                encoder_kind: CodecImpl::Software {
-                    codec: "vp8".to_owned(),
-                },
-                fps_sent,
-                packet_loss_pct: None,
-                rtt_ms: None,
-            });
-        }
-        if shared.audio.captured.load(Ordering::Relaxed) > 0 {
-            stats.outbound_audio.push(OutboundAudioStats {
-                frames_captured: shared.audio.captured.load(Ordering::Relaxed),
-                frames_encoded: shared.audio.encoded.load(Ordering::Relaxed),
-                encrypt_failures: 0,
-                write_failures: shared.audio.write_failures.load(Ordering::Relaxed),
-                source: AudioTrackSource::Microphone,
-                audio_scope: None,
-                capture_overruns: self.audio.dropped(),
-            });
-        }
+        stats.outbound_video.extend(video_stats(
+            VideoTrackSource::Camera,
+            CAMERA_VIDEO,
+            &shared.video,
+            &self.video,
+        ));
+        stats.outbound_video.extend(video_stats(
+            VideoTrackSource::Screen,
+            SCREEN_VIDEO,
+            &shared.screen,
+            &self.screen,
+        ));
+        stats.outbound_audio.extend(audio_stats(
+            AudioTrackSource::Microphone,
+            &shared.audio,
+            &self.audio,
+        ));
+        stats.outbound_audio.extend(audio_stats(
+            AudioTrackSource::ScreenAudio,
+            &shared.screen_audio,
+            &self.screen_audio,
+        ));
     }
 }
 
@@ -570,12 +805,83 @@ mod tests {
 
     #[test]
     fn a_picture_that_fits_is_left_alone_and_a_big_one_is_shrunk_evenly() {
-        assert_eq!(fit(320, 240), (320, 240));
-        assert_eq!(fit(1280, 720), (1280, 720));
-        let (w, h) = fit(1920, 1080);
+        let max = CAMERA_VIDEO.max_size;
+        assert_eq!(fit(max, 320, 240), (320, 240));
+        assert_eq!(fit(max, 1280, 720), (1280, 720));
+        let (w, h) = fit(max, 1920, 1080);
         assert_eq!((w, h), (1280, 720));
-        let (w, h) = fit(3840, 2160);
+        let (w, h) = fit(max, 3840, 2160);
         assert_eq!((w, h), (1280, 720));
         assert!(w.is_multiple_of(2) && h.is_multiple_of(2));
+    }
+
+    #[test]
+    fn a_shared_screen_keeps_1080p_and_shrinks_only_beyond_it() {
+        let max = SCREEN_VIDEO.max_size;
+        assert_eq!(fit(max, 1920, 1080), (1920, 1080));
+        assert_eq!(fit(max, 1366, 768), (1366, 768));
+        assert_eq!(fit(max, 3840, 2160), (1920, 1080));
+    }
+
+    fn picture(width: u32, height: u32) -> VideoFrame {
+        VideoFrame {
+            width,
+            height,
+            data: vec![
+                0x80;
+                usize::try_from(width.saturating_mul(height).saturating_mul(4)).unwrap_or(0)
+            ],
+            timestamp_us: 0,
+        }
+    }
+
+    #[test]
+    fn a_screen_picture_that_follows_too_soon_is_paced_out() {
+        let mut stage = VideoStage::new(SCREEN_VIDEO);
+        let start = Instant::now();
+        let first = stage.push(&picture(64, 48), start);
+        assert!(!first.packets.is_empty(), "the first picture is sent");
+        let early = stage.push(&picture(64, 48), start + Duration::from_millis(16));
+        assert_eq!((early.packets.len(), early.paced), (0, 1));
+        let on_time = stage.push(&picture(64, 48), start + Duration::from_millis(70));
+        assert!(!on_time.packets.is_empty() && on_time.paced == 0);
+    }
+
+    #[test]
+    fn the_camera_is_not_paced() {
+        let mut stage = VideoStage::new(CAMERA_VIDEO);
+        let start = Instant::now();
+        stage.push(&picture(64, 48), start);
+        let next = stage.push(&picture(64, 48), start + Duration::from_millis(1));
+        assert_eq!(next.paced, 0);
+    }
+
+    fn buffer(channels: u16) -> AudioFrame {
+        AudioFrame {
+            sample_rate: OPUS_RATE,
+            channels,
+            data: vec![0.1; OPUS_FRAME_SAMPLES * usize::from(channels)],
+            timestamp_us: 0,
+        }
+    }
+
+    #[test]
+    fn screen_audio_stays_stereo_and_the_microphone_stays_mono() {
+        let mut screen = AudioStage::new(SCREEN_AUDIO);
+        assert_eq!(screen.push(&buffer(2)).packets.len(), 1);
+        assert_eq!(screen.channels, 2);
+        let mut microphone = AudioStage::new(MICROPHONE_AUDIO);
+        assert_eq!(microphone.push(&buffer(2)).packets.len(), 1);
+        assert_eq!(microphone.channels, 1);
+    }
+
+    #[test]
+    fn the_screen_audio_encoder_follows_a_change_of_channel_count() {
+        let mut stage = AudioStage::new(SCREEN_AUDIO);
+        assert_eq!(stage.push(&buffer(2)).packets.len(), 1);
+        assert_eq!(stage.push(&buffer(1)).packets.len(), 1);
+        assert_eq!(stage.channels, 1);
+        assert_eq!(stage.push(&buffer(2)).packets.len(), 1);
+        assert_eq!(stage.channels, 2);
     }
 }
