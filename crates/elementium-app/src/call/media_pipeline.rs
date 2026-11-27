@@ -22,8 +22,10 @@
 //!
 //! Decided overnight, review: a screen capture delivers a frame only when the screen changes,
 //! so a still window gives one picture and a receiver that missed it, or asks for a keyframe,
-//! would see nothing. After 500 ms with no new frame the screen worker encodes its last picture
-//! again, which also answers any pending keyframe request.
+//! would see nothing and a receiver's frame rate would fall to the rate the screen changes.
+//! Whenever a frame interval (1/30 s) passes with no new frame, the screen worker encodes its
+//! last picture again, kept already converted, which also answers any pending keyframe request
+//! within one interval.
 //!
 //! Decided overnight, review: a video track's announced size is the size its encoder sends.
 //! Pictures are shrunk to fit the profile's cap with the aspect ratio kept, and every sent
@@ -49,7 +51,7 @@ use elementium_platform::call_media::{
     TransportStats, VideoTrackSource,
 };
 use elementium_platform::capture::{AudioFrameSink, VideoFrameSink};
-use elementium_types::{AudioFrame, PlaintextMedia, VideoFrame};
+use elementium_types::{AudioFrame, I420Frame, PlaintextMedia, VideoFrame};
 
 use super::controls::MediaTap;
 
@@ -88,8 +90,27 @@ struct VideoProfile {
     max_size: (u32, u32),
     bitrate_kbps: u32,
     max_framerate: u32,
-    /// When the source sends nothing for this long, the last picture is encoded again.
-    idle_repeat: Option<Duration>,
+    /// Encode the last picture again whenever a frame interval passes with no new one, so a
+    /// still source keeps its frame rate.
+    repeat_when_still: bool,
+}
+
+impl VideoProfile {
+    /// The time between two pictures at [`Self::max_framerate`].
+    fn frame_interval(&self) -> Duration {
+        Duration::from_secs(1)
+            .checked_div(self.max_framerate)
+            .unwrap_or(Duration::from_secs(1))
+    }
+
+    /// When a picture sent at `sent` is repeated if no new one comes; `None` for a track that
+    /// waits for its source.
+    fn next_repeat(&self, sent: Instant) -> Option<Instant> {
+        if !self.repeat_when_still {
+            return None;
+        }
+        sent.checked_add(self.frame_interval())
+    }
 }
 
 const CAMERA_VIDEO: VideoProfile = VideoProfile {
@@ -98,7 +119,7 @@ const CAMERA_VIDEO: VideoProfile = VideoProfile {
     max_size: (1280, 720),
     bitrate_kbps: 1_500,
     max_framerate: 30,
-    idle_repeat: None,
+    repeat_when_still: false,
 };
 
 const SCREEN_VIDEO: VideoProfile = VideoProfile {
@@ -109,9 +130,9 @@ const SCREEN_VIDEO: VideoProfile = VideoProfile {
     // The capture's own rate. Every picture it delivers is encoded; only a full queue drops.
     max_framerate: 30,
     // A screencast sends a frame only when something on screen changes, so a still window
-    // gives one picture. Repeating it lets a receiver that missed it, or asked for a keyframe,
-    // get a picture within half a second.
-    idle_repeat: Some(Duration::from_millis(500)),
+    // gives one picture. Repeating it keeps the receiver's frame rate steady, and a receiver
+    // that missed it, or asked for a keyframe, gets a picture within one frame interval.
+    repeat_when_still: true,
 };
 
 /// How one audio track is encoded.
@@ -439,6 +460,8 @@ struct VideoStage {
     profile: VideoProfile,
     encoder: Option<NegotiatedEncoder>,
     size: (u32, u32),
+    /// The last picture, converted and scaled, kept so a repeat skips the conversion.
+    picture: Option<I420Frame>,
     last_keyframe: Option<Instant>,
     /// A receiver asked for a keyframe and none has gone out since.
     keyframe_pending: bool,
@@ -465,6 +488,7 @@ impl VideoStage {
             profile,
             encoder: None,
             size: (0, 0),
+            picture: None,
             last_keyframe: None,
             keyframe_pending: false,
             keyframe_asks: 0,
@@ -534,6 +558,7 @@ impl VideoStage {
         }
         let mut picture = rgba_to_i420(frame.width, frame.height, &frame.data);
         let size = fit(self.profile.max_size, frame.width, frame.height);
+        self.picture = None;
         if size != (frame.width, frame.height) {
             let Some(scaled) = scale_i420(&picture, size.0, size.1) else {
                 out.failed = 1;
@@ -568,14 +593,41 @@ impl VideoStage {
                 }
             }
         }
+        self.picture = Some(picture);
+        self.encode_last(now, out)
+    }
+
+    /// Encodes the last picture again, as the next frame. Nothing when there is none.
+    fn repeat(&mut self, now: Instant, asked: bool) -> Encoded<(PlaintextMedia, bool)> {
+        self.note_ask(asked);
+        let out = Encoded {
+            packets: Vec::new(),
+            failed: 0,
+        };
+        if self.picture.is_none() {
+            return out;
+        }
+        self.encode_last(now, out)
+    }
+
+    /// Drops the last picture, so nothing is repeated until a new one arrives.
+    fn forget(&mut self) {
+        self.picture = None;
+    }
+
+    fn encode_last(
+        &mut self,
+        now: Instant,
+        mut out: Encoded<(PlaintextMedia, bool)>,
+    ) -> Encoded<(PlaintextMedia, bool)> {
         let keyframe = self.keyframe_wanted(now);
-        let Some(encoder) = self.encoder.as_mut() else {
+        let (Some(encoder), Some(picture)) = (self.encoder.as_mut(), self.picture.as_ref()) else {
             return out;
         };
         if keyframe {
             encoder.request_keyframe();
         }
-        match VideoEncoder::encode(encoder, &picture) {
+        match VideoEncoder::encode(encoder, picture) {
             Ok(frames) => {
                 out.packets
                     .extend(frames.into_iter().map(|f| (f.data, f.is_keyframe)));
@@ -624,30 +676,46 @@ fn run_video(
 ) {
     let counters = counters(shared);
     let mut stage = VideoStage::new(profile);
-    let mut last: Option<VideoFrame> = None;
+    // The newest picture not yet given to the encoder: one that came while no transport was
+    // bound is sent once one is, rather than lost until the screen next changes.
+    let mut unsent: Option<VideoFrame> = None;
+    // When the last picture is repeated if no new one has come. `None`: wait for a picture.
+    let mut repeat_at: Option<Instant> = None;
     loop {
-        let fresh = profile.idle_repeat.map_or_else(
+        let fresh = repeat_at.map_or_else(
             || queue.pop().map_or(Popped::Closed, Popped::Item),
-            |idle| queue.pop_within(idle),
+            |at| queue.pop_within(at.saturating_duration_since(Instant::now())),
         );
-        let frame = match fresh {
-            Popped::Item(frame) => last.insert(frame),
-            Popped::Idle => match last.as_mut() {
-                Some(frame) => frame,
-                None => continue,
-            },
+        match fresh {
+            Popped::Item(frame) => unsent = Some(frame),
+            Popped::Idle => {}
             Popped::Flushed => {
-                last = None;
+                unsent = None;
+                stage.forget();
+                repeat_at = None;
                 continue;
             }
             Popped::Closed => break,
-        };
+        }
+        let started = Instant::now();
         let Some(writer) = shared.writer() else {
-            bump(&counters.skipped_unbound);
+            if unsent.is_some() {
+                bump(&counters.skipped_unbound);
+            }
+            // Wake on the next picture, or on the next interval to look for a transport.
+            repeat_at = profile.next_repeat(started);
             continue;
         };
         let asked = writer.take_keyframe_request(stage.profile.track);
-        let out = stage.push(frame, Instant::now(), asked);
+        let out = match unsent.take() {
+            Some(frame) => stage.push(&frame, started, asked),
+            None => stage.repeat(started, asked),
+        };
+        // From when this picture started, so encode time does not slow the rate; never in the
+        // past, so a slow encode cannot queue a burst of catch-up repeats.
+        repeat_at = profile
+            .next_repeat(started)
+            .map(|at| at.max(Instant::now()));
         counters
             .encode_failures
             .fetch_add(out.failed, Ordering::Relaxed);
@@ -1217,9 +1285,60 @@ mod tests {
     }
 
     #[test]
-    fn a_still_screen_keeps_sending_its_last_picture() {
+    fn a_still_screen_keeps_sending_at_its_frame_rate() {
         let (_pipeline, recorder) = one_picture(TrackKind::Screen);
-        assert!(wait_for_packets(&recorder, 3), "no repeat while idle");
+        let before = lock(&recorder.written).len();
+        std::thread::sleep(Duration::from_secs(1));
+        let sent = lock(&recorder.written).len().saturating_sub(before);
+        // 30 a second, with room for a loaded test machine.
+        assert!(sent >= 20, "only {sent} pictures in a still second");
+    }
+
+    #[test]
+    fn a_still_screen_answers_a_keyframe_request_within_a_few_frames() {
+        let (_pipeline, recorder) = one_picture(TrackKind::Screen);
+        // Past the gap after the first keyframe, so the ask can be answered at once.
+        std::thread::sleep(MIN_KEYFRAME_GAP + Duration::from_millis(100));
+        let before = lock(&recorder.written).len();
+        recorder.keyframe_wanted.store(true, Ordering::Relaxed);
+        let asked = Instant::now();
+        let answered = loop {
+            let written = lock(&recorder.written).clone();
+            if written
+                .iter()
+                .skip(before)
+                .any(|(_, packet)| keyframe_size(packet).is_some())
+            {
+                break asked.elapsed();
+            }
+            assert!(asked.elapsed() < Duration::from_secs(5), "never answered");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert!(
+            answered < Duration::from_millis(200),
+            "answered after {answered:?}"
+        );
+    }
+
+    #[test]
+    fn a_repeat_sends_the_last_picture_again_and_nothing_before_one() {
+        let mut stage = VideoStage::new(SCREEN_VIDEO);
+        let start = Instant::now();
+        assert!(stage.repeat(start, false).packets.is_empty());
+        stage.push(&picture(64, 48), start, false);
+        let again = stage.repeat(start + Duration::from_millis(33), false);
+        assert!(
+            !again.packets.is_empty(),
+            "the last picture is not repeated"
+        );
+        stage.forget();
+        assert!(
+            stage
+                .repeat(start + Duration::from_millis(66), false)
+                .packets
+                .is_empty(),
+            "a forgotten picture is still repeated"
+        );
     }
 
     #[test]
@@ -1228,34 +1347,8 @@ mod tests {
         pipeline.share_ended();
         std::thread::sleep(Duration::from_millis(100));
         let settled = lock(&recorder.written).len();
-        std::thread::sleep(SCREEN_VIDEO.idle_repeat.unwrap() * 3);
+        std::thread::sleep(Duration::from_millis(300));
         assert_eq!(lock(&recorder.written).len(), settled, "still repeating");
-    }
-
-    #[test]
-    fn a_still_screen_answers_a_keyframe_request_without_a_new_frame() {
-        let (_pipeline, recorder) = one_picture(TrackKind::Screen);
-        let before = lock(&recorder.written).len();
-        recorder.keyframe_wanted.store(true, Ordering::Relaxed);
-        assert!(wait_for_packets(&recorder, before.saturating_add(1)));
-        let started = Instant::now();
-        while recorder.keyframe_wanted.load(Ordering::Relaxed)
-            && started.elapsed() < Duration::from_secs(5)
-        {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(
-            !recorder.keyframe_wanted.load(Ordering::Relaxed),
-            "request never taken"
-        );
-        let after = lock(&recorder.written).clone();
-        assert!(
-            after
-                .iter()
-                .skip(before)
-                .any(|(_, packet)| keyframe_size(packet).is_some()),
-            "no keyframe after the request"
-        );
     }
 
     #[test]
