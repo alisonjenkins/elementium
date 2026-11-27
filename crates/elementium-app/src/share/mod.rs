@@ -2,8 +2,10 @@
 
 use bevy::prelude::*;
 
+pub mod audio;
 pub mod indicator;
 pub mod picker;
+pub mod publish;
 
 /// Registers the share resources and systems. The systems arrive with US2.
 pub struct SharePlugin;

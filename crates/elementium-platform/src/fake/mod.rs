@@ -18,7 +18,7 @@ use crate::call_media::{
     MediaSession, ParticipantId, SessionError, SfuGrant, TrackId, TrackKind, TransportStats,
     UnsupportedMedia,
 };
-use crate::capture::{AudioFrameSink, CaptureHandle, VideoFrameSink};
+use crate::capture::{AudioFrameSink, CaptureEnd, CaptureHandle, VideoFrameSink};
 use crate::codec::{
     CodecCaps, CodecImpl, DecoderConfig, DecoderError, EncodedFrame, EncoderConfig, EncoderError,
     VideoCodec, VideoDecoder, VideoDecoderFactory, VideoEncoder, VideoEncoderFactory,
@@ -99,6 +99,9 @@ pub struct FakeScreenCapture {
     pub caps: ScreenCaptureCaps,
     pub pick: Script<PickError>,
     pub start: Script<CaptureStartError>,
+    /// Shared by every capture this backend starts; signal it to play the shared window
+    /// closing.
+    pub source_end: CaptureEnd,
 }
 
 impl Default for FakeScreenCapture {
@@ -111,6 +114,7 @@ impl Default for FakeScreenCapture {
             },
             pick: Script::default(),
             start: Script::default(),
+            source_end: CaptureEnd::default(),
         }
     }
 }
@@ -149,12 +153,13 @@ impl ScreenCaptureBackend for FakeScreenCapture {
         sink: VideoFrameSink,
     ) -> BoxFuture<'_, Result<CaptureHandle, CaptureStartError>> {
         let refusal = self.start.take();
+        let end = self.source_end.clone();
         Box::pin(async move {
             if let Some(error) = refusal {
                 return Err(error);
             }
             sink(video_frame());
-            Ok(running_handle())
+            Ok(running_handle().with_end(end))
         })
     }
 }

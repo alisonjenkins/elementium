@@ -85,6 +85,27 @@ fn screen_capture_refuses_pick_and_start() {
 }
 
 #[test]
+fn screen_capture_reports_its_source_ending() {
+    let fake = FakeScreenCapture::default();
+    let frames = Arc::new(AtomicUsize::new(0));
+    let source = ShareSource::Window {
+        id: "w".to_owned(),
+        title: "t".to_owned(),
+    };
+    let handle = block_on(fake.start(source, video_sink(&frames))).expect("start");
+    assert!(!handle.source_ended());
+
+    fake.source_end.signal();
+
+    assert!(handle.source_ended());
+}
+
+#[test]
+fn a_handle_without_an_end_flag_never_reports_the_source_gone() {
+    assert!(!CaptureHandle::new(|| Ok(())).source_ended());
+}
+
+#[test]
 fn screen_capture_without_capability_says_unsupported() {
     let fake = FakeScreenCapture {
         caps: ScreenCaptureCaps::default(),

@@ -1,5 +1,8 @@
 //! What every capture-style trait hands back: a stop handle and the sinks frames go to.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use elementium_types::{AudioFrame, VideoFrame};
 
 use crate::{BoxError, BoxFnOnce, MaybeSend, Sink};
@@ -20,6 +23,23 @@ pub enum CaptureStopError {
     },
 }
 
+/// Raised by a backend when what it captures goes away on its own (the shared window
+/// closed, the monitor was unplugged, the portal revoked the stream). Clones share the flag.
+#[derive(Debug, Clone, Default)]
+pub struct CaptureEnd(Arc<AtomicBool>);
+
+impl CaptureEnd {
+    /// Report that the source is gone. Safe to call from the backend's capture thread.
+    pub fn signal(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    #[must_use]
+    pub fn is_signalled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 /// A running capture. Dropping it stops the capture; [`CaptureHandle::stop`] stops it and
 /// reports whether that worked.
 ///
@@ -27,6 +47,7 @@ pub enum CaptureStopError {
 /// discarded (constitution I, `Drop` exception).
 pub struct CaptureHandle {
     stop: Option<BoxFnOnce<Result<(), CaptureStopError>>>,
+    end: Option<CaptureEnd>,
 }
 
 impl CaptureHandle {
@@ -34,7 +55,22 @@ impl CaptureHandle {
     pub fn new(stop: impl FnOnce() -> Result<(), CaptureStopError> + MaybeSend + 'static) -> Self {
         Self {
             stop: Some(Box::new(stop)),
+            end: None,
         }
+    }
+
+    /// Attach the flag the backend raises when the source ends by itself.
+    #[must_use]
+    pub fn with_end(mut self, end: CaptureEnd) -> Self {
+        self.end = Some(end);
+        self
+    }
+
+    /// Whether the backend reported the source gone. Always `false` for a backend that
+    /// never reports it.
+    #[must_use]
+    pub fn source_ended(&self) -> bool {
+        self.end.as_ref().is_some_and(CaptureEnd::is_signalled)
     }
 
     /// Stop the capture now.
@@ -61,6 +97,7 @@ impl std::fmt::Debug for CaptureHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CaptureHandle")
             .field("running", &self.stop.is_some())
+            .field("end", &self.end)
             .finish()
     }
 }
