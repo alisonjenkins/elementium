@@ -10,9 +10,11 @@
 
 use std::time::{Duration, Instant};
 
-use bevy::asset::AssetPlugin;
+use bevy::asset::{AssetPlugin, RenderAssetUsages};
+use bevy::ecs::message::MessageCursor;
 use bevy::math::Affine2;
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use elementium_app::call::CallJoinRequested;
 use elementium_app::call::controls::CallControlRequest;
 use elementium_app::call::owner::CallOwnerPlugin;
@@ -137,5 +139,74 @@ fn leaving_the_call_removes_the_tiles_and_their_quads() {
         run_until(&mut app, |w| w.query::<&VideoTile>().iter(w).count() == 0
             && w.query::<&Mesh3d>().iter(w).count() == 0),
         "tiles or quads outlived the call"
+    );
+}
+
+/// Whether `id` was modified since the cursor last read.
+fn material_modified(
+    app: &App,
+    cursor: &mut MessageCursor<AssetEvent<StandardMaterial>>,
+    id: AssetId<StandardMaterial>,
+) -> bool {
+    let messages = app
+        .world()
+        .resource::<Messages<AssetEvent<StandardMaterial>>>();
+    cursor
+        .read(messages)
+        .fold(false, |seen, event| seen | event.is_modified(id))
+}
+
+#[test]
+fn a_tile_whose_picture_changes_size_gets_its_material_refreshed_twice() {
+    let mut app = in_call();
+    let mut cursor = app
+        .world()
+        .resource::<Messages<AssetEvent<StandardMaterial>>>()
+        .get_cursor();
+    for _ in 0..4 {
+        app.update();
+    }
+    let world = app.world_mut();
+    let (image, material) = world
+        .query::<(&VideoTile, &MeshMaterial3d<StandardMaterial>)>()
+        .iter(world)
+        .map(|(tile, material)| (tile.image.clone(), material.0.id()))
+        .next()
+        .unwrap();
+    material_modified(&app, &mut cursor, material);
+    app.update();
+    assert!(
+        !material_modified(&app, &mut cursor, material),
+        "refreshed with no resize"
+    );
+    let resized = Image::new_fill(
+        Extent3d {
+            width: 64,
+            height: 36,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        &[10, 20, 30, 255],
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    *app.world_mut()
+        .resource_mut::<Assets<Image>>()
+        .get_mut(&image)
+        .unwrap() = resized;
+    app.update();
+    assert!(
+        material_modified(&app, &mut cursor, material),
+        "not refreshed on resize"
+    );
+    app.update();
+    assert!(
+        material_modified(&app, &mut cursor, material),
+        "not refreshed the frame after"
+    );
+    app.update();
+    assert!(
+        !material_modified(&app, &mut cursor, material),
+        "kept refreshing"
     );
 }

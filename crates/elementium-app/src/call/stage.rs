@@ -91,6 +91,7 @@ fn add_quads(
             MeshMaterial3d(material),
             Transform::default(),
             Visibility::default(),
+            ShownSize::default(),
         ));
     }
 }
@@ -135,6 +136,47 @@ fn lay_out(
     }
 }
 
+/// The picture size a tile's material was last refreshed for, and whether it owes one more
+/// refresh.
+#[derive(Component, Debug, Default)]
+struct ShownSize {
+    size: UVec2,
+    again: bool,
+}
+
+/// Marks a tile's material changed when its picture changes size.
+///
+/// A resized image gets a new GPU texture, but a material's bind group keeps the texture it was
+/// built with until the material itself changes, so the quad would stay on the black
+/// placeholder. The render world may prepare the material before the image in the same frame,
+/// so the material is touched again the frame after.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn refresh_resized(
+    images: Res<Assets<Image>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut tiles: Query<(
+        &VideoTile,
+        &MeshMaterial3d<StandardMaterial>,
+        &mut ShownSize,
+    )>,
+) {
+    for (tile, material, mut shown) in &mut tiles {
+        let size = images.get(&tile.image).map_or(UVec2::ZERO, Image::size);
+        let resized = shown.size != size;
+        if resized || shown.again {
+            // Only a mutable borrow of the asset counts as a change.
+            if let Some(touched) = materials.get_mut(&material.0) {
+                touched.into_inner();
+            }
+        }
+        if resized {
+            shown.size = size;
+        }
+        shown.again = resized;
+    }
+}
+
 /// Shows the tiles in the scene. Needs `Assets<Mesh>` and `Assets<StandardMaterial>`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct StagePlugin;
@@ -143,7 +185,9 @@ impl Plugin for StagePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            (add_quads, lay_out).chain().after(super::tiles::sync_tiles),
+            (add_quads, lay_out, refresh_resized)
+                .chain()
+                .after(super::tiles::upload_frames),
         );
     }
 }
