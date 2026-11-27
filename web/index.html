@@ -74,6 +74,7 @@ const line = document.getElementById("line");
 const notice = document.getElementById("notice");
 
 function fail(title, reasons) {
+  status.dataset.failed = "1";
   status.replaceChildren();
   const h1 = document.createElement("h1");
   h1.textContent = title;
@@ -155,6 +156,25 @@ if (!webgpu) {
         heading: "The app did not load",
         paragraphs: [message, "Reload the page. If it keeps failing, the browser console has the details."],
       }]);
+    }
+  }
+  // Bevy puts its canvas in the page as soon as its window opens. If none appears the app
+  // returned from start-up without running, and the page would sit on "Loading" for good.
+  if (!status.dataset.failed) {
+    const deadline = Date.now() + 5000;
+    while (!document.querySelector("canvas") && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (!document.querySelector("canvas")) {
+      fail("Elementium stopped before it opened", [{
+        heading: "The app exited during start-up",
+        paragraphs: [
+          "The app code loaded but ended before it created its window. The browser build is not finished, and its start-up can stop early for that reason.",
+          "The browser console may have more detail.",
+        ],
+      }]);
+    } else {
+      status.hidden = true;
     }
   }
 }
