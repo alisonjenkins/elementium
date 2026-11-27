@@ -1,9 +1,10 @@
 //! The panels' positions, checked against each other (no window, no GPU).
 
 use elementium_app::ui::layout::{
-    CALL_BAR, OVERLAY_Z, PARTICIPANTS, PASSPHRASE, RECOVERY, ROOM_LIST, SIGN_IN, STAGE, TIMELINE,
-    VERIFICATION, covered_from_top, fits_in_view, overlaps,
+    CALL_BAR, LOGO, OVERLAY_Z, PARTICIPANTS, PASSPHRASE, RECOVERY, ROOM_LIST, SIGN_IN, SIGNED_OUT,
+    STAGE, TIMELINE, VERIFICATION, covered_from_top, fit_scale, fits_in_view, fitted, overlaps,
 };
+use elementium_app::ui::panel::PanelSpec;
 
 /// A 16:9 window, the narrowest the layout promises to fit.
 const ASPECT: f32 = 16.0 / 9.0;
@@ -101,4 +102,74 @@ fn a_panel_over_the_foot_of_another_hides_none_of_its_top() {
     // The participant list covers the foot of the room list, which needs no room at the top.
     assert!(overlaps(&ROOM_LIST, &PARTICIPANTS));
     assert!(covered_from_top(&ROOM_LIST, &PARTICIPANTS).abs() < f32::EPSILON);
+}
+
+/// The spec a panel ends up with once its group is scaled.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+fn scaled(spec: &PanelSpec, scale: f32) -> PanelSpec {
+    PanelSpec {
+        world: spec.world * scale,
+        transform: fitted(spec, scale),
+        ..*spec
+    }
+}
+
+#[test]
+fn the_logo_sits_above_the_sign_in_panel_without_covering_it() {
+    assert!(!overlaps(&LOGO, &SIGN_IN));
+    const { assert!(LOGO.transform.translation.y > SIGN_IN.transform.translation.y) };
+}
+
+#[test]
+fn the_signed_out_screen_fits_any_window_from_tall_to_ultrawide() {
+    for tenths in 4..=40 {
+        let aspect = f32::from(u8::try_from(tenths).unwrap_or(u8::MAX)) / 10.0;
+        let scale = fit_scale(&SIGNED_OUT, aspect);
+        for spec in SIGNED_OUT {
+            assert!(
+                fits_in_view(&scaled(&spec, scale), aspect),
+                "cut off at aspect {aspect} (scale {scale})"
+            );
+        }
+        assert!(!overlaps(&scaled(&LOGO, scale), &scaled(&SIGN_IN, scale)));
+    }
+}
+
+#[test]
+fn a_wide_window_keeps_the_design_size_and_a_tall_one_shrinks() {
+    assert!((fit_scale(&SIGNED_OUT, ASPECT) - 1.0).abs() < f32::EPSILON);
+    let portrait = fit_scale(&SIGNED_OUT, 9.0 / 16.0);
+    assert!(portrait < 0.7, "portrait scale {portrait}");
+    assert!(portrait > 0.3, "portrait scale {portrait}");
+}
+
+#[test]
+fn the_fitted_group_uses_most_of_a_narrow_window() {
+    let aspect = 0.6;
+    let scale = fit_scale(&SIGNED_OUT, aspect);
+    let grown = scale * 1.1;
+    assert!(
+        SIGNED_OUT
+            .iter()
+            .any(|spec| !fits_in_view(&scaled(spec, grown), aspect)),
+        "scale {scale} leaves room to spare"
+    );
+}
+
+#[test]
+fn fitting_keeps_each_panel_on_its_own_plane() {
+    let moved = fitted(&LOGO, 0.5);
+    assert!((moved.translation.z - LOGO.transform.translation.z).abs() < f32::EPSILON);
+    assert!(
+        LOGO.transform
+            .translation
+            .y
+            .mul_add(-0.5, moved.translation.y)
+            .abs()
+            < 1e-6
+    );
+    assert!((moved.scale.x - 0.5).abs() < f32::EPSILON);
 }
