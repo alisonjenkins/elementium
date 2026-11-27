@@ -298,6 +298,10 @@ impl<B: MediaSession> MediaSession for Traced<B> {
     fn take_unsupported_media(&self) -> Vec<UnsupportedMedia> {
         self.inner.take_unsupported_media()
     }
+
+    fn media_writer(&self) -> Option<std::sync::Arc<dyn crate::call_media::MediaWriter>> {
+        self.inner.media_writer()
+    }
 }
 
 impl<B: CallMediaBackend> CallMediaBackend for Traced<B> {

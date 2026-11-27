@@ -456,3 +456,21 @@ fn call_media_frames_reach_the_slot_of_their_track_and_only_the_newest_is_kept()
     assert!(!fake.push_frame(&unknown, frame_of(3)));
     assert!(session.frame_slot(&unknown).is_none());
 }
+
+#[test]
+fn call_media_writer_records_what_is_written_per_track() {
+    let fake = FakeCallMedia::default();
+    let session = block_on(fake.connect(grant())).ok().unwrap();
+    let writer = session.media_writer().expect("the fake takes frames");
+
+    let media = |bytes: Vec<u8>| elementium_types::PlaintextMedia::from_encoder(bytes);
+    writer
+        .write(TrackKind::Microphone, media(vec![1, 2, 3]))
+        .unwrap();
+    writer.write(TrackKind::Camera, media(vec![9; 40])).unwrap();
+
+    assert_eq!(
+        fake.written(),
+        vec![(TrackKind::Microphone, 3), (TrackKind::Camera, 40)]
+    );
+}
