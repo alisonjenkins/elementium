@@ -74,6 +74,8 @@ pub enum ShareEnd {
     UserStopped,
     /// The shared window closed or the monitor went away.
     SourceGone,
+    /// A reconnect could not publish the screen track again.
+    ReconnectLost,
 }
 
 impl ShareEnd {
@@ -81,6 +83,7 @@ impl ShareEnd {
         match self {
             Self::UserStopped => "user_stopped",
             Self::SourceGone => "source_gone",
+            Self::ReconnectLost => "reconnect_lost",
         }
     }
 }
@@ -185,6 +188,20 @@ impl ScreenShare {
     /// Tie the share's audio to the share: [`Self::stop`] stops it too.
     pub fn attach_audio(&mut self, audio: ShareAudio) {
         self.audio = Some(audio);
+    }
+
+    /// Stop the share's audio alone and leave the picture running. Nothing to do without audio.
+    ///
+    /// # Errors
+    /// [`ShareAudioStopError`] as [`ShareAudio::stop`].
+    pub async fn stop_audio<T: ShareTransport>(
+        &mut self,
+        transport: &mut T,
+    ) -> Result<(), ShareAudioStopError> {
+        match self.audio.take() {
+            Some(audio) => audio.stop(transport).await,
+            None => Ok(()),
+        }
     }
 
     #[must_use]

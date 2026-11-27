@@ -188,6 +188,8 @@ pub struct CallSession<M, G, S> {
     /// by the attempt that succeeds.
     to_republish: Vec<TrackKind>,
     to_resubscribe: Vec<(ParticipantId, TrackKind)>,
+    /// Tracks the last successful reconnect could not publish again, until taken.
+    republish_failed: Vec<TrackKind>,
     /// Latest key per participant and index, kept so a later media session can be given them.
     frame_keys: Mutex<Vec<StoredKey>>,
     leave_failures: Vec<LeaveFailure>,
@@ -215,6 +217,7 @@ where
             subscribed: Vec::new(),
             to_republish: Vec::new(),
             to_resubscribe: Vec::new(),
+            republish_failed: Vec::new(),
             frame_keys: Mutex::new(Vec::new()),
             leave_failures: Vec::new(),
         }
@@ -235,6 +238,12 @@ where
     #[must_use]
     pub fn published(&self) -> &[(TrackKind, TrackId)] {
         &self.published
+    }
+
+    /// The tracks the last reconnect could not publish again, so the owner of a track can end
+    /// what depended on it. Empty once taken.
+    pub fn take_republish_failed(&mut self) -> Vec<TrackKind> {
+        std::mem::take(&mut self.republish_failed)
     }
 
     /// Remote tracks subscribed to right now.
@@ -641,9 +650,11 @@ where
             return CallEvent::ReconnectFailed;
         }
         self.install_stored_keys();
+        self.republish_failed.clear();
         for kind in std::mem::take(&mut self.to_republish) {
             if let Err(error) = self.publish(kind).await {
                 tracing::warn!(call_id = %self.call_id, ?kind, %error, "reconnect: republishing failed; call continues without it");
+                self.republish_failed.push(kind);
             }
         }
         for (participant, kind) in std::mem::take(&mut self.to_resubscribe) {

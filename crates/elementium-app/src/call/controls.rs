@@ -225,6 +225,43 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
         self.share.replace(share)
     }
 
+    /// Ends what a reconnect could not put back: without the screen track the whole share ends,
+    /// without only its audio the picture goes on. The end is reported in
+    /// [`ControlsStatus::screen_error`]. Returns whether anything ended.
+    pub async fn end_share_if_not_restored<M, G, S>(
+        &mut self,
+        session: &mut CallSession<M, G, S>,
+    ) -> bool
+    where
+        M: CallMediaBackend,
+        G: SfuGrantProvider,
+        S: MembershipPort,
+    {
+        let failed = session.take_republish_failed();
+        let Some(share) = self.share.as_mut() else {
+            return false;
+        };
+        if failed.contains(&TrackKind::Screen) {
+            self.stop_share(session, ShareEnd::ReconnectLost).await;
+            self.screen_error = Some(
+                "the screen share ended: it could not be restored after reconnecting".to_owned(),
+            );
+            return true;
+        }
+        if failed.contains(&TrackKind::ScreenAudio) && share.audio().is_some() {
+            if let Err(error) = share.stop_audio(session).await {
+                tracing::warn!(%error, "the share audio did not stop cleanly");
+            }
+            self.indicator.audio_ended();
+            self.screen_error = Some(
+                "the screen share continues without audio: it could not be restored after reconnecting"
+                    .to_owned(),
+            );
+            return true;
+        }
+        false
+    }
+
     /// Ends the share if its source has gone (the window closed, the portal session or the
     /// `PipeWire` stream ended): stops the capture and unpublishes the screen tracks, and the
     /// call stays up. Returns whether a share ended, so the caller can report.
