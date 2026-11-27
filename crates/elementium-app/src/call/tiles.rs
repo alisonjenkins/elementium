@@ -49,6 +49,18 @@ impl TileRoster {
     pub fn tracks(&self) -> &[TileTrack] {
         &self.0
     }
+
+    /// Whether `tracks` is the roster already: same tracks, in order, on the same slots.
+    #[must_use]
+    pub fn matches(&self, tracks: &[TileTrack]) -> bool {
+        self.0.len() == tracks.len()
+            && self.0.iter().zip(tracks).all(|(a, b)| {
+                a.track_id == b.track_id
+                    && a.kind == b.kind
+                    && a.participant == b.participant
+                    && a.slot.is_same_slot(&b.slot)
+            })
+    }
 }
 
 const fn is_video(kind: TrackKind) -> bool {
