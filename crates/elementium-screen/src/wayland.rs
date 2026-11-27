@@ -163,15 +163,25 @@ pub struct WaylandScreenBackend {
     pending: std::sync::Mutex<std::collections::HashMap<u32, crate::share::ShareSession>>,
 }
 
-/// Whether the capture stream's state means the source ended, and why.
+/// Whether the capture ended by itself, and why.
 ///
-/// The stream goes to its error state when the compositor or portal tears the source down
-/// (window closed, session revoked). That is the only end signal the capture layer reports;
-/// the portal session's `Closed` signal is not observed. Decided overnight, review.
+/// `stream_failed` covers the `PipeWire` stream erroring or dropping to `Unconnected`;
+/// `portal_closed` is the portal session's `Closed` signal. A stop we asked for ends both the
+/// stream and the session, so once `stop_requested` is set nothing counts as the source
+/// ending. Decided overnight, review: the stream is checked first, so when both are set the
+/// reason is `StreamFailed`.
 #[must_use]
-const fn end_reason(stream_failed: bool) -> Option<EndReason> {
-    if stream_failed {
+const fn end_reason(
+    stream_failed: bool,
+    portal_closed: bool,
+    stop_requested: bool,
+) -> Option<EndReason> {
+    if stop_requested {
+        None
+    } else if stream_failed {
         Some(EndReason::StreamFailed)
+    } else if portal_closed {
+        Some(EndReason::PortalSessionClosed)
     } else {
         None
     }
@@ -288,11 +298,35 @@ impl elementium_platform::ScreenCaptureBackend for WaylandScreenBackend {
             let pump_running = Arc::clone(&running);
             let end = elementium_platform::CaptureEnd::default();
             let pump_end = end.clone();
+
+            // The watcher notices the portal's `Closed` and closes the session on stop; the
+            // pump below turns the flag into the end signal, so one place decides.
+            let portal_closed = Arc::new(AtomicBool::new(false));
+            let pump_portal_closed = Arc::clone(&portal_closed);
+            let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+            // Closing the portal session is async; hand it to the runtime `start` ran on.
+            let watcher = match tokio::runtime::Handle::try_current() {
+                Ok(runtime) => {
+                    runtime.spawn(session.watch_for_close(portal_closed, stop_rx));
+                    None
+                }
+                // No runtime to await on: `ShareSession`'s `Drop` logs that it cannot, and
+                // the portal's `Closed` signal goes unobserved (the stream still reports).
+                Err(_) => Some(session),
+            };
+
             std::thread::Builder::new()
                 .name("wayland-screencast".to_owned())
                 .spawn(move || {
                     while pump_running.load(Ordering::SeqCst) {
-                        if let Some(reason) = end_reason(capture.failed()) {
+                        let reason = end_reason(
+                            capture.failed(),
+                            pump_portal_closed.load(Ordering::Acquire),
+                            // Re-read so a stop that raced the loop check is not reported
+                            // as the source ending.
+                            !pump_running.load(Ordering::SeqCst),
+                        );
+                        if let Some(reason) = reason {
                             crate::source_end::signal(&pump_end, reason);
                             break;
                         }
@@ -309,17 +343,11 @@ impl elementium_platform::ScreenCaptureBackend for WaylandScreenBackend {
                     source: Box::new(e),
                 })?;
 
-            // Closing the portal session is async; hand it to the runtime `start` ran on.
-            let runtime = tokio::runtime::Handle::try_current().ok();
             Ok(elementium_platform::CaptureHandle::new(move || {
                 running.store(false, Ordering::SeqCst);
-                match runtime {
-                    Some(runtime) => {
-                        runtime.spawn(session.close());
-                    }
-                    // No runtime to await on: `ShareSession`'s `Drop` logs that it cannot.
-                    None => drop(session),
-                }
+                // A send error means the watcher already ended because the portal closed.
+                let _ = stop_tx.send(());
+                drop(watcher);
                 Ok(())
             })
             .with_end(end))
@@ -340,9 +368,24 @@ mod tests {
     }
 
     #[test]
-    fn only_a_failed_stream_ends_the_source() {
-        assert_eq!(end_reason(false), None);
-        assert_eq!(end_reason(true), Some(EndReason::StreamFailed));
+    fn a_failed_stream_or_closed_portal_session_ends_the_source() {
+        assert_eq!(end_reason(false, false, false), None);
+        assert_eq!(
+            end_reason(true, false, false),
+            Some(EndReason::StreamFailed)
+        );
+        assert_eq!(
+            end_reason(false, true, false),
+            Some(EndReason::PortalSessionClosed)
+        );
+        assert_eq!(end_reason(true, true, false), Some(EndReason::StreamFailed));
+    }
+
+    #[test]
+    fn a_stop_we_requested_never_reads_as_the_source_ending() {
+        assert_eq!(end_reason(true, false, true), None);
+        assert_eq!(end_reason(false, true, true), None);
+        assert_eq!(end_reason(true, true, true), None);
     }
 
     #[test]

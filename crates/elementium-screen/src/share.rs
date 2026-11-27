@@ -190,6 +190,79 @@ impl ShareSession {
     }
 }
 
+impl ShareSession {
+    /// Hold the session until the share ends, raising `closed` if the portal ends it first.
+    ///
+    /// Returns when the portal's `Closed` signal arrives (the user chose "stop sharing"), or
+    /// when `stop` fires or its sender is dropped, in which case the session is closed the
+    /// usual way. A backend with no portal session just waits for `stop`.
+    pub async fn watch_for_close(
+        mut self,
+        closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        stop: tokio::sync::oneshot::Receiver<()>,
+    ) {
+        #[cfg(target_os = "linux")]
+        if self.watch_portal_closed(&closed, stop).await {
+            return;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (&closed, stop);
+        self.close().await;
+    }
+
+    /// Wait for the portal's `Closed` signal or for `stop`. `true` when the portal closed the
+    /// session (nothing left to close), `false` when `stop` ended the wait.
+    #[cfg(target_os = "linux")]
+    async fn watch_portal_closed(
+        &mut self,
+        closed: &std::sync::atomic::AtomicBool,
+        stop: tokio::sync::oneshot::Receiver<()>,
+    ) -> bool {
+        use futures_util::StreamExt as _;
+        use futures_util::future::{Either, select};
+
+        let Some(portal) = self.portal.as_ref() else {
+            // The result carries no information: the sender firing or dropping both mean stop.
+            let _ = stop.await;
+            return false;
+        };
+        let stream = match portal.session.receive_closed().await {
+            Ok(stream) => stream,
+            Err(e) => {
+                tracing::warn!(
+                    source = ?self.source,
+                    reason = %e,
+                    "could not subscribe to the portal session's Closed signal; a stop-sharing \
+                     click will not be noticed"
+                );
+                let _ = stop.await;
+                return false;
+            }
+        };
+        let portal_closed = {
+            let mut stream = std::pin::pin!(stream);
+            let signal = std::pin::pin!(stream.next());
+            match select(signal, stop).await {
+                Either::Left((Some(_), _)) => true,
+                // Decided overnight, review: a stream that ends without a signal (the bus
+                // connection went away) is not read as the portal closing the share.
+                Either::Left((None, stop)) => {
+                    let _ = stop.await;
+                    false
+                }
+                Either::Right(_) => false,
+            }
+        };
+        if portal_closed {
+            tracing::info!(source = ?self.source, "screencast portal session closed by the portal");
+            closed.store(true, std::sync::atomic::Ordering::Release);
+            // The portal already ended it; closing again would only log a failure.
+            self.portal = None;
+        }
+        portal_closed
+    }
+}
+
 #[cfg(target_os = "linux")]
 impl Drop for ShareSession {
     fn drop(&mut self) {
