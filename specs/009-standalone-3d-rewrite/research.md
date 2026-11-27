@@ -754,10 +754,11 @@ stub (not A/B tested). That is just over the 3 s budget; the next step is to mea
 `scripts/build-slot.sh` (`just build-slot <log> <cmd>`). It allows 4 builds at once (was 2),
 starts a build only with 12 GiB RAM available (a margin chosen, not measured per build),
 and kills a build's process group when `/home` falls under 1.5 GiB. Under 40 GiB free it
-first runs `scripts/clean-merged-worktrees.sh`, which deletes `target/` of worktrees that
-are merged, clean, unlocked and idle for an hour; it waits only under 15 GiB, so a full
-cache cannot stall the night. Removing the worktree itself stays opt-in
-(`--remove-worktree`). On a 61 GiB machine the RAM gate, not the slot count, is the usual
+first runs `scripts/clean-merged-worktrees.sh`, which removes worktrees that are merged,
+clean, unlocked, unprotected and idle for an hour, with their `target/`; it waits only
+under 15 GiB, so a full cache cannot stall the night. Removing the worktree, not only its
+`target/`, became the default on 2026-11-27 at Alison's OK; `--keep-worktree` keeps it.
+Branches are kept. On a 61 GiB machine the RAM gate, not the slot count, is the usual
 limit: about 3 builds alongside a desktop session. sccache (from `~/.cargo/config.toml`,
 20 GiB cap, outside this repo) is passed on as `RUSTC_WRAPPER` because builds with an
 isolated `HOME` do not read that file. Its Rust hit rate was 30% at the time; sccache does
