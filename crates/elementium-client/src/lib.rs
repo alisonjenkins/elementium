@@ -25,6 +25,8 @@ pub mod recovery;
 mod rooms;
 mod session;
 mod timeline;
+#[cfg(not(target_arch = "wasm32"))]
+mod to_device;
 pub mod verification;
 
 pub use auth::{
@@ -50,6 +52,8 @@ pub use timeline::{
     TimelineItem, TimelineSender, Trust, UtdReason, map_content, map_send_state, map_timeline_item,
     map_trust, map_utd_reason,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use to_device::{CallKeyFeed, ClientToDevice, ReceivedToDevice};
 pub use verification::{IncomingRequests, StateStream, VerificationHandle, VerificationState};
 
 /// Where the client keeps its state.

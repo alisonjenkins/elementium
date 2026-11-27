@@ -136,6 +136,7 @@ fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> P
         user_id,
         device_id,
         http,
+        ..
     } = account;
     let id = CorrelationId::default();
     let grants = SelectingGrant::new(
