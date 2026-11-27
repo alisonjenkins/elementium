@@ -155,6 +155,7 @@ const fn logs(count: u64) -> bool {
 struct Queue<T> {
     items: VecDeque<T>,
     closed: bool,
+    flushed: bool,
 }
 
 /// What [`DropOldest::pop_within`] got.
@@ -163,6 +164,8 @@ pub enum Popped<T> {
     Item(T),
     /// Nothing arrived in time.
     Idle,
+    /// [`DropOldest::flush`] ran since the last pop: what came before is stale.
+    Flushed,
     /// The queue was closed.
     Closed,
 }
@@ -182,6 +185,7 @@ impl<T> DropOldest<T> {
             state: Mutex::new(Queue {
                 items: VecDeque::new(),
                 closed: false,
+                flushed: false,
             }),
             ready: Condvar::new(),
             capacity: capacity.max(1),
@@ -228,6 +232,9 @@ impl<T> DropOldest<T> {
             if state.closed {
                 return Popped::Closed;
             }
+            if std::mem::take(&mut state.flushed) {
+                return Popped::Flushed;
+            }
             if let Some(item) = state.items.pop_front() {
                 return Popped::Item(item);
             }
@@ -241,6 +248,15 @@ impl<T> DropOldest<T> {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
+    }
+
+    /// Discards what is queued and tells a timed pop, once, that the source ended.
+    pub fn flush(&self) {
+        let mut state = lock(&self.state);
+        state.items.clear();
+        state.flushed = true;
+        drop(state);
+        self.ready.notify_all();
     }
 
     /// Discards what is queued and wakes the consumer with `None`.
@@ -639,6 +655,10 @@ fn run_video(
                 Some(frame) => frame,
                 None => continue,
             },
+            Popped::Flushed => {
+                last = None;
+                continue;
+            }
             Popped::Closed => break,
         };
         let Some(writer) = shared.writer() else {
@@ -882,6 +902,10 @@ impl MediaTap for MediaPipeline {
         *slot = writer;
     }
 
+    fn share_ended(&self) {
+        self.screen.flush();
+    }
+
     fn add_stats(&self, stats: &mut TransportStats) {
         let shared = &self.shared;
         stats.outbound_video.extend(video_stats(
@@ -948,6 +972,17 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_millis(30));
         queue.close();
         assert_eq!(queue.pop_within(Duration::from_secs(5)), Popped::Closed);
+    }
+
+    #[test]
+    fn a_flush_drops_the_queue_and_is_reported_once() {
+        let queue = DropOldest::new(2);
+        queue.push(7);
+        queue.flush();
+        assert_eq!(queue.pop_within(Duration::from_millis(10)), Popped::Flushed);
+        assert_eq!(queue.pop_within(Duration::from_millis(10)), Popped::Idle);
+        queue.push(8);
+        assert_eq!(queue.pop_within(Duration::from_millis(10)), Popped::Item(8));
     }
 
     #[test]
@@ -1223,6 +1258,16 @@ mod tests {
     fn a_still_screen_keeps_sending_its_last_picture() {
         let (_pipeline, recorder) = one_picture(TrackKind::Screen);
         assert!(wait_for_packets(&recorder, 3), "no repeat while idle");
+    }
+
+    #[test]
+    fn an_ended_share_stops_repeating_its_last_picture() {
+        let (pipeline, recorder) = one_picture(TrackKind::Screen);
+        pipeline.share_ended();
+        std::thread::sleep(Duration::from_millis(100));
+        let settled = lock(&recorder.written).len();
+        std::thread::sleep(SCREEN_VIDEO.idle_repeat.unwrap() * 3);
+        assert_eq!(lock(&recorder.written).len(), settled, "still repeating");
     }
 
     #[test]

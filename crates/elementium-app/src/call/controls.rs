@@ -123,6 +123,9 @@ pub trait MediaTap: Send + Sync {
 
     /// Add the outbound counters the pipeline keeps to `stats`.
     fn add_stats(&self, stats: &mut TransportStats);
+
+    /// The screen share stopped: forget its last picture so it is not sent again.
+    fn share_ended(&self) {}
 }
 
 /// The platform's screen capture and the audio that goes with it.
@@ -289,6 +292,9 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             && let Err(error) = share.stop(session, reason).await
         {
             tracing::warn!(%error, ?reason, "the screen share did not stop cleanly");
+        }
+        if let Some(tap) = &self.media {
+            tap.share_ended();
         }
     }
 
