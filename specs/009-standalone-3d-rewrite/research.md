@@ -974,6 +974,25 @@ Decision (2026-11-25): **both, preferring delegated.**
   until then the fake defines it, and the selection test is re-checked at each R15
   review.
 
+**Delegated path shapes (decided overnight, review).** No capture or fixture holds these,
+and I did not check the MSC texts, so all of it is [unverified]. The code is
+crates/elementium-matrixrtc/src/sfu_grant/delegated.rs; the fake-homeserver tests pin it.
+
+- Discovery: authenticated `GET {hs}/_matrix/client/unstable/org.matrix.msc4519/rtc/transports`,
+  reply `{"rtc_transports":[{"type":"livekit","livekit_service_url":"..."}]}` (the MSC4143
+  shape reused). The first `livekit` entry wins.
+- Token: authenticated `POST {hs}/_matrix/client/unstable/io.element.msc4195/rtc/livekit/get_token`,
+  body `{"room_id","device_id","livekit_service_url"}`, reply `{"url","jwt"}`. The prefix is
+  the one the capture saw on `delegate_delayed_leave` (`A[126]`); the `get_token` name and
+  all bodies are guesses.
+- Delayed leave: authenticated `POST .../rtc/livekit/delegate_delayed_leave` (path from
+  `A[126]`), body `{"room_id","device_id","delay_id"}`. It is a method on `DelegatedGrant`,
+  not on the T103 trait, because it needs the MSC4140 `delay_id` from membership.
+- "Advertised" means: discovery answers 2xx with a `livekit` transport and neither step
+  answers 404. A 404 (Synapse's answer in the capture) or no `livekit` entry maps to
+  `SfuGrantError::NotAdvertised`, which T180 reads as "fall back to legacy". Other failures
+  are `ServiceRequest` with the status, and T177 decides whether they fall back.
+
 **Rationale**: constitution VII. MatrixRTC moved in October 2026: MSC4143 was rewritten
 around slots and sticky membership, and the standalone JWT endpoints became legacy. A
 client written against last year's shapes would join rooms Element Call no longer sees.
