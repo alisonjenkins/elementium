@@ -3,9 +3,10 @@
 use bevy::prelude::*;
 use bevy::ui::UiTargetCamera;
 
-use super::{CallBarAction, CallBarNotice, view_model};
+use super::{CallBarAction, CallBarNotice, join_hint, view_model};
 use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
+use crate::client_bridge::RoomOpenState;
 use crate::share::indicator::{ShareIndicator, ShareIndicatorState};
 use crate::ui::layout;
 use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel};
@@ -18,6 +19,7 @@ const OFF: Color = Color::srgb(0.2, 0.2, 0.28);
 const ON: Color = Color::srgb(0.18, 0.45, 0.3);
 const LEAVE: Color = Color::srgb(0.6, 0.2, 0.2);
 const SHARE_LINE: Color = Color::srgb(0.6, 0.72, 1.0);
+const JOIN_LINE: Color = Color::srgb(0.7, 0.9, 0.75);
 const NOTICE_LINE: Color = Color::srgb(1.0, 0.6, 0.5);
 
 #[derive(Component)]
@@ -32,6 +34,9 @@ struct IndicatorText;
 #[derive(Component)]
 struct NoticeText;
 
+#[derive(Component)]
+struct JoinHintText;
+
 /// The call bar's view. Needs the render plugins.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CallBarViewPlugin;
@@ -39,7 +44,10 @@ pub struct CallBarViewPlugin;
 impl Plugin for CallBarViewPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
-            .add_systems(Update, (show_buttons, show_lines, show_when_in_call));
+            .add_systems(
+                Update,
+                (show_buttons, show_lines, show_join_hint, show_when_in_call),
+            );
     }
 }
 
@@ -110,6 +118,12 @@ fn spawn_view(
         },
         ChildOf(root),
         children![
+            (
+                Text::new(""),
+                font(BUTTON_FONT),
+                TextColor(JOIN_LINE),
+                JoinHintText
+            ),
             (
                 Text::new(""),
                 font(LINE_FONT),
@@ -184,12 +198,27 @@ fn show_lines(
 
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
+fn show_join_hint(
+    call: Res<CallStatus>,
+    room: Res<RoomOpenState>,
+    mut hint: Single<&mut Text, With<JoinHintText>>,
+) {
+    if call.is_changed() || room.is_changed() {
+        join_hint(&call, &room)
+            .unwrap_or_default()
+            .clone_into(&mut hint.0);
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
 fn show_when_in_call(
     call: Res<CallStatus>,
+    room: Res<RoomOpenState>,
     controls: Res<ControlsStatus>,
     mut quads: Query<&mut Visibility, (With<CallBarQuad>, With<PanelQuad>)>,
 ) {
-    let wanted = if view_model(&call, &controls).is_some() {
+    let wanted = if view_model(&call, &controls).is_some() || join_hint(&call, &room).is_some() {
         Visibility::Inherited
     } else {
         Visibility::Hidden

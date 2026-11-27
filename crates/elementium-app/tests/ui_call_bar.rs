@@ -6,14 +6,16 @@
 
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
-use elementium_app::call::CallStatus;
 use elementium_app::call::controls::{CallControlRequest, ControlsStatus};
 use elementium_app::call::state::{CallState, JoiningProgress};
+use elementium_app::call::{CallJoinRequested, CallStatus};
+use elementium_app::client_bridge::RoomOpenState;
+use elementium_app::client_port::OpenedRoom;
 use elementium_app::share::indicator::{
     AudioIndicator, ShareIndicator, ShareIndicatorState, VideoIndicator,
 };
 use elementium_app::ui::call_bar::{
-    CallBarAction, CallBarNotice, CallBarPlugin, NOTICE_FOR, view_model,
+    CallBarAction, CallBarNotice, CallBarPlugin, JOIN_KEY, NOTICE_FOR, join_hint, view_model,
 };
 
 #[derive(Resource, Default)]
@@ -276,4 +278,84 @@ fn a_failed_share_start_is_shown_then_goes() {
         app.update();
     }
     assert_eq!(notice(&app), None, "gone after {NOTICE_FOR:?}");
+}
+
+#[derive(Resource, Default)]
+struct Joins(Vec<CallJoinRequested>);
+
+fn collect_joins(mut joins: MessageReader<CallJoinRequested>, mut sent: ResMut<Joins>) {
+    sent.0.extend(joins.read().cloned());
+}
+
+fn open_room(app: &mut App, room_id: &str) {
+    *app.world_mut().resource_mut::<RoomOpenState>() = RoomOpenState::Open(OpenedRoom {
+        room_id: room_id.to_owned(),
+    });
+    app.update();
+}
+
+fn joins_in(state: CallState) -> App {
+    let mut app = app_in(state);
+    app.init_resource::<Joins>()
+        .add_systems(Update, collect_joins);
+    app
+}
+
+fn join_keys(app: &mut App) -> Vec<CallJoinRequested> {
+    tap(app, &[KeyCode::ControlLeft, KeyCode::ShiftLeft, JOIN_KEY]);
+    std::mem::take(&mut app.world_mut().resource_mut::<Joins>().0)
+}
+
+fn hint(app: &App) -> Option<&'static str> {
+    join_hint(
+        app.world().resource::<CallStatus>(),
+        app.world().resource::<RoomOpenState>(),
+    )
+}
+
+#[test]
+fn the_join_shortcut_asks_to_join_the_open_room() {
+    let mut app = joins_in(CallState::Idle);
+    open_room(&mut app, "!open:example.test");
+    assert_eq!(
+        join_keys(&mut app),
+        vec![CallJoinRequested {
+            room_id: "!open:example.test".to_owned()
+        }]
+    );
+    // Without Ctrl and Shift the letter does nothing.
+    tap(&mut app, &[JOIN_KEY]);
+    assert!(app.world().resource::<Joins>().0.is_empty());
+}
+
+#[test]
+fn the_join_shortcut_sends_nothing_without_an_open_room() {
+    let mut app = joins_in(CallState::Idle);
+    assert_eq!(join_keys(&mut app), vec![]);
+    *app.world_mut().resource_mut::<RoomOpenState>() = RoomOpenState::Opening {
+        room_id: "!opening:example.test".to_owned(),
+    };
+    assert_eq!(join_keys(&mut app), vec![]);
+}
+
+#[test]
+fn the_join_shortcut_sends_nothing_while_a_call_is_held() {
+    for state in [
+        CallState::Joining(JoiningProgress::default()),
+        CallState::Connected,
+    ] {
+        let mut app = joins_in(state);
+        open_room(&mut app, "!open:example.test");
+        assert_eq!(join_keys(&mut app), vec![]);
+    }
+}
+
+#[test]
+fn the_join_hint_shows_only_with_an_open_room_and_no_call() {
+    let mut app = joins_in(CallState::Idle);
+    assert_eq!(hint(&app), None, "no room is open");
+    open_room(&mut app, "!open:example.test");
+    assert_eq!(hint(&app), Some("Join call (Ctrl+Shift+J)"));
+    app.world_mut().resource_mut::<CallStatus>().state = CallState::Connected;
+    assert_eq!(hint(&app), None, "the call bar replaces it");
 }

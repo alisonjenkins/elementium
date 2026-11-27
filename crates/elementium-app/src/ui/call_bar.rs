@@ -10,6 +10,10 @@
 //! Ctrl+Shift+S the screen share and Ctrl+Shift+L leaves. They work whatever has the focus, so a
 //! user typing a message can still mute.
 //!
+//! Decided overnight, review: with a room open and no call, the bar slot shows a join hint and
+//! Ctrl+Shift+J sends [`CallJoinRequested`] for that room. It is offered only while the call is
+//! `Idle`; whether the room already has a call going is not known to the UI yet.
+//!
 //! [`CallBarPlugin`] also copies the controls' share indicator into [`ShareIndicatorState`], and
 //! keeps a failed share start in [`CallBarNotice`] for [`NOTICE_FOR`].
 
@@ -19,9 +23,10 @@ use std::time::Duration;
 
 use bevy::prelude::*;
 
-use crate::call::CallStatus;
 use crate::call::controls::{CallControlRequest, ControlsStatus};
 use crate::call::state::CallState;
+use crate::call::{CallJoinRequested, CallStatus};
+use crate::client_bridge::RoomOpenState;
 use crate::share::indicator::ShareIndicatorState;
 
 pub use view::CallBarViewPlugin;
@@ -136,6 +141,27 @@ pub fn view_model(call: &CallStatus, controls: &ControlsStatus) -> Option<CallBa
     })
 }
 
+/// What the bar slot says when a room is open and there is no call to control.
+pub const JOIN_HINT: &str = "Join call (Ctrl+Shift+J)";
+
+/// The letter after Ctrl+Shift that joins the open room's call.
+pub const JOIN_KEY: KeyCode = KeyCode::KeyJ;
+
+/// The room a join would go to: the open room, while no call is held.
+#[must_use]
+pub const fn joinable_room<'a>(call: &CallStatus, room: &'a RoomOpenState) -> Option<&'a str> {
+    match (&call.state, room) {
+        (CallState::Idle, RoomOpenState::Open(opened)) => Some(opened.room_id.as_str()),
+        _ => None,
+    }
+}
+
+/// The join hint, shown in place of the bar while [`joinable_room`] has a room.
+#[must_use]
+pub fn join_hint(call: &CallStatus, room: &RoomOpenState) -> Option<&'static str> {
+    joinable_room(call, room).map(|_| JOIN_HINT)
+}
+
 /// A failed share start, shown for a moment.
 #[derive(Resource, Debug, Default)]
 pub struct CallBarNotice {
@@ -157,6 +183,8 @@ pub struct CallBarPlugin;
 impl Plugin for CallBarPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<CallControlRequest>()
+            .add_message::<CallJoinRequested>()
+            .init_resource::<RoomOpenState>()
             .init_resource::<CallStatus>()
             .init_resource::<ControlsStatus>()
             .init_resource::<ShareIndicatorState>()
@@ -165,6 +193,7 @@ impl Plugin for CallBarPlugin {
                 Update,
                 (
                     shortcuts.run_if(resource_exists::<ButtonInput<KeyCode>>),
+                    join_shortcut.run_if(resource_exists::<ButtonInput<KeyCode>>),
                     sync_indicator,
                     update_notice,
                 ),
@@ -193,6 +222,28 @@ fn shortcuts(
         if keys.just_pressed(button.action.key()) {
             requests.write(button.action.request(&controls));
         }
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn join_shortcut(
+    keys: Res<ButtonInput<KeyCode>>,
+    call: Res<CallStatus>,
+    room: Res<RoomOpenState>,
+    mut joins: MessageWriter<CallJoinRequested>,
+) {
+    let held = |left, right| keys.pressed(left) || keys.pressed(right);
+    if !(held(KeyCode::ControlLeft, KeyCode::ControlRight)
+        && held(KeyCode::ShiftLeft, KeyCode::ShiftRight)
+        && keys.just_pressed(JOIN_KEY))
+    {
+        return;
+    }
+    if let Some(room_id) = joinable_room(&call, &room) {
+        joins.write(CallJoinRequested {
+            room_id: room_id.to_owned(),
+        });
     }
 }
 
