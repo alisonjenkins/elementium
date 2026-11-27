@@ -38,3 +38,29 @@ pub fn rounded(node: Node, radius: f32) -> (Node, BorderColor) {
         BorderColor::all(EDGE_COLOR),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_adds_a_rounded_border_and_background_while_keeping_node_fields() {
+        let (node, background, border) = card(Node {
+            width: Val::Px(10.0),
+            ..default()
+        });
+        assert_eq!(node.border, UiRect::all(px(2)));
+        assert_eq!(node.border_radius, BorderRadius::all(px(36)));
+        assert_eq!(node.width, Val::Px(10.0));
+        assert_eq!(background, BackgroundColor(CARD_BACKGROUND));
+        assert_eq!(border, BorderColor::all(EDGE_COLOR));
+    }
+
+    #[test]
+    fn rounded_sets_a_thin_border_and_the_requested_corner_radius() {
+        let (node, border) = rounded(Node::default(), 12.0);
+        assert_eq!(node.border, px(1).all());
+        assert_eq!(node.border_radius, BorderRadius::all(px(12.0)));
+        assert_eq!(border, BorderColor::all(EDGE_COLOR));
+    }
+}
