@@ -59,7 +59,7 @@ exclude_re = [
     "auth/mod\\.rs:140:5: replace discard_new_store with \\(\\)",
     # The same for the wasm32 body of spawn_guarded in rooms.rs: compiled out here, the native
     # body is tested in that file's unit tests.
-    "rooms\\.rs:258:5: replace spawn_guarded -> TaskGuard with Default::default\\(\\)",
+    "rooms\\.rs:278:5: replace spawn_guarded -> TaskGuard with Default::default\\(\\)",
 
     # elementium-codec
     # The guard in create_encoder picks between falling back to software and returning the
