@@ -239,6 +239,17 @@ pub(crate) struct PublishState {
     renegotiate_pending: bool,
 }
 
+/// How a publish of a track relates to what the connection already published.
+#[derive(Debug, PartialEq, Eq)]
+enum Republish {
+    /// Never published on this connection: announce it and renegotiate.
+    New,
+    /// Published, and the SFU has not confirmed it yet: the first `AddTrack` is still pending.
+    Pending,
+    /// Published and confirmed under this sid, then only muted by an unpublish.
+    Live(String),
+}
+
 impl PublishState {
     /// Record a track as published, or return the `cid` it already has.
     ///
@@ -291,6 +302,21 @@ impl PublishState {
         self.sids.insert(key, sid.to_owned());
         let size = self.pending_sizes.remove(&key)?;
         self.report_size(key, size)
+    }
+
+    /// What a publish of `key` has to do, given what this connection already published.
+    ///
+    /// `LiveKit` answers an `AddTrack` whose cid belongs to an open track by queueing it
+    /// behind that track and sending no `TrackPublished` until the old one closes. Our
+    /// unpublish only mutes and keeps the m-line, so the old track never closes: the queued
+    /// request is never confirmed and the media flows on the old, muted, sid.
+    fn republish(&self, key: MediaTrackKey) -> Republish {
+        if !self.published.iter().any(|(k, _)| *k == key) {
+            return Republish::New;
+        }
+        self.sids
+            .get(&key)
+            .map_or(Republish::Pending, |sid| Republish::Live(sid.clone()))
     }
 
     fn announce(&mut self, key: MediaTrackKey, cid: String) {
@@ -708,6 +734,30 @@ impl LiveKitRoom {
         let _guard = span.enter();
 
         tracing::info!(kind = kind, source = source, "publishing track");
+
+        let republish = self
+            .publish_state
+            .lock()
+            .map_err(|_| crate::error::WebRtcError::LockPoisoned)?
+            .republish(key);
+        match republish {
+            Republish::New => {}
+            Republish::Pending => {
+                tracing::info!(
+                    kind,
+                    source,
+                    "track already announced and unconfirmed; nothing to send"
+                );
+                return Ok(());
+            }
+            Republish::Live(sid) => {
+                // Unpublish only muted it. Same sid, same m-line, same cid: unmute instead of
+                // announcing again. A video size that differs from the SFU's goes through
+                // `VideoSizeAnnouncer` against this sid.
+                tracing::info!(kind, source, sid = %sid, "republishing a muted track by unmuting it");
+                return self.set_track_muted(key, false);
+            }
+        }
 
         // Send AddTrack request
         #[allow(deprecated)]
@@ -1860,7 +1910,7 @@ mod signaling_error_tests {
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)]
 mod video_size_tests {
-    use super::{PublishState, VideoSizeAnnouncer};
+    use super::{PublishState, Republish, VideoSizeAnnouncer};
     use elementium_types::MediaTrackKey;
     use livekit_protocol::signal_request::Message;
 
@@ -1894,6 +1944,38 @@ mod video_size_tests {
             state.report_size(key, (1280, 720)).is_some(),
             "a resize is sent"
         );
+    }
+
+    #[test]
+    fn a_track_never_published_is_new() {
+        let state = PublishState::default();
+        assert_eq!(state.republish(MediaTrackKey::camera()), Republish::New);
+    }
+
+    /// An unpublish only mutes, so the SFU still has the track under its sid and a second
+    /// `AddTrack` with the same cid would be queued behind it, never confirmed. The publish
+    /// has to reuse the sid, and unmute it.
+    #[test]
+    fn a_republished_track_reuses_its_confirmed_sid() {
+        let key = MediaTrackKey::screen_share();
+        let mut state = PublishState::default();
+        state.announce(key, "PA_1-screen".into());
+        assert_eq!(state.republish(key), Republish::Pending);
+        state.confirmed(key, "TR_1");
+        assert_eq!(state.republish(key), Republish::Live("TR_1".into()));
+    }
+
+    /// A size reported after a republish goes to the sid the SFU actually has.
+    #[test]
+    fn a_size_reported_after_republish_is_addressed_to_the_live_sid() {
+        let key = MediaTrackKey::screen_share();
+        let mut state = PublishState::default();
+        state.announce(key, "PA_1-screen".into());
+        state.announced_size(key, (1920, 1080));
+        state.confirmed(key, "TR_1");
+        assert_eq!(state.republish(key), Republish::Live("TR_1".into()));
+        let update = state.report_size(key, (1280, 720)).expect("changed");
+        assert_eq!(update.track_sid, "TR_1");
     }
 
     #[test]
