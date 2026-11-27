@@ -3,7 +3,7 @@
 //! The `HttpPort` adapter over the signed-in client: where the access token goes and where it
 //! never does.
 
-use elementium_client::ClientHttp;
+use elementium_client::{CallAccount, CallAccountError, ClientHttp};
 use elementium_matrixrtc::http::{HttpPort, HttpRequest, Method};
 use matrix_sdk::Client;
 use matrix_sdk::ruma::{device_id, user_id};
@@ -194,4 +194,36 @@ async fn connection_failure_reports_the_host_only() {
             && !text.contains(&port_number.to_string()),
         "{text}"
     );
+}
+
+#[tokio::test]
+async fn call_account_carries_the_signed_in_identity_and_a_working_adapter() {
+    let server = MatrixMockServer::new().await;
+    let client = signed_in(&server).await;
+    echo_ok(server.server(), "/thing").await;
+
+    let account = CallAccount::from_client(&client).expect("signed in");
+
+    assert_eq!(account.user_id, "@alice:example.org");
+    assert_eq!(account.device_id, "DEVICE");
+    assert_eq!(account.homeserver.trim_end_matches('/'), server.uri());
+    account
+        .http
+        .send(request(format!("{}/thing", server.uri()), true))
+        .await
+        .expect("sent");
+    assert_eq!(
+        auth_headers(server.server(), "/thing").await,
+        vec![Some(format!("Bearer {TOKEN}"))]
+    );
+}
+
+#[tokio::test]
+async fn call_account_needs_a_signed_in_client() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().unlogged().build().await;
+
+    let error = CallAccount::from_client(&client).expect_err("not signed in");
+
+    assert_eq!(error, CallAccountError::NotSignedIn);
 }

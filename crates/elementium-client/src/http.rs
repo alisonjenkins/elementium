@@ -33,6 +33,40 @@ impl ClientHttp {
     }
 }
 
+/// What a call needs from the signed-in account: who it is, where its homeserver is, and the
+/// adapter that sends requests as it.
+#[derive(Debug, Clone)]
+pub struct CallAccount {
+    /// The homeserver base URL, as the SDK holds it.
+    pub homeserver: String,
+    pub user_id: String,
+    pub device_id: String,
+    pub http: ClientHttp,
+}
+
+/// Why no [`CallAccount`] could be made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CallAccountError {
+    #[error("the client is not signed in")]
+    NotSignedIn,
+}
+
+impl CallAccount {
+    /// # Errors
+    /// [`CallAccountError::NotSignedIn`] when the client has no user id or device id yet.
+    pub fn from_client(client: &Client) -> Result<Self, CallAccountError> {
+        let (Some(user_id), Some(device_id)) = (client.user_id(), client.device_id()) else {
+            return Err(CallAccountError::NotSignedIn);
+        };
+        Ok(Self {
+            homeserver: client.homeserver().to_string(),
+            user_id: user_id.to_string(),
+            device_id: device_id.to_string(),
+            http: ClientHttp::new(client.clone()),
+        })
+    }
+}
+
 fn error(host: &str, reason: &str) -> HttpError {
     HttpError {
         host: host.to_owned(),

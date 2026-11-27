@@ -38,7 +38,7 @@ pub use error::{
     SessionSignOutError, SignOutError, SyncError, TimelineError, VerificationError,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use http::ClientHttp;
+pub use http::{CallAccount, CallAccountError, ClientHttp};
 pub use recovery::{BackupStatus, EncryptionStatus, OlderHistory, RecoveryKey, RecoveryStatus};
 pub use rooms::{
     Membership, RoomListUpdates, RoomSummary, SyncHandle, SyncStatus, UnreadCounts, map_membership,
