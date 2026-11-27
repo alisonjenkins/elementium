@@ -5,7 +5,10 @@ use bevy::prelude::*;
 use bevy::ui::UiTargetCamera;
 
 use super::TimelineView;
+use crate::call::CallStatus;
+use crate::call::controls::ControlsStatus;
 use crate::client_bridge::{AuthState, OutgoingState, RoomOpenState};
+use crate::ui::call_bar::view_model;
 use crate::ui::composer::{self, composer_notice};
 use crate::ui::layout;
 use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel};
@@ -39,6 +42,13 @@ struct DiagnosticsText;
 #[derive(Component)]
 struct TimelineQuad;
 
+/// The node everything in the timeline is laid out in.
+#[derive(Component)]
+struct TimelineRoot;
+
+/// Space around the timeline's contents, in panel pixels.
+const PADDING: f32 = 16.0;
+
 /// The conversation's view. Needs the render plugins.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TimelineViewPlugin;
@@ -55,6 +65,7 @@ impl Plugin for TimelineViewPlugin {
                     show_send_notice,
                     show_diagnostics_status,
                     show_only_with_a_room,
+                    clear_the_call_stage,
                 ),
             );
     }
@@ -90,11 +101,12 @@ fn spawn_view(
             width: percent(100),
             height: percent(100),
             flex_direction: FlexDirection::Column,
-            padding: px(16).all(),
+            padding: px(PADDING).all(),
             row_gap: px(8),
             ..default()
         },
         UiTargetCamera(ui_camera),
+        TimelineRoot,
         children![
             (Text::new(""), font(TITLE_FONT), TitleText),
             (
@@ -133,6 +145,31 @@ fn spawn_view(
             ),
         ],
     ));
+}
+
+/// While a call is held its video tiles sit over the top of the timeline, so the contents
+/// start below them.
+// Bevy systems take their parameters by value.
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::arithmetic_side_effects,
+    reason = "f32 layout has no overflow to guard"
+)]
+fn clear_the_call_stage(
+    call: Res<CallStatus>,
+    controls: Res<ControlsStatus>,
+    mut root: Single<&mut Node, With<TimelineRoot>>,
+) {
+    let hidden = if view_model(&call, &controls).is_some() {
+        layout::covered_from_top(&PANEL, &layout::STAGE)
+            * f32::from(u16::try_from(PANEL.pixels.y).unwrap_or(u16::MAX))
+    } else {
+        0.0
+    };
+    let wanted = px(PADDING + hidden);
+    if root.padding.top != wanted {
+        root.padding.top = wanted;
+    }
 }
 
 /// The rows node is spawned inside `children!`, where it cannot be given an observer.
