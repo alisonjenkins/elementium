@@ -458,3 +458,20 @@ async fn logs_carry_indices_and_counts_but_never_key_material() {
         "refused input leaked: {logs}"
     );
 }
+
+#[test]
+fn pending_switch_deadline_is_exposed_until_the_switch_fires() {
+    let mut ring = ring_for_a();
+    assert_eq!(ring.pending_switch_at_ms(), None);
+    ring.rotate(1_000);
+    assert_eq!(ring.pending_switch_at_ms(), Some(1_000 + DELAY));
+    ring.poll_switch(1_000 + DELAY);
+    assert_eq!(ring.pending_switch_at_ms(), None);
+}
+
+#[test]
+fn a_boxed_key_source_generates_through_the_inner_source() {
+    let mut boxed: Box<dyn KeySource> = Box::new(Counter(7));
+    assert_eq!(boxed.generate().expose_bytes(), key_bytes(7));
+    assert_eq!(boxed.generate().expose_bytes(), key_bytes(8));
+}

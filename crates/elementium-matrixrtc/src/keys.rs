@@ -93,6 +93,12 @@ pub trait KeySource: Send + Sync {
     fn generate(&mut self) -> CallKey;
 }
 
+impl<S: KeySource + ?Sized> KeySource for Box<S> {
+    fn generate(&mut self) -> CallKey {
+        (**self).generate()
+    }
+}
+
 /// The OS CSPRNG.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OsKeySource;
@@ -271,6 +277,13 @@ impl<S: KeySource> CallKeyRing<S> {
     #[must_use]
     pub fn pending_index(&self) -> Option<u8> {
         self.pending.map(|p| p.index)
+    }
+
+    /// When the pending switch is due, in the caller's `now_ms` clock; `None` with no switch
+    /// scheduled.
+    #[must_use]
+    pub fn pending_switch_at_ms(&self) -> Option<u64> {
+        self.pending.map(|p| p.at_ms)
     }
 
     /// A key we hold for `sender`, for decrypting their frames.
