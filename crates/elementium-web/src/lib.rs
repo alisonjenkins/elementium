@@ -8,6 +8,7 @@ pub mod e2ee;
 pub mod redact;
 #[cfg(target_arch = "wasm32")]
 pub mod secret;
+pub mod stats;
 #[cfg(target_arch = "wasm32")]
 pub mod tracing_layer;
 pub mod wrap;
