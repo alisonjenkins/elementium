@@ -39,6 +39,7 @@ use futures_util::future::{Either, select};
 use super::controls::{CallControlRequest, CallControls, ControlsPlugin, ControlsStatus};
 use super::diagnostics::DiagnosticsReporter;
 use super::keys::{KeyExchange, KeyState};
+use super::members::CallMembers;
 use super::session::{CallSession, MembershipPort};
 use super::state::{CallError, CallState, JoiningProgress, ReconnectPhase};
 use super::tiles::{TileRoster, TileTrack, tracks_of};
@@ -61,6 +62,7 @@ pub struct CallSnapshot {
     pub controls: ControlsStatus,
     /// The session's video tracks, for [`TileRoster`]. Empty when there is no session.
     pub tiles: Vec<TileTrack>,
+    pub members: CallMembers,
 }
 
 #[derive(Debug, Default)]
@@ -147,6 +149,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
         participants,
         keys,
     } = parts;
+    let own = keys.own.clone();
     let (incoming, mut keys) = keys.split();
     let mut incoming = Some(incoming);
     keys.tag(session.call_id().clone());
@@ -159,6 +162,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
             },
             controls: controls.status(),
             tiles: tracks_of(session),
+            members: members_of(session, &own),
         });
     };
     status.set(joining(&room_id));
@@ -400,6 +404,7 @@ fn joining(room_id: &str) -> CallSnapshot {
         },
         controls: ControlsStatus::default(),
         tiles: Vec::new(),
+        members: CallMembers::default(),
     }
 }
 
@@ -417,6 +422,28 @@ where
         }
     }
     seen.len()
+}
+
+/// This device and the remote participants with a subscribed track, each once.
+fn members_of<M, G, S>(session: &CallSession<M, G, S>, own: &ParticipantId) -> CallMembers
+where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+{
+    if matches!(session.state(), CallState::Idle) {
+        return CallMembers::default();
+    }
+    let mut others: Vec<ParticipantId> = Vec::new();
+    for (participant, _, _) in session.subscribed() {
+        if !others.contains(participant) {
+            others.push(participant.clone());
+        }
+    }
+    CallMembers {
+        own: Some(own.clone()),
+        others,
+    }
 }
 
 /// Subscribes to every participant in `now_in_call` not yet in `known`. A failed subscription
@@ -490,6 +517,7 @@ pub(crate) async fn fail_until_left(
         call: failed.clone(),
         controls: ControlsStatus::default(),
         tiles: Vec::new(),
+        members: CallMembers::default(),
     });
     while let Some(request) = requests.next().await {
         if request == CallControlRequest::Leave {
@@ -503,6 +531,7 @@ pub(crate) async fn fail_until_left(
         },
         controls: ControlsStatus::default(),
         tiles: Vec::new(),
+        members: CallMembers::default(),
     });
 }
 
@@ -557,6 +586,7 @@ impl Plugin for CallOwnerPlugin {
             app.add_plugins(ControlsPlugin);
         }
         app.init_resource::<TileRoster>()
+            .init_resource::<CallMembers>()
             .insert_resource(CallOwner::new(Arc::clone(&self.builder)))
             .add_systems(
                 Update,
@@ -623,6 +653,7 @@ fn publish_status(
     mut call: ResMut<CallStatus>,
     mut controls: ResMut<ControlsStatus>,
     mut roster: ResMut<TileRoster>,
+    mut members: ResMut<CallMembers>,
     mut seen: Local<u64>,
 ) {
     let (revision, snapshot) = owner.status.read();
@@ -632,6 +663,9 @@ fn publish_status(
     *seen = revision;
     *call = snapshot.call;
     *controls = snapshot.controls;
+    if *members != snapshot.members {
+        *members = snapshot.members;
+    }
     // `set` marks the roster changed, so it runs only when the tracks differ.
     if !roster.matches(&snapshot.tiles) {
         roster.set(snapshot.tiles);
