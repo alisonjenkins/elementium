@@ -12,8 +12,9 @@
 //!
 //! Decided overnight, review: with a room open and no call, the bar slot shows a join hint and
 //! Ctrl+Shift+J sends [`CallJoinRequested`] for that room. It is offered only while the call is
-//! `Idle`; whether the room already has a call going is not known to the UI yet. Clicking the
-//! hint joins through [`join_request`], the same gate the shortcut uses.
+//! `Idle`. The hint also says whether the room already has a call going and how many people are
+//! in it, from [`CallPresence`]. Clicking the hint joins through [`join_request`], the same gate
+//! the shortcut uses.
 //!
 //! [`CallBarPlugin`] also copies the controls' share indicator into [`ShareIndicatorState`], and
 //! keeps a failed share start in [`CallBarNotice`] for [`NOTICE_FOR`].
@@ -25,6 +26,7 @@ use std::time::Duration;
 use bevy::prelude::*;
 
 use crate::call::controls::{CallControlRequest, ControlsStatus};
+use crate::call::presence::{CallPresence, hint_text};
 use crate::call::state::CallState;
 use crate::call::{CallJoinRequested, CallStatus};
 use crate::client_bridge::RoomOpenState;
@@ -142,9 +144,6 @@ pub fn view_model(call: &CallStatus, controls: &ControlsStatus) -> Option<CallBa
     })
 }
 
-/// What the bar slot says when a room is open and there is no call to control.
-pub const JOIN_HINT: &str = "Join call (Ctrl+Shift+J)";
-
 /// The letter after Ctrl+Shift that joins the open room's call.
 pub const JOIN_KEY: KeyCode = KeyCode::KeyJ;
 
@@ -157,10 +156,15 @@ pub const fn joinable_room<'a>(call: &CallStatus, room: &'a RoomOpenState) -> Op
     }
 }
 
-/// The join hint, shown in place of the bar while [`joinable_room`] has a room.
+/// The join hint, shown in place of the bar while [`joinable_room`] has a room. It says whether
+/// that room already has a call going, from `presence`.
 #[must_use]
-pub fn join_hint(call: &CallStatus, room: &RoomOpenState) -> Option<&'static str> {
-    joinable_room(call, room).map(|_| JOIN_HINT)
+pub fn join_hint(
+    call: &CallStatus,
+    room: &RoomOpenState,
+    presence: &CallPresence,
+) -> Option<String> {
+    joinable_room(call, room).map(|room_id| hint_text(presence.people_in(room_id)))
 }
 
 /// What the pointer can hit on the bar slot.
@@ -238,6 +242,7 @@ impl Plugin for CallBarPlugin {
             .add_message::<CallJoinRequested>()
             .init_resource::<RoomOpenState>()
             .init_resource::<CallStatus>()
+            .init_resource::<CallPresence>()
             .init_resource::<ControlsStatus>()
             .init_resource::<ShareIndicatorState>()
             .init_resource::<CallBarNotice>()

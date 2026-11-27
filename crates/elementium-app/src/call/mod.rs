@@ -10,6 +10,7 @@ pub mod media_pipeline;
 pub mod owner;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod participants;
+pub mod presence;
 #[cfg(target_os = "linux")]
 pub mod real;
 #[cfg(target_os = "linux")]
