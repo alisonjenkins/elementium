@@ -281,7 +281,7 @@ Call peer while a second application plays; 10 minutes for SC-006.
 
 ### Tests for User Story 3 (write first, run red)
 
-- [ ] T119 [P] [US3] Test that a cancelled picker on the fake `ScreenCaptureBackend` starts no share and leaves the call unchanged, in crates/elementium-app/tests/share_cancel.rs
+- [x] T119 [P] [US3] Test that a cancelled picker on the fake `ScreenCaptureBackend` starts no share and leaves the call unchanged, in crates/elementium-app/tests/share_cancel.rs
 - [ ] T120 [P] [US3] Test that the indicator states the audio scope (application, system or none) before any share audio is published, in crates/elementium-app/tests/share_indicator.rs
 - [ ] T121 [P] [US3] Test that starting and stopping a share opens and closes a span with its track's correlation id, and that the screen tracks report `audio_scope` and the media-health fields, in crates/elementium-app/tests/share_signals.rs
 
