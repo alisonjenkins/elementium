@@ -274,35 +274,50 @@ impl CallBuilder for UnwiredCallBuilder {
     fn run(
         &self,
         room_id: String,
-        mut requests: UnboundedReceiver<CallControlRequest>,
+        requests: UnboundedReceiver<CallControlRequest>,
         status: SharedStatus,
     ) -> BoxFuture<'static, ()> {
-        Box::pin(async move {
-            let reason = "the app has no homeserver HTTP adapter for calls yet".to_owned();
-            tracing::error!(%room_id, %reason, "cannot join the call");
-            let failed = CallStatus {
-                room_id: Some(room_id),
-                state: CallState::Failed(CallError::MembershipNotSent { reason }),
-                participants: 0,
-            };
-            status.set(CallSnapshot {
-                call: failed.clone(),
-                controls: ControlsStatus::default(),
-            });
-            while let Some(request) = requests.next().await {
-                if request == CallControlRequest::Leave {
-                    break;
-                }
-            }
-            status.set(CallSnapshot {
-                call: CallStatus {
-                    state: CallState::Idle,
-                    ..failed
-                },
-                controls: ControlsStatus::default(),
-            });
-        })
+        Box::pin(fail_until_left(
+            room_id,
+            CallError::MembershipNotSent {
+                reason: "the app has no homeserver HTTP adapter for calls yet".to_owned(),
+            },
+            requests,
+            status,
+        ))
     }
+}
+
+/// Reports a call that could not start as `Failed(error)`, then waits for the user to leave and
+/// returns to `Idle`, as any failed call does.
+pub(crate) async fn fail_until_left(
+    room_id: String,
+    error: CallError,
+    mut requests: UnboundedReceiver<CallControlRequest>,
+    status: SharedStatus,
+) {
+    tracing::error!(%room_id, %error, "cannot join the call");
+    let failed = CallStatus {
+        room_id: Some(room_id),
+        state: CallState::Failed(error),
+        participants: 0,
+    };
+    status.set(CallSnapshot {
+        call: failed.clone(),
+        controls: ControlsStatus::default(),
+    });
+    while let Some(request) = requests.next().await {
+        if request == CallControlRequest::Leave {
+            break;
+        }
+    }
+    status.set(CallSnapshot {
+        call: CallStatus {
+            state: CallState::Idle,
+            ..failed
+        },
+        controls: ControlsStatus::default(),
+    });
 }
 
 struct ActiveCall {
