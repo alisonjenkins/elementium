@@ -18,7 +18,11 @@ fn app(node_id: u32, name: &str, pid: Option<u32>) -> PipewireAudioSource {
         name: name.to_owned(),
         description: String::new(),
         class: AudioSourceClass::AppStream,
+        serial: 0,
+        media_name: String::new(),
+        application_name: String::new(),
         application_pid: pid,
+        client_pid: None,
     }
 }
 
@@ -28,7 +32,11 @@ fn sink(node_id: u32) -> PipewireAudioSource {
         name: "alsa_output.pci".to_owned(),
         description: String::new(),
         class: AudioSourceClass::Sink,
+        serial: 0,
+        media_name: String::new(),
+        application_name: String::new(),
         application_pid: None,
+        client_pid: None,
     }
 }
 

@@ -17,6 +17,9 @@
 //! `Stream/Output/Audio`, one application's own playback. Confirmed against a real `pw-dump`
 //! on this machine (see [`AudioSourceClass`]) rather than assumed from documentation.
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -55,7 +58,9 @@ pub enum PipewireError {
     /// carries a `PoisonError` that borrows the guard and cannot outlive this function, so
     /// there is nothing to attach as a source -- `kind` (a label, not a cause) is the whole
     /// fact available here.
-    #[error("PipeWire enumeration failed: the {kind} enumeration thread panicked; the list is unknown")]
+    #[error(
+        "PipeWire enumeration failed: the {kind} enumeration thread panicked; the list is unknown"
+    )]
     Enumerate { kind: &'static str },
     /// The OS refused to spawn the background thread that owns a `PipeWire` stream
     /// connection. Not a `PipeWire` failure at all -- nothing PipeWire-related has run yet.
@@ -81,6 +86,10 @@ pub enum PipewireError {
 /// "that's all of them" event, so enumeration is inherently "collect for a moment". Short
 /// enough not to be felt in a device picker, long enough for a local daemon to reply.
 const ENUMERATION_SETTLE: Duration = Duration::from_millis(300);
+
+/// Upper bound on audio enumeration if a core sync reply never comes. Longer than the
+/// settle time above because it is a deadline, not a wait: healthy runs finish on the sync.
+const AUDIO_ENUMERATION_DEADLINE: Duration = Duration::from_secs(2);
 
 /// List every video source `PipeWire` currently offers.
 ///
@@ -116,7 +125,10 @@ pub fn list_video_sources() -> Result<Vec<PipewireVideoSource>, PipewireError> {
     let timer = mainloop.loop_().add_timer(move |_| {
         timer_loop.quit();
     });
-    if let Err(e) = timer.update_timer(Some(ENUMERATION_SETTLE), None).into_result() {
+    if let Err(e) = timer
+        .update_timer(Some(ENUMERATION_SETTLE), None)
+        .into_result()
+    {
         // Not arming this timer means nothing will ever call `quit()`: the mainloop below
         // spins forever with no source of the "settle period is over" event it's waiting
         // for, rather than a bounded enumeration returning an empty or partial list. Logged
@@ -232,14 +244,20 @@ pub struct PipewireAudioSource {
     pub description: String,
     /// Which relationship this node has to the audio graph, and so how it must be captured.
     pub class: AudioSourceClass,
-    /// The PID of the process that owns this node, when `PipeWire` reports one.
-    ///
-    /// Only ever present on application streams, never on a device sink -- a sink is not
-    /// owned by any one process. This is the candidate handle for correlating a shared
-    /// window (which the XDG portal identifies, but never with audio) to the application
-    /// whose audio should follow it; nothing consumes it yet, but capturing it here is what
-    /// makes that matching possible later.
+    /// `object.serial`: unlike `node_id` it is never reused, so it keys a node across its
+    /// whole life. 0 when the node did not report one.
+    pub serial: u64,
+    /// `media.name`, which a browser sets to the tab title. Empty when absent. Only the
+    /// node's info props carry it, not its registry global.
+    pub media_name: String,
+    /// `application.name`, empty when absent.
+    pub application_name: String,
+    /// `application.process.id`, read from the node's info props (the registry global omits
+    /// it). Absent on sinks and on native/ALSA clients, which have `client_pid` instead.
     pub application_pid: Option<u32>,
+    /// `pipewire.sec.pid` of the client that owns the node. `None` for `pipewire-pulse`
+    /// clients: there the client is the pulse daemon, not the application.
+    pub client_pid: Option<u32>,
 }
 
 /// Which relationship a `PipeWire` audio node has to the graph.
@@ -283,81 +301,226 @@ pub fn list_audio_sources() -> Result<Vec<PipewireAudioSource>, PipewireError> {
     let core = context.connect_rc(None).map_err(PipewireError::Connect)?;
     let registry = core.get_registry_rc().map_err(PipewireError::Connect)?;
 
-    let found: Arc<Mutex<Vec<PipewireAudioSource>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&found);
+    let globals: Rc<RefCell<AudioGlobals>> = Rc::default();
+    let sink = Rc::clone(&globals);
 
     let _listener = registry
         .add_listener_local()
-        .global(move |global| {
-            if let Some(source) = audio_source_from_global(global)
-                && let Ok(mut list) = sink.lock()
-            {
-                list.push(source);
-            }
-        })
+        .global(move |global| sink.borrow_mut().record(global))
         .register();
 
-    // Same settle-and-collect approach as video enumeration: globals are announced
-    // asynchronously with no completion event.
+    // Fallback bound only: the syncs below normally end the wait well before it fires.
+    let timed_out = Rc::new(Cell::new(false));
+    let timer_flag = Rc::clone(&timed_out);
     let timer_loop = mainloop.clone();
     let timer = mainloop.loop_().add_timer(move |_| {
+        timer_flag.set(true);
         timer_loop.quit();
     });
-    if let Err(e) = timer.update_timer(Some(ENUMERATION_SETTLE), None).into_result() {
-        // Not arming this timer means nothing will ever call `quit()`: the mainloop below
-        // spins forever with no source of the "settle period is over" event it's waiting
-        // for, rather than a bounded enumeration returning an empty or partial list. Logged
-        // rather than propagated: the mainloop still has to run so `register()`'s listener
-        // can be given a chance, and a timer that fails to arm is rare enough that failing
-        // the whole enumeration over it would be a worse outcome than a one-off hang.
+    if let Err(e) = timer
+        .update_timer(Some(AUDIO_ENUMERATION_DEADLINE), None)
+        .into_result()
+    {
+        // Without the timer a lost sync reply would hang the mainloop forever; logged rather
+        // than propagated because the syncs still end the wait on a healthy daemon.
         tracing::error!(
             error = %e,
-            "failed to arm the enumeration settle timer; this call may hang instead of \
+            "failed to arm the enumeration deadline timer; this call may hang instead of \
              returning"
         );
     }
-    mainloop.run();
 
-    // Same reasoning as the video path above: "we could not find out" is not "there is
-    // nothing".
-    let sources = match found.lock() {
-        Ok(list) => list.clone(),
-        Err(_) => {
-            return Err(PipewireError::Enumerate { kind: "audio" });
-        }
-    };
+    // Round trip 1: once it is answered every existing global has been announced, so the
+    // node globals are known and can be bound.
+    run_until_synced(&mainloop, &core, &timed_out)?;
+
+    // Round trip 2: node info props (`application.process.id`, `media.name`) only arrive as
+    // events on a bound node proxy, so wait for those after binding.
+    let bound = bind_audio_nodes(&registry, &globals);
+    run_until_synced(&mainloop, &core, &timed_out)?;
+    drop(bound);
+
+    let sources = globals.borrow().assemble();
     tracing::info!(count = sources.len(), "PipeWire audio sources enumerated");
     for s in &sources {
         tracing::info!(
             node_id = s.node_id,
+            serial = s.serial,
             name = %s.name,
             description = %s.description,
             class = ?s.class,
             application_pid = s.application_pid,
+            client_pid = s.client_pid,
             "PipeWire audio source"
         );
     }
     Ok(sources)
 }
 
-/// Interpret a registry global as a share-audio source, or `None` if it is something else.
-fn audio_source_from_global(
-    global: &pipewire::registry::GlobalObject<&pipewire::spa::utils::dict::DictRef>,
+type Props = HashMap<String, String>;
+
+/// Everything gathered from the registry and node info events, mapped by
+/// [`audio_source_from_props`] only after the loop has finished.
+#[derive(Default)]
+struct AudioGlobals {
+    /// Audio node globals in announcement order: id, owned global props.
+    nodes: Vec<(u32, Props)>,
+    /// Client global id -> `pipewire.sec.pid`.
+    client_pids: HashMap<u32, u32>,
+    /// Node id -> info props, filled by the bound node proxies.
+    infos: HashMap<u32, Props>,
+}
+
+impl AudioGlobals {
+    fn record(
+        &mut self,
+        global: &pipewire::registry::GlobalObject<&pipewire::spa::utils::dict::DictRef>,
+    ) {
+        let Some(props) = global.props else { return };
+        match global.type_ {
+            pipewire::types::ObjectType::Node => {
+                let wanted = props
+                    .get("media.class")
+                    .and_then(AudioSourceClass::from_media_class)
+                    .is_some();
+                if wanted {
+                    self.nodes.push((global.id, dict_to_props(props)));
+                }
+            }
+            pipewire::types::ObjectType::Client => {
+                if let Some(pid) = props.get("pipewire.sec.pid").and_then(|p| p.parse().ok()) {
+                    self.client_pids.insert(global.id, pid);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn assemble(&self) -> Vec<PipewireAudioSource> {
+        self.nodes
+            .iter()
+            .filter_map(|(id, global)| {
+                let info = self.infos.get(id);
+                let sec_pid = node_client_id(global, info)
+                    .and_then(|client| self.client_pids.get(&client).copied());
+                audio_source_from_props(*id, global, info, sec_pid)
+            })
+            .collect()
+    }
+}
+
+fn dict_to_props(dict: &pipewire::spa::utils::dict::DictRef) -> Props {
+    dict.iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect()
+}
+
+/// Send a core sync and run the mainloop until its reply (or the deadline) arrives.
+fn run_until_synced(
+    mainloop: &pipewire::main_loop::MainLoopRc,
+    core: &pipewire::core::CoreRc,
+    timed_out: &Rc<Cell<bool>>,
+) -> Result<(), PipewireError> {
+    let pending = core.sync(0).map_err(|e| {
+        tracing::error!(error = %e, "PipeWire core sync failed");
+        PipewireError::Enumerate { kind: "audio" }
+    })?;
+    let done = Rc::new(Cell::new(false));
+    let done_flag = Rc::clone(&done);
+    let quit_loop = mainloop.clone();
+    let _core_listener = core
+        .add_listener_local()
+        .done(move |id, seq| {
+            if id == pipewire::core::PW_ID_CORE && seq == pending {
+                done_flag.set(true);
+                quit_loop.quit();
+            }
+        })
+        .register();
+    while !done.get() && !timed_out.get() {
+        mainloop.run();
+    }
+    Ok(())
+}
+
+/// Bind every recorded audio node and listen for its info props. The returned proxies and
+/// listeners must stay alive until the info events have arrived.
+fn bind_audio_nodes(
+    registry: &pipewire::registry::RegistryRc,
+    globals: &Rc<RefCell<AudioGlobals>>,
+) -> Vec<(pipewire::node::Node, pipewire::node::NodeListener)> {
+    let ids: Vec<u32> = globals.borrow().nodes.iter().map(|(id, _)| *id).collect();
+    let mut bound = Vec::new();
+    for id in ids {
+        let global = pipewire::registry::GlobalObject::<&pipewire::spa::utils::dict::DictRef> {
+            id,
+            permissions: pipewire::permissions::PermissionFlags::empty(),
+            type_: pipewire::types::ObjectType::Node,
+            version: 0, // unused: `bind` takes the client version from `type_`
+            props: None,
+        };
+        let node = match registry.bind::<pipewire::node::Node, _>(&global) {
+            Ok(node) => node,
+            Err(e) => {
+                tracing::warn!(node_id = id, error = %e, "failed to bind PipeWire node");
+                continue;
+            }
+        };
+        let sink = Rc::clone(globals);
+        let listener = node
+            .add_listener_local()
+            .info(move |info| {
+                if let Some(props) = info.props() {
+                    sink.borrow_mut().infos.insert(id, dict_to_props(props));
+                }
+            })
+            .register();
+        bound.push((node, listener));
+    }
+    bound
+}
+
+/// Look a key up in the node's info props first, then its registry global.
+fn node_prop<'a>(global: &'a Props, info: Option<&'a Props>, key: &str) -> Option<&'a str> {
+    info.and_then(|i| i.get(key))
+        .or_else(|| global.get(key))
+        .map(String::as_str)
+}
+
+/// The id of the client global that owns a node, from `client.id`.
+fn node_client_id(global: &Props, info: Option<&Props>) -> Option<u32> {
+    node_prop(global, info, "client.id").and_then(|id| id.parse().ok())
+}
+
+/// Build a share-audio source from a node's props, or `None` if it is not one.
+///
+/// `client_sec_pid` is the `pipewire.sec.pid` of the node's owning client; it is dropped for
+/// `pipewire-pulse` clients because that pid is the pulse daemon's, not the application's.
+fn audio_source_from_props(
+    id: u32,
+    global: &Props,
+    info: Option<&Props>,
+    client_sec_pid: Option<u32>,
 ) -> Option<PipewireAudioSource> {
-    let props = global.props?;
-    let class = AudioSourceClass::from_media_class(props.get("media.class")?)?;
+    let get = |key| node_prop(global, info, key);
+    let class = AudioSourceClass::from_media_class(get("media.class")?)?;
+    let owned = |key| get(key).unwrap_or_default().to_owned();
+    let via_pulse = get("client.api") == Some("pipewire-pulse");
     Some(PipewireAudioSource {
-        node_id: global.id,
-        name: props.get("node.name").unwrap_or_default().to_owned(),
-        description: props
-            .get("node.description")
-            .or_else(|| props.get("node.nick"))
+        node_id: id,
+        name: owned("node.name"),
+        description: get("node.description")
+            .or_else(|| get("node.nick"))
             .unwrap_or_default()
             .to_owned(),
         class,
-        application_pid: props
-            .get("application.process.id")
-            .and_then(|pid| pid.parse().ok()),
+        serial: get("object.serial")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0),
+        media_name: owned("media.name"),
+        application_name: owned("application.name"),
+        application_pid: get("application.process.id").and_then(|p| p.parse().ok()),
+        client_pid: if via_pulse { None } else { client_sec_pid },
     })
 }
 
@@ -415,6 +578,90 @@ mod tests {
         );
         assert_eq!(AudioSourceClass::from_media_class("Video/Source"), None);
         assert_eq!(AudioSourceClass::from_media_class(""), None);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // test fixtures always map to a source
+mod audio_props_tests {
+    use super::{AudioSourceClass, Props, audio_source_from_props, node_client_id};
+
+    fn props(pairs: &[(&str, &str)]) -> Props {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    fn stream_global() -> Props {
+        props(&[
+            ("media.class", "Stream/Output/Audio"),
+            ("node.name", "Browser"),
+            ("object.serial", "77"),
+            ("client.id", "50"),
+        ])
+    }
+
+    #[test]
+    fn pid_media_name_and_app_name_come_from_info_props() {
+        let info = props(&[
+            ("application.process.id", "4242"),
+            ("media.name", "Example tab"),
+            ("application.name", "Browser"),
+        ]);
+        let s = audio_source_from_props(9, &stream_global(), Some(&info), None).unwrap();
+        assert_eq!(s.class, AudioSourceClass::AppStream);
+        assert_eq!(s.application_pid, Some(4242));
+        assert_eq!(s.media_name, "Example tab");
+        assert_eq!(s.application_name, "Browser");
+        assert_eq!(s.serial, 77);
+    }
+
+    #[test]
+    fn without_info_the_info_only_fields_are_empty() {
+        let s = audio_source_from_props(9, &stream_global(), None, None).unwrap();
+        assert_eq!(s.application_pid, None);
+        assert_eq!(s.media_name, "");
+    }
+
+    #[test]
+    fn a_pulse_clients_sec_pid_is_ignored() {
+        let info = props(&[("client.api", "pipewire-pulse")]);
+        let s = audio_source_from_props(9, &stream_global(), Some(&info), Some(900)).unwrap();
+        assert_eq!(s.client_pid, None);
+    }
+
+    #[test]
+    fn a_native_clients_sec_pid_is_used() {
+        let info = props(&[("client.api", "alsa")]);
+        let s = audio_source_from_props(9, &stream_global(), Some(&info), Some(900)).unwrap();
+        assert_eq!(s.client_pid, Some(900));
+        let s = audio_source_from_props(9, &stream_global(), None, Some(901)).unwrap();
+        assert_eq!(s.client_pid, Some(901));
+    }
+
+    #[test]
+    fn a_missing_or_unparsable_serial_is_zero() {
+        let mut g = stream_global();
+        g.remove("object.serial");
+        let s = audio_source_from_props(9, &g, None, None).unwrap();
+        assert_eq!(s.serial, 0);
+        g.insert("object.serial".to_owned(), "nope".to_owned());
+        let s = audio_source_from_props(9, &g, None, None).unwrap();
+        assert_eq!(s.serial, 0);
+    }
+
+    #[test]
+    fn non_audio_classes_are_rejected() {
+        let g = props(&[("media.class", "Audio/Source")]);
+        assert!(audio_source_from_props(9, &g, None, None).is_none());
+    }
+
+    #[test]
+    fn the_client_id_is_read_from_info_before_the_global() {
+        let info = props(&[("client.id", "51")]);
+        assert_eq!(node_client_id(&stream_global(), Some(&info)), Some(51));
+        assert_eq!(node_client_id(&stream_global(), None), Some(50));
     }
 }
 
@@ -485,17 +732,29 @@ mod virtual_device_tests {
     /// The two node names this machine actually produces, which is where the rule comes from.
     #[test]
     fn a_kernel_virtual_device_is_recognised_from_its_node_name() {
-        assert!(is_virtual_device("v4l2_input._sys_devices_virtual_video4linux_video11", None));
-        assert!(!is_virtual_device("v4l2_input.pci-0000_15_00.0-usb-0_1.1_1.0", None));
+        assert!(is_virtual_device(
+            "v4l2_input._sys_devices_virtual_video4linux_video11",
+            None
+        ));
+        assert!(!is_virtual_device(
+            "v4l2_input.pci-0000_15_00.0-usb-0_1.1_1.0",
+            None
+        ));
     }
 
     /// The device path says the same thing when it is present, and this camera reports none
     /// at all -- so neither signal may be required, and either is enough.
     #[test]
     fn the_device_path_is_believed_when_there_is_one() {
-        assert!(is_virtual_device("anything", Some("/sys/devices/virtual/video4linux/video11")));
+        assert!(is_virtual_device(
+            "anything",
+            Some("/sys/devices/virtual/video4linux/video11")
+        ));
         assert!(!is_virtual_device("anything", Some("/dev/video6")));
-        assert!(!is_virtual_device("anything", None), "no signal is not a virtual device");
+        assert!(
+            !is_virtual_device("anything", None),
+            "no signal is not a virtual device"
+        );
     }
 
     /// A name that merely contains the word must not be caught: this ranks real hardware
