@@ -293,6 +293,14 @@ pub trait MediaWriter: MaybeSend + MaybeSync {
     fn take_keyframe_request(&self, _track: TrackKind) -> bool {
         false
     }
+
+    /// Tell the transport the size `track`'s encoder now produces, so what it announces to
+    /// the far end matches what it sends. Called from the encoder's thread before frames of
+    /// that size are written, repeatedly and with the same value: implementations must
+    /// treat a repeat as free and a change as a resize. Never blocks.
+    ///
+    /// Transports with nothing to announce keep the default, which does nothing.
+    fn announce_video_size(&self, _track: TrackKind, _width: u32, _height: u32) {}
 }
 
 /// Keyframe asks from receivers (RTCP PLI/FIR), one latch per published video track.
