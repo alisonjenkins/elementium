@@ -13,6 +13,7 @@ use elementium_app::call::controls::{
 use elementium_app::call::media_pipeline::MediaPipeline;
 use elementium_app::call::session::{CallSession, CallSessionConfig, MembershipPort};
 use elementium_app::call::state::ReconnectPolicy;
+use elementium_app::share::indicator::AudioIndicator;
 use elementium_app::share::publish::ScreenShare;
 use elementium_matrixrtc::membership_send::SendError;
 use elementium_matrixrtc::sfu_grant::{
@@ -31,7 +32,9 @@ use elementium_platform::devices::{
 use elementium_platform::fake::{
     FakeAudioDevices, FakeCallMedia, FakeScreenCapture, FakeShareAudio,
 };
-use elementium_platform::{PickError, ScreenCaptureBackend, ShareSource};
+use elementium_platform::{
+    PickError, ScreenCaptureBackend, ShareAudioBackend, ShareAudioError, ShareSource,
+};
 use elementium_types::{AudioFrame, MediaDevice, VideoFrame};
 
 /// The fake transport, shared so the test can read what was written to it.
@@ -329,6 +332,17 @@ async fn sharing_ready() -> (
     CallControls<Microphone, Camera>,
     Arc<FakeScreenCapture>,
 ) {
+    sharing_ready_with(Arc::new(FakeShareAudio::default())).await
+}
+
+async fn sharing_ready_with(
+    share_audio: Arc<dyn ShareAudioBackend>,
+) -> (
+    Arc<FakeCallMedia>,
+    CallSession<SharedFake, Grants, Membership>,
+    CallControls<Microphone, Camera>,
+    Arc<FakeScreenCapture>,
+) {
     let fake = Arc::new(FakeCallMedia::default());
     let mut session = CallSession::new(
         SharedFake(Arc::clone(&fake)),
@@ -348,7 +362,7 @@ async fn sharing_ready() -> (
     let capture: Arc<dyn ScreenCaptureBackend> = Arc::<FakeScreenCapture>::clone(&screen);
     let backends = ScreenBackends {
         capture,
-        audio: Arc::new(FakeShareAudio::default()),
+        audio: share_audio,
     };
     let controls = CallControls::new(
         Microphone(FakeAudioDevices::default()),
@@ -407,6 +421,33 @@ async fn asking_for_a_share_publishes_the_screen_and_its_audio_and_asking_to_sto
     assert_eq!(status.screen_indicator, None);
     assert!(!published(&session, TrackKind::Screen));
     assert!(!published(&session, TrackKind::ScreenAudio));
+}
+
+#[tokio::test]
+async fn a_share_whose_audio_fails_to_start_says_no_audio() {
+    let share_audio = Arc::new(FakeShareAudio::default());
+    share_audio.start.set(ShareAudioError::PermissionDenied);
+    let (_fake, mut session, mut controls, _screen) = sharing_ready_with(share_audio).await;
+
+    controls
+        .apply(
+            &mut session,
+            CallControlRequest::StartScreenShare,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+    let status = controls.status();
+    assert!(status.screen_live, "the picture still goes out");
+    assert!(published(&session, TrackKind::Screen));
+    assert!(!published(&session, TrackKind::ScreenAudio));
+    let indicator = status.screen_indicator.expect("the share is indicated");
+    assert_eq!(indicator.audio, AudioIndicator::None);
+    assert!(
+        indicator.text().ends_with("no audio"),
+        "{}",
+        indicator.text()
+    );
 }
 
 #[tokio::test]

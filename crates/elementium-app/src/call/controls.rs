@@ -301,7 +301,13 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
         match audio::start(&*backends.audio, session, &self.indicator, audio_sink).await {
             Ok(Some(share_audio)) => share.attach_audio(share_audio),
             Ok(None) => {}
-            Err(error) => tracing::warn!(%error, "the screen share continues without audio"),
+            Err(error) => {
+                tracing::warn!(%error, "the screen share continues without audio");
+                // The indicator promised audio; none is published, so it must say so.
+                if let Some(shown) = self.indicator.current().cloned() {
+                    self.indicator.show(shown.without_audio());
+                }
+            }
         }
         self.share = Some(share);
         Ok(())

@@ -1,8 +1,8 @@
 //! The panels' positions, checked against each other (no window, no GPU).
 
 use elementium_app::ui::layout::{
-    OVERLAY_Z, PASSPHRASE, RECOVERY, ROOM_LIST, SIGN_IN, TIMELINE, VERIFICATION, fits_in_view,
-    overlaps,
+    CALL_BAR, OVERLAY_Z, PASSPHRASE, RECOVERY, ROOM_LIST, SIGN_IN, TIMELINE, VERIFICATION,
+    fits_in_view, overlaps,
 };
 
 /// A 16:9 window, the narrowest the layout promises to fit.
@@ -11,6 +11,12 @@ const ASPECT: f32 = 16.0 / 9.0;
 #[test]
 fn the_room_list_and_timeline_sit_side_by_side() {
     assert!(!overlaps(&ROOM_LIST, &TIMELINE));
+}
+
+#[test]
+fn the_call_bar_clears_the_chat_panels() {
+    assert!(!overlaps(&CALL_BAR, &ROOM_LIST));
+    assert!(!overlaps(&CALL_BAR, &TIMELINE));
 }
 
 #[test]
@@ -37,6 +43,7 @@ fn every_panel_fits_in_a_wide_window() {
         ("timeline", TIMELINE),
         ("verification", VERIFICATION),
         ("recovery", RECOVERY),
+        ("call bar", CALL_BAR),
     ] {
         assert!(fits_in_view(&spec, ASPECT), "{name} is cut off");
     }

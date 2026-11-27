@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 
+pub mod call_bar;
 pub mod composer;
 pub mod focus;
 pub mod layout;
@@ -16,6 +17,7 @@ pub mod timeline;
 pub mod verification;
 
 use crate::client_bridge::{ClientBridgePlugin, EncryptionBridgePlugin};
+use call_bar::{CallBarPlugin, CallBarViewPlugin};
 use composer::ComposerPlugin;
 use focus::FocusPlugin;
 use passphrase::{PassphrasePlugin, PassphraseViewPlugin};
@@ -45,6 +47,7 @@ impl Plugin for ChatLogicPlugin {
             EncryptionBridgePlugin,
             VerificationPlugin,
             RecoveryPlugin,
+            CallBarPlugin,
         ));
     }
 }
@@ -62,6 +65,7 @@ impl Plugin for ChatViewPlugin {
             TimelineViewPlugin,
             VerificationViewPlugin,
             RecoveryViewPlugin,
+            CallBarViewPlugin,
         ));
     }
 }

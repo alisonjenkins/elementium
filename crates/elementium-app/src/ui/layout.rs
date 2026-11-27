@@ -55,6 +55,13 @@ pub const RECOVERY: PanelSpec = PanelSpec {
     transform: Transform::from_xyz(0.5, -0.1, OVERLAY_Z),
 };
 
+/// The in-call controls, under the chat on the same plane. It only shows during a call.
+pub const CALL_BAR: PanelSpec = PanelSpec {
+    pixels: UVec2::new(1280, 112),
+    world: Vec2::new(1.6, 0.14),
+    transform: Transform::from_xyz(0.1, -0.675, 0.0),
+};
+
 /// Whether two panels' rectangles share any area when seen from the camera. Panels facing
 /// the camera are axis-aligned, so this is a rectangle test on x and y.
 #[must_use]
