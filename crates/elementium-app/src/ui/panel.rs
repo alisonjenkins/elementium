@@ -4,7 +4,8 @@
 //!
 //! [`spawn_panel`] makes the camera, image and quad and returns a [`Panel`]. A screen puts
 //! its UI root under [`Panel::ui_camera`] with `UiTargetCamera`. Keyboard input and focus
-//! work as in a 2D UI; pointing at a tilted quad is not wired up yet.
+//! work as in a 2D UI. Pointing is wired up per panel, starting with the call bar: see
+//! [`panel_pixel`].
 
 use bevy::camera::RenderTarget;
 use bevy::prelude::*;
@@ -85,5 +86,65 @@ pub fn ensure_scene_camera(world: &mut World) {
             Camera3d::default(),
             Transform::from_xyz(0.0, 0.0, super::layout::CAMERA_Z).looking_at(Vec3::ZERO, Vec3::Y),
         ));
+    }
+}
+
+/// Where `ray` meets the panel's quad, in the panel's pixels (origin top left), or `None` when it
+/// misses the quad or points away from it.
+#[must_use]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+pub fn panel_pixel(spec: &PanelSpec, ray: Ray3d) -> Option<Vec2> {
+    let normal = Dir3::new(spec.transform.rotation * Vec3::Z).ok()?;
+    let distance = ray.intersect_plane(spec.transform.translation, InfinitePlane3d::new(normal))?;
+    let local = spec
+        .transform
+        .compute_affine()
+        .inverse()
+        .transform_point3(ray.get_point(distance))
+        .truncate();
+    let unit = Vec2::new(local.x / spec.world.x + 0.5, 0.5 - local.y / spec.world.y);
+    ((0.0..=1.0).contains(&unit.x) && (0.0..=1.0).contains(&unit.y))
+        .then(|| unit * spec.pixels.as_vec2())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SPEC: PanelSpec = PanelSpec {
+        pixels: UVec2::new(200, 100),
+        world: Vec2::new(2.0, 1.0),
+        transform: Transform::from_xyz(1.0, 0.0, 0.0),
+    };
+
+    fn from_front(x: f32, y: f32) -> Ray3d {
+        Ray3d::new(Vec3::new(x, y, 2.0), Dir3::NEG_Z)
+    }
+
+    #[test]
+    fn centre_and_corners_map_to_pixels() {
+        assert_eq!(
+            panel_pixel(&SPEC, from_front(1.0, 0.0)),
+            Some(Vec2::new(100.0, 50.0))
+        );
+        assert_eq!(
+            panel_pixel(&SPEC, from_front(0.0, 0.5)),
+            Some(Vec2::new(0.0, 0.0))
+        );
+        assert_eq!(
+            panel_pixel(&SPEC, from_front(2.0, -0.5)),
+            Some(Vec2::new(200.0, 100.0))
+        );
+    }
+
+    #[test]
+    fn a_miss_or_a_ray_pointing_away_is_none() {
+        assert_eq!(panel_pixel(&SPEC, from_front(3.5, 0.0)), None);
+        assert_eq!(panel_pixel(&SPEC, from_front(1.0, 0.6)), None);
+        let away = Ray3d::new(Vec3::new(1.0, 0.0, 2.0), Dir3::Z);
+        assert_eq!(panel_pixel(&SPEC, away), None);
     }
 }
