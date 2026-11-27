@@ -142,7 +142,8 @@ fn build_backends(id: &CorrelationId, secret_passphrase: Option<String>) -> Plat
     }
 }
 
-/// The browser has the secret store and nothing else yet.
+/// The browser's devices, screen share and secret store. The browser encodes and decodes
+/// media itself, so there are no codec back-ends.
 ///
 /// Decided overnight, review: the store's passphrase comes from the builder like the Linux
 /// file fallback's, and nothing in the browser build supplies one yet. Until a prompt does,
@@ -150,13 +151,16 @@ fn build_backends(id: &CorrelationId, secret_passphrase: Option<String>) -> Plat
 #[cfg(target_arch = "wasm32")]
 fn build_backends(id: &CorrelationId, secret_passphrase: Option<String>) -> PlatformBackends {
     use elementium_platform::Traced;
+    use elementium_web::devices::{WebAudioDevices, WebCamera};
+    use elementium_web::screen::web_screen_backends;
 
     let database = format!("{}-secrets", elementium_types::product::DATA_DIR_NAME);
+    let (screen, share_audio) = web_screen_backends();
     PlatformBackends {
-        screen: None,
-        share_audio: None,
-        audio: None,
-        camera: None,
+        screen: Some(Box::new(Traced::new(screen, id.clone()))),
+        share_audio: Some(Box::new(Traced::new(share_audio, id.clone()))),
+        audio: Some(Box::new(Traced::new(WebAudioDevices, id.clone()))),
+        camera: Some(Box::new(Traced::new(WebCamera, id.clone()))),
         encoders: None,
         decoders: None,
         secrets: Some(Box::new(Traced::new(
