@@ -584,6 +584,30 @@ fn rows_read_sender_time_and_body_and_skip_markers() {
 }
 
 #[test]
+fn rows_leave_out_call_membership_changes() {
+    let mut joined = message("1", "alice", "x");
+    let mut legacy = message("2", "bob", "x");
+    if let ItemBody::Event(event) = &mut joined.body {
+        event.content = ItemContent::Unsupported {
+            event_type: "org.matrix.msc3401.call.member".to_owned(),
+        };
+    }
+    if let ItemBody::Event(event) = &mut legacy.body {
+        event.content = ItemContent::Unsupported {
+            event_type: "m.call.member".to_owned(),
+        };
+    }
+    let said = message("3", "alice", "hello");
+
+    let bodies: Vec<_> = timeline::rows(&[joined, said, legacy])
+        .into_iter()
+        .map(|row| row.body)
+        .collect();
+
+    assert_eq!(bodies, ["hello"]);
+}
+
+#[test]
 fn rows_show_placeholders_for_what_cannot_be_read() {
     let mut utd = message("1", "alice", "x");
     let mut deleted = message("2", "alice", "x");

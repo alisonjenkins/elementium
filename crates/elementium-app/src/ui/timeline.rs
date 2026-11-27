@@ -82,13 +82,23 @@ const fn status(event: &EventItem) -> Option<&'static str> {
     }
 }
 
-/// The message rows of `items`, in order. Date dividers, the read marker and the start-of-room
-/// marker are not messages and are left out.
+/// Call membership state: one event per device joining or leaving a call. The call bar shows
+/// who is in a call; as messages they bury the conversation.
+const CALL_MEMBER_TYPES: [&str; 2] = ["org.matrix.msc3401.call.member", "m.call.member"];
+
+fn is_call_membership(event: &EventItem) -> bool {
+    matches!(&event.content, ItemContent::Unsupported { event_type }
+        if CALL_MEMBER_TYPES.contains(&event_type.as_str()))
+}
+
+/// The message rows of `items`, in order. Date dividers, the read marker, the start-of-room
+/// marker and call membership changes are not messages and are left out.
 #[must_use]
 pub fn rows(items: &[TimelineItem]) -> Vec<TimelineRow> {
     items
         .iter()
         .filter_map(|item| match &item.body {
+            ItemBody::Event(event) if is_call_membership(event) => None,
             ItemBody::Event(event) => {
                 let sender = sender_name(event);
                 Some(TimelineRow {
