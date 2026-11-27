@@ -1,19 +1,30 @@
-//! The view: draws the panel on a texture-backed quad. Needs the render plugins.
+//! The view: draws the panel on a texture-backed quad, as a glass card over the backdrop.
+//! Needs the render plugins.
 
 use bevy::picking::events::PointerClick;
 use bevy::prelude::*;
 use bevy::ui::UiTargetCamera;
 
-use super::{RoomSelection, row_label};
+use elementium_client::RoomSummary;
+
+use super::RoomSelection;
 use crate::client_bridge::{AuthState, OpenRoomRequested, RoomsState};
 use crate::ui::focus::{FocusStop, UiFocus};
 use crate::ui::layout;
-use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel};
+use crate::ui::panel::{
+    Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
+};
+use crate::ui::style::{
+    BADGE, MENTION_BADGE, MUTED_TEXT, SELECTED_ROW, avatar_color, badge_text, card, initial,
+    rounded,
+};
 use crate::ui::wheel_scroll::scroll_with_wheel;
 const PANEL: PanelSpec = layout::ROOM_LIST;
 
+const TITLE_FONT: f32 = 38.0;
 const ROW_FONT: f32 = 28.0;
-const SELECTED_BACKGROUND: Color = Color::srgb(0.2, 0.35, 0.75);
+const BADGE_FONT: f32 = 22.0;
+const AVATAR_SIZE: f32 = 52.0;
 
 #[derive(Component)]
 struct RoomRows;
@@ -38,33 +49,130 @@ fn spawn_view(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let Panel { ui_camera, quad } = spawn_panel(
+    let Panel { ui_camera, quad } = spawn_panel_with(
         &mut commands,
         &mut images,
         &mut meshes,
         &mut materials,
         PANEL,
         1,
+        PanelLook::Glass,
     );
     commands
         .entity(quad)
         .insert((RoomListQuad, Visibility::Hidden));
     commands
         .spawn((
-            Node {
+            card(Node {
                 width: percent(100),
                 height: percent(100),
                 flex_direction: FlexDirection::Column,
-                padding: px(16).all(),
-                row_gap: px(4),
-                overflow: Overflow::scroll_y(),
+                padding: px(24).all(),
+                row_gap: px(14),
+                ..default()
+            }),
+            UiTargetCamera(ui_camera),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Text::new("Rooms"),
+                font(TITLE_FONT),
+                Node {
+                    margin: UiRect::left(px(8)),
+                    ..default()
+                },
+            ));
+            root.spawn((
+                Node {
+                    flex_grow: 1.0,
+                    min_height: px(0),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(6),
+                    overflow: Overflow::scroll_y(),
+                    ..default()
+                },
+                ScrollPosition::default(),
+                RoomRows,
+            ))
+            .observe(scroll_with_wheel);
+        });
+}
+
+fn font(size: f32) -> TextFont {
+    TextFont {
+        font: FontSource::sans_serif(),
+        font_size: FontSize::Px(size),
+        ..default()
+    }
+}
+
+/// A circle with the room's initial, in the room's colour.
+fn avatar(room: &RoomSummary) -> impl Bundle {
+    (
+        Node {
+            width: px(AVATAR_SIZE),
+            height: px(AVATAR_SIZE),
+            flex_shrink: 0.0,
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            border_radius: BorderRadius::all(percent(50)),
+            ..default()
+        },
+        BackgroundColor(avatar_color(&room.room_id)),
+        children![(Text::new(initial(&room.display_name)), font(26.0))],
+    )
+}
+
+/// The unread pill, pink when the user is mentioned.
+fn badge(count: String, mentioned: bool) -> impl Bundle {
+    (
+        Node {
+            min_width: px(36),
+            padding: UiRect::axes(px(12), px(3)),
+            justify_content: JustifyContent::Center,
+            flex_shrink: 0.0,
+            border_radius: BorderRadius::all(px(16)),
+            ..default()
+        },
+        BackgroundColor(if mentioned { MENTION_BADGE } else { BADGE }),
+        children![(Text::new(count), font(BADGE_FONT))],
+    )
+}
+
+fn spawn_room_row(rows: &mut ChildSpawnerCommands, room: &RoomSummary, selected: bool) {
+    let mut row = rows.spawn((
+        rounded(
+            Node {
+                padding: UiRect::axes(px(12), px(10)),
+                align_items: AlignItems::Center,
+                column_gap: px(16),
+                flex_shrink: 0.0,
                 ..default()
             },
-            ScrollPosition::default(),
-            UiTargetCamera(ui_camera),
-            RoomRows,
-        ))
-        .observe(scroll_with_wheel);
+            18.0,
+        ),
+        BackgroundColor(if selected { SELECTED_ROW } else { Color::NONE }),
+    ));
+    if !selected {
+        row.insert(BorderColor::all(Color::NONE));
+    }
+    row.with_children(|row| {
+        row.spawn(avatar(room));
+        row.spawn((
+            Text::new(room.display_name.clone()),
+            font(ROW_FONT),
+            TextLayout::no_wrap(),
+            Node {
+                flex_grow: 1.0,
+                overflow: Overflow::clip(),
+                ..default()
+            },
+        ));
+        if let Some(count) = badge_text(room.unread.notifications) {
+            row.spawn(badge(count, room.unread.highlights > 0));
+        }
+    });
+    row.observe(open_clicked_room(room.room_id.clone()));
 }
 
 /// A click on a row opens that room, as Enter on the selected row does.
@@ -96,7 +204,7 @@ fn rebuild_rows(
     // windowing, which comes with the focus work.
     commands.entity(*container).despawn_children();
     commands.entity(*container).with_children(|rows| {
-        let text = if rooms.rooms.is_empty() {
+        if rooms.rooms.is_empty() {
             let message = rooms.error.as_ref().map_or_else(
                 || {
                     if rooms.loaded {
@@ -108,43 +216,20 @@ fn rebuild_rows(
                 },
                 ToString::to_string,
             );
-            vec![(message, None, false)]
-        } else {
-            rooms
-                .rooms
-                .iter()
-                .map(|room| {
-                    (
-                        row_label(room),
-                        Some(room.room_id.clone()),
-                        selection.room_id.as_deref() == Some(room.room_id.as_str()),
-                    )
-                })
-                .collect()
-        };
-        for (label, room_id, selected) in text {
-            let mut row = rows.spawn((
+            rows.spawn((
+                Text::new(message),
+                font(ROW_FONT),
+                TextColor(MUTED_TEXT),
                 Node {
-                    padding: px(8).all(),
+                    margin: UiRect::left(px(8)),
                     ..default()
                 },
-                BackgroundColor(if selected {
-                    SELECTED_BACKGROUND
-                } else {
-                    Color::NONE
-                }),
-                children![(
-                    Text::new(label),
-                    TextFont {
-                        font: FontSource::sans_serif(),
-                        font_size: FontSize::Px(ROW_FONT),
-                        ..default()
-                    },
-                )],
             ));
-            if let Some(room_id) = room_id {
-                row.observe(open_clicked_room(room_id));
-            }
+            return;
+        }
+        for room in &rooms.rooms {
+            let selected = selection.room_id.as_deref() == Some(room.room_id.as_str());
+            spawn_room_row(rows, room, selected);
         }
     });
 }
