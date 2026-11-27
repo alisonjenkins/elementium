@@ -19,6 +19,7 @@ use elementium_app::ui::call_bar::{
     CallBarAction, CallBarClick, CallBarHitAreas, CallBarNotice, CallBarPlugin, CallBarTarget,
     JOIN_KEY, NOTICE_FOR, hit_test, join_hint, view_model,
 };
+use elementium_platform::AudioScope;
 
 #[derive(Resource, Default)]
 struct Sent(Vec<CallControlRequest>);
@@ -396,11 +397,11 @@ fn a_presence_reading_for_another_room_is_not_shown() {
     assert_eq!(hint(&app).as_deref(), Some("Ctrl+Shift+J to start a call"));
 }
 
-/// Four buttons 100 px wide with 10 px gaps, then the join hint on a row below.
+/// Five buttons 100 px wide with 10 px gaps, then the join hint on a row below.
 fn areas() -> CallBarHitAreas {
     let mut found: Vec<_> = CallBarAction::ALL
         .into_iter()
-        .zip([0.0, 110.0, 220.0, 330.0])
+        .zip([0.0, 110.0, 220.0, 330.0, 440.0])
         .map(|(action, x)| {
             (
                 CallBarTarget::Button(action),
@@ -437,6 +438,10 @@ fn the_hit_test_maps_a_point_to_its_button_and_a_gap_to_nothing() {
     );
     assert_eq!(
         at(380.0, 25.0),
+        Some(CallBarTarget::Button(CallBarAction::ShareAudio))
+    );
+    assert_eq!(
+        at(490.0, 25.0),
         Some(CallBarTarget::Button(CallBarAction::Leave))
     );
     assert_eq!(at(105.0, 25.0), None, "the gap between two buttons");
@@ -478,6 +483,8 @@ fn a_click_outside_every_button_or_on_a_button_not_offered_does_nothing() {
     click(&mut app, 50.0, 25.0);
     assert_eq!(sent(&mut app), vec![]);
     click(&mut app, 380.0, 25.0);
+    assert_eq!(sent(&mut app), vec![], "the audio button is not offered");
+    click(&mut app, 490.0, 25.0);
     assert_eq!(sent(&mut app), vec![CallControlRequest::Leave]);
 }
 
@@ -500,4 +507,112 @@ fn a_click_on_the_join_hint_joins_only_with_an_open_room_and_no_call() {
     app.world_mut().resource_mut::<CallStatus>().state = CallState::Connected;
     click(&mut app, 50.0, 80.0);
     assert!(app.world().resource::<Joins>().0.is_empty(), "call held");
+}
+
+fn tab(name: &str, stream: &str) -> AudioScope {
+    AudioScope::Application {
+        name: name.to_owned(),
+        stream: Some(stream.to_owned()),
+    }
+}
+
+fn tab_shown(name: &str, stream: &str) -> AudioIndicator {
+    AudioIndicator::Application {
+        name: name.to_owned(),
+        stream: Some(stream.to_owned()),
+    }
+}
+
+/// A live share of a window playing two streams, carrying `audio`.
+fn sharing_two_streams(status: &mut ControlsStatus, audio: AudioIndicator) {
+    status.screen_live = true;
+    status.screen_indicator = Some(indicator(audio));
+    status.screen_audio_choices = vec![
+        AudioScope::NoAudio,
+        tab("Tab one", "11"),
+        tab("Tab two", "12"),
+    ];
+}
+
+fn actions(controls: &ControlsStatus) -> Vec<CallBarAction> {
+    let call = CallStatus {
+        room_id: None,
+        state: CallState::Connected,
+        participants: 0,
+    };
+    view_model(&call, controls)
+        .expect("a connected call has a bar")
+        .buttons
+        .iter()
+        .map(|button| button.action)
+        .collect()
+}
+
+#[test]
+fn the_audio_button_shows_only_while_a_share_has_audio_to_choose() {
+    let mut controls = ControlsStatus::default();
+    assert!(!actions(&controls).contains(&CallBarAction::ShareAudio));
+
+    controls.screen_live = true;
+    controls.screen_audio_choices = vec![AudioScope::NoAudio];
+    assert!(
+        !actions(&controls).contains(&CallBarAction::ShareAudio),
+        "no audio is the only choice"
+    );
+
+    sharing_two_streams(&mut controls, tab_shown("Tab two", "12"));
+    assert_eq!(
+        actions(&controls),
+        vec![
+            CallBarAction::Microphone,
+            CallBarAction::Camera,
+            CallBarAction::Share,
+            CallBarAction::ShareAudio,
+            CallBarAction::Leave,
+        ]
+    );
+}
+
+#[test]
+fn the_audio_button_says_whether_the_share_carries_audio() {
+    let mut controls = ControlsStatus::default();
+    sharing_two_streams(&mut controls, tab_shown("Tab two", "12"));
+    assert_eq!(CallBarAction::ShareAudio.label(&controls), "Audio on");
+    assert!(CallBarAction::ShareAudio.active(&controls));
+
+    sharing_two_streams(&mut controls, AudioIndicator::None);
+    assert_eq!(CallBarAction::ShareAudio.label(&controls), "Audio off");
+    assert!(!CallBarAction::ShareAudio.active(&controls));
+}
+
+#[test]
+fn ctrl_shift_a_moves_the_share_to_the_next_choice_and_wraps_to_no_audio() {
+    let mut app = connected();
+    set_controls(&mut app, |status| {
+        sharing_two_streams(status, AudioIndicator::None);
+    });
+    press(&mut app, CallBarAction::ShareAudio);
+    set_controls(&mut app, |status| {
+        sharing_two_streams(status, tab_shown("Tab one", "11"));
+    });
+    press(&mut app, CallBarAction::ShareAudio);
+    set_controls(&mut app, |status| {
+        sharing_two_streams(status, tab_shown("Tab two", "12"));
+    });
+    press(&mut app, CallBarAction::ShareAudio);
+    assert_eq!(
+        sent(&mut app),
+        vec![
+            CallControlRequest::SetShareAudio(tab("Tab one", "11")),
+            CallControlRequest::SetShareAudio(tab("Tab two", "12")),
+            CallControlRequest::SetShareAudio(AudioScope::NoAudio),
+        ]
+    );
+}
+
+#[test]
+fn ctrl_shift_a_does_nothing_while_the_button_is_not_offered() {
+    let mut app = connected();
+    press(&mut app, CallBarAction::ShareAudio);
+    assert_eq!(sent(&mut app), vec![]);
 }

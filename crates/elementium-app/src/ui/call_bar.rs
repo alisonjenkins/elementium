@@ -1,4 +1,4 @@
-//! The in-call control bar: mic, camera, screen share and leave.
+//! The in-call control bar: mic, camera, screen share, the share's audio and leave.
 //!
 //! [`view_model`] turns [`CallStatus`] and [`ControlsStatus`] into the buttons the bar shows,
 //! with no Bevy rendering in it, so tests read what the user would read. Every button's state
@@ -6,9 +6,14 @@
 //! of what the status says and the next status shows whether it happened.
 //!
 //! Decided overnight, review: Ctrl+Shift+M mutes, Ctrl+Shift+C is the camera, Ctrl+Shift+S the
-//! screen share and Ctrl+Shift+L leaves. They work whatever has the focus, so a user typing a
+//! screen share, Ctrl+Shift+A the share's audio and Ctrl+Shift+L leaves. They work whatever has the focus, so a user typing a
 //! message can still mute. A mouse click on a button does the same through [`press_request`],
 //! the one function both paths call; see [`CallBarClick`] for how a click reaches the bar.
+//!
+//! Decided overnight, review: the audio button shows only while a share runs and the controls
+//! offer more than "no audio". Each press moves the share to the next entry of
+//! `screen_audio_choices`, wrapping, so "no audio" is always one step away. The button says only
+//! on or off; the indicator line names what is captured.
 //!
 //! Decided overnight, review: with a room open and no call, the bar slot shows a join hint and
 //! Ctrl+Shift+J sends [`CallJoinRequested`] for that room. It is offered only while the call is
@@ -31,7 +36,9 @@ use crate::call::presence::{CallPresence, hint_text};
 use crate::call::state::CallState;
 use crate::call::{CallJoinRequested, CallStatus};
 use crate::client_bridge::RoomOpenState;
-use crate::share::indicator::ShareIndicatorState;
+use crate::share::audio::scope_shown;
+use crate::share::indicator::{AudioIndicator, ShareIndicatorState};
+use elementium_platform::AudioScope;
 
 pub use view::CallBarViewPlugin;
 
@@ -45,11 +52,18 @@ pub enum CallBarAction {
     Microphone,
     Camera,
     Share,
+    ShareAudio,
     Leave,
 }
 
 impl CallBarAction {
-    pub const ALL: [Self; 4] = [Self::Microphone, Self::Camera, Self::Share, Self::Leave];
+    pub const ALL: [Self; 5] = [
+        Self::Microphone,
+        Self::Camera,
+        Self::Share,
+        Self::ShareAudio,
+        Self::Leave,
+    ];
 
     /// The letter after Ctrl+Shift.
     #[must_use]
@@ -58,6 +72,7 @@ impl CallBarAction {
             Self::Microphone => KeyCode::KeyM,
             Self::Camera => KeyCode::KeyC,
             Self::Share => KeyCode::KeyS,
+            Self::ShareAudio => KeyCode::KeyA,
             Self::Leave => KeyCode::KeyL,
         }
     }
@@ -68,6 +83,7 @@ impl CallBarAction {
             Self::Microphone => "Ctrl+Shift+M",
             Self::Camera => "Ctrl+Shift+C",
             Self::Share => "Ctrl+Shift+S",
+            Self::ShareAudio => "Ctrl+Shift+A",
             Self::Leave => "Ctrl+Shift+L",
         }
     }
@@ -82,6 +98,8 @@ impl CallBarAction {
             Self::Camera => "Camera off",
             Self::Share if controls.screen_live => "Sharing",
             Self::Share => "Share screen",
+            Self::ShareAudio if share_audio_on(controls) => "Audio on",
+            Self::ShareAudio => "Audio off",
             Self::Leave => "Leave",
         }
     }
@@ -93,21 +111,56 @@ impl CallBarAction {
             Self::Microphone => controls.microphone_live,
             Self::Camera => controls.camera_live,
             Self::Share => controls.screen_live,
+            Self::ShareAudio => share_audio_on(controls),
             Self::Leave => false,
         }
     }
 
-    /// What a press asks for: the opposite of what `controls` says is happening.
+    /// What a press asks for: the opposite of what `controls` says is happening, or for the
+    /// audio button the choice after the one the share carries now.
     #[must_use]
-    pub const fn request(self, controls: &ControlsStatus) -> CallControlRequest {
+    pub fn request(self, controls: &ControlsStatus) -> CallControlRequest {
         match self {
             Self::Microphone => CallControlRequest::SetMuted(controls.microphone_live),
             Self::Camera => CallControlRequest::SetCameraOn(!controls.camera_live),
             Self::Share if controls.screen_live => CallControlRequest::StopScreenShare,
             Self::Share => CallControlRequest::StartScreenShare,
+            Self::ShareAudio => CallControlRequest::SetShareAudio(next_share_audio(controls)),
             Self::Leave => CallControlRequest::Leave,
         }
     }
+}
+
+/// Whether the share the controls report carries any audio.
+const fn share_audio_on(controls: &ControlsStatus) -> bool {
+    match &controls.screen_indicator {
+        Some(indicator) => !matches!(indicator.audio, AudioIndicator::None),
+        None => false,
+    }
+}
+
+/// The entry of `screen_audio_choices` after the one the share carries, wrapping. "No audio"
+/// when there is nothing to choose.
+fn next_share_audio(controls: &ControlsStatus) -> AudioScope {
+    let choices = &controls.screen_audio_choices;
+    let current = controls
+        .screen_indicator
+        .as_ref()
+        .and_then(scope_shown)
+        .unwrap_or(AudioScope::NoAudio);
+    let after = choices
+        .iter()
+        .position(|choice| *choice == current)
+        .and_then(|at| choices.get(at.checked_add(1)?));
+    after
+        .or_else(|| choices.first())
+        .cloned()
+        .unwrap_or(AudioScope::NoAudio)
+}
+
+/// Whether the bar offers the audio button: a share runs and there is more than "no audio".
+const fn offers_share_audio(controls: &ControlsStatus) -> bool {
+    controls.screen_live && controls.screen_audio_choices.len() > 1
 }
 
 /// A button as drawn.
@@ -124,8 +177,10 @@ pub struct CallBarView {
     pub buttons: Vec<ButtonView>,
 }
 
-/// The bar for the call as it stands, or `None` when there is no call to control. While the call
-/// is joining or has failed only Leave is offered: the other controls have nothing to act on.
+/// The bar for the call as it stands, or `None` when there is no call to control.
+///
+/// While the call is joining or has failed only Leave is offered: the other controls have nothing
+/// to act on. The audio button shows only while [`offers_share_audio`].
 #[must_use]
 pub fn view_model(call: &CallStatus, controls: &ControlsStatus) -> Option<CallBarView> {
     let actions: &[CallBarAction] = match call.state {
@@ -136,6 +191,7 @@ pub fn view_model(call: &CallStatus, controls: &ControlsStatus) -> Option<CallBa
     Some(CallBarView {
         buttons: actions
             .iter()
+            .filter(|&&action| action != CallBarAction::ShareAudio || offers_share_audio(controls))
             .map(|&action| ButtonView {
                 action,
                 label: action.label(controls),
