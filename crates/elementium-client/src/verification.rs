@@ -595,3 +595,40 @@ async fn forward(
         Err(error) => tracing::warn!(%error, "verification request seen but not found"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn done_and_cancelled_are_terminal_but_requested_is_not() {
+        assert!(VerificationState::Done.is_terminal());
+        assert!(
+            VerificationState::Cancelled {
+                reason: String::new(),
+                by_us: false,
+            }
+            .is_terminal()
+        );
+        assert!(!VerificationState::Requested.is_terminal());
+    }
+
+    #[test]
+    fn done_request_maps_to_done() {
+        assert_eq!(
+            mapping::request_state(&VerificationRequestState::Done),
+            Some(VerificationState::Done)
+        );
+    }
+
+    #[test]
+    fn created_request_maps_to_requested() {
+        let state = VerificationRequestState::Created {
+            our_methods: Vec::new(),
+        };
+        assert_eq!(
+            mapping::request_state(&state),
+            Some(VerificationState::Requested)
+        );
+    }
+}
