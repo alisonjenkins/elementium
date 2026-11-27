@@ -254,7 +254,7 @@ with continuous far-end video.
 - [x] T106 [US2] Implement the call state machine, including reconnect, in crates/elementium-app/src/call/state.rs
 - [x] T184 [US2] Add a leave-failed event to the call state machine in crates/elementium-app/src/call/state.rs, so `Leaving` cannot hang when removal or release fails; T107 raises it (depends on T106, T183)
 - [x] T107 [US2] Wire join, publish, subscribe and leave through `CallMediaBackend` in crates/elementium-app/src/call/session.rs, releasing camera and microphone on leave
-- [ ] T108 [US2] Open spans with call and track correlation ids for each step of join, publish, subscribe and key exchange in crates/elementium-app/src/call/session.rs and crates/elementium-matrixrtc/src/membership.rs
+- [x] T108 [US2] Open spans with call and track correlation ids for each step of join, publish, subscribe and key exchange in crates/elementium-app/src/call/session.rs and crates/elementium-matrixrtc/src/membership.rs
 - [ ] T109 [US2] Build video tiles on the texture path from T012 in crates/elementium-app/src/call/tiles.rs
 - [ ] T110 [P] [US2] Add mute, camera on and off, and device change (FR-015) in crates/elementium-app/src/call/controls.rs
 - [x] T111 [P] [US2] Emit the per-call diagnostics line from contracts/call-diagnostics.md in crates/elementium-app/src/call/diagnostics.rs
