@@ -4,6 +4,7 @@ use bevy::prelude::*;
 
 pub mod call_bar;
 pub mod composer;
+pub mod fit;
 pub mod focus;
 pub mod focus_ring;
 pub mod layout;
@@ -24,6 +25,7 @@ pub mod wheel_scroll;
 use crate::client_bridge::{ClientBridgePlugin, EncryptionBridgePlugin};
 use call_bar::{CallBarPlugin, CallBarViewPlugin};
 use composer::ComposerPlugin;
+use fit::FitPlugin;
 use focus::FocusPlugin;
 use focus_ring::FocusRingViewPlugin;
 use panel_pointer::PanelPointerPlugin;
@@ -68,6 +70,7 @@ impl Plugin for ChatViewPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((
             FocusRingViewPlugin,
+            FitPlugin,
             SignInViewPlugin,
             PassphraseViewPlugin,
             RoomListViewPlugin,
