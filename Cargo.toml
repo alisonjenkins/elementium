@@ -127,6 +127,15 @@ tauri-plugin-opener = "2"
 # has a non-HTTP(S) scheme, so SSO could never come back to a `tauri://localhost` origin.
 tiny_http = "0.12"
 
+# The browser build (`just web-build`). Size matters on the wire: the T013 spike measured the
+# default release wasm at 122 MB and this set at 81 MB before wasm-opt (R1 criterion 3).
+[profile.web]
+inherits = "release"
+opt-level = "s"
+strip = "debuginfo"
+lto = "thin"
+codegen-units = 1
+
 # Media code is unusable at `opt-level = 0`.
 #
 # `just dev` builds the dev profile, and an unoptimised pixel loop is not slow by a

@@ -198,6 +198,28 @@
           doCheck = false;
         };
 
+        # The browser build has no system fonts, and Bevy's default font draws accents and CJK
+        # as boxes (R1 criterion 1), so `just web-build` ships these two, taken from nixpkgs and
+        # cut down to what chat needs. Never downloaded, never committed.
+        # Decided overnight, review: Noto Sans for Latin (Noto Sans CJK carries only part of
+        # Latin Extended-A), Noto Sans CJK JP for kana and Han (face 0 of the TTC, so Han draws
+        # in the Japanese forms), one weight each. Hangul is not covered: it would be a third
+        # face, about 3 MB more. The unicode list is the knob if size matters more.
+        webFonts = pkgs.runCommand "elementium-web-fonts"
+          { nativeBuildInputs = [ pkgs.python3Packages.fonttools ]; }
+          ''
+            mkdir -p $out
+            pyftsubset ${pkgs.noto-fonts}/share/fonts/noto/NotoSans.ttf \
+              --unicodes='U+0020-007E,U+00A0-024F,U+0300-036F,U+0370-03FF,U+0400-04FF,U+1E00-1EFF,U+2000-206F,U+20A0-20CF,U+2190-21FF' \
+              --layout-features='kern,liga,locl,ccmp,mark,mkmk' --output-file=latin-var.ttf
+            fonttools varLib.instancer latin-var.ttf wght=400 wdth=100 -o $out/NotoSans-Regular.subset.ttf
+            pyftsubset ${pkgs.noto-fonts-cjk-sans}/share/fonts/opentype/noto-cjk/NotoSansCJK-VF.otf.ttc \
+              --font-number=0 \
+              --unicodes='U+3000-30FF,U+31F0-31FF,U+4E00-9FFF,U+FF00-FFEF' \
+              --layout-features='kern,liga,locl,ccmp,mark,mkmk' --output-file=cjk-var.otf
+            fonttools varLib.instancer cjk-var.otf wght=400 -o $out/NotoSansCJKjp-Regular.subset.otf
+          '';
+
         mkDevShell = { toolchain, extraPackages ? [ ], extraHook ? "" }: pkgs.mkShell {
           nativeBuildInputs = nativeBuildInputsFor toolchain;
           inherit buildInputs;
@@ -233,6 +255,8 @@
             # Use the nix-provided browsers; playwright must not download its own.
             export PLAYWRIGHT_BROWSERS_PATH="${pkgs.playwright-driver.browsers}"
             export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+            # The fonts `just web-build` ships with the browser build.
+            export ELEMENTIUM_WEB_FONTS="${webFonts}"
             # Every plugin set the webview may need, not the two it happened to be given.
             # A missing decoder does not fail loudly here: the codec is simply reported
             # unsupported, and a participant's video never appears.
