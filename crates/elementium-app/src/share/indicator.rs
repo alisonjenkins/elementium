@@ -48,6 +48,15 @@ impl ShareIndicator {
         Self { video, audio }
     }
 
+    /// The same share once its audio is known not to be published.
+    #[must_use]
+    pub fn without_audio(self) -> Self {
+        Self {
+            audio: AudioIndicator::None,
+            ..self
+        }
+    }
+
     /// The one line the overlay shows.
     #[must_use]
     pub fn text(&self) -> String {
