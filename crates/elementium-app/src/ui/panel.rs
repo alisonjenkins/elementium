@@ -245,4 +245,51 @@ mod tests {
             Some((Vec2::new(100.0, 50.0), 2.0))
         );
     }
+
+    #[test]
+    fn spawning_a_glass_panel_sets_camera_order_clear_color_and_alpha_mode() {
+        use bevy::camera::ClearColorConfig;
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut world = World::new();
+        world.init_resource::<Assets<Image>>();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<StandardMaterial>>();
+        let order: isize = 3;
+        let panel = world.run_system_once(
+            move |mut commands: Commands,
+                  mut images: ResMut<Assets<Image>>,
+                  mut meshes: ResMut<Assets<Mesh>>,
+                  mut materials: ResMut<Assets<StandardMaterial>>| {
+                spawn_panel_with(
+                    &mut commands,
+                    &mut images,
+                    &mut meshes,
+                    &mut materials,
+                    SPEC,
+                    order,
+                    PanelLook::Glass,
+                )
+            },
+        );
+        assert!(panel.is_ok(), "{panel:?}");
+        let Some(panel) = panel.ok() else {
+            return;
+        };
+        let camera = world.get::<Camera>(panel.ui_camera);
+        assert_eq!(
+            camera.map(|c| c.order),
+            Some(order.saturating_neg().saturating_sub(1))
+        );
+        let clear = camera.map(|c| c.clear_color);
+        assert!(
+            matches!(clear, Some(ClearColorConfig::Custom(c)) if c == PanelLook::Glass.clear_color()),
+            "{clear:?}"
+        );
+        let alpha_mode = world
+            .get::<MeshMaterial3d<StandardMaterial>>(panel.quad)
+            .and_then(|handle| world.resource::<Assets<StandardMaterial>>().get(&handle.0))
+            .map(|material| material.alpha_mode);
+        assert_eq!(alpha_mode, Some(AlphaMode::Premultiplied));
+    }
 }
