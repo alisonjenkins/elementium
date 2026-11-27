@@ -4,6 +4,7 @@
 //! Bevy's text widget has no password mode, so, as in the sign-in form, each field's own text
 //! is drawn transparent and bullets are shown over it.
 
+use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::text::{EditableText, TextCursorStyle};
 use bevy::ui::UiTargetCamera;
@@ -13,6 +14,8 @@ use super::{
     ForgetSavedSession, PassphraseField, PassphraseGate, PromptFields, RetryVault,
     SubmitPassphrase, view_model,
 };
+use crate::ui::focus::{FocusStop, UiFocus};
+use crate::ui::focus_ring::{focus_on, ring};
 use crate::ui::layout;
 use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel};
 use crate::ui::sign_in::mask;
@@ -119,7 +122,7 @@ fn field(label: &str, kind: PassphraseField, part: Part) -> impl Bundle {
     )
 }
 
-fn button(label: &str, color: Color, part: Part) -> impl Bundle {
+fn button(label: &str, color: Color, part: Part, stop: FocusStop) -> impl Bundle {
     (
         Button,
         Node {
@@ -128,6 +131,7 @@ fn button(label: &str, color: Color, part: Part) -> impl Bundle {
         },
         BackgroundColor(color),
         part,
+        ring(stop),
         children![(Text::new(label), font(30.0))],
     )
 }
@@ -189,10 +193,15 @@ fn spawn_view(
             },
             BackgroundColor(PRIMARY),
             Part::SubmitButton,
+            ring(FocusStop::PassphraseSubmit),
             children![(Text::new("Unlock"), font(30.0), Part::SubmitLabel)],
         ))
         .observe(
-            |_: On<Activate>, mut submit: MessageWriter<SubmitPassphrase>| {
+            |_: On<Activate>,
+             mut submit: MessageWriter<SubmitPassphrase>,
+             mut focus: ResMut<UiFocus>,
+             mut input: ResMut<InputFocus>| {
+                focus_on(&mut focus, &mut input, FocusStop::PassphraseSubmit);
                 submit.write(SubmitPassphrase);
             },
         );
@@ -200,16 +209,32 @@ fn spawn_view(
             "Forget saved sign-in",
             SECONDARY,
             Part::ForgetButton,
+            FocusStop::PassphraseForget,
         ))
         .observe(
-            |_: On<Activate>, mut forget: MessageWriter<ForgetSavedSession>| {
+            |_: On<Activate>,
+             mut forget: MessageWriter<ForgetSavedSession>,
+             mut focus: ResMut<UiFocus>,
+             mut input: ResMut<InputFocus>| {
+                focus_on(&mut focus, &mut input, FocusStop::PassphraseForget);
                 forget.write(ForgetSavedSession);
             },
         );
-        root.spawn(button("Try again", PRIMARY, Part::RetryButton))
-            .observe(|_: On<Activate>, mut retry: MessageWriter<RetryVault>| {
+        root.spawn(button(
+            "Try again",
+            PRIMARY,
+            Part::RetryButton,
+            FocusStop::PassphraseRetry,
+        ))
+        .observe(
+            |_: On<Activate>,
+             mut retry: MessageWriter<RetryVault>,
+             mut focus: ResMut<UiFocus>,
+             mut input: ResMut<InputFocus>| {
+                focus_on(&mut focus, &mut input, FocusStop::PassphraseRetry);
                 retry.write(RetryVault);
-            });
+            },
+        );
         root.spawn((
             Text::new(""),
             font(24.0),
