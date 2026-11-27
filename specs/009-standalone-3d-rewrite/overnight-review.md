@@ -91,6 +91,7 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 | OTLP export (R13) | Redaction wraps the SDK's span processor and logger, because a log record's attributes cannot be edited in place. An attribute whose name is secret-like (`password`, `token`, `key`...) is blanked as a pair with its value |
 | OTLP export (R13) | Call metrics are parsed from the `line` field of the `call_diagnostics` event, because the call path emits no structured numeric fields and another agent was editing it. Changing the line format changes the gauges |
 | OTLP export (R13) | Export timeout is 2 s per request and shutdown waits at most ~2.5 s. One warning is logged on the first failed export. Targets `hyper*`, `h2`, `reqwest*`, `tower*`, `opentelemetry*` are kept out of the export so it cannot feed itself |
+| Open room before first sync | Decided overnight, review. The native-call e2e failed at setup with `There is no room !...`: sign-in returns before the first sync, and `open_room` looked the room up once. A real user hits the same race with a room link opened right after sign-in, so the app was fixed, not the test: `TimelineHandle::open_by_id_within` waits for the room to arrive (client room-update broadcast, subscribed before the first lookup) and gives up with the same `UnknownRoom` error after 30 s (`ROOM_SYNC_WAIT`, real.rs). No sleep, no test-side change. The browser build keeps `open_by_id`: wasm32 has no timer in this crate, so the same race there is open |
 
 ## 3. Known gaps
 
