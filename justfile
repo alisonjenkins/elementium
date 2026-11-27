@@ -305,6 +305,32 @@ lint:
 web-check:
     cargo clippy -p elementium-app --target wasm32-unknown-unknown -- -D warnings -A clippy::future_not_send -A clippy::arc_with_non_send_sync
 
+# Build the browser app into target/web/, ready for any static file server (T152).
+#
+# Tool (T013, R1): plain cargo, wasm-bindgen-cli and wasm-opt. No Trunk or Bevy CLI, so no tool
+# downloads its own binaries. wasm-bindgen-cli comes from flake.nix and must equal the
+# `wasm-bindgen` crate in Cargo.lock.
+#
+# The output is index.html, elementium-app.js, elementium-app_bg.wasm and assets/fonts/, which
+# the app fetches by relative URL. Serve it with `python3 -m http.server -d target/web`; the
+# server needs to send .wasm as application/wasm.
+web-build:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    : "${ELEMENTIUM_WEB_FONTS:?run inside the nix dev shell: it provides the subset fonts}"
+    cargo build --profile web -p elementium-app --target wasm32-unknown-unknown --bin elementium-app
+    rm -rf target/web
+    mkdir -p target/web/assets/fonts
+    wasm-bindgen --target web --no-typescript --out-dir target/web --out-name elementium-app \
+        target/wasm32-unknown-unknown/web/elementium-app.wasm
+    # Decided overnight, review: -Os as in the T013 spike, with every wasm feature rustc may
+    # emit enabled so wasm-opt does not reject the module.
+    wasm-opt -Os --all-features target/web/elementium-app_bg.wasm -o target/web/elementium-app_bg.wasm
+    cp web/index.html target/web/
+    cp "$ELEMENTIUM_WEB_FONTS"/* target/web/assets/fonts/
+    chmod -R u+w target/web
+    du -h target/web/elementium-app_bg.wasm target/web/assets/fonts/*
+
 # Format code
 fmt:
     cargo fmt --all
