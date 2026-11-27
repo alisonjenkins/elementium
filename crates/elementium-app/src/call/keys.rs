@@ -230,6 +230,7 @@ impl<T: ToDevicePort> KeyState<T> {
                         device_id: event.device_id.clone(),
                     };
                     install(session, participant, received.index, key);
+                    tracing::info!(index = received.index, "installed a peer call key");
                 }
             }
             // A refused key is dropped. The error names what was wrong, never a key.
