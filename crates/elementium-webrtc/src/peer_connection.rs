@@ -203,13 +203,12 @@ pub struct PeerConnectionInner {
     /// `MediaStream` id per remote mid, read from the remote SDP's `a=msid`. See
     /// [`PcEvent::RemoteTrackAdded`] for why it has to travel with the track.
     pub remote_stream_ids: HashMap<String, String>,
-    pub audio_frame_count: u64,
-    /// Wall-clock instant corresponding to audio RTP timestamp 0 on this connection.
+    /// Media clock of each audio track we send, keyed by track.
     ///
-    /// Set on the first audio write; every later frame's wallclock is derived from it and
-    /// the frame counter, rather than read from the clock at write time. See
-    /// [`audio_wallclock`].
-    pub audio_epoch: Option<Instant>,
+    /// Per track, not per connection: a microphone and a share's audio on one connection
+    /// each send 50 frames a second, and a shared count stepped each track's RTP timestamp
+    /// two frames per frame it sent, so receivers played both at half speed.
+    pub audio_clocks: HashMap<MediaTrackKey, AudioClock>,
     pub video_frame_count: u64,
     /// Instant corresponding to video RTP timestamp 0 on this connection.
     ///
@@ -358,8 +357,7 @@ pub fn create_peer_connection(id: String) -> PeerConnectionInner {
         pending_offer: None,
         remote_mids: HashMap::new(),
         remote_stream_ids: HashMap::new(),
-        audio_frame_count: 0,
-        audio_epoch: None,
+        audio_clocks: HashMap::new(),
         video_epoch: None,
         video_frame_count: 0,
         last_audio_seq: HashMap::new(),
@@ -1018,6 +1016,36 @@ fn audio_wallclock(epoch: Instant, rtp_offset: u64, now: Instant) -> Instant {
     derived.min(now)
 }
 
+/// One sent audio track's media clock: its RTP timestamps count its own 20 ms frames.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AudioClock {
+    frames: u64,
+    /// Wall-clock instant corresponding to this track's RTP timestamp 0, set on its first
+    /// frame. Later wallclocks are derived from it and the frame count; see
+    /// [`audio_wallclock`].
+    epoch: Option<Instant>,
+}
+
+impl AudioClock {
+    /// Opus at 48kHz: each 20ms frame = 960 samples.
+    const SAMPLES_PER_FRAME: u64 = 960;
+
+    /// RTP offset (48kHz samples) and wallclock of the next frame. Does not advance: a
+    /// frame that fails to write must not leave a gap in the timeline.
+    fn next_frame(&mut self, now: Instant) -> (u64, Instant) {
+        // Saturating, not fallible: a u64 frame counter multiplied by 960 does not wrap
+        // before the counter itself has run for geological time.
+        let rtp_offset = self.frames.saturating_mul(Self::SAMPLES_PER_FRAME);
+        let epoch = *self.epoch.get_or_insert(now);
+        (rtp_offset, audio_wallclock(epoch, rtp_offset, now))
+    }
+
+    /// Count the frame [`Self::next_frame`] described as sent.
+    const fn advance(&mut self) {
+        self.frames = self.frames.saturating_add(1);
+    }
+}
+
 /// Write an Opus-encoded audio frame to the peer connection.
 ///
 /// # Errors
@@ -1053,31 +1081,17 @@ pub fn write_audio(
         .ok_or(Error { operation: OPERATION, kind: Kind::CodecNotNegotiated { codec: "Opus" } })?;
     pc.audio_pt = Some(*pt);
 
-    // Opus at 48kHz: each 20ms frame = 960 samples. Saturating, not fallible: a u64 frame
-    // counter multiplied by 960 does not wrap before the counter itself has run for
-    // geological time, and an error here existed only to satisfy the
-    // `arithmetic_side_effects` lint, not because a caller could ever hit it -- it made a
-    // frame write, which the caller cannot meaningfully retry, into a fallible path for a
-    // condition that cannot occur.
-    let samples_per_frame: u64 = 960;
-    let rtp_offset = pc.audio_frame_count.saturating_mul(samples_per_frame);
+    let clock = pc.audio_clocks.entry(key).or_default();
+    let (rtp_offset, wallclock) = clock.next_frame(Instant::now());
     // 48_000 is a non-zero literal, so this NonZeroU32 construction is infallible.
     #[allow(clippy::unwrap_used)]
     let rtp_time = MediaTime::new(rtp_offset, NonZeroU32::new(48_000).unwrap().into());
-
-    let now = Instant::now();
-    let epoch = *pc.audio_epoch.get_or_insert(now);
-    let wallclock = audio_wallclock(epoch, rtp_offset, now);
 
     writer
         .write(pt, wallclock, rtp_time, opus_data)
         .map_err(|e| Error { operation: OPERATION, kind: Kind::Rtp(e) })?;
 
-    // Saturating for the same reason as the offset above: a frame counter that has run
-    // long enough to overflow u64 has run for longer than any call lasts, so pinning it at
-    // u64::MAX rather than erroring costs nothing real and stops routing every frame write
-    // through a fallible path for it.
-    pc.audio_frame_count = pc.audio_frame_count.saturating_add(1);
+    pc.audio_clocks.entry(key).or_default().advance();
     Ok(())
 }
 
@@ -1212,7 +1226,7 @@ pub fn write_video(
         .write(pt, now, rtp_time, frame_data)
         .map_err(|e| Error { operation: OPERATION, kind: Kind::Rtp(e) })?;
 
-    // Saturating for the same reason as `write_audio`'s frame counter: overflow needs a
+    // Saturating for the same reason as `AudioClock`'s frame counter: overflow needs a
     // call lasting longer than any call does, so an error here was an unreachable path a
     // caller still had to handle.
     pc.video_frame_count = pc.video_frame_count.saturating_add(1);
@@ -3209,6 +3223,45 @@ mod audio_wallclock_tests {
         let epoch = Instant::now();
         let now = epoch + Duration::from_millis(5);
         assert_eq!(audio_wallclock(epoch, 0, now), epoch);
+    }
+
+    /// A microphone and a share's audio interleave on one connection. Each must step its own
+    /// RTP timestamp one frame per frame it sends; sharing one count made each step two, and
+    /// receivers played both at half speed.
+    #[test]
+    fn two_tracks_on_one_connection_each_keep_their_own_timeline() {
+        let mut pc = create_peer_connection("two-audio-tracks".to_owned());
+        let now = Instant::now();
+        let mic = MediaTrackKey::microphone();
+        let share = MediaTrackKey::screen_share_audio();
+        let mut offsets = Vec::new();
+        for _ in 0..3 {
+            for key in [mic, share] {
+                let clock = pc.audio_clocks.entry(key).or_default();
+                offsets.push((key, clock.next_frame(now).0));
+                clock.advance();
+            }
+        }
+        let of = |want| {
+            offsets
+                .iter()
+                .filter(|(key, _)| *key == want)
+                .map(|(_, offset)| *offset)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of(mic), [0, 960, 1920]);
+        assert_eq!(of(share), [0, 960, 1920]);
+    }
+
+    /// A frame that fails to write leaves no gap: the next one reuses its timestamp.
+    #[test]
+    fn the_clock_moves_only_when_a_frame_is_counted() {
+        let mut clock = AudioClock::default();
+        let now = Instant::now();
+        assert_eq!(clock.next_frame(now).0, 0);
+        assert_eq!(clock.next_frame(now).0, 0);
+        clock.advance();
+        assert_eq!(clock.next_frame(now).0, 960);
     }
 }
 
