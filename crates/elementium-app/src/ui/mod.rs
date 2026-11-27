@@ -9,6 +9,7 @@ pub mod focus_ring;
 pub mod layout;
 pub mod panel;
 pub mod panel_pointer;
+pub mod participants;
 pub mod passphrase;
 pub mod recovery;
 pub mod room_list;
@@ -25,6 +26,7 @@ use composer::ComposerPlugin;
 use focus::FocusPlugin;
 use focus_ring::FocusRingViewPlugin;
 use panel_pointer::PanelPointerPlugin;
+use participants::ParticipantsViewPlugin;
 use passphrase::{PassphrasePlugin, PassphraseViewPlugin};
 use recovery::{RecoveryPlugin, RecoveryViewPlugin};
 use room_list::{RoomListPlugin, RoomListViewPlugin};
@@ -72,6 +74,7 @@ impl Plugin for ChatViewPlugin {
             VerificationViewPlugin,
             RecoveryViewPlugin,
             CallBarViewPlugin,
+            ParticipantsViewPlugin,
             PanelPointerPlugin,
         ));
     }
