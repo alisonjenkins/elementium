@@ -54,6 +54,16 @@ fn main() -> AppExit {
             elementium_app::share::SharePlugin,
             elementium_app::xr::XrPlugin,
         ));
+    // Decided overnight, review: only a `fake` build runs calls over the fakes; the real
+    // builder waits for a homeserver HTTP adapter (see `call::owner::UnwiredCallBuilder`).
+    #[cfg(feature = "fake")]
+    app.add_plugins(elementium_app::call::owner::CallOwnerPlugin::new(
+        elementium_app::call::owner::fake::FakeCallBuilder,
+    ));
+    #[cfg(not(feature = "fake"))]
+    app.add_plugins(elementium_app::call::owner::CallOwnerPlugin::new(
+        elementium_app::call::owner::UnwiredCallBuilder,
+    ));
     assembly::build(&mut app, handle, logging.diagnostics());
     let exit = app.run();
 
