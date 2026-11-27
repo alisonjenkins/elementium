@@ -64,6 +64,9 @@ struct Live {
     verification: Option<ActiveVerification>,
     incoming: IncomingRequests,
     pending: VecDeque<VerificationUpdate>,
+    /// The runtime the session went live on, entered again when the session is dropped.
+    #[cfg(not(target_arch = "wasm32"))]
+    runtime: Option<tokio::runtime::Handle>,
 }
 
 struct Inner {
@@ -93,6 +96,33 @@ impl RealPort {
             }),
         }
     }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        let live = self
+            .live
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let runtime = live.as_ref().and_then(|live| live.runtime.clone());
+            drop_in_runtime(live, runtime.as_ref());
+        }
+        #[cfg(target_arch = "wasm32")]
+        drop(live);
+    }
+}
+
+/// Drop `value` inside `runtime`'s context. The store's connection pool hands each connection
+/// to a tokio blocking thread when dropped, and panics outside a runtime; the last session
+/// handle can be dropped on Bevy's main thread at exit, after the runtime has stopped. A
+/// stopped runtime declines the hand-off without panicking.
+#[cfg(not(target_arch = "wasm32"))]
+fn drop_in_runtime<T>(value: T, runtime: Option<&tokio::runtime::Handle>) {
+    let _context = runtime.map(tokio::runtime::Handle::enter);
+    drop(value);
 }
 
 impl Inner {
@@ -138,6 +168,8 @@ impl Inner {
             incoming,
             pending: VecDeque::new(),
             timeline: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            runtime: tokio::runtime::Handle::try_current().ok(),
         });
         Ok(info)
     }
@@ -596,6 +628,26 @@ mod tests {
             auth_kind: AuthKind::Password,
             oauth_client_id: None,
         }
+    }
+
+    /// Hands work to a blocking thread when dropped, as the store's connection pool does.
+    struct HandsOffOnDrop;
+
+    impl Drop for HandsOffOnDrop {
+        fn drop(&mut self) {
+            drop(tokio::task::spawn_blocking(|| {}));
+        }
+    }
+
+    #[test]
+    fn a_session_dropped_after_its_runtime_stopped_does_not_panic() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .build()
+            .expect("runtime");
+        let handle = runtime.handle().clone();
+        runtime.shutdown_background();
+
+        drop_in_runtime(HandsOffOnDrop, Some(&handle));
     }
 
     #[test]
