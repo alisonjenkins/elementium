@@ -29,6 +29,8 @@ serde = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tempfile = "3"
 log = "0.4"
+# In-memory span, log and metric exporters, to read what the OTLP layer would send (otlp/).
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "logs", "metrics", "testing"] }
 elementium-codec = { workspace = true }
 elementium-observability-test = { workspace = true }
 # R1 criterion 4: the headset spike. The released bevy_mod_openxr 0.6.0 requires Bevy 0.19, so
@@ -45,6 +47,14 @@ tokio = { workspace = true }
 tracing-appender = "0.2.5"
 tracing-log = "0.2"
 dirs = "6.0.0"
+# Opt-in OTLP export (otlp.rs, R13). One matching 0.33 set: tracing-opentelemetry 0.34 pins
+# opentelemetry 0.33. `http-proto` + the blocking reqwest client export from the SDK's own
+# batch threads, so no second tokio runtime is needed.
+opentelemetry = { version = "0.33", optional = true }
+opentelemetry_sdk = { version = "0.33", optional = true, default-features = false, features = ["trace", "logs", "metrics"] }
+opentelemetry-otlp = { version = "0.33", optional = true, default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace", "logs", "metrics"] }
+opentelemetry-appender-tracing = { version = "0.33", optional = true }
+tracing-opentelemetry = { version = "0.34", optional = true, default-features = false }
 # Probes for a GPU adapter before Bevy starts (ui/startup_error.rs). Same version as Bevy's
 # wgpu so no second copy is built; features come from Bevy's own selection.
 wgpu = { version = "=30.0.2", default-features = false }
@@ -69,6 +79,11 @@ bevy = { version = "=0.20.1", features = ["webgpu"] }
 elementium-web = { path = "../elementium-web" }
 
 [features]
+# Native OTLP export of traces, logs and metrics, active only when OTEL_EXPORTER_OTLP_ENDPOINT
+# is set. On by default for native builds because it costs one env check when unset; the deps
+# are absent on wasm32, where the code is cfg'd out.
+default = ["otlp"]
+otlp = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:opentelemetry-appender-tracing", "dep:tracing-opentelemetry"]
 # Dev loop only (R12): links Bevy as a dylib so a rebuild does not relink it. Never in
 # release, wasm or aarch64 builds; `just check-release-static` enforces that.
 dev = ["bevy/dynamic_linking"]

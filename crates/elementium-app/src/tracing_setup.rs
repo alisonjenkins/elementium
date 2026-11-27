@@ -60,6 +60,9 @@ pub struct Tracing {
     app_span: Span,
     // Flushes the log file's background writer when the app drops this.
     _log_guard: WorkerGuard,
+    // Flushes and shuts down the OTLP exporters when the app drops this.
+    #[cfg(feature = "otlp")]
+    _otlp: Option<crate::otlp::Otlp>,
 }
 
 impl Tracing {
@@ -110,18 +113,28 @@ pub fn build(config: &TracingConfig) -> Result<Tracing, SetupError> {
     let diagnostics = DiagnosticsBuffer::new(config.buffer_capacity);
     let call_lines = CallDiagnosticsLines::default();
 
-    let subscriber = tracing_subscriber::registry()
-        .with(filter)
+    let correlation_id = CorrelationId::new();
+    #[cfg(feature = "otlp")]
+    let (otlp, otlp_error) = match crate::otlp::start(&correlation_id) {
+        Ok(otlp) => (otlp, None),
+        Err(error) => (None, Some(error)),
+    };
+
+    let registry = tracing_subscriber::registry().with(filter);
+    #[cfg(feature = "otlp")]
+    let registry = registry.with(otlp.as_ref().map(crate::otlp::Otlp::layers));
+    let subscriber = registry
         .with(redacting_json_layer(file_writer))
         .with(diagnostics_buffer::layer(&diagnostics))
         .with(call_lines_layer(&call_lines))
         .with(redacting_layer(std::io::stderr));
     let dispatch = Dispatch::new(subscriber);
 
-    let correlation_id = CorrelationId::new();
     let app_span = tracing::dispatcher::with_default(&dispatch, || {
         let span = tracing::info_span!("app_instance", correlation_id = %correlation_id);
         span.in_scope(|| tracing::info!(log_path = %config.log_path.display(), "logging started"));
+        #[cfg(feature = "otlp")]
+        span.in_scope(|| report_otlp(otlp.as_ref(), otlp_error.as_ref()));
         span
     });
 
@@ -132,7 +145,25 @@ pub fn build(config: &TracingConfig) -> Result<Tracing, SetupError> {
         correlation_id,
         app_span,
         _log_guard: log_guard,
+        #[cfg(feature = "otlp")]
+        _otlp: otlp,
     })
+}
+
+#[cfg(feature = "otlp")]
+fn report_otlp(otlp: Option<&crate::otlp::Otlp>, error: Option<&crate::otlp::OtlpError>) {
+    if let Some(error) = error {
+        tracing::warn!(%error, "OTLP export is off: the exporter could not be built");
+    }
+    if let Some(otlp) = otlp {
+        tracing::info!(endpoint = %otlp.endpoint(), "OTLP export on (http/protobuf)");
+        if let Some(asked) = crate::otlp::unsupported_protocol() {
+            tracing::warn!(
+                asked,
+                "OTEL_EXPORTER_OTLP_PROTOCOL is not supported; using http/protobuf"
+            );
+        }
+    }
 }
 
 /// Route records from the `log` crate (wgpu, naga and most other dependencies) into `tracing`.

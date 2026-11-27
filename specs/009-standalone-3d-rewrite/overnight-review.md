@@ -85,6 +85,12 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 | Call diagnostics (gap 3) | Call lines go to their own ring of 360 lines, so a chatty log cannot push them out. Saved diagnostics include the call section. Native only: the browser build has its own diagnostics buffer and its `Logging::call_lines()` is empty |
 | Browser passphrase | The browser build asks for a passphrase before sign-in and opens the secret store with it; the passphrase is not kept. A passphrase given by test-control skips the prompt. The prompt takes the sign-in panel's place. Tested headless only: no browser run, and Argon2 may freeze the page before "Unlocking" paints |
 | Browser passphrase | "Forget saved sign-in" deletes only the secrets database, not the Matrix SDK store or session metadata, so a different account signing in afterwards may meet stale SDK data |
+| OTLP export (R13) | Cargo feature `otlp`, on by default on native and absent on wasm32: with the endpoint unset it costs one env read, so a developer needs no extra flag, and `--no-default-features` removes the dependencies |
+| OTLP export (R13) | Crates pinned to one 0.33 set (tracing-opentelemetry 0.34, opentelemetry-otlp 0.33.1 with http-proto and the blocking reqwest client), so export runs on the SDK's own threads and no second runtime is started |
+| OTLP export (R13) | Only http/protobuf is supported. `OTEL_EXPORTER_OTLP_PROTOCOL` set to anything else logs a warning and falls back |
+| OTLP export (R13) | Redaction wraps the SDK's span processor and logger, because a log record's attributes cannot be edited in place. An attribute whose name is secret-like (`password`, `token`, `key`...) is blanked as a pair with its value |
+| OTLP export (R13) | Call metrics are parsed from the `line` field of the `call_diagnostics` event, because the call path emits no structured numeric fields and another agent was editing it. Changing the line format changes the gauges |
+| OTLP export (R13) | Export timeout is 2 s per request and shutdown waits at most ~2.5 s. One warning is logged on the first failed export. Targets `hyper*`, `h2`, `reqwest*`, `tower*`, `opentelemetry*` are kept out of the export so it cannot feed itself |
 
 ## 3. Known gaps
 

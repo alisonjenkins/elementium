@@ -844,6 +844,12 @@ miss a signal the log has.
   collector to send to, and it adds an exporter and a runtime to every target, including
   wasm. Because export is just another layer, an OTLP layer can be added later without
   touching instrumented code (constitution VI).
+  **Update 2026-11-27**: OTLP export was added as that opt-in layer
+  (`crates/elementium-app/src/otlp/`). It is native only and off unless
+  `OTEL_EXPORTER_OTLP_ENDPOINT` is set. It sends spans, log records and the numeric fields of
+  the `call_diagnostics` event (as gauges) over http/protobuf from the SDK's own threads, so no
+  second runtime is needed, and every string is redacted before it is queued. Developer
+  steps: docs/observability.md. No instrumented code changed.
 - *`metrics` crate with a recorder*: rejected for now. A second pipeline beside
   `tracing` that the export would also have to read.
 

@@ -71,3 +71,29 @@ for worked examples.
   short-circuit before evaluating field expressions when the level is disabled, so just avoid
   pre-formatting strings before the macro call.
 - A logging/tracing failure must never crash the app or propagate as an application error.
+
+## Streaming telemetry to a local collector (OTLP, native app)
+
+The Bevy app (`elementium-app`) can export its traces, logs and call-diagnostics metrics over
+OTLP, so a developer or agent can read them from Tempo, Loki and Prometheus instead of asking
+for a log file. It is off unless you ask for it:
+
+```bash
+just run-otlp                                   # endpoint http://127.0.0.1:4318
+OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318 cargo run -p elementium-app --features dev
+```
+
+- Switch: `OTEL_EXPORTER_OTLP_ENDPOINT`. Unset or empty means no exporter, no threads, one env read.
+- Protocol: http/protobuf only. `OTEL_EXPORTER_OTLP_PROTOCOL` with any other value logs a warning
+  and falls back to http/protobuf. The standard `OTEL_EXPORTER_OTLP_*` and `OTEL_RESOURCE_ATTRIBUTES`
+  variables are otherwise read by the SDK.
+- Resource: `service.name=elementium`, `service.version`, and `elementium.instance_id` (the
+  app-instance `CorrelationId`, the same value the log file carries).
+- Redaction: every string in a span or log record goes through `logging::redact` before it is
+  queued (`crates/elementium-app/src/otlp/redact.rs`), as the file and stderr sinks do.
+- A collector that is down never blocks the app: each export gives up after 2 s, one warning is
+  logged, and closing the app waits at most ~2.5 s for the final flush.
+- Build: the `otlp` cargo feature is on by default for native builds and absent on wasm32.
+  Build with `--no-default-features` to leave it out.
+
+Grafana LGTM defaults: Tempo search `service.name=elementium`, Loki `{service_name="elementium"}`.

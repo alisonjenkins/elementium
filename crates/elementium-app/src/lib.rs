@@ -8,6 +8,8 @@ pub mod client_port;
 pub mod diagnostics_buffer;
 pub mod diagnostics_export;
 pub mod logging;
+#[cfg(all(feature = "otlp", not(target_arch = "wasm32")))]
+pub mod otlp;
 pub mod platform;
 pub mod runtime;
 pub mod session_meta;
