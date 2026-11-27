@@ -202,6 +202,35 @@ and build profile, load average 35 at the start (other builds running).
   overnight, review: the denominator is the events session A itself reads (all 20), as the
   criterion words it. Each run registers two fresh accounts because an account holds one key backup.
 
+### US2 keyframe rate (T117: SC-005)
+
+```bash
+# from the repo root; the test-env stack is started if it is not up
+cd frontend && ELEMENTIUM_KEYFRAME_WATCH_MS=600000 ELEMENTIUM_NATIVE_CALL=1 \
+  ELEMENTIUM_SKIP_PUBLISHER_BUILD=1 ELEMENTIUM_SKIP_ROOM_CLEANUP=1 pnpm exec playwright test \
+  tests/matrixrtc/native-app-keyframe-rate.spec.ts --reporter=list --workers=1 --retries=0
+```
+
+`just test-native-keyframe-rate` does the same after building the app. The spec joins the
+native app (synthetic camera and tone-ladder microphone, no device opened) and one Chromium
+Element Call peer, then samples the peer's own `getStats` inbound-rtp `pliCount` and
+`framesDecoded` once a second and judges them with `keyframe-verdict.ts` (no more than one
+keyframe request per 30 s after the first 10 s; decoded frames never stand still for 5 s).
+The verdict was not changed.
+
+Measured on commit 6770541 (debug test-control build, lavapipe on Xvfb), 600 s watch:
+
+| Run (start, UTC) | Samples | `pliCount` | `framesDecoded` | `keyFramesDecoded` | Verdict |
+|---|---|---|---|---|---|
+| 2026-11-27T16:06:05Z | 598 over 599 s | 0 -> 0 | 25 -> 9102 | 198 | pass |
+| 2026-11-27T16:17:03Z | 599 over 600 s | 0 -> 0 | 25 -> 9114 | 199 | pass |
+
+SC-005 holds for the new app against one receiver: the far end asked for no keyframe in
+either ten minutes, and decoding never stalled (about 15 fps). A 120 s smoke run first gave
+`pliCount` 0 -> 0 and `framesDecoded` 23 -> 1832. Not covered: the encoder kind and the app's
+own `call-diagnostics` `keyframe_requests_received` are not printed (the app's diagnostics line
+is a string field, which `native-app.ts` redacts), and only one receiver was tried.
+
 ## 7. Retirement check (phase 5, SC-001)
 
 ```bash
