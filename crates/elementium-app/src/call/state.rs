@@ -1,4 +1,4 @@
-//! The call state machine (data-model.md, "Call"). Pure: no I/O, no Bevy, time is injected.
+//! The call state machine (data-model.md, "Call"). No I/O beyond a warning log, no Bevy, time is injected.
 //!
 //! The machine never performs work. Each accepted event returns the [`CallAction`]s the caller
 //! (the session wiring, T107) must carry out, and the caller reports the outcome back as an event.
