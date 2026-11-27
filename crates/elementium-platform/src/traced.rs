@@ -14,8 +14,8 @@ use tracing::{Instrument, Span};
 
 use crate::BoxFuture;
 use crate::call_media::{
-    CallMediaBackend, CallMediaCaps, ConnectError, FrameKey, MediaSession, ParticipantId,
-    SessionError, SfuGrant, TrackId, TrackKind, TransportStats,
+    CallMediaBackend, CallMediaCaps, ConnectError, FrameKey, FrameSlot, MediaSession,
+    ParticipantId, SessionError, SfuGrant, TrackId, TrackKind, TransportStats,
 };
 use crate::capture::{AudioFrameSink, CaptureHandle, VideoFrameSink};
 use crate::codec::{
@@ -289,6 +289,10 @@ impl<B: MediaSession> MediaSession for Traced<B> {
 
     fn stats(&self) -> TransportStats {
         op_span!(self, "media_session.stats").in_scope(|| self.inner.stats())
+    }
+
+    fn frame_slot(&self, track_id: &TrackId) -> Option<FrameSlot> {
+        self.inner.frame_slot(track_id)
     }
 }
 
