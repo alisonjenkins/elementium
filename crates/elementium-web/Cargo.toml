@@ -14,14 +14,21 @@ elementium-e2ee = { workspace = true }
 elementium-platform = { workspace = true }
 elementium-types = { workspace = true }
 getrandom = "0.2"
+livekit-protocol = { workspace = true }
+prost = { workspace = true }
 regex = "1"
+serde = { workspace = true }
 sha2 = "0.10"
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+url = { workspace = true }
 zeroize = "1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+futures-channel = "0.3"
+futures-util = { workspace = true }
 getrandom = { version = "0.2", features = ["js"] }
 idb = "0.6"
 js-sys = "0.3.107"
@@ -38,13 +45,18 @@ web-sys = { version = "0.3.107", features = [
     "AudioDestinationNode",
     "AudioNode",
     "AudioProcessingEvent",
+    "BinaryType",
     "Blob",
     "BlobPropertyBag",
     "CanvasRenderingContext2d",
+    "CloseEvent",
     "DisplayMediaStreamConstraints",
     "Document",
     "DomException",
+    "ErrorEvent",
+    "Event",
     "HtmlAnchorElement",
+    "HtmlAudioElement",
     "HtmlCanvasElement",
     "HtmlElement",
     "HtmlMediaElement",
@@ -58,12 +70,31 @@ web-sys = { version = "0.3.107", features = [
     "MediaStreamConstraints",
     "MediaStreamTrack",
     "MediaTrackSettings",
+    "MessageEvent",
     "Navigator",
     "Performance",
+    "Response",
+    "RtcConfiguration",
+    "RtcIceCandidate",
+    "RtcIceCandidateInit",
+    "RtcIceConnectionState",
+    "RtcIceServer",
+    "RtcPeerConnection",
+    "RtcPeerConnectionIceEvent",
+    "RtcPeerConnectionState",
     "RtcRtpReceiver",
     "RtcRtpSender",
+    "RtcRtpTransceiver",
+    "RtcRtpTransceiverDirection",
+    "RtcRtpTransceiverInit",
+    "RtcSdpType",
+    "RtcSessionDescriptionInit",
+    "RtcSignalingState",
+    "RtcStatsReport",
+    "RtcTrackEvent",
     "ScriptProcessorNode",
     "Url",
+    "WebSocket",
     "Window",
 ] }
 
