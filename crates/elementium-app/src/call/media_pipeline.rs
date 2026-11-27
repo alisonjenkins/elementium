@@ -146,6 +146,16 @@ struct Queue<T> {
     closed: bool,
 }
 
+/// What [`DropOldest::pop_within`] got.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Popped<T> {
+    Item(T),
+    /// Nothing arrived in time.
+    Idle,
+    /// The queue was closed.
+    Closed,
+}
+
 /// A bounded queue whose producer never waits: when it is full the oldest item is discarded.
 pub struct DropOldest<T> {
     state: Mutex<Queue<T>>,
@@ -196,6 +206,29 @@ impl<T> DropOldest<T> {
                 .ready
                 .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// The oldest item, waiting at most `timeout` for one.
+    pub fn pop_within(&self, timeout: Duration) -> Popped<T> {
+        let deadline = Instant::now().checked_add(timeout);
+        let mut state = lock(&self.state);
+        loop {
+            if state.closed {
+                return Popped::Closed;
+            }
+            if let Some(item) = state.items.pop_front() {
+                return Popped::Item(item);
+            }
+            let left = deadline.map_or(timeout, |at| at.saturating_duration_since(Instant::now()));
+            if left.is_zero() {
+                return Popped::Idle;
+            }
+            state = self
+                .ready
+                .wait_timeout(state, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
         }
     }
 
@@ -879,6 +912,18 @@ mod tests {
         queue.close();
         assert_eq!(consumer.join().ok(), Some(None));
         assert_eq!(queue.push(1), None, "a closed queue takes nothing");
+    }
+
+    #[test]
+    fn a_timed_pop_returns_an_item_idles_when_empty_and_ends_when_closed() {
+        let queue = DropOldest::new(2);
+        queue.push(7);
+        assert_eq!(queue.pop_within(Duration::from_millis(10)), Popped::Item(7));
+        let started = Instant::now();
+        assert_eq!(queue.pop_within(Duration::from_millis(30)), Popped::Idle);
+        assert!(started.elapsed() >= Duration::from_millis(30));
+        queue.close();
+        assert_eq!(queue.pop_within(Duration::from_secs(5)), Popped::Closed);
     }
 
     #[test]
