@@ -234,7 +234,7 @@ with continuous far-end video.
 - [ ] T094 [P] [US2] Test that every event type and field Elementium sends is defined by the spec version or MSC revision pinned in research R15, or uses a namespace recorded there as an extension, in crates/elementium-matrixrtc/tests/conformance.rs (FR-027)
 - [x] T095 [P] [US2] Test that each legacy shape (MSC3401, `m.call.member`) is read, and is never sent unless research R15 names a current client that needs it, in crates/elementium-matrixrtc/tests/legacy.rs
 - [x] T096 [P] [US2] Test key distribution: current key to a joiner only; new key to the rest after a leave, switched after the captured delay; in crates/elementium-matrixrtc/tests/keys.rs
-- [ ] T097 [P] [US2] Test the call state machine in data-model.md, with each `Joining` sub-step failing separately, in crates/elementium-app/tests/call_state.rs
+- [x] T097 [P] [US2] Test the call state machine in data-model.md, with each `Joining` sub-step failing separately, in crates/elementium-app/tests/call_state.rs
 - [ ] T098 [P] [US2] Test that each media-health field in contracts/call-diagnostics.md (fps, PLI rate, jitter, loss, RTT, audio underruns and overruns) is emitted with the right value from a scripted stream, in crates/elementium-webrtc/tests/media_health.rs
 - [ ] T099 [P] [US2] Test that join, publish, subscribe and key exchange each open a span with the call's and track's correlation ids, in crates/elementium-app/tests/call_spans.rs
 - [ ] T100 [US2] Write headless Bevy tests for video tiles and call controls (mute, camera, device change, leave) against the fakes, in crates/elementium-app/tests/call_ui.rs
