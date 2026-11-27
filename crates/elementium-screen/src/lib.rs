@@ -4,6 +4,10 @@ pub mod share;
 #[cfg(target_os = "linux")]
 mod source_end;
 pub mod traits;
+pub mod window_owner;
+
+#[cfg(target_os = "linux")]
+pub mod niri;
 
 #[cfg(target_os = "linux")]
 pub mod wayland;
