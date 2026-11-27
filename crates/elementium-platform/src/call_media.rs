@@ -225,6 +225,12 @@ impl FrameSlot {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame);
     }
 
+    /// Whether both handles are the same slot.
+    #[must_use]
+    pub fn is_same_slot(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// Take the waiting frame, if a new one arrived since the last take.
     #[must_use]
     pub fn take(&self) -> Option<VideoFrame> {
