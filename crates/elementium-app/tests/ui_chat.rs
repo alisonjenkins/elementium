@@ -1015,6 +1015,24 @@ fn single_sign_on_needs_only_the_server_and_signs_in() {
 }
 
 #[test]
+fn ctrl_enter_in_a_sign_in_field_signs_in_with_single_sign_on() {
+    let mut app = form_app(&fake(), "https://example.org", "", "");
+
+    tap(&mut app, &[KeyCode::ControlLeft, KeyCode::Enter]);
+
+    assert!(run_until(&mut app, |w| w.resource::<RoomsState>().loaded));
+    assert!(matches!(
+        app.world().resource::<AuthState>(),
+        AuthState::SignedIn(info) if info.user_id == "@oauth:example.org"
+    ));
+    assert_eq!(
+        app.world().resource::<SignInFormError>().0,
+        None,
+        "Ctrl+Enter must not also submit the password form"
+    );
+}
+
+#[test]
 fn single_sign_on_without_a_server_is_reported_and_nothing_is_sent() {
     let mut app = form_app(&fake(), " ", USER, PASSWORD);
 

@@ -34,7 +34,8 @@ pub enum SignInField {
 #[derive(Message, Debug, Clone, Copy, Default)]
 pub struct SubmitSignIn;
 
-/// Ask to sign in with the server's single sign-on: the button beside the password one.
+/// Ask to sign in with the server's single sign-on: the button beside the password one, or
+/// Ctrl+Enter in a field.
 #[derive(Message, Debug, Clone, Copy, Default)]
 pub struct SubmitSso;
 
@@ -133,8 +134,15 @@ fn enter_submits(
     keys: Res<ButtonInput<KeyCode>>,
     focus: Res<UiFocus>,
     mut submit: MessageWriter<SubmitSignIn>,
+    mut sso: MessageWriter<SubmitSso>,
 ) {
-    if focus.stop.is_sign_in() && keys.just_pressed(KeyCode::Enter) {
+    if !focus.stop.is_sign_in() || !keys.just_pressed(KeyCode::Enter) {
+        return;
+    }
+    // Ctrl+Enter is the keyboard's way to the SSO button.
+    if keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) {
+        sso.write(SubmitSso);
+    } else {
         submit.write(SubmitSignIn);
     }
 }
