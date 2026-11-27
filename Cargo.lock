@@ -156,6 +156,7 @@ dependencies = [
  "ctr",
  "ctutils",
  "ghash",
+ "zeroize",
 ]
 
 [[package]]
@@ -4621,8 +4622,14 @@ dependencies = [
 name = "elementium-web"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
+ "argon2",
+ "getrandom 0.2.17",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
  "wasm-bindgen",
  "web-sys",
+ "zeroize",
 ]
 
 [[package]]
@@ -5376,6 +5383,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
 dependencies = [
  "polyval",
+ "zeroize",
 ]
 
 [[package]]
@@ -9836,6 +9844,7 @@ dependencies = [
  "cpubits",
  "cpufeatures 0.3.1",
  "universal-hash",
+ "zeroize",
 ]
 
 [[package]]

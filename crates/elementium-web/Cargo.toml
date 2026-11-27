@@ -5,7 +5,18 @@ edition.workspace = true
 license.workspace = true
 description = "Browser implementations of the platform traits, for wasm32"
 
+[dependencies]
+# Default features are off: aes-gcm's `getrandom` feature pulls a getrandom that has no
+# wasm32-unknown-unknown backend here. Nonces and salts come from getrandom 0.2 (below).
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "std"] }
+getrandom = "0.2"
+sha2 = "0.10"
+thiserror = { workspace = true }
+zeroize = "1"
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
 wasm-bindgen = "0.2.130"
 web-sys = "0.3.107"
 
