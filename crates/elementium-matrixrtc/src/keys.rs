@@ -13,6 +13,7 @@ use base64::Engine as _;
 use base64::alphabet;
 use base64::engine::DecodePaddingMode;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
+use elementium_types::CorrelationId;
 use rand::RngCore as _;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -211,6 +212,7 @@ pub struct CallKeyRing<S: KeySource = OsKeySource> {
     current_index: u8,
     pending: Option<PendingSwitch>,
     remote_keys: BTreeMap<Recipient, BTreeMap<u8, CallKey>>,
+    call_id: Option<CorrelationId>,
 }
 
 impl<S: KeySource> fmt::Debug for CallKeyRing<S> {
@@ -242,7 +244,15 @@ impl<S: KeySource> CallKeyRing<S> {
             current_index: 0,
             pending: None,
             remote_keys: BTreeMap::new(),
+            call_id: None,
         }
+    }
+
+    /// Tags this ring's key exchange with the call it belongs to.
+    #[must_use]
+    pub fn with_call_id(mut self, call_id: CorrelationId) -> Self {
+        self.call_id = Some(call_id);
+        self
     }
 
     /// The index our media is encrypted with now.
