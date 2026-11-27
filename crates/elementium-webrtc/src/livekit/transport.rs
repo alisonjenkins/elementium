@@ -15,13 +15,14 @@ use tokio::sync::mpsc;
 use tracing::{Instrument, Span};
 
 use elementium_e2ee::{E2eeContext, MediaKind as E2eeMediaKind};
-use elementium_types::SessionDescription;
+use elementium_platform::call_media::{KeyframeRequests, TrackKind as PlatformTrack};
+use elementium_types::{MediaTrackKey, SessionDescription, TrackSource};
 
 use crate::e2ee_io::EncryptionPolicy;
 
 use crate::engine::IceServerConfig;
 use crate::peer_connection::{
-    self, PcEvent, PeerConnectionHandle, discover_and_add_srflx, lock_pc,
+    self, PcEvent, PeerConnectionHandle, WirePcEvent, discover_and_add_srflx, lock_pc,
 };
 
 /// Events from the transport layer to the room.
@@ -69,6 +70,8 @@ pub struct Transport {
     /// never shut down, so *something* has to tell that loop its transport is gone.
     /// Dropping this sender does it: the loop sees `Disconnected` and returns.
     sub_cmd_tx: mpsc::Sender<PcCommand>,
+    /// Keyframe asks the SFU made of our published video tracks, for the encoders to read.
+    pub keyframes: Arc<KeyframeRequests>,
 }
 
 impl Transport {
@@ -127,14 +130,24 @@ impl Transport {
         // here and enter it inside each closure to keep the same correlation_id.
         let io_loop_span = Span::current();
 
+        let keyframes = Arc::new(KeyframeRequests::default());
+
         // Spawn Publisher I/O loop
         let pub_h = pub_handle.clone();
         let pub_s = pub_socket.clone();
         let pub_e2ee = e2ee.clone();
         let pub_span = io_loop_span.clone();
+        let pub_keyframes = Arc::clone(&keyframes);
         tokio::task::spawn_blocking(move || {
             let _guard = pub_span.enter();
-            pc_io_loop(pub_h, pub_s, Some(pub_cmd_rx), pub_event_tx, pub_e2ee);
+            pc_io_loop(
+                pub_h,
+                pub_s,
+                Some(pub_cmd_rx),
+                pub_event_tx,
+                pub_e2ee,
+                Some(pub_keyframes),
+            );
         });
 
         // Spawn Subscriber I/O loop
@@ -143,7 +156,7 @@ impl Transport {
         let sub_e2ee = e2ee.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = io_loop_span.enter();
-            pc_io_loop(sub_h, sub_s, Some(sub_cmd_rx), sub_event_tx, sub_e2ee);
+            pc_io_loop(sub_h, sub_s, Some(sub_cmd_rx), sub_event_tx, sub_e2ee, None);
         });
 
         // Spawn dispatcher: routes TransportCommands to Publisher and merges events
@@ -161,6 +174,7 @@ impl Transport {
             event_rx: Arc::new(Mutex::new(event_rx)),
             e2ee,
             sub_cmd_tx,
+            keyframes,
         })
     }
 
@@ -283,6 +297,43 @@ enum PcCommand {
     Shutdown,
 }
 
+/// The published video track a receiver's keyframe ask on `mid` is about, if we send video there.
+fn keyframe_track(
+    send_mids: &std::collections::HashMap<MediaTrackKey, str0m::media::Mid>,
+    mid: &str,
+) -> Option<PlatformTrack> {
+    let (key, _) = send_mids
+        .iter()
+        .find(|(_, sent_on)| sent_on.to_string() == mid)?;
+    match key.source() {
+        TrackSource::Camera => Some(PlatformTrack::Camera),
+        TrackSource::ScreenShare => Some(PlatformTrack::Screen),
+        TrackSource::Microphone | TrackSource::ScreenShareAudio => None,
+    }
+}
+
+/// Latch `event` if it is a receiver's keyframe ask and there is somewhere to latch it.
+fn note_keyframe_event(
+    keyframes: Option<&KeyframeRequests>,
+    event: &WirePcEvent,
+    send_mids: &std::collections::HashMap<MediaTrackKey, str0m::media::Mid>,
+) {
+    if let (Some(keyframes), WirePcEvent::KeyframeRequested { mid }) = (keyframes, event) {
+        note_keyframe_request(keyframes, send_mids, mid);
+    }
+}
+
+/// Latch a receiver's keyframe ask for the encoder of the track it names.
+fn note_keyframe_request(
+    keyframes: &KeyframeRequests,
+    send_mids: &std::collections::HashMap<MediaTrackKey, str0m::media::Mid>,
+    mid: &str,
+) {
+    if let Some(track) = keyframe_track(send_mids, mid) {
+        keyframes.request(track);
+    }
+}
+
 /// Blocking I/O loop for a single `PeerConnection`.
 // `handle`/`socket`/`event_tx`/`e2ee` must be owned: this function runs for the
 // lifetime of a dedicated `spawn_blocking` thread (see call sites in `new_with_e2ee`),
@@ -294,6 +345,7 @@ fn pc_io_loop(
     cmd_rx: Option<mpsc::Receiver<PcCommand>>,
     event_tx: mpsc::Sender<PcEvent>,
     e2ee: EncryptionPolicy,
+    keyframes: Option<Arc<KeyframeRequests>>,
 ) {
     let mut recv_buf = vec![0u8; 2000];
     let mut cmd_rx = cmd_rx;
@@ -357,6 +409,7 @@ fn pc_io_loop(
             match peer_connection::poll_once(&mut pc, &socket, &mut recv_buf) {
                 Ok((events, deadline)) => {
                     for event in events {
+                        note_keyframe_event(keyframes.as_deref(), &event, &pc.send_mids);
                         if let Some(event) = log_and_decrypt_event(
                             event,
                             e2ee.as_context(),
@@ -789,8 +842,35 @@ mod publish_loop_tests {
             Some(cmd_rx),
             event_tx,
             EncryptionPolicy::default(),
+            None,
         );
 
         assert_eq!(video_write_failures(&handle), 1);
+    }
+
+    #[test]
+    fn a_keyframe_ask_on_a_video_mid_latches_that_track_only() {
+        use super::{KeyframeRequests, PlatformTrack, note_keyframe_request};
+        use elementium_types::MediaTrackKey;
+        use std::collections::HashMap;
+        use str0m::media::Mid;
+
+        let send_mids = HashMap::from([
+            (MediaTrackKey::microphone(), Mid::from("0")),
+            (MediaTrackKey::camera(), Mid::from("1")),
+            (MediaTrackKey::screen_share(), Mid::from("2")),
+        ]);
+        let requests = KeyframeRequests::default();
+
+        note_keyframe_request(&requests, &send_mids, "2");
+        assert!(requests.take(PlatformTrack::Screen));
+        assert!(!requests.take(PlatformTrack::Camera));
+
+        note_keyframe_request(&requests, &send_mids, "0");
+        note_keyframe_request(&requests, &send_mids, "9");
+        assert!(
+            !requests.take(PlatformTrack::Camera),
+            "audio and unknown mids ask for nothing"
+        );
     }
 }
