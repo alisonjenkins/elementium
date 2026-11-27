@@ -130,7 +130,9 @@ Transitions the diagram leaves open (decided overnight, review; implemented in
   attempt the next waits `1 s * 2^(n-1)`, capped at 30 s. After 6 failed attempts the call
   goes to `Failed{ReconnectGaveUp}`. Both numbers are a `ReconnectPolicy`, not fixed.
 - `Leaving` ends in `Idle` once both the membership removal and the media release have
-  reported, in either order. A failed removal is not modelled yet (open).
+  reported, in either order. A failed step reports `LeaveStepFailed{step, reason}` and counts
+  as finished for that step; nothing is retried (the server-side delayed leave covers a failed
+  removal). Each failure is logged as a warning. Outside `Leaving` it is an invalid transition.
 
 ### Participant
 
