@@ -312,3 +312,51 @@ Merged into local `main` at a6ca941, on top of the login redesign (b495478).
 - `cargo fmt --all` fails on this machine (`elementium-screen/src/macos.rs` is missing on
   Linux), and `cargo fmt -p` reformats ~50 files the change does not touch. Those
   reformats were thrown away. Worth one formatting commit on its own.
+
+### 6.3 Stereo share audio
+
+On branch `009-share-stereo-audio` (d74d8b1, 15026c3). Not merged yet: see 6.4.
+
+- Share audio was already stereo when the app played stereo.
+- Before this, quad, 5.1 and 7.1 app audio was folded to mono. It is now folded to stereo,
+  with each speaker kept on its side.
+- The microphone is unchanged: mono.
+- Decided overnight, review: the fold happens in the call pipeline, not by asking
+  `PipeWire` for two channels. The microphone shares that capture code, so asking there
+  would change it too.
+- Decided overnight, review: the channel order is assumed to be `PipeWire`'s default.
+  - Quad: FL FR RL RR.
+  - 5.1: FL FR FC LFE RL RR.
+  - 7.1: FL FR FC LFE RL RR SL SR.
+  - An app that sends a different order would get swapped speakers.
+- Decided overnight, review: centre, rear and side speakers are mixed in at -3 dB (ITU-R
+  BS.775). The centre goes to both sides.
+- Decided overnight, review: the LFE (bass) channel is dropped. Full-range mains carry most
+  of it.
+- Decided overnight, review: the mix is scaled so every speaker at full scale is full
+  scale, never over. So sound in the front speakers only comes out quieter than the same
+  sound in stereo: about 8 dB for 5.1 and 10 dB for 7.1. If that is too quiet, the
+  alternative is less headroom plus a limiter. The scale is `headroom` in
+  `downmix_to_stereo` (elementium-media `audio_capture.rs`).
+- Decided overnight, review: any other channel count (3, 5, 7, 9 or more) is still folded
+  to mono. Its order is not known, and a guess could swap left and right.
+- Tests: elementium-media 148 passed. The elementium-app `media_pipeline` tests (26)
+  passed.
+
+### 6.4 Morning summary
+
+- Done and on local `main`:
+  - Exit teardown (6.1).
+  - Screen-share frame rate (6.2), up to f97fbea.
+- Done, not merged: stereo share audio (6.3), branch `009-share-stereo-audio`.
+  - Blocked on disk. `/home` fell to ~4 GB free while another worktree's build was
+    running, so I stopped before the app crate's clippy and full test run.
+  - To finish: run clippy and tests for `elementium-app` in that worktree, then
+    fast-forward `main`.
+- Nothing was pushed.
+- What to try:
+  1. Sign in, then quit. It should exit cleanly, with no panic.
+  2. Share a still window. A receiver should see ~30 fps, and `fps_sent` in the
+     diagnostics line should read ~30.
+  3. Share a window playing stereo audio (after 6.3 merges, a 5.1 or 7.1 one too). Left
+     and right should stay apart.
