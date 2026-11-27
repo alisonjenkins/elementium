@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use elementium_app::call::controls::CallControls;
+use elementium_app::call::controls::{CallControls, MediaTap};
 use elementium_app::call::media_pipeline::MediaPipeline;
 use elementium_app::call::session::{CallSession, CallSessionConfig, MembershipPort};
 use elementium_app::call::state::ReconnectPolicy;
@@ -17,8 +17,8 @@ use elementium_matrixrtc::sfu_grant::{
 };
 use elementium_platform::BoxFuture;
 use elementium_platform::call_media::{
-    CallMediaBackend, CallMediaCaps, ConnectError, MediaSession, SfuGrant, TrackKind,
-    TransportStats,
+    AudioTrackSource, CallMediaBackend, CallMediaCaps, ConnectError, MediaSession, SfuGrant,
+    TrackKind, TransportStats, VideoTrackSource,
 };
 use elementium_platform::capture::{AudioFrameSink, CaptureHandle, VideoFrameSink};
 use elementium_platform::devices::{
@@ -195,4 +195,59 @@ async fn captured_frames_are_encoded_and_written_to_the_transport() {
     assert_eq!(video.frames_captured, 1);
     assert!(video.frames_encoded >= 1 && video.keyframes_encoded >= 1);
     assert_eq!(audio.write_failures + video.write_failures, 0);
+}
+
+#[tokio::test]
+async fn screen_share_frames_are_written_under_the_screen_track_keys() {
+    let fake = Arc::new(FakeCallMedia::default());
+    let mut session = CallSession::new(
+        SharedFake(Arc::clone(&fake)),
+        Grants,
+        Membership,
+        CallSessionConfig {
+            grant_request: GrantRequest {
+                room_id: "!room:example.test".to_owned(),
+                device_id: "DEVICE".to_owned(),
+            },
+            publish: vec![TrackKind::Screen, TrackKind::ScreenAudio],
+            reconnect: ReconnectPolicy::default(),
+        },
+    );
+    let pipeline = Arc::new(MediaPipeline::start().expect("encoder threads"));
+    session.join(Duration::ZERO).await.unwrap();
+    pipeline.bind(session.media_writer());
+
+    (pipeline.screen_sink())(VideoFrame {
+        width: 128,
+        height: 96,
+        data: vec![0x40; 128 * 96 * 4],
+        timestamp_us: 0,
+    });
+    (pipeline.screen_audio_sink())(AudioFrame {
+        sample_rate: 48_000,
+        channels: 2,
+        data: vec![0.25; 960 * 2],
+        timestamp_us: 0,
+    });
+
+    wait_for("an encoded frame of each screen track", || {
+        let written = fake.written();
+        written.iter().any(|(t, _)| *t == TrackKind::Screen)
+            && written.iter().any(|(t, _)| *t == TrackKind::ScreenAudio)
+    });
+    let written = fake.written();
+    assert!(
+        written.iter().all(|(track, bytes)| *bytes > 0
+            && matches!(track, TrackKind::Screen | TrackKind::ScreenAudio)),
+        "empty or foreign frames: {written:?}"
+    );
+
+    let mut stats = TransportStats::default();
+    pipeline.add_stats(&mut stats);
+    let video = stats.outbound_video.first().expect("a video line");
+    assert_eq!(video.track, VideoTrackSource::Screen);
+    assert!(video.keyframes_encoded >= 1);
+    let audio = stats.outbound_audio.first().expect("an audio line");
+    assert_eq!(audio.source, AudioTrackSource::ScreenAudio);
+    assert_eq!(audio.frames_encoded, 1);
 }
