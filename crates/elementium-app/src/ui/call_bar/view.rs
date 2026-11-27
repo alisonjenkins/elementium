@@ -10,6 +10,7 @@ use super::{
 };
 use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
+use crate::call::presence::CallPresence;
 use crate::client_bridge::RoomOpenState;
 use crate::share::indicator::{ShareIndicator, ShareIndicatorState};
 use crate::ui::layout;
@@ -213,10 +214,11 @@ fn show_lines(
 fn show_join_hint(
     call: Res<CallStatus>,
     room: Res<RoomOpenState>,
+    presence: Res<CallPresence>,
     mut hint: Single<&mut Text, With<JoinHintText>>,
 ) {
-    if call.is_changed() || room.is_changed() {
-        join_hint(&call, &room)
+    if call.is_changed() || room.is_changed() || presence.is_changed() {
+        join_hint(&call, &room, &presence)
             .unwrap_or_default()
             .clone_into(&mut hint.0);
     }
@@ -227,14 +229,16 @@ fn show_join_hint(
 fn show_when_in_call(
     call: Res<CallStatus>,
     room: Res<RoomOpenState>,
+    presence: Res<CallPresence>,
     controls: Res<ControlsStatus>,
     mut quads: Query<&mut Visibility, (With<CallBarQuad>, With<PanelQuad>)>,
 ) {
-    let wanted = if view_model(&call, &controls).is_some() || join_hint(&call, &room).is_some() {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
-    };
+    let wanted =
+        if view_model(&call, &controls).is_some() || join_hint(&call, &room, &presence).is_some() {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
     for mut visibility in &mut quads {
         if *visibility != wanted {
             *visibility = wanted;

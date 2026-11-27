@@ -92,7 +92,11 @@ pub struct RoomStateParticipants<P> {
 }
 
 impl<P: HttpPort> RoomStateParticipants<P> {
-    async fn read(&self) -> Result<Vec<ParticipantId>, StateReadError> {
+    /// The other devices in the room's call right now.
+    ///
+    /// # Errors
+    /// [`StateReadError`] when the request fails, is refused, or is not an event list.
+    pub async fn read(&self) -> Result<Vec<ParticipantId>, StateReadError> {
         let HttpResponse { status, body } = self
             .port
             .send(room_state_request(&self.homeserver, &self.room_id))

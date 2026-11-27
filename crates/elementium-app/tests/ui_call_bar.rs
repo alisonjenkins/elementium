@@ -7,6 +7,7 @@
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use elementium_app::call::controls::{CallControlRequest, ControlsStatus};
+use elementium_app::call::presence::CallPresence;
 use elementium_app::call::state::{CallState, JoiningProgress};
 use elementium_app::call::{CallJoinRequested, CallStatus};
 use elementium_app::client_bridge::RoomOpenState;
@@ -307,11 +308,19 @@ fn join_keys(app: &mut App) -> Vec<CallJoinRequested> {
     std::mem::take(&mut app.world_mut().resource_mut::<Joins>().0)
 }
 
-fn hint(app: &App) -> Option<&'static str> {
+fn hint(app: &App) -> Option<String> {
     join_hint(
         app.world().resource::<CallStatus>(),
         app.world().resource::<RoomOpenState>(),
+        app.world().resource::<CallPresence>(),
     )
+}
+
+fn set_presence(app: &mut App, room_id: &str, people: usize) {
+    *app.world_mut().resource_mut::<CallPresence>() = CallPresence {
+        room_id: Some(room_id.to_owned()),
+        people,
+    };
 }
 
 #[test]
@@ -356,9 +365,35 @@ fn the_join_hint_shows_only_with_an_open_room_and_no_call() {
     let mut app = joins_in(CallState::Idle);
     assert_eq!(hint(&app), None, "no room is open");
     open_room(&mut app, "!open:example.test");
-    assert_eq!(hint(&app), Some("Join call (Ctrl+Shift+J)"));
+    assert_eq!(hint(&app).as_deref(), Some("Ctrl+Shift+J to start a call"));
     app.world_mut().resource_mut::<CallStatus>().state = CallState::Connected;
     assert_eq!(hint(&app), None, "the call bar replaces it");
+}
+
+#[test]
+fn the_join_hint_says_when_the_open_room_has_a_call_going() {
+    let mut app = joins_in(CallState::Idle);
+    open_room(&mut app, "!open:example.test");
+    set_presence(&mut app, "!open:example.test", 3);
+    assert_eq!(
+        hint(&app).as_deref(),
+        Some("Call in progress \u{b7} 3 people \u{2014} Ctrl+Shift+J to join")
+    );
+    set_presence(&mut app, "!open:example.test", 1);
+    assert_eq!(
+        hint(&app).as_deref(),
+        Some("Call in progress \u{b7} 1 person \u{2014} Ctrl+Shift+J to join")
+    );
+    set_presence(&mut app, "!open:example.test", 0);
+    assert_eq!(hint(&app).as_deref(), Some("Ctrl+Shift+J to start a call"));
+}
+
+#[test]
+fn a_presence_reading_for_another_room_is_not_shown() {
+    let mut app = joins_in(CallState::Idle);
+    open_room(&mut app, "!open:example.test");
+    set_presence(&mut app, "!other:example.test", 4);
+    assert_eq!(hint(&app).as_deref(), Some("Ctrl+Shift+J to start a call"));
 }
 
 /// Four buttons 100 px wide with 10 px gaps, then the join hint on a row below.
