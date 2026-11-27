@@ -4429,6 +4429,7 @@ dependencies = [
  "elementium-platform",
  "elementium-screen",
  "elementium-types",
+ "elementium-web",
  "elementium-webrtc",
  "futures-channel",
  "futures-util",

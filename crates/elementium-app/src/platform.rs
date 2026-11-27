@@ -39,6 +39,11 @@ pub mod tracing_setup {}
 #[path = "web_client.rs"]
 mod web_client;
 
+/// The browser's secret store, opened on first use.
+#[cfg(target_arch = "wasm32")]
+#[path = "web_secrets.rs"]
+mod web_secrets;
+
 /// The platform back-ends the app uses, chosen once at startup.
 ///
 /// A `None` field means this target has no such back-end. Each present back-end is wrapped
@@ -137,7 +142,32 @@ fn build_backends(id: &CorrelationId, secret_passphrase: Option<String>) -> Plat
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+/// The browser has the secret store and nothing else yet.
+///
+/// Decided overnight, review: the store's passphrase comes from the builder like the Linux
+/// file fallback's, and nothing in the browser build supplies one yet. Until a prompt does,
+/// the store answers `Locked` and signing in cannot save its session.
+#[cfg(target_arch = "wasm32")]
+fn build_backends(id: &CorrelationId, secret_passphrase: Option<String>) -> PlatformBackends {
+    use elementium_platform::Traced;
+
+    let database = format!("{}-secrets", elementium_types::product::DATA_DIR_NAME);
+    PlatformBackends {
+        screen: None,
+        share_audio: None,
+        audio: None,
+        camera: None,
+        encoders: None,
+        decoders: None,
+        secrets: Some(Box::new(Traced::new(
+            web_secrets::LazyWebSecrets::new(database, secret_passphrase),
+            id.clone(),
+        ))),
+        call_media: None,
+    }
+}
+
+#[cfg(all(not(target_os = "linux"), not(target_arch = "wasm32")))]
 fn build_backends(_id: &CorrelationId, _secret_passphrase: Option<String>) -> PlatformBackends {
     PlatformBackends {
         screen: None,
