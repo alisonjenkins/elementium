@@ -34,6 +34,7 @@ fn platform(id: &CorrelationId) -> ScreenBackends {
     use elementium_platform::Traced;
     use elementium_screen::share::PipewireShareAudio;
     use elementium_screen::wayland::WaylandScreenBackend;
+    use elementium_screen::window_owner::detect_window_owner;
     use elementium_screen::x11::X11ScreenBackend;
 
     let capture: Arc<dyn elementium_platform::ScreenCaptureBackend> =
@@ -44,7 +45,10 @@ fn platform(id: &CorrelationId) -> ScreenBackends {
         };
     ScreenBackends {
         capture,
-        audio: Arc::new(Traced::new(PipewireShareAudio::new(), id.clone())),
+        audio: Arc::new(Traced::new(
+            PipewireShareAudio::new().with_window_owner(detect_window_owner()),
+            id.clone(),
+        )),
     }
 }
 
