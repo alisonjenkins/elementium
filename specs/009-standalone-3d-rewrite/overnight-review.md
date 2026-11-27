@@ -60,6 +60,9 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 | Web E2EE transform (T149) | The page posts its compiled wasm module to the worker, because the glue has no wasm URL under the test runner. The worker posts drop totals on every dropped frame, unthrottled |
 | Web E2EE transform (T149) | Tested in headless Chromium only (both paths, VP8 and Opus). No H.264 loopback. A worker load failure blocks frames and is not yet shown in the UI. Nothing in the app calls it yet (T147, T150) |
 | Web tests | `.cargo/config.toml` sets `WASM_BINDGEN_TEST_TIMEOUT=180`; the runner's default caps a whole test binary at 20 s |
+| Frame slots (gap 2) | A frame whose mid has no known participant yet is dropped and counted (`unrouted_frames()`), not held. The count is not logged or shown yet |
+| Frame slots (gap 2) | A participant who leaves is forgotten, but their slots stay, so a tile can keep its last frame |
+| Frame slots (gap 2) | The tests were written together with the code, not run red first |
 
 ## 3. Known gaps
 
@@ -73,7 +76,12 @@ they block.
    for participants. Not yet run against a live homeserver and Element Call: that is
    T116, T117 and T127. Other targets still use `UnwiredCallBuilder`. The owner's and
    builder's choices are marked "decided overnight, review".
-2. LiveKit does not fill the frame slots, so remote video does not reach the 3D scene.
+2. LiveKit now fills a frame slot per participant and source (merge 19b31aa), so
+   `MediaSession::frame_slot` gives tiles remote video. Not yet seen against a live SFU: the
+   mapping relies on the subscriber `msid` being `PA_<sid>|TR_<sid>`. The old shared
+   `{room_id}-sub-video` buffer is still written for the examples and tests that read it,
+   which copies each decoded frame once more (~3.5 MB at 720p). `RoomEvent::TrackSubscribed`
+   still carries empty sids.
 3. Some call plugins are not added to `CallPlugin`, and `call_lines_layer` is not
    registered.
 4. Real capture backends do not raise `CaptureEnd`. Share sinks are not fed to the
