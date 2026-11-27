@@ -603,8 +603,79 @@ pub fn default_plugins(logging: &Logging) -> PluginGroupBuilder {
         return DefaultPlugins.build().disable::<bevy::log::LogPlugin>();
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = logging;
-    DefaultPlugins.build()
+    {
+        let _ = logging;
+        DefaultPlugins.build().add(web_fonts::WebFontsPlugin)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        DefaultPlugins.build()
+    }
+}
+
+/// The browser has no system fonts, so the page ships its own and the app registers them as the
+/// sans-serif family that every `FontSource::sans_serif()` in the UI resolves to.
+///
+/// `just web-build` puts the files under `assets/fonts/`, next to the page. Latin comes first so
+/// accents come from Noto Sans; Noto Sans CJK JP follows for kana and Han.
+#[cfg(target_arch = "wasm32")]
+mod web_fonts {
+    use bevy::prelude::*;
+    use bevy::text::{Font, FontCx, GenericFontFamily};
+
+    /// File name under `assets/fonts/` and the family name inside it, in fallback order.
+    const SHIPPED: [(&str, &str); 2] = [
+        ("NotoSans-Regular.subset.ttf", "Noto Sans"),
+        ("NotoSansCJKjp-Regular.subset.otf", "Noto Sans CJK JP"),
+    ];
+
+    /// Holds the handles for good: dropping one unloads its font and clears the collection.
+    #[derive(Resource)]
+    struct Shipped {
+        _keep_alive: Vec<Handle<Font>>,
+    }
+
+    pub struct WebFontsPlugin;
+
+    impl Plugin for WebFontsPlugin {
+        fn build(&self, app: &mut App) {
+            app.add_systems(Startup, load)
+                .add_systems(Update, set_generic);
+        }
+    }
+
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "Bevy system parameters are taken by value"
+    )]
+    fn load(mut commands: Commands, assets: Res<AssetServer>) {
+        let handles = SHIPPED
+            .iter()
+            .map(|(file, _)| assets.load(format!("fonts/{file}")))
+            .collect();
+        commands.insert_resource(Shipped {
+            _keep_alive: handles,
+        });
+    }
+
+    /// Bevy registers a loaded font with the collection a frame later, so keep asking until both
+    /// families are there, then point the sans-serif generic at them and stop.
+    fn set_generic(mut done: Local<bool>, mut font_cx: ResMut<FontCx>) {
+        if *done {
+            return;
+        }
+        let ids: Vec<_> = SHIPPED
+            .iter()
+            .filter_map(|(_, family)| font_cx.collection.family_id(family))
+            .collect();
+        if ids.len() < SHIPPED.len() {
+            return;
+        }
+        font_cx
+            .collection
+            .set_generic_families(GenericFontFamily::SansSerif.into(), ids.into_iter());
+        *done = true;
+    }
 }
 
 /// The real Matrix client as the UI's handle, over this target's secret store.
