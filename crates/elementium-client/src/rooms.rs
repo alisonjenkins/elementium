@@ -139,6 +139,13 @@ impl SyncHandle {
             .build()
             .await
             .map_err(|source| SyncError::Build { source })?;
+        #[cfg_attr(
+            target_arch = "wasm32",
+            allow(
+                clippy::arc_with_non_send_sync,
+                reason = "the SDK type is !Send on wasm32, where the pump runs on the one browser thread"
+            )
+        )]
         let service = Arc::new(service);
         let (tx, status) = watch::channel(map_sync_state(&service.state().get()));
         let task = spawn_guarded(forward_sync_state(Arc::clone(&service), tx));

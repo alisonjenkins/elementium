@@ -312,6 +312,13 @@ impl TimelineHandle {
                 room_id: room_id.clone(),
                 source,
             })?;
+        #[cfg_attr(
+            target_arch = "wasm32",
+            allow(
+                clippy::arc_with_non_send_sync,
+                reason = "the SDK type is !Send on wasm32, where the pump runs on the one browser thread"
+            )
+        )]
         let timeline = Arc::new(timeline);
         let (items, stream) = timeline.subscribe().await;
         let (tx, rx) = mpsc::unbounded_channel();
