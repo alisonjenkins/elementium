@@ -16,6 +16,7 @@
 //! not wiped when they are replaced, which is a known limit shared with the sign-in form.
 
 pub mod gate;
+mod view;
 
 use std::sync::Arc;
 
@@ -27,6 +28,8 @@ use crate::client_bridge::AutoRestoreRequested;
 use crate::runtime::AsyncBridge;
 use crate::ui::focus::{FocusSet, FocusStop, GateStops, OpenPanels, UiFocus};
 use gate::{Gate, Mode, Stage, VaultPort, Work};
+
+pub use view::PassphraseViewPlugin;
 
 /// Which field an `EditableText` is.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]

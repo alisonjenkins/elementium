@@ -10,6 +10,7 @@ use super::{SignInField, SignInFormError, SubmitSignIn, SubmitSso, mask};
 use crate::client_bridge::{AuthState, SignInError};
 use crate::ui::layout;
 use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel};
+use crate::ui::passphrase::PassphraseGate;
 
 const PANEL: PanelSpec = layout::SIGN_IN;
 
@@ -259,9 +260,11 @@ fn show_error(
 #[allow(clippy::needless_pass_by_value)]
 fn show_only_when_signed_out(
     auth: Res<AuthState>,
+    gate: Option<Res<PassphraseGate>>,
     mut quads: Query<&mut Visibility, (With<SignInQuad>, With<PanelQuad>)>,
 ) {
-    let wanted = if matches!(*auth, AuthState::SignedIn(_)) {
+    let shut = gate.is_some_and(|gate| !gate.0.is_open());
+    let wanted = if shut || matches!(*auth, AuthState::SignedIn(_)) {
         Visibility::Hidden
     } else {
         Visibility::Inherited

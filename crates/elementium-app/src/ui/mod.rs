@@ -18,7 +18,7 @@ pub mod verification;
 use crate::client_bridge::{ClientBridgePlugin, EncryptionBridgePlugin};
 use composer::ComposerPlugin;
 use focus::FocusPlugin;
-use passphrase::PassphrasePlugin;
+use passphrase::{PassphrasePlugin, PassphraseViewPlugin};
 use recovery::{RecoveryPlugin, RecoveryViewPlugin};
 use room_list::{RoomListPlugin, RoomListViewPlugin};
 use sign_in::{SignInPlugin, SignInViewPlugin};
@@ -57,6 +57,7 @@ impl Plugin for ChatViewPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((
             SignInViewPlugin,
+            PassphraseViewPlugin,
             RoomListViewPlugin,
             TimelineViewPlugin,
             VerificationViewPlugin,
