@@ -22,11 +22,25 @@ pub const CAMERA_Z: f32 = 1.8;
 /// The plane the overlays sit on, in front of the chat.
 pub const OVERLAY_Z: f32 = 0.4;
 
+/// Sits a little low so the logo above it and the panel are centred as one group.
 pub const SIGN_IN: PanelSpec = PanelSpec {
     pixels: UVec2::new(960, 640),
     world: Vec2::new(1.2, 0.8),
-    transform: Transform::from_xyz(0.0, 0.0, 0.0),
+    transform: Transform::from_xyz(0.0, -0.1, 0.0),
 };
+
+/// The Photon logo above the sign-in panel while signed out. Its pixels are the logo crop.
+pub const LOGO: PanelSpec = PanelSpec {
+    pixels: UVec2::new(940, 640),
+    world: Vec2::new(0.47, 0.32),
+    transform: Transform::from_xyz(0.0, 0.5, 0.0),
+};
+
+/// The screens shown while signed out, scaled together by [`fit_scale`].
+pub const SIGNED_OUT: [PanelSpec; 2] = [SIGN_IN, LOGO];
+
+/// Share of the view kept clear around a scaled group, so it never touches the edge.
+pub const FIT_MARGIN: f32 = 0.06;
 
 /// The passphrase prompt takes the sign-in panel's place: sign-in is hidden while it shows.
 pub const PASSPHRASE: PanelSpec = SIGN_IN;
@@ -76,10 +90,52 @@ pub fn overlaps(a: &PanelSpec, b: &PanelSpec) -> bool {
 #[must_use]
 pub fn fits_in_view(spec: &PanelSpec, aspect: f32) -> bool {
     let (min, max) = bounds(spec);
-    let distance = CAMERA_Z - spec.transform.translation.z;
-    let half_height = distance * (PerspectiveProjection::default().fov / 2.0).tan();
+    let half_height = half_view_height(spec);
     let half_width = half_height * aspect;
     min.x >= -half_width && max.x <= half_width && min.y >= -half_height && max.y <= half_height
+}
+
+/// The largest scale, at most 1, at which every panel in `specs`, scaled about the view's
+/// centre, fits a window of the given width over height with [`FIT_MARGIN`] to spare.
+///
+/// A narrow or portrait window shrinks the group; a wide one leaves it at its design size.
+#[must_use]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+pub fn fit_scale(specs: &[PanelSpec], aspect: f32) -> f32 {
+    let room = 1.0 - FIT_MARGIN;
+    specs.iter().fold(1.0_f32, |scale, spec| {
+        let (min, max) = bounds(spec);
+        let half_height = half_view_height(spec);
+        let half_width = half_height * aspect;
+        let reach = Vec2::new(min.x.abs().max(max.x.abs()), min.y.abs().max(max.y.abs()));
+        let fits = Vec2::new(half_width, half_height) * room / reach;
+        scale.min(fits.min_element())
+    })
+}
+
+/// Where a panel goes when its group is scaled by `scale` about the view's centre. It stays
+/// on its own plane.
+#[must_use]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+pub fn fitted(spec: &PanelSpec, scale: f32) -> Transform {
+    let mut transform = spec.transform;
+    transform.translation = spec.transform.translation * Vec3::new(scale, scale, 1.0);
+    transform.scale = Vec3::new(scale, scale, 1.0);
+    transform
+}
+
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+fn half_view_height(spec: &PanelSpec) -> f32 {
+    (CAMERA_Z - spec.transform.translation.z) * (PerspectiveProjection::default().fov / 2.0).tan()
 }
 
 #[allow(
