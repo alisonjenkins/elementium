@@ -69,6 +69,10 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 | Web host (T152) | Fonts: Noto Sans (Latin) plus Noto Sans CJK JP (kana and Han, so Han draws in Japanese forms), one weight each, ~10.6 MB, subset in flake.nix. Hangul is not covered (~3 MB more) |
 | Web host (T152) | `wasm-opt -Os --all-features`, and a new `[profile.web]` (opt-level s, thin LTO). The page hides Bevy's intentional "Using exceptions for control flow" error |
 | Web host (T152) | The app never draws in a browser yet: `real_client_handle` returns `BrowserNotReady` on wasm32 because the SDK client is not `Send`. So the canvas and the shipped fonts are untested in the app, and the 12 MB wasm size is for an app that exits early |
+| Web media (T145, T146) | None of the browser media code has run: every path needs a real camera, mic or screen, which the run never opened. Only pure logic is tested (constraints, device mapping, error mapping, caps, the `ended`→`CaptureEnd` wiring) |
+| Web media (T145, T146) | Video frames come from a hidden `<video>` plus a canvas on `requestAnimationFrame`, not `MediaStreamTrackProcessor`, which Firefox lacks. A hidden tab slows it. Audio uses the deprecated `ScriptProcessorNode`; an `AudioWorklet` is the follow-up |
+| Web media (T145, T146) | A dismissed picker and a blocked permission both raise `NotAllowedError`. A message containing "by system" maps to PermissionDenied, anything else to Cancelled |
+| Web media (T146) | Share audio is offered only on Chromium (user-agent check). `ShareAudioBackend::start` has no source id, so it takes the latest pick's audio track |
 
 ## 3. Known gaps
 
