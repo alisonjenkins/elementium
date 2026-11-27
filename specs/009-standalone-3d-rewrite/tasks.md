@@ -341,7 +341,7 @@ US2 checks; share says "audio unavailable" where the browser supplies none.
 - [x] T144 [P] [US4] Implement the IndexedDB `SecretStore`, wrapped with a passphrase-derived key, in crates/elementium-web/src/secret.rs
 - [x] T145 [P] [US4] Implement `AudioDevices` and `CameraBackend` over `getUserMedia` in crates/elementium-web/src/devices.rs
 - [x] T146 [P] [US4] Implement `ScreenCaptureBackend` and `ShareAudioBackend` over `getDisplayMedia`, reporting no audio in caps where the browser supplies none, in crates/elementium-web/src/screen.rs
-- [ ] T147 [US4] Implement `CallMediaBackend` over `RTCPeerConnection` with LiveKit signalling on a browser WebSocket, using the shared `livekit-protocol` types, in crates/elementium-web/src/call_media.rs
+- [x] T147 [US4] Implement `CallMediaBackend` over `RTCPeerConnection` with LiveKit signalling on a browser WebSocket, using the shared `livekit-protocol` types, in crates/elementium-web/src/call_media.rs
 - [x] T148 [US4] Map `getStats()` to the media-health fields in crates/elementium-web/src/stats.rs
 - [x] T149 [US4] Implement frame E2EE through `RTCRtpScriptTransform`, falling back to `createEncodedStreams`, with the `elementium-e2ee` framing, in crates/elementium-web/src/e2ee.rs and its worker crates/elementium-web/src/e2ee_worker.rs
 - [ ] T150 [US4] Add the wasm32 arm to `PlatformBackends` in crates/elementium-app/src/platform.rs
