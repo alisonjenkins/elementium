@@ -11,9 +11,10 @@ use futures_util::{FutureExt, StreamExt};
 use elementium_client::{
     EncryptionStatus, IncomingRequests, ListDiff, OAuthSignInError, OAuthSignInRequest,
     PasswordCredentials, PasswordSignInError, RecoveryKey, RecoveryRestoreError,
-    RecoverySetupError, RoomListUpdates, RoomSummary, SessionMeta, SessionRestoreError, SignedIn,
-    StateStream, StoreLocation, SyncHandle, TimelineError, TimelineHandle, TimelineSender,
-    VerificationHandle, recovery, sign_in_with_oauth, sign_in_with_password, verification,
+    RecoverySetupError, RoomListUpdates, RoomSummary, SessionMeta, SessionRestoreError,
+    SessionWatch, SignedIn, StateStream, StoreLocation, SyncHandle, TimelineError, TimelineHandle,
+    TimelineSender, VerificationHandle, recovery, sign_in_with_oauth, sign_in_with_password,
+    sign_out, verification,
 };
 use elementium_platform::{BoxFuture, SecretStore};
 
@@ -56,6 +57,7 @@ struct OpenTimeline {
 
 struct Live {
     signed_in: SignedIn,
+    watch: SessionWatch,
     sync: Arc<SyncHandle>,
     rooms: Option<RoomListUpdates>,
     timeline: Option<OpenTimeline>,
@@ -126,8 +128,10 @@ impl Inner {
             })?;
         sync.start().await;
         let incoming = verification::incoming_requests(&signed_in.client, &signed_in.session_id);
+        let watch = SessionWatch::start(&signed_in, Arc::clone(&self.config.secrets));
         *self.live() = Some(Live {
             signed_in,
+            watch,
             sync: Arc::new(sync),
             rooms: None,
             verification: None,
@@ -268,6 +272,35 @@ impl ClientPort for RealPort {
                 .map_err(|error| map_restore(&error))?;
             inner.go_live(signed_in).await
         })
+    }
+
+    fn poll_session_ended(&self) -> Option<BoxFuture<'static, ()>> {
+        let live = {
+            let mut guard = self.inner.live();
+            guard.as_mut()?.watch.try_ended()?;
+            guard.take()?
+        };
+        let inner = Arc::clone(&self.inner);
+        Some(Box::pin(async move {
+            let Live {
+                signed_in, sync, ..
+            } = live;
+            let user_id = signed_in.session.meta.user_id.clone();
+            sync.stop().await;
+            drop(sync);
+            // The tokens are dead, so the saved session could only fail the next launch the
+            // same way; sign-in starts clean.
+            if let Err(error) =
+                sign_out(signed_in, &*inner.config.secrets, &inner.config.store).await
+            {
+                tracing::warn!(%error, cause = ?std::error::Error::source(&error), %user_id, "ended session not fully cleared");
+            }
+            if let Some(file) = &inner.config.session_file
+                && let Err(error) = file.clear()
+            {
+                tracing::warn!(%error, cause = ?std::error::Error::source(&error), %user_id, "saved session file not cleared");
+            }
+        }))
     }
 
     fn start_room_list(&self) -> BoxFuture<'static, Result<(), ClientPortError>> {
