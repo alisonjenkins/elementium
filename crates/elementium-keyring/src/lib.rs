@@ -178,6 +178,18 @@ impl PlatformSecretStore {
         Self::open_with(secret_service, file_backend::secrets_file_path()?, password)
     }
 
+    /// Open Secret Service under [`KEYRING_SERVICE`] alone, for when no passphrase exists to
+    /// open the encrypted file.
+    ///
+    /// # Errors
+    /// Returns an error if Secret Service is unreachable or fails its write-and-read probe.
+    pub fn open_secret_service() -> Result<Self> {
+        let kb = KeyringBackend::try_new_with_service(KEYRING_SERVICE)?;
+        Ok(Self {
+            backend: PlatformBackend::SecretService(kb),
+        })
+    }
+
     /// Open the store with an already-probed Secret Service, or `None` for the encrypted
     /// file at `path`. The probe result is injected so tests never reach the real keyring.
     ///

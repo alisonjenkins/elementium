@@ -98,7 +98,7 @@ impl PlatformBackendsBuilder {
     }
 
     /// The passphrase that unlocks the secret store's encrypted-file fallback. Without it
-    /// the store answers `Locked` rather than opening.
+    /// only Secret Service can open; where that is missing too, the store answers `Locked`.
     #[must_use]
     pub fn secret_passphrase(mut self, passphrase: String) -> Self {
         self.secret_passphrase = Some(passphrase);
@@ -252,9 +252,17 @@ mod lazy_secrets {
             if let Some(store) = slot.as_ref() {
                 return Ok(Arc::clone(store));
             }
-            let passphrase = self.passphrase.as_deref().ok_or(OpenError::NoPassphrase)?;
-            let store =
-                Arc::new(PlatformSecretStore::open_default(passphrase).map_err(OpenError::Open)?);
+            let store = match self.passphrase.as_deref() {
+                Some(passphrase) => {
+                    PlatformSecretStore::open_default(passphrase).map_err(OpenError::Open)?
+                }
+                // Without a passphrase the encrypted file cannot open; the system keyring can.
+                None => PlatformSecretStore::open_secret_service().map_err(|error| {
+                    tracing::warn!(%error, "Secret Service unavailable and no passphrase for the encrypted file");
+                    OpenError::NoPassphrase
+                })?,
+            };
+            let store = Arc::new(store);
             *slot = Some(Arc::clone(&store));
             Ok(store)
         }

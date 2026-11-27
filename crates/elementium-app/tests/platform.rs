@@ -66,8 +66,9 @@ fn every_backend_it_returns_is_traced() {
     }
 }
 
+// Tests run with the session bus pointed nowhere, so Secret Service is unreachable here.
 #[test]
-fn the_secret_store_stays_closed_until_it_has_a_passphrase() {
+fn without_secret_service_the_secret_store_stays_closed_until_it_has_a_passphrase() {
     let backends = PlatformBackends::builder()
         .correlation_id(CorrelationId::new())
         .build();
