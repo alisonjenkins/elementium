@@ -111,6 +111,15 @@ exclude_re = [
     # empty-list outcome is the Wayland-session answer, and the other outcome depends on whether
     # the host has an X display, so no test can fix the answer without changing the environment.
     "replace <impl ScreenCapturer for X11Capturer>::sources -> Result<Vec<CaptureSource>, PickError> with Ok\\(vec!\\[\\]\\)",
+
+    # photon_pose wraps `risen` by the volume's height with rem_euclid. VOLUME.min.y is -4 and
+    # the height is 8, so `origin.y + min.y` differs from `origin.y - min.y` by exactly one
+    # height and wraps to the same place: the mutant is equivalent for this VOLUME.
+    "src/ui/backdrop\\.rs:[0-9:]+: replace - with \\+ in photon_pose",
+    # channel_alpha returns 0 when a channel equals the backdrop. With `>` as `>=`, or `<` as
+    # `<=`, the equal case takes the other branch, which also gives 0: equivalent mutants.
+    "src/ui/logo\\.rs:[0-9:]+: replace > with >= in channel_alpha",
+    "src/ui/logo\\.rs:[0-9:]+: replace < with <= in channel_alpha",
 ]
 
 # Files that are never mutated.
