@@ -46,6 +46,7 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 | Call keys | On a leave we rotate and send the new key to everyone left, then switch after `DEFAULT_KEY_SWITCH_DELAY_MS`. A joiner gets the current key |
 | Call keys | An unknown device is a failed send. There is no plaintext or all-devices fallback |
 | Call keys | Some accessors and the client and app key tests were not run red first |
+| SC-005 (T117) | Decided overnight, review: SC-005 is measured with a new `native-app-keyframe-rate.spec.ts` (native app with synthetic media, one Chromium far end, the unchanged `keyframe-verdict.ts`) rather than a native mode in `keyframe-rate.spec.ts`, which needs a v4l2loopback camera. Two 600 s runs at 6770541 passed with `pliCount` 0 -> 0 and no decode stall (quickstart §6). The encoder kind and the app's `keyframe_requests_received` are not printed, and only one receiver was tried |
 | Web stats (T148) | Received fps is the `framesDecoded` rate, because `getStats()` has no rendered-frame counter |
 | Web stats (T148) | Outbound loss is lost over packets sent in the window. RTT falls back to the selected candidate pair when there is no receiver report |
 | Web stats (T148) | Playout underruns are `synthesizedSamplesEvents`. Overruns have no browser counter and stay empty |
