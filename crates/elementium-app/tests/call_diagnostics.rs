@@ -1,7 +1,7 @@
 //! The per-call diagnostics line: every field of contracts/call-diagnostics.md is emitted,
 //! unmeasured values read `na` rather than 0, and the redacting layer leaves the line alone.
 #![cfg(not(target_arch = "wasm32"))]
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
 
 use elementium_app::call::diagnostics::format_line;
 use elementium_app::logging::redact;
@@ -34,7 +34,7 @@ fn video(track: VideoTrackSource) -> OutboundVideoStats {
     }
 }
 
-fn audio(source: AudioTrackSource, scope: Option<AudioScope>) -> OutboundAudioStats {
+const fn audio(source: AudioTrackSource, scope: Option<AudioScope>) -> OutboundAudioStats {
     OutboundAudioStats {
         frames_captured: 1000,
         frames_encoded: 998,
@@ -270,6 +270,84 @@ fn the_redacting_layer_leaves_the_line_alone() {
     // `own_key_index`, `keys_sent` and friends must not trip the key-value pattern.
     let line = format_line(&stats(), false);
     assert_eq!(redact(&line), line);
+}
+
+mod reporter {
+    use std::time::Duration;
+
+    use elementium_app::call::diagnostics::{DiagnosticsReporter, REPORT_INTERVAL, format_line};
+    use elementium_observability_test::LogCapture;
+
+    use super::stats;
+
+    const fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    #[test]
+    fn the_interval_is_ten_seconds() {
+        assert_eq!(REPORT_INTERVAL, secs(10));
+    }
+
+    #[test]
+    fn reports_once_per_interval_not_per_tick() {
+        let capture = LogCapture::new();
+        let mut reporter = DiagnosticsReporter::default();
+        let emitted: Vec<bool> = capture.run(|| {
+            [0, 5, 9, 10, 11, 19, 20, 35]
+                .map(|t| reporter.tick(secs(t), stats))
+                .to_vec()
+        });
+        assert_eq!(
+            emitted,
+            [false, false, false, true, false, false, true, true]
+        );
+        assert_eq!(capture.events().len(), 3);
+    }
+
+    #[test]
+    fn stats_are_not_read_between_reports() {
+        let mut reporter = DiagnosticsReporter::default();
+        let emitted = LogCapture::new()
+            .run(|| reporter.tick(secs(1), || panic!("read stats before a report was due")));
+        assert!(!emitted);
+    }
+
+    #[test]
+    fn the_event_carries_the_line_and_is_not_final() {
+        let capture = LogCapture::new();
+        let mut reporter = DiagnosticsReporter::default();
+        capture.run(|| reporter.tick(secs(10), stats));
+        let event = capture
+            .find_event("call diagnostics")
+            .expect("a diagnostics event");
+        assert_eq!(
+            event.field("line"),
+            Some(format_line(&stats(), false).as_str())
+        );
+        assert_eq!(event.field("final_report"), Some("false"));
+    }
+
+    #[test]
+    fn finish_emits_one_final_line_and_silences_the_reporter() {
+        let capture = LogCapture::new();
+        let mut reporter = DiagnosticsReporter::default();
+        capture.run(|| {
+            assert!(reporter.finish(&stats()));
+            assert!(!reporter.finish(&stats()));
+            assert!(!reporter.tick(secs(100), stats));
+        });
+        let events = capture.events();
+        assert_eq!(events.len(), 1);
+        let event = events.first().expect("one event");
+        assert_eq!(event.field("final_report"), Some("true"));
+        assert!(
+            event
+                .field("line")
+                .is_some_and(|l| l.starts_with("call final=true ")),
+            "{event:?}"
+        );
+    }
 }
 
 #[test]

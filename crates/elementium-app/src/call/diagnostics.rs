@@ -6,6 +6,7 @@
 //! are the contract's, unchanged.
 
 use std::fmt::Write as _;
+use std::time::Duration;
 
 use elementium_platform::AudioScope;
 use elementium_platform::call_media::{
@@ -156,4 +157,64 @@ fn token(s: &str) -> String {
             }
         })
         .collect()
+}
+
+/// How often a call reports (contracts/call-diagnostics.md: "every 10 seconds").
+pub const REPORT_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Emits the diagnostics line on a throttle. The caller owns the clock and passes the time
+/// since the call began, so a test does not wait.
+#[derive(Debug, Clone, Copy)]
+pub struct DiagnosticsReporter {
+    interval: Duration,
+    last_report: Duration,
+    finished: bool,
+}
+
+impl Default for DiagnosticsReporter {
+    fn default() -> Self {
+        Self::new(REPORT_INTERVAL)
+    }
+}
+
+impl DiagnosticsReporter {
+    /// A reporter whose first line is due `interval` after the call began.
+    #[must_use]
+    pub const fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            last_report: Duration::ZERO,
+            finished: false,
+        }
+    }
+
+    /// Emit a line if `interval` has passed since the last one. `stats` is read only then,
+    /// so polling this every frame costs nothing between reports. Returns whether it emitted.
+    pub fn tick(&mut self, now: Duration, stats: impl FnOnce() -> TransportStats) -> bool {
+        if self.finished || now.saturating_sub(self.last_report) < self.interval {
+            return false;
+        }
+        self.last_report = now;
+        emit(&stats(), false);
+        true
+    }
+
+    /// Emit the closing line, once. Later ticks and finishes do nothing.
+    pub fn finish(&mut self, stats: &TransportStats) -> bool {
+        if self.finished {
+            return false;
+        }
+        self.finished = true;
+        emit(stats, true);
+        true
+    }
+}
+
+fn emit(stats: &TransportStats, final_report: bool) {
+    tracing::info!(
+        target: "call_diagnostics",
+        final_report,
+        line = %format_line(stats, final_report),
+        "call diagnostics",
+    );
 }
