@@ -1,10 +1,11 @@
 //! The legacy SFU grant (T092): replays the 0c fixtures and checks each error mapping.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 
 use elementium_matrixrtc::http::{HttpError, HttpPort, HttpRequest, HttpResponse, Method};
 use elementium_matrixrtc::sfu_grant::legacy::LegacyGrant;
@@ -394,13 +395,16 @@ async fn sfu_missing_url_is_an_invalid_response() {
     );
 }
 
-/// A writer that appends into a shared buffer, so the test can read what was logged.
-#[derive(Clone)]
-struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+thread_local! {
+    static LOGS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
 
-impl io::Write for SharedBuf {
+/// Appends into the calling thread's buffer, so parallel tests never see each other's logs.
+struct ThreadBuf;
+
+impl io::Write for ThreadBuf {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        LOGS.with(|logs| logs.borrow_mut().extend_from_slice(buf));
         Ok(buf.len())
     }
 
@@ -414,16 +418,17 @@ async fn logs_and_errors_never_carry_tokens() {
     const ACCESS: &str = "ACCESS-SENTINEL-4d8e1f";
     const JWT: &str = "JWT-SENTINEL-9b27c0.payload.sig";
 
-    let captured = Arc::new(Mutex::new(Vec::new()));
-    let sink = SharedBuf(Arc::clone(&captured));
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(Level::TRACE)
-        .with_ansi(false)
-        .with_writer(move || sink.clone())
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
-    // Other tests in this binary may already have cached "no subscriber" for these call sites.
-    tracing::callsite::rebuild_interest_cache();
+    // Global, not set_default: a test on another thread can otherwise cache "no subscriber"
+    // for these call sites while this one runs.
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(Level::TRACE)
+            .with_ansi(false)
+            .with_writer(|| ThreadBuf)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).expect("no other global subscriber");
+    });
 
     let (success, _) = run(vec![
         json_reply(200, &openid_body(ACCESS)),
@@ -443,7 +448,7 @@ async fn logs_and_errors_never_carry_tokens() {
     .await;
     let failure = failure.expect_err("a 403 from the grant service is an error");
 
-    let logs = String::from_utf8(captured.lock().unwrap().clone()).expect("logs are UTF-8");
+    let logs = String::from_utf8(LOGS.with(|logs| logs.borrow().clone())).expect("logs are UTF-8");
     assert!(
         logs.contains("legacy"),
         "success logs the legacy path: {logs}"
