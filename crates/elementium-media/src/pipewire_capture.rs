@@ -983,6 +983,18 @@ fn run_stream(
     run_until_stopped(&mainloop, stop_rx, node_id);
 }
 
+/// Whether a state change is a connected stream falling back to `Unconnected`.
+///
+/// A new stream starts `Unconnected` and leaves it on connect, so only a return to it from
+/// any other non-error state means the connection was dropped.
+const fn dropped_connection(
+    old: &pipewire::stream::StreamState,
+    new: &pipewire::stream::StreamState,
+) -> bool {
+    use pipewire::stream::StreamState::{Error, Unconnected};
+    matches!(new, Unconnected) && !matches!(old, Unconnected | Error(_))
+}
+
 /// Attach the stream callbacks and connect to `node_id`.
 ///
 /// Returns the listener, which must outlive the stream: dropping it silently stops every
@@ -1089,6 +1101,14 @@ fn attach_and_connect(
                         profile = ?request.profile,
                         accepted_buffer_types = accepted,
                         "PipeWire capture stream failed; trying the next source if there is one"
+                    );
+                    failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                } else if dropped_connection(&old, &new) {
+                    // The daemon or compositor ended the stream without an error. Nothing
+                    // more will arrive, so it counts as failed, same as a removed node.
+                    tracing::warn!(
+                        ?old,
+                        "PipeWire capture stream disconnected without an error"
                     );
                     failed.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
@@ -2011,7 +2031,23 @@ fn serialize(obj: libspa::pod::Object) -> Vec<u8> {
     clippy::panic
 )]
 mod tests {
-    use super::{DmaBufMapError, DmaBufMapping, PlanarFormat, SourceFormat, planar_to_i420, to_rgba};
+    use super::{
+        DmaBufMapError, DmaBufMapping, PlanarFormat, SourceFormat, dropped_connection,
+        planar_to_i420, to_rgba,
+    };
+
+    #[test]
+    fn only_a_connected_stream_returning_to_unconnected_dropped_its_connection() {
+        use pipewire::stream::StreamState::{Connecting, Error, Paused, Streaming, Unconnected};
+        assert!(dropped_connection(&Streaming, &Unconnected));
+        assert!(dropped_connection(&Paused, &Unconnected));
+        assert!(dropped_connection(&Connecting, &Unconnected));
+        assert!(!dropped_connection(&Unconnected, &Unconnected));
+        assert!(!dropped_connection(&Unconnected, &Connecting));
+        assert!(!dropped_connection(&Streaming, &Paused));
+        assert!(!dropped_connection(&Streaming, &Error("x".into())));
+        assert!(!dropped_connection(&Error("x".into()), &Unconnected));
+    }
 
     /// Pins the three checks `DmaBufMapping::map` runs before ever calling `mmap(2)`, so a
     /// negative fd, an empty chunk and an overflowing offset+size each name themselves
