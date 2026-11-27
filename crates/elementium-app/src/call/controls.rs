@@ -11,18 +11,30 @@
 //! with [`CallControls::adopt_share`]. From then on the controls own it: they report it in
 //! [`ControlsStatus::screen_live`], end it when the capture reports its source gone
 //! ([`CallControls::end_share_if_gone`], run on the call's 1 s tick), and stop it on leave.
+//!
+//! Decided overnight, review: a UI starts and stops a share with
+//! [`CallControlRequest::StartScreenShare`] and [`CallControlRequest::StopScreenShare`], and the
+//! controls hold the platform's screen backends ([`ScreenBackends`], set with
+//! [`CallControls::with_screen_backends`]) to run the whole start themselves: the platform picker,
+//! the indicator, the video track, then the share audio when the source carries any. A failed
+//! audio start leaves the share running without audio; a failed or cancelled start leaves the call
+//! untouched and is reported in [`ControlsStatus::screen_error`].
 
 use bevy::prelude::*;
 use elementium_matrixrtc::sfu_grant::SfuGrantProvider;
 use elementium_platform::call_media::{CallMediaBackend, MediaWriter, TrackKind, TransportStats};
 use elementium_platform::capture::{AudioFrameSink, CaptureHandle, VideoFrameSink};
 use elementium_platform::devices::{AudioDeviceError, AudioDevices, CameraBackend, CameraError};
+use elementium_platform::{ScreenCaptureBackend, ShareAudioBackend};
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
 
 use super::session::{CallSession, CallSessionError, LeaveReport, MembershipPort};
-use crate::share::publish::{ScreenShare, ShareEnd};
+use crate::share::audio;
+use crate::share::indicator::{ShareIndicator, ShareIndicatorState};
+use crate::share::picker::{PickOutcome, SharePickError, pick_source};
+use crate::share::publish::{ScreenShare, ShareEnd, ShareStartError};
 
 /// What the user asked of the call controls. A UI writes these; whatever owns the
 /// [`CallControls`] applies them with [`CallControls::apply`].
@@ -34,6 +46,9 @@ pub enum CallControlRequest {
     ChangeMicrophone(Option<String>),
     /// `None` is the system default camera.
     ChangeCamera(Option<String>),
+    /// Ask the platform for a monitor or window and share it, with its audio when it has any.
+    StartScreenShare,
+    StopScreenShare,
     Leave,
 }
 
@@ -45,6 +60,10 @@ pub struct ControlsStatus {
     pub camera_live: bool,
     /// A screen share is capturing and published.
     pub screen_live: bool,
+    /// What the live share carries, as the user is told; `None` while nothing is shared.
+    pub screen_indicator: Option<ShareIndicator>,
+    /// Why the last start of a share did not happen, until the next start or stop.
+    pub screen_error: Option<String>,
     pub microphone_device: Option<String>,
     pub camera_device: Option<String>,
 }
@@ -82,6 +101,14 @@ pub enum ControlsError {
         #[source]
         source: CallSessionError,
     },
+    #[error("this call has no screen capture")]
+    ScreenUnavailable,
+    #[error("choosing what to share failed")]
+    ScreenPick(#[source] SharePickError),
+    #[error("the user closed the screen picker without choosing")]
+    ScreenCancelled,
+    #[error("starting the screen share failed")]
+    ScreenStart(#[source] ShareStartError),
     #[error("leaving the call failed")]
     Leave(#[source] CallSessionError),
 }
@@ -96,6 +123,19 @@ pub trait MediaTap: Send + Sync {
 
     /// Add the outbound counters the pipeline keeps to `stats`.
     fn add_stats(&self, stats: &mut TransportStats);
+}
+
+/// The platform's screen capture and the audio that goes with it.
+#[derive(Clone)]
+pub struct ScreenBackends {
+    pub capture: Arc<dyn ScreenCaptureBackend>,
+    pub audio: Arc<dyn ShareAudioBackend>,
+}
+
+impl std::fmt::Debug for ScreenBackends {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScreenBackends").finish_non_exhaustive()
+    }
 }
 
 /// One local source: the device it uses and, while live, its running capture.
@@ -121,6 +161,9 @@ pub struct CallControls<A, C> {
     media: Option<Arc<dyn MediaTap>>,
     screen_sinks: Option<(VideoFrameSink, AudioFrameSink)>,
     share: Option<ScreenShare>,
+    screen_backends: Option<ScreenBackends>,
+    indicator: ShareIndicatorState,
+    screen_error: Option<String>,
 }
 
 impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
@@ -142,6 +185,9 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             media: None,
             screen_sinks: None,
             share: None,
+            screen_backends: None,
+            indicator: ShareIndicatorState::default(),
+            screen_error: None,
         }
     }
 
@@ -157,6 +203,14 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
     #[must_use]
     pub fn with_screen_sinks(mut self, video: VideoFrameSink, audio: AudioFrameSink) -> Self {
         self.screen_sinks = Some((video, audio));
+        self
+    }
+
+    /// The platform's screen capture, for [`CallControlRequest::StartScreenShare`]. Needs
+    /// [`Self::with_screen_sinks`] too.
+    #[must_use]
+    pub fn with_screen_backends(mut self, backends: ScreenBackends) -> Self {
+        self.screen_backends = Some(backends);
         self
     }
 
@@ -193,11 +247,74 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
         G: SfuGrantProvider,
         S: MembershipPort,
     {
+        self.indicator.clear();
         if let Some(share) = self.share.take()
             && let Err(error) = share.stop(session, reason).await
         {
             tracing::warn!(%error, ?reason, "the screen share did not stop cleanly");
         }
+    }
+
+    /// Asks the platform what to share and shares it: the indicator goes up, then the video
+    /// track is published, then the share's audio when the source carries any. Does nothing
+    /// while a share is live. A share audio that will not start leaves the share without audio.
+    ///
+    /// # Errors
+    /// [`ControlsError`] when the call has no screen capture, the user cancels the picker, the
+    /// platform refuses or the transport refuses. Nothing keeps capturing after an error.
+    pub async fn start_screen_share<M, G, S>(
+        &mut self,
+        session: &mut CallSession<M, G, S>,
+    ) -> Result<(), ControlsError>
+    where
+        M: CallMediaBackend,
+        G: SfuGrantProvider,
+        S: MembershipPort,
+    {
+        if self.share.is_some() {
+            return Ok(());
+        }
+        let (Some(backends), Some((video_sink, audio_sink))) =
+            (self.screen_backends.clone(), self.screen_sinks())
+        else {
+            return Err(ControlsError::ScreenUnavailable);
+        };
+        let source = match pick_source(&*backends.capture)
+            .await
+            .map_err(ControlsError::ScreenPick)?
+        {
+            PickOutcome::Chosen(source) => source,
+            PickOutcome::Cancelled => return Err(ControlsError::ScreenCancelled),
+        };
+        // Up before the first frame: the user is told what goes out before it does.
+        let scope = backends.audio.scope_for(&source);
+        self.indicator
+            .show(ShareIndicator::for_share(source.clone(), scope));
+        let mut share =
+            match ScreenShare::start(&*backends.capture, session, source, video_sink).await {
+                Ok(share) => share,
+                Err(error) => {
+                    self.indicator.clear();
+                    return Err(ControlsError::ScreenStart(error));
+                }
+            };
+        match audio::start(&*backends.audio, session, &self.indicator, audio_sink).await {
+            Ok(Some(share_audio)) => share.attach_audio(share_audio),
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, "the screen share continues without audio"),
+        }
+        self.share = Some(share);
+        Ok(())
+    }
+
+    /// Ends the share the user started. Nothing to do when none is live.
+    pub async fn stop_screen_share<M, G, S>(&mut self, session: &mut CallSession<M, G, S>)
+    where
+        M: CallMediaBackend,
+        G: SfuGrantProvider,
+        S: MembershipPort,
+    {
+        self.stop_share(session, ShareEnd::UserStopped).await;
     }
 
     /// Points the media pipeline at the session's current transport. Cheap, so the call loop
@@ -226,6 +343,8 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             microphone_live: self.microphone.live(),
             camera_live: self.camera_source.live(),
             screen_live: self.share.is_some(),
+            screen_indicator: self.indicator.current().cloned(),
+            screen_error: self.screen_error.clone(),
             microphone_device: self.microphone.device.clone(),
             camera_device: self.camera_source.device.clone(),
         }
@@ -409,6 +528,16 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
                 self.change_microphone(session, device).await
             }
             CallControlRequest::ChangeCamera(device) => self.change_camera(session, device).await,
+            CallControlRequest::StartScreenShare => {
+                let started = self.start_screen_share(session).await;
+                self.screen_error = started.as_ref().err().map(error_chain);
+                started
+            }
+            CallControlRequest::StopScreenShare => {
+                self.screen_error = None;
+                self.stop_screen_share(session).await;
+                Ok(())
+            }
             CallControlRequest::Leave => return self.leave(session, now).await.map(Some),
         }
         .map(|()| None)
@@ -514,6 +643,18 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
         }
         published
     }
+}
+
+/// An error and its causes on one line, for a status the UI or a harness reads.
+fn error_chain(error: &ControlsError) -> String {
+    let mut text = error.to_string();
+    let mut cause = std::error::Error::source(error);
+    while let Some(inner) = cause {
+        text.push_str(": ");
+        text.push_str(&inner.to_string());
+        cause = std::error::Error::source(inner);
+    }
+    text
 }
 
 async fn publish<M, G, S>(
