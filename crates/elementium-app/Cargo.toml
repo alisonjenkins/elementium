@@ -95,3 +95,7 @@ required-features = ["fake"]
 [[test]]
 name = "test_control"
 required-features = ["fake", "test-control"]
+
+[[test]]
+name = "call_session"
+required-features = ["fake"]
