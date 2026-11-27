@@ -19,6 +19,8 @@ mod diff;
 mod error;
 #[cfg(feature = "fake")]
 pub mod fake;
+#[cfg(not(target_arch = "wasm32"))]
+mod http;
 pub mod recovery;
 mod rooms;
 mod session;
@@ -35,6 +37,8 @@ pub use error::{
     RecoveryRestoreError, RecoverySetupError, SessionRestoreError, SessionSaveError,
     SessionSignOutError, SignOutError, SyncError, TimelineError, VerificationError,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use http::ClientHttp;
 pub use recovery::{BackupStatus, EncryptionStatus, OlderHistory, RecoveryKey, RecoveryStatus};
 pub use rooms::{
     Membership, RoomListUpdates, RoomSummary, SyncHandle, SyncStatus, UnreadCounts, map_membership,
