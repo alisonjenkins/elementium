@@ -288,12 +288,12 @@ pub fn play_audio(context: AudioContext) -> (AudioFrameSink, StopPump) {
 pub fn capture_handle(tracks: Vec<MediaStreamTrack>, pumps: Vec<StopPump>) -> CaptureHandle {
     let end = CaptureEnd::default();
     for track in &tracks {
-        watch_end(&Track(track.clone()), &end);
+        watch_end(&Track(Clone::clone(track)), &end);
     }
     CaptureHandle::new(move || {
         for track in &tracks {
             // Detach first: stopping a track must not read as the source going away.
-            Track(track.clone()).clear_on_ended();
+            Track(Clone::clone(track)).clear_on_ended();
             track.stop();
         }
         for pump in pumps {
