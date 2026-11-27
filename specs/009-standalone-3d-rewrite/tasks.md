@@ -337,7 +337,7 @@ US2 checks; share says "audio unavailable" where the browser supplies none.
 
 ### Implementation for User Story 4
 
-- [ ] T143 [US4] Create crates/elementium-web/Cargo.toml and crates/elementium-web/src/lib.rs (web-sys, wasm-bindgen), and add the crate to `members` in Cargo.toml
+- [x] T143 [US4] Create crates/elementium-web/Cargo.toml and crates/elementium-web/src/lib.rs (web-sys, wasm-bindgen), and add the crate to `members` in Cargo.toml
 - [ ] T144 [P] [US4] Implement the IndexedDB `SecretStore`, wrapped with a passphrase-derived key, in crates/elementium-web/src/secret.rs
 - [ ] T145 [P] [US4] Implement `AudioDevices` and `CameraBackend` over `getUserMedia` in crates/elementium-web/src/devices.rs
 - [ ] T146 [P] [US4] Implement `ScreenCaptureBackend` and `ShareAudioBackend` over `getDisplayMedia`, reporting no audio in caps where the browser supplies none, in crates/elementium-web/src/screen.rs
