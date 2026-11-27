@@ -27,7 +27,8 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 | Share (T121–T126) | One tracing span per operation: share.start, share.stop, share.audio.start, share.audio.stop |
 | Share (T121–T126) | `ShareTransport` is not `Send`. The end of a share is pulled with `poll_end()`, not pushed |
 | Share (T121–T126) | `scope_label` duplicates `scope_name` |
-| Client mutants | Two hanging mutants (diff.rs:112, verification.rs:107) are left as timeouts, not excluded |
+| Client mutants | The confirm run scored 88.1%. Later tests kill diff.rs:112 and verification.rs:60/107. Two survivors stay: the QrV1 arm and the Driver::step duplicate check (research.md R14) |
+| Mutants config | Line-pinned exclusions drift when code moves. Six were re-anchored (b207a61). Re-check them after edits to those files |
 | R12 | No debug-info change was kept. Every setup gained under 20% |
 | Web build (T138) | `just web-check` passes. For the app, `future_not_send` and `arc_with_non_send_sync` are allowed by `-A` flags in the recipe, to keep target cfgs out of the source outside platform.rs. The client crate allows them in its lib.rs on wasm32 instead |
 | Web build (T138) | The client still has 5 per-function `future_not_send` allows that the crate-wide one makes redundant |
