@@ -11,11 +11,13 @@ use elementium_app::call::controls::{CallControls, MediaTap};
 use elementium_app::call::media_pipeline::MediaPipeline;
 use elementium_app::call::session::{CallSession, CallSessionConfig, MembershipPort};
 use elementium_app::call::state::ReconnectPolicy;
+use elementium_app::share::publish::ScreenShare;
 use elementium_matrixrtc::membership_send::SendError;
 use elementium_matrixrtc::sfu_grant::{
     GrantRequest, Jwt, SfuGrant as GrantReply, SfuGrantError, SfuGrantProvider,
 };
 use elementium_platform::BoxFuture;
+use elementium_platform::ShareSource;
 use elementium_platform::call_media::{
     AudioTrackSource, CallMediaBackend, CallMediaCaps, ConnectError, MediaSession, SfuGrant,
     TrackKind, TransportStats, VideoTrackSource,
@@ -25,7 +27,7 @@ use elementium_platform::devices::{
     AudioDeviceError, AudioDevices, AudioDevicesCaps, AudioPlayback, CameraBackend, CameraCaps,
     CameraError,
 };
-use elementium_platform::fake::{FakeAudioDevices, FakeCallMedia};
+use elementium_platform::fake::{FakeAudioDevices, FakeCallMedia, FakeScreenCapture};
 use elementium_types::{AudioFrame, MediaDevice, VideoFrame};
 
 /// The fake transport, shared so the test can read what was written to it.
@@ -195,6 +197,69 @@ async fn captured_frames_are_encoded_and_written_to_the_transport() {
     assert_eq!(video.frames_captured, 1);
     assert!(video.frames_encoded >= 1 && video.keyframes_encoded >= 1);
     assert_eq!(audio.write_failures + video.write_failures, 0);
+}
+
+#[tokio::test]
+async fn a_share_whose_source_ends_is_sent_then_unpublished_and_reported() {
+    let fake = Arc::new(FakeCallMedia::default());
+    let mut session = CallSession::new(
+        SharedFake(Arc::clone(&fake)),
+        Grants,
+        Membership,
+        CallSessionConfig {
+            grant_request: GrantRequest {
+                room_id: "!room:example.test".to_owned(),
+                device_id: "DEVICE".to_owned(),
+            },
+            publish: vec![],
+            reconnect: ReconnectPolicy::default(),
+        },
+    );
+    let pipeline = Arc::new(MediaPipeline::start().expect("encoder threads"));
+    let tap: Arc<dyn MediaTap> = Arc::<MediaPipeline>::clone(&pipeline);
+    let mut controls = CallControls::new(
+        Microphone(FakeAudioDevices::default()),
+        Camera,
+        pipeline.audio_sink(),
+        pipeline.video_sink(),
+    )
+    .with_screen_sinks(pipeline.screen_sink(), pipeline.screen_audio_sink())
+    .with_media_tap(tap);
+    session.join(Duration::ZERO).await.unwrap();
+    controls.sync_media(&session);
+
+    let screen = FakeScreenCapture::default();
+    let (video, _audio) = controls.screen_sinks().expect("the call has screen sinks");
+    let source = ShareSource::Window {
+        id: "w1".to_owned(),
+        title: "Window".to_owned(),
+    };
+    let share = ScreenShare::start(&screen, &mut session, source, video)
+        .await
+        .unwrap();
+    assert!(controls.adopt_share(share).is_none());
+    assert!(controls.status().screen_live);
+    wait_for("an encoded screen frame", || {
+        fake.written().iter().any(|(t, _)| *t == TrackKind::Screen)
+    });
+
+    assert!(!controls.end_share_if_gone(&mut session).await);
+    assert!(
+        controls.status().screen_live,
+        "a live source keeps the share"
+    );
+
+    screen.source_end.signal();
+    assert!(controls.end_share_if_gone(&mut session).await);
+    assert!(!controls.status().screen_live);
+    assert!(
+        session
+            .published()
+            .iter()
+            .all(|(kind, _)| *kind != TrackKind::Screen),
+        "the screen track is unpublished"
+    );
+    assert!(!controls.end_share_if_gone(&mut session).await);
 }
 
 #[tokio::test]

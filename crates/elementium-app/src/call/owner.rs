@@ -208,6 +208,9 @@ pub async fn run_call<M, G, S, A, C, P, T>(
                 }
                 Heard::Tick => {
                     tick_media(&session, &controls, &mut keys, &mut diagnostics);
+                    if controls.end_share_if_gone(&mut session).await {
+                        report(&session, &controls);
+                    }
                     if reconnect_if_lost(&mut session, keys.now()).await {
                         report(&session, &controls);
                     }

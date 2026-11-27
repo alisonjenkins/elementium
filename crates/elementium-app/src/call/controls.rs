@@ -5,6 +5,12 @@
 //! device is released) and unpublishes the track; the call itself stays up. Changing a device
 //! starts the new capture first, so a device that fails to open leaves the old one running,
 //! then republishes the track.
+//!
+//! Decided overnight, review: a screen share is started by whoever holds the platform's screen
+//! backend (`ScreenShare::start`, fed by [`CallControls::screen_sinks`]) and then handed over
+//! with [`CallControls::adopt_share`]. From then on the controls own it: they report it in
+//! [`ControlsStatus::screen_live`], end it when the capture reports its source gone
+//! ([`CallControls::end_share_if_gone`], run on the call's 1 s tick), and stop it on leave.
 
 use bevy::prelude::*;
 use elementium_matrixrtc::sfu_grant::SfuGrantProvider;
@@ -16,6 +22,7 @@ use std::time::Duration;
 use thiserror::Error;
 
 use super::session::{CallSession, CallSessionError, LeaveReport, MembershipPort};
+use crate::share::publish::{ScreenShare, ShareEnd};
 
 /// What the user asked of the call controls. A UI writes these; whatever owns the
 /// [`CallControls`] applies them with [`CallControls::apply`].
@@ -36,6 +43,8 @@ pub struct ControlsStatus {
     /// Microphone is capturing and published.
     pub microphone_live: bool,
     pub camera_live: bool,
+    /// A screen share is capturing and published.
+    pub screen_live: bool,
     pub microphone_device: Option<String>,
     pub camera_device: Option<String>,
 }
@@ -110,6 +119,8 @@ pub struct CallControls<A, C> {
     microphone: Source,
     camera_source: Source,
     media: Option<Arc<dyn MediaTap>>,
+    screen_sinks: Option<(VideoFrameSink, AudioFrameSink)>,
+    share: Option<ScreenShare>,
 }
 
 impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
@@ -129,6 +140,8 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             microphone: Source::default(),
             camera_source: Source::default(),
             media: None,
+            screen_sinks: None,
+            share: None,
         }
     }
 
@@ -138,6 +151,53 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
     pub fn with_media_tap(mut self, tap: Arc<dyn MediaTap>) -> Self {
         self.media = Some(tap);
         self
+    }
+
+    /// Where a screen share's picture and audio go, for [`Self::screen_sinks`].
+    #[must_use]
+    pub fn with_screen_sinks(mut self, video: VideoFrameSink, audio: AudioFrameSink) -> Self {
+        self.screen_sinks = Some((video, audio));
+        self
+    }
+
+    /// The sinks to start a share with (picture, audio), when the call has a pipeline for them.
+    #[must_use]
+    pub fn screen_sinks(&self) -> Option<(VideoFrameSink, AudioFrameSink)> {
+        self.screen_sinks.clone()
+    }
+
+    /// Takes over a started share. A share already held is returned so the caller can stop it.
+    pub const fn adopt_share(&mut self, share: ScreenShare) -> Option<ScreenShare> {
+        self.share.replace(share)
+    }
+
+    /// Ends the share if its source has gone (the window closed, the portal session or the
+    /// `PipeWire` stream ended): stops the capture and unpublishes the screen tracks, and the
+    /// call stays up. Returns whether a share ended, so the caller can report.
+    pub async fn end_share_if_gone<M, G, S>(&mut self, session: &mut CallSession<M, G, S>) -> bool
+    where
+        M: CallMediaBackend,
+        G: SfuGrantProvider,
+        S: MembershipPort,
+    {
+        let Some(reason) = self.share.as_ref().and_then(ScreenShare::poll_end) else {
+            return false;
+        };
+        self.stop_share(session, reason).await;
+        true
+    }
+
+    async fn stop_share<M, G, S>(&mut self, session: &mut CallSession<M, G, S>, reason: ShareEnd)
+    where
+        M: CallMediaBackend,
+        G: SfuGrantProvider,
+        S: MembershipPort,
+    {
+        if let Some(share) = self.share.take()
+            && let Err(error) = share.stop(session, reason).await
+        {
+            tracing::warn!(%error, ?reason, "the screen share did not stop cleanly");
+        }
     }
 
     /// Points the media pipeline at the session's current transport. Cheap, so the call loop
@@ -165,6 +225,7 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
         ControlsStatus {
             microphone_live: self.microphone.live(),
             camera_live: self.camera_source.live(),
+            screen_live: self.share.is_some(),
             microphone_device: self.microphone.device.clone(),
             camera_device: self.camera_source.device.clone(),
         }
@@ -322,6 +383,7 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
     {
         self.microphone.capture = None;
         self.camera_source.capture = None;
+        self.stop_share(session, ShareEnd::UserStopped).await;
         session.leave(now).await.map_err(ControlsError::Leave)
     }
 
