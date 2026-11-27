@@ -3,6 +3,8 @@
 pub mod controls;
 pub mod diagnostics;
 pub mod owner;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod participants;
 pub mod session;
 pub mod state;
 pub mod tiles;
