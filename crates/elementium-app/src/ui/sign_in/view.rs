@@ -9,7 +9,7 @@ use bevy::ui_widgets::{Activate, Button, TextInput};
 use super::{SignInField, SignInFormError, SubmitSignIn, SubmitSso, mask};
 use crate::client_bridge::{AuthState, SignInError};
 use crate::ui::focus::{FocusStop, UiFocus};
-use crate::ui::focus_ring::ring;
+use crate::ui::focus_ring::{focus_on, ring};
 use crate::ui::layout;
 use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel};
 use crate::ui::passphrase::PassphraseGate;
@@ -118,12 +118,6 @@ fn field(label: &str, kind: SignInField, initial: &str) -> impl Bundle {
     )
 }
 
-/// A click on a button moves the focus model to it, as a click on a field does.
-fn focus_button(focus: &mut UiFocus, input: &mut InputFocus, stop: FocusStop) {
-    focus.stop = stop;
-    input.clear();
-}
-
 fn spawn_view(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
@@ -178,7 +172,7 @@ fn spawn_view(
              mut submit: MessageWriter<SubmitSignIn>,
              mut focus: ResMut<UiFocus>,
              mut input: ResMut<InputFocus>| {
-                focus_button(&mut focus, &mut input, FocusStop::SignInButton);
+                focus_on(&mut focus, &mut input, FocusStop::SignInButton);
                 submit.write(SubmitSignIn);
             },
         );
@@ -198,7 +192,7 @@ fn spawn_view(
              mut submit: MessageWriter<SubmitSso>,
              mut focus: ResMut<UiFocus>,
              mut input: ResMut<InputFocus>| {
-                focus_button(&mut focus, &mut input, FocusStop::SignInSsoButton);
+                focus_on(&mut focus, &mut input, FocusStop::SignInSsoButton);
                 submit.write(SubmitSso);
             },
         );

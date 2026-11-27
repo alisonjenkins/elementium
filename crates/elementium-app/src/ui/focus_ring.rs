@@ -2,6 +2,8 @@
 
 use bevy::prelude::*;
 
+use bevy::input_focus::InputFocus;
+
 use crate::ui::focus::{FocusSet, FocusStop, UiFocus};
 
 const RING_COLOR: Color = Color::srgb(1.0, 0.85, 0.3);
@@ -24,6 +26,13 @@ pub fn ring(stop: FocusStop) -> impl Bundle {
             color: Color::NONE,
         },
     )
+}
+
+/// A click on a button moves the focus model to it, as a click on a field does, and takes
+/// Bevy's focus off any text field so typing edits nothing.
+pub fn focus_on(focus: &mut UiFocus, input: &mut InputFocus, stop: FocusStop) {
+    focus.stop = stop;
+    input.clear();
 }
 
 /// Draws the rings. Needs the render plugins.
