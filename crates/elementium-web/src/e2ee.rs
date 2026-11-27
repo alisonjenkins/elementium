@@ -1,8 +1,9 @@
 //! Frame E2EE for the browser: one encoded frame in, one encoded frame out, in the
 //! `elementium-e2ee` wire framing.
 //!
-//! This is the codec the transform worker (T149) calls per frame; it does not touch
-//! `RTCRtpScriptTransform` or `createEncodedStreams` itself.
+//! [`FrameCodec`] is the bare codec. [`FrameTransform`] adds the per-frame policy the
+//! transform streams apply: a frame that cannot be processed is dropped and counted,
+//! never passed on in the clear or as ciphertext.
 //!
 //! Decided overnight, review: this compiles `elementium-e2ee` to wasm32 and calls it,
 //! rather than reimplementing the framing over `SubtleCrypto`. One implementation means
@@ -10,6 +11,11 @@
 //! `SubtleCrypto` is async, which a per-frame transform cannot afford.
 //!
 //! Keys and frame bytes are never logged and never appear in an error.
+
+use std::fmt;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use elementium_e2ee::{E2eeContext, E2eeError};
 use elementium_types::{PlaintextMedia, WireMedia};
@@ -81,5 +87,107 @@ impl FrameCodec {
             .decrypt_frame(&WireMedia::from_network(frame.to_vec()), participant, kind)?
             .map(|plain| plain.as_bytes().to_vec())
             .ok_or(FrameError::NoKey)
+    }
+}
+
+// Manual impl: the context holds key material, which must not reach a log or a panic message.
+impl fmt::Debug for FrameCodec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FrameCodec").finish_non_exhaustive()
+    }
+}
+
+/// Which way a [`FrameTransform`] runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Direction {
+    /// Encrypt outbound frames with the local participant's key.
+    Send,
+    /// Decrypt inbound frames as `participant`'s.
+    Receive { participant: String },
+}
+
+/// Frames dropped by a transform, shared with whoever reports stats.
+#[derive(Debug, Default)]
+pub struct DropCounters {
+    decrypt_failures: AtomicU64,
+    encrypt_failures: AtomicU64,
+}
+
+impl DropCounters {
+    /// Inbound frames dropped because they did not decrypt or no key was held.
+    #[must_use]
+    pub fn decrypt_failures(&self) -> u64 {
+        self.decrypt_failures.load(Ordering::Relaxed)
+    }
+
+    /// Outbound frames dropped because no key was held (never sent in the clear).
+    #[must_use]
+    pub fn encrypt_failures(&self) -> u64 {
+        self.encrypt_failures.load(Ordering::Relaxed)
+    }
+
+    /// Overwrite both counts; the main thread uses this to mirror a worker's totals.
+    pub fn set(&self, decrypt_failures: u64, encrypt_failures: u64) {
+        self.decrypt_failures
+            .store(decrypt_failures, Ordering::Relaxed);
+        self.encrypt_failures
+            .store(encrypt_failures, Ordering::Relaxed);
+    }
+}
+
+/// One direction of one media stream: what a transform stream does to each frame.
+pub struct FrameTransform {
+    codec: Rc<FrameCodec>,
+    direction: Direction,
+    kind: MediaKind,
+    counters: Arc<DropCounters>,
+}
+
+impl fmt::Debug for FrameTransform {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FrameTransform")
+            .field("direction", &self.direction)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+impl FrameTransform {
+    #[must_use]
+    pub const fn new(
+        codec: Rc<FrameCodec>,
+        direction: Direction,
+        kind: MediaKind,
+        counters: Arc<DropCounters>,
+    ) -> Self {
+        Self {
+            codec,
+            direction,
+            kind,
+            counters,
+        }
+    }
+
+    /// The bytes to forward for `frame`, or `None` to drop it (and count the drop).
+    #[must_use]
+    pub fn process(&self, frame: &[u8]) -> Option<Vec<u8>> {
+        match &self.direction {
+            Direction::Send => self.codec.encrypt(frame, self.kind).ok().or_else(|| {
+                self.counters
+                    .encrypt_failures
+                    .fetch_add(1, Ordering::Relaxed);
+                None
+            }),
+            Direction::Receive { participant } => self
+                .codec
+                .decrypt(frame, participant, self.kind)
+                .ok()
+                .or_else(|| {
+                    self.counters
+                        .decrypt_failures
+                        .fetch_add(1, Ordering::Relaxed);
+                    None
+                }),
+        }
     }
 }
