@@ -127,11 +127,24 @@ they block.
      `frames_received` because decryption happens before the room sees a frame, and an
      owner not yet resolved shows as `unresolved/<mid>`.
    Still open: a receiver's picture-loss request is not wired to the VP8 encoder (periodic
-   keyframes only, so a late joiner waits up to 3 s); no encoder bitrate adaptation; screen
-   share frames still reach no encoder; inbound jitter, loss and decrypt-failure fields are
+   keyframes only, so a late joiner waits up to 3 s; the LiveKit path surfaces no picture-loss
+   signal to hook, so this is not cheap); no encoder bitrate adaptation; inbound jitter, loss and decrypt-failure fields are
    zero or empty in the app's line; the reconnect path rebinds the
    writer but is untested with real media; the encoder runs at the capture size, not the
-   1280x720 the track is announced as.
+   1280x720 the track is announced as (the same holds for the screen track, which is announced
+   at 1280x720 but sent at up to 1920x1080).
+   Screen share send (branch 009-screen-share-media, decided overnight, review): the pipeline
+   has two more tracks, each with its own queue, worker and counters. Screen video is VP8 at
+   its native size up to 1920x1080 (larger is shrunk to fit), 2.5 Mbit/s target, paced to
+   about 15 fps by dropping a frame that follows the last encoded one by under 60 ms (counted
+   in `frames_dropped_pacer`; a capture can deliver 60 fps). Screen audio is Opus, stereo when
+   the capture delivers exactly two channels and mono otherwise; the encoder is rebuilt when the
+   channel count changes. Queues: 2 pictures, 50 audio buffers. They are written under the
+   `Screen` and `ScreenAudio` track keys and listed in the diagnostics as `Screen` and
+   `ScreenAudio` outbound lines. Tests over fakes: a screen picture and a stereo buffer pushed
+   into their sinks reach the writer under those keys; pacing, 1080p fit and the channel
+   switch are unit tests. Not run against a real capture, PipeWire or Element Call: the e2e
+   harness has no synthetic screen source and no test-control command that starts a share.
    E2E (`just test-native-call`, 2026-11-27): 7 of 7 pass, tone ladder heard intact and
    in order, video decoded by Element Call, the app reports decoded frames from it, keys
    rotate on join and leave, capture released on leave. 3 of 4 runs failed at setup with
@@ -152,8 +165,14 @@ they block.
    `Unconnected`, or the portal session sends `Closed` (merge 2ffae8d). The `Unconnected`
    change is in elementium-media, so camera capture treats it as failed too (decided
    overnight, review). A lost D-Bus connection does not end a share. None of the Wayland
-   paths has been seen against a live session. Still open: share sinks are not fed to the
-   transport, and nothing in the app polls for the end of a share.
+   paths has been seen against a live session. Closed on branch 009-screen-share-media
+   (decided overnight, review): the share sinks feed the pipeline (gap 1), `CallControls`
+   owns a running share (`adopt_share`, `ControlsStatus::screen_live`), and the call's 1 s
+   tick polls `source_ended`; when it is set the share is stopped (capture, share audio and
+   the `Screen` track) and the snapshot is reported. Still open: nothing in the app starts a
+   share (no UI request, no test-control command), so a caller must start it with
+   `CallControls::screen_sinks` and hand it over with `adopt_share`. Share audio is likewise
+   not started by the app.
 5. Key exchange is wired (merge 179a30f): keys go out Olm-encrypted to one device each and
    are taken only from decrypted events. Closed on branch 009-gap5-keys-reconnect: our key is
    set on the session before the join and installed between the SFU connect and the first
