@@ -155,9 +155,22 @@ mod tests {
     }
 
     #[test]
+    fn a_keyed_grey_drawn_over_the_backdrop_looks_like_the_source() {
+        let grey = [128, 128, 128];
+        let [r, g, b, a] = keyed(grey);
+        assert!(a > 0, "alpha {a}");
+        let alpha = unit(a);
+        for ((out, back), source) in [r, g, b].into_iter().zip(NAVY).zip(grey) {
+            let drawn = byte_of((unit(out) - unit(back)).mul_add(alpha, unit(back)));
+            // The noise floor trims a little alpha, so the redraw comes out slightly darker.
+            assert!(drawn.abs_diff(source) <= 16, "{drawn} vs {source}");
+        }
+    }
+
+    #[test]
     fn a_colour_darker_than_the_backdrop_stays_faint() {
         let alpha = keyed([0, 0, 0])[3];
-        assert!(alpha < 64, "alpha {alpha}");
+        assert!(alpha > 0 && alpha < 64, "alpha {alpha}");
     }
 
     #[test]
