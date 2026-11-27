@@ -36,6 +36,12 @@ impl ClientHandle {
     pub fn new(port: Arc<dyn ClientPort + Send + Sync>) -> Self {
         Self(port)
     }
+
+    /// The port itself, for code that runs off the Bevy thread (the call owner).
+    #[must_use]
+    pub fn port(&self) -> Arc<dyn ClientPort + Send + Sync> {
+        Arc::clone(&self.0)
+    }
 }
 
 /// Ask to sign in with a password. Not `Clone`: the password has one owner.

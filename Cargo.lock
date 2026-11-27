@@ -4452,6 +4452,7 @@ dependencies = [
 name = "elementium-client"
 version = "0.1.0"
 dependencies = [
+ "elementium-matrixrtc",
  "elementium-observability-test",
  "elementium-platform",
  "elementium-types",
@@ -4461,6 +4462,7 @@ dependencies = [
  "matrix-sdk-base",
  "matrix-sdk-test",
  "matrix-sdk-ui",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",
