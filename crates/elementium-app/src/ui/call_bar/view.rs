@@ -20,7 +20,8 @@ use crate::ui::panel::{
 
 const PANEL: PanelSpec = layout::CALL_BAR;
 
-const BUTTON_FONT: f32 = 24.0;
+// 20 px lets five buttons and their shortcuts fit the 1280 px bar.
+const BUTTON_FONT: f32 = 20.0;
 const LINE_FONT: f32 = 20.0;
 const OFF: Color = Color::srgb(0.2, 0.2, 0.28);
 const ON: Color = Color::srgb(0.18, 0.45, 0.3);
