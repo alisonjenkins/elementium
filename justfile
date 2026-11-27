@@ -286,6 +286,10 @@ check-no-platform-cfg:
 check-crate-boundaries:
     ./scripts/check-crate-boundaries.sh
 
+# Run a build command in a shared build slot (RAM, disk and slot-count gated), logging to <log>
+build-slot log +cmd:
+    ./scripts/build-slot.sh {{log}} {{cmd}}
+
 # Delete target/ of worktrees already merged into the current branch (--dry-run, --remove-worktree)
 clean-merged *args:
     ./scripts/clean-merged-worktrees.sh {{args}}
