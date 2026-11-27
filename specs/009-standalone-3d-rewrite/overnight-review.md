@@ -55,6 +55,11 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 | Web E2EE (T140) | `rand = "0.8"` in `elementium-e2ee` is unused. While it stays, the crate alone does not build for wasm32; it does through `elementium-web`. Removing it fixes that |
 | Web E2EE (T140) | The interop tests run in headless Chromium only. The transform and worker wiring (rest of T149) is not done |
 | Web tracing (T141) | The test plants a token, `Bearer`, a password and a passphrase. No message body is planted: keeping bodies out of logs rests on not logging them |
+| Web E2EE transform (T149) | Script transform first, then `createEncodedStreams`, else an Unsupported error. Detected by feature. A frame that fails to encrypt or decrypt is dropped and counted |
+| Web E2EE transform (T149) | The worker uses default `E2eeOptions`; no ratchet options reach it yet. The caller passes the media kind; no per-frame codec detection |
+| Web E2EE transform (T149) | The page posts its compiled wasm module to the worker, because the glue has no wasm URL under the test runner. The worker posts drop totals on every dropped frame, unthrottled |
+| Web E2EE transform (T149) | Tested in headless Chromium only (both paths, VP8 and Opus). No H.264 loopback. A worker load failure blocks frames and is not yet shown in the UI. Nothing in the app calls it yet (T147, T150) |
+| Web tests | `.cargo/config.toml` sets `WASM_BINDGEN_TEST_TIMEOUT=180`; the runner's default caps a whole test binary at 20 s |
 
 ## 3. Known gaps
 
