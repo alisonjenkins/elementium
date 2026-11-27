@@ -3,7 +3,7 @@
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use elementium_types::VideoFrame;
+use elementium_types::{PlaintextMedia, VideoFrame};
 
 use crate::codec::CodecImpl;
 use crate::share_audio::AudioScope;
@@ -261,6 +261,31 @@ pub struct UnsupportedMedia {
     pub reason: UnsupportedReason,
 }
 
+/// Why one encoded frame did not reach the transport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum WriteError {
+    /// The transport's write queue is full; the frame is lost, the caller may carry on.
+    #[error("the transport's write queue is full")]
+    Full,
+    #[error("the session is closed")]
+    Closed,
+    #[error("this transport cannot write {track:?}")]
+    Unsupported { track: TrackKind },
+}
+
+/// Where encoded frames of our published tracks go. Cheap to call from any thread and never
+/// blocks: a capture thread must not wait on the network.
+pub trait MediaWriter: MaybeSend + MaybeSync {
+    /// Send one encoded frame of the published `track`. Video is written in the codec the
+    /// track was published with.
+    ///
+    /// # Errors
+    ///
+    /// [`WriteError::Full`] when the transport is behind, [`WriteError::Closed`] once the
+    /// session is gone.
+    fn write(&self, track: TrackKind, media: PlaintextMedia) -> Result<(), WriteError>;
+}
+
 /// A joined call's media transport.
 pub trait MediaSession: MaybeSend + MaybeSync {
     /// Start sending `track`.
@@ -314,6 +339,12 @@ pub trait MediaSession: MaybeSend + MaybeSync {
     fn take_unsupported_media(&self) -> Vec<UnsupportedMedia> {
         Vec::new()
     }
+
+    /// Where encoded frames of published tracks are written. The same writer is returned for
+    /// the life of the session; `None` when the transport takes no frames from this client.
+    fn media_writer(&self) -> Option<Arc<dyn MediaWriter>> {
+        None
+    }
 }
 
 impl<T: MediaSession + ?Sized> MediaSession for Box<T> {
@@ -352,6 +383,10 @@ impl<T: MediaSession + ?Sized> MediaSession for Box<T> {
 
     fn take_unsupported_media(&self) -> Vec<UnsupportedMedia> {
         (**self).take_unsupported_media()
+    }
+
+    fn media_writer(&self) -> Option<Arc<dyn MediaWriter>> {
+        (**self).media_writer()
     }
 }
 

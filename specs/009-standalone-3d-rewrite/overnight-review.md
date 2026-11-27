@@ -104,6 +104,39 @@ they block.
    for participants. Not yet run against a live homeserver and Element Call: that is
    T116, T117 and T127. Other targets still use `UnwiredCallBuilder`. The owner's and
    builder's choices are marked "decided overnight, review".
+   Media pipeline (branch 009-media-pipeline, decided overnight, review): the capture sinks
+   in `real.rs` were placeholders and nothing encoded or wrote media. Now:
+   - Send: `call/media_pipeline.rs`. The sinks push into bounded drop-oldest queues (50
+     microphone buffers, 4 pictures; drops counted and logged on the first and every 100th).
+     One worker thread per track encodes: microphone to mono 48 kHz Opus in 20 ms frames
+     (any device rate or channel count is folded and resampled first), camera to VP8 at its
+     own size, shrunk to fit 1280x720, keyframe every 3 s. Frames go to a new
+     `MediaSession::media_writer()` (`MediaWriter::write`, non-blocking `try_send` onto the
+     room's media forwarder); `LiveKitMediaSession` writes video as VP8, the codec `publish`
+     declares. The writer is bound late, and re-bound on every 1 s call tick, so frames
+     captured before the join or during a reconnect are skipped and counted, not queued.
+   - Receive: unchanged. The room already decodes remote Opus and plays it on the shared
+     output; remote video already filled the frame slots. New: `install_null_shared_sink()`
+     in elementium-media, used when synthetic test media is on, so a test call opens no
+     speaker.
+   - Diagnostics: `run_call` ticks the app's `DiagnosticsReporter` (every 10 s and once at
+     the end), merging the pipeline's counters (captured, encoded, queue drops, write
+     failures, keyframes, bitrate, fps) into the transport's stats. Inbound tracks are
+     counted per mid in the subscriber loop (on `RemoteVideoRouter`, which already maps mid
+     to identity) and reported as `in participant=...` entries; `frames_decrypted` repeats
+     `frames_received` because decryption happens before the room sees a frame, and an
+     owner not yet resolved shows as `unresolved/<mid>`.
+   Still open: a receiver's picture-loss request is not wired to the VP8 encoder (periodic
+   keyframes only, so a late joiner waits up to 3 s); no encoder bitrate adaptation; screen
+   share frames still reach no encoder; inbound jitter, loss and decrypt-failure fields are
+   zero or empty in the app's line; the reconnect path rebinds the
+   writer but is untested with real media; the encoder runs at the capture size, not the
+   1280x720 the track is announced as.
+   E2E (`just test-native-call`, 2026-11-27): 7 of 7 pass, tone ladder heard intact and
+   in order, video decoded by Element Call, the app reports decoded frames from it, keys
+   rotate on join and leave, capture released on leave. 3 of 4 runs failed at setup with
+   `open_room` "There is no room" (the app had not yet synced the room); not caused by this
+   branch, not investigated.
 2. LiveKit now fills a frame slot per participant and source (merge 19b31aa), so
    `MediaSession::frame_slot` gives tiles remote video. Not yet seen against a live SFU: the
    mapping relies on the subscriber `msid` being `PA_<sid>|TR_<sid>`. The old shared

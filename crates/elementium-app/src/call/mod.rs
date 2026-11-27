@@ -5,6 +5,8 @@ pub mod controls;
 pub mod devices;
 pub mod diagnostics;
 pub mod keys;
+#[cfg(target_os = "linux")]
+pub mod media_pipeline;
 pub mod owner;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod participants;

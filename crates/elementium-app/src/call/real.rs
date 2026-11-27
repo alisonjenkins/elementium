@@ -14,8 +14,12 @@
 //! its feed of decrypted key events. The feed starts when the call is assembled, before the
 //! membership event goes out, so a key a peer sends in reply is not missed.
 //!
-//! Not wired yet: the capture and playback frame sinks drop their frames (the slots that carry
-//! frames to the 3D scene are a separate task), and there is no reconnect.
+//! Decided overnight, review: the capture sinks feed a [`MediaPipeline`] that encodes (Opus,
+//! VP8) and writes to the session's transport; see `media_pipeline`. A test build with
+//! synthetic media also swaps the audio output for a null sink, so a call never opens a speaker.
+//!
+//! Not wired yet: screen share frames, and remote audio is decoded and played by the room, not
+//! by the call layer, so it has no counters on the app's diagnostics line.
 
 use std::sync::Arc;
 
@@ -36,8 +40,9 @@ use elementium_webrtc::LiveKitCallMedia;
 use futures_channel::mpsc::UnboundedReceiver;
 
 use super::controls::{CallControlRequest, CallControls};
-use super::devices::{CallAudio, CallCamera};
+use super::devices::{CallAudio, CallCamera, synthetic_requested};
 use super::keys::{KeyExchange, TokioClock};
+use super::media_pipeline::MediaPipeline;
 use super::owner::{CallBuilder, CallParts, SharedStatus, fail_until_left, run_call};
 use super::participants::{POLL_INTERVAL, RoomStateParticipants};
 use super::session::{CallSession, CallSessionConfig, HttpMembership};
@@ -116,6 +121,17 @@ impl CallBuilder for RealCallBuilder {
                 .await;
             };
             let parts = assemble(account, &room_id, &service_url.livekit_service_url);
+            let Some(parts) = parts else {
+                return fail_until_left(
+                    room_id,
+                    CallError::MembershipNotSent {
+                        reason: "the media encoder threads could not start".to_owned(),
+                    },
+                    requests,
+                    status,
+                )
+                .await;
+            };
             run_call(parts, room_id, requests, status).await;
         })
     }
@@ -138,7 +154,7 @@ type Parts = CallParts<
 
 /// Everything one call runs on. Opens no device and no socket: the session and controls do that
 /// when the call starts.
-fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> Parts {
+fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> Option<Parts> {
     let (incoming, feed_guard) = account.key_feed().into_parts();
     let CallAccount {
         homeserver,
@@ -198,10 +214,22 @@ fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> P
         },
         poll_interval: POLL_INTERVAL,
     };
-    // Not wired yet: frames go nowhere until the 3D scene's frame slots exist.
-    let audio_sink: AudioFrameSink = Arc::new(|_frame| {});
-    let video_sink: VideoFrameSink = Arc::new(|_frame| {});
-    CallParts {
+    if synthetic_requested() {
+        // First in the process wins; this runs before the room opens its output.
+        if !elementium_media::audio_playback::install_null_shared_sink() {
+            tracing::debug!("the shared audio output was already chosen by an earlier call");
+        }
+    }
+    let pipeline = match MediaPipeline::start() {
+        Ok(pipeline) => Arc::new(pipeline),
+        Err(error) => {
+            tracing::error!(%error, "cannot start the call's media pipeline");
+            return None;
+        }
+    };
+    let audio_sink: AudioFrameSink = pipeline.audio_sink();
+    let video_sink: VideoFrameSink = pipeline.video_sink();
+    Some(CallParts {
         session: CallSession::new(
             Traced::new(LiveKitCallMedia::default(), id.clone()),
             grants,
@@ -220,8 +248,9 @@ fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> P
             Traced::new(CallCamera::from_env(), id),
             audio_sink,
             video_sink,
-        ),
+        )
+        .with_media_tap(pipeline),
         participants,
         keys,
-    }
+    })
 }

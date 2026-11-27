@@ -1088,6 +1088,32 @@ pub struct LiveKitMediaSession {
     e2ee: E2eeContext,
     /// Outside `state` so reading a slot never waits on the session lock.
     video: Arc<crate::livekit::RemoteVideoRouter>,
+    writer: Arc<LiveKitWriter>,
+}
+
+/// Hands encoded frames to the room's media forwarder without waiting for it.
+struct LiveKitWriter {
+    media: mpsc::Sender<IoCommand>,
+}
+
+impl platform::MediaWriter for LiveKitWriter {
+    fn write(
+        &self,
+        track: platform::TrackKind,
+        media: PlaintextMedia,
+    ) -> Result<(), platform::WriteError> {
+        let key = track_key(track);
+        let command = if publishes_video(key) {
+            // Same codec `publish` declared to the SFU.
+            IoCommand::WriteVideo(key, media, DEFAULT_VIDEO_CODEC)
+        } else {
+            IoCommand::WriteAudio(key, media)
+        };
+        self.media.try_send(command).map_err(|error| match error {
+            mpsc::error::TrySendError::Full(_) => platform::WriteError::Full,
+            mpsc::error::TrySendError::Closed(_) => platform::WriteError::Closed,
+        })
+    }
 }
 
 /// How the frame key ring names a participant: the `LiveKit` identity Element Call uses.
@@ -1146,6 +1172,9 @@ impl LiveKitMediaSession {
         e2ee: E2eeContext,
     ) -> Self {
         let video = room.video_router();
+        let writer = Arc::new(LiveKitWriter {
+            media: room.media_sender(),
+        });
         let mut state = SessionState {
             participants: room
                 .participants()
@@ -1162,6 +1191,7 @@ impl LiveKitMediaSession {
             state: Mutex::new(state),
             e2ee,
             video,
+            writer,
         }
     }
 
@@ -1273,10 +1303,20 @@ impl platform::MediaSession for LiveKitMediaSession {
         Some(self.video.slot(identity, source))
     }
 
+    fn media_writer(&self) -> Option<Arc<dyn platform::MediaWriter>> {
+        let writer: Arc<dyn platform::MediaWriter> = self.writer.clone();
+        Some(writer)
+    }
+
     fn stats(&self) -> platform::TransportStats {
-        // Only what this layer can state truthfully. Per-track counters live in the
-        // capture and transport threads and are not yet wired to the session; they are
-        // left empty or zero rather than guessed.
+        // Inbound counts come from the subscriber loop; outbound ones from the app's
+        // media pipeline. Fields nobody measures stay `None` or zero rather than guessed.
+        let inbound = self
+            .video
+            .inbound_tracks()
+            .iter()
+            .map(inbound_stats)
+            .collect();
         let (state, participants) =
             self.state
                 .lock()
@@ -1295,8 +1335,88 @@ impl platform::MediaSession for LiveKitMediaSession {
                 participants: u32::try_from(participants).unwrap_or(u32::MAX),
                 ..platform::CallStats::default()
             },
+            inbound,
             ..platform::TransportStats::default()
         }
+    }
+}
+
+/// One inbound track as the platform reports it. An owner the room has not resolved yet is
+/// named by its `mid`, never guessed.
+fn inbound_stats(track: &crate::livekit::InboundTrack) -> platform::InboundTrackStats {
+    let participant = track.identity.as_deref().map_or_else(
+        || platform::ParticipantId {
+            user_id: "unresolved".to_owned(),
+            device_id: track.mid.clone(),
+        },
+        |identity| {
+            let (user_id, device_id) = identity.rsplit_once(':').unwrap_or((identity, ""));
+            platform::ParticipantId {
+                user_id: user_id.to_owned(),
+                device_id: device_id.to_owned(),
+            }
+        },
+    );
+    platform::InboundTrackStats {
+        participant,
+        frames_received: track.count.received,
+        // Decryption happens in the transport, before the room sees a frame.
+        frames_decrypted: track.count.received,
+        frames_decoded: track.count.decoded,
+        decrypt_failures_no_key: 0,
+        decrypt_failures_bad_key: 0,
+        keyframe_requests_sent: 0,
+        fps_shown: None,
+        jitter_ms: None,
+        packet_loss_pct: None,
+        playout_underruns: None,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod media_writer_tests {
+    use super::{IoCommand, LiveKitWriter};
+    use elementium_codec::VideoCodec;
+    use elementium_platform::call_media::{MediaWriter, TrackKind, WriteError};
+    use elementium_types::{MediaTrackKey, PlaintextMedia};
+    use tokio::sync::mpsc;
+
+    fn media() -> PlaintextMedia {
+        PlaintextMedia::from_encoder(vec![7; 20])
+    }
+
+    #[test]
+    fn audio_goes_to_the_microphone_track_and_video_in_the_published_codec() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let writer = LiveKitWriter { media: tx };
+        writer.write(TrackKind::Microphone, media()).expect("room");
+        writer.write(TrackKind::Camera, media()).expect("room");
+
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(IoCommand::WriteAudio(key, _)) if key == MediaTrackKey::microphone()
+        ));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(IoCommand::WriteVideo(key, _, VideoCodec::Vp8)) if key == MediaTrackKey::camera()
+        ));
+    }
+
+    #[test]
+    fn a_full_queue_reports_full_and_a_gone_forwarder_reports_closed() {
+        let (tx, rx) = mpsc::channel(1);
+        let writer = LiveKitWriter { media: tx };
+        writer.write(TrackKind::Microphone, media()).expect("room");
+        assert_eq!(
+            writer.write(TrackKind::Microphone, media()),
+            Err(WriteError::Full)
+        );
+        drop(rx);
+        assert_eq!(
+            writer.write(TrackKind::Microphone, media()),
+            Err(WriteError::Closed)
+        );
     }
 }
 
@@ -1625,8 +1745,8 @@ mod socket_setup_tests {
 mod livekit_session_tests {
     use super::platform::CallMediaBackend;
     use super::{
-        LiveKitCallMedia, LiveKitMediaSession, SessionState, identity_of, map_connect_error,
-        platform, publishes_video, subscribed_track,
+        LiveKitCallMedia, LiveKitMediaSession, LiveKitWriter, SessionState, identity_of,
+        map_connect_error, platform, publishes_video, subscribed_track,
     };
     use crate::error::{SignalingError, SignalingOperation, WebRtcError};
     use crate::livekit::{RoomEvent, SignalError};
@@ -1677,6 +1797,9 @@ mod livekit_session_tests {
             }),
             e2ee: E2eeContext::new(E2eeOptions::default()),
             video: Arc::default(),
+            writer: Arc::new(LiveKitWriter {
+                media: mpsc::channel(1).0,
+            }),
         };
         (tx, session)
     }

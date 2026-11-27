@@ -26,4 +26,4 @@ pub mod video_router;
 pub use room::{LiveKitRoom, RoomEvent};
 pub use signaling::{SignalClient, SignalError};
 pub use transport::Transport;
-pub use video_router::RemoteVideoRouter;
+pub use video_router::{InboundTrack, RemoteVideoRouter};

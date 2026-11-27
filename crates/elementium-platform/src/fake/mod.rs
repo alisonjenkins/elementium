@@ -15,8 +15,8 @@ use elementium_types::{AudioFrame, MediaDevice, MediaDeviceKind, VideoFrame};
 use crate::BoxFuture;
 use crate::call_media::{
     CallMediaBackend, CallMediaCaps, CallState, CallStats, ConnectError, FrameKey, FrameSlot,
-    MediaSession, ParticipantId, SessionError, SfuGrant, TrackId, TrackKind, TransportStats,
-    UnsupportedMedia,
+    MediaSession, MediaWriter, ParticipantId, SessionError, SfuGrant, TrackId, TrackKind,
+    TransportStats, UnsupportedMedia, WriteError,
 };
 use crate::capture::{AudioFrameSink, CaptureEnd, CaptureHandle, VideoFrameSink};
 use crate::codec::{
@@ -498,9 +498,35 @@ pub struct FakeCallMedia {
     frames: Arc<Mutex<HashMap<TrackId, FrameSlot>>>,
     /// Reports waiting for a session to hand them out, shared with every session.
     unsupported: Arc<Mutex<Vec<UnsupportedMedia>>>,
+    /// Every encoded frame written through a session's writer, shared with every session.
+    written: Arc<Mutex<Vec<(TrackKind, usize)>>>,
+}
+
+/// Records what is written, as (track, byte count).
+#[derive(Debug)]
+struct FakeWriter {
+    written: Arc<Mutex<Vec<(TrackKind, usize)>>>,
+}
+
+impl MediaWriter for FakeWriter {
+    fn write(
+        &self,
+        track: TrackKind,
+        media: elementium_types::PlaintextMedia,
+    ) -> Result<(), WriteError> {
+        lock(&self.written).push((track, media.len()));
+        Ok(())
+    }
 }
 
 impl FakeCallMedia {
+    /// Each encoded frame written through any session's writer so far: the track and its size
+    /// in bytes.
+    #[must_use]
+    pub fn written(&self) -> Vec<(TrackKind, usize)> {
+        lock(&self.written).clone()
+    }
+
     /// Queue a report that `media` cannot be shown; a session returns it once.
     pub fn report_unsupported(&self, media: UnsupportedMedia) {
         lock(&self.unsupported).push(media);
@@ -532,6 +558,7 @@ impl CallMediaBackend for FakeCallMedia {
         let fail = Arc::clone(&self.session);
         let frames = Arc::clone(&self.frames);
         let unsupported = Arc::clone(&self.unsupported);
+        let written = Arc::clone(&self.written);
         Box::pin(async move {
             if let Some(error) = refusal {
                 return Err(error);
@@ -540,6 +567,7 @@ impl CallMediaBackend for FakeCallMedia {
                 fail,
                 frames,
                 unsupported,
+                writer: Arc::new(FakeWriter { written }),
                 published: Mutex::new(Vec::new()),
                 keys: Mutex::new(Vec::new()),
                 next_id: AtomicU64::new(1),
@@ -554,6 +582,7 @@ struct FakeMediaSession {
     fail: Arc<Script<SessionError>>,
     frames: Arc<Mutex<HashMap<TrackId, FrameSlot>>>,
     unsupported: Arc<Mutex<Vec<UnsupportedMedia>>>,
+    writer: Arc<FakeWriter>,
     published: Mutex<Vec<TrackId>>,
     keys: Mutex<Vec<(ParticipantId, u8)>>,
     next_id: AtomicU64,
@@ -629,6 +658,11 @@ impl MediaSession for FakeMediaSession {
 
     fn take_unsupported_media(&self) -> Vec<UnsupportedMedia> {
         std::mem::take(&mut *lock(&self.unsupported))
+    }
+
+    fn media_writer(&self) -> Option<Arc<dyn MediaWriter>> {
+        let writer: Arc<dyn MediaWriter> = self.writer.clone();
+        Some(writer)
     }
 
     fn stats(&self) -> TransportStats {

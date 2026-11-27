@@ -6,15 +6,15 @@
 //! A plain async driver: no Bevy, and time is passed in by the caller.
 
 use std::future::Future;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use elementium_matrixrtc::http::HttpPort;
 use elementium_matrixrtc::membership_send::{self, JoinParams, SendError};
 use elementium_matrixrtc::sfu_grant::{GrantRequest, SfuGrantProvider};
 use elementium_platform::call_media::{
-    CallMediaBackend, CallState as MediaCallState, FrameKey, FrameSlot, MediaSession,
-    ParticipantId, SessionError, SfuGrant, TrackId, TrackKind,
+    CallMediaBackend, CallState as MediaCallState, FrameKey, FrameSlot, MediaSession, MediaWriter,
+    ParticipantId, SessionError, SfuGrant, TrackId, TrackKind, TransportStats,
 };
 use elementium_types::CorrelationId;
 use thiserror::Error;
@@ -241,6 +241,21 @@ where
     #[must_use]
     pub fn frame_slot(&self, track_id: &TrackId) -> Option<FrameSlot> {
         self.media.as_ref()?.frame_slot(track_id)
+    }
+
+    /// Where encoded frames of our tracks are written; `None` without a media session.
+    #[must_use]
+    pub fn media_writer(&self) -> Option<Arc<dyn MediaWriter>> {
+        self.media.as_ref()?.media_writer()
+    }
+
+    /// The media transport's counters; empty without a media session.
+    #[must_use]
+    pub fn transport_stats(&self) -> TransportStats {
+        let Some(media) = self.media.as_ref() else {
+            return TransportStats::default();
+        };
+        media.stats()
     }
 
     /// Joins: sends membership, gets a grant, connects, then publishes the configured tracks.
