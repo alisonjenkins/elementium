@@ -1,4 +1,11 @@
 #![recursion_limit = "256"]
+#![cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::future_not_send,
+        reason = "matrix-sdk's futures are !Send on wasm32, where everything runs on the one browser thread"
+    )
+)]
 //! Matrix client layer over `matrix-sdk`.
 //!
 //! The same builder on both targets; only where the store lives differs: a `SQLite` file
