@@ -1,0 +1,278 @@
+//! Which participant a decoded remote video frame belongs to.
+//!
+//! `LiveKit` multiplexes every remote participant's video onto the one subscriber
+//! connection, so the decoder only knows a `mid`. The picture has to reach the tile of
+//! the participant who sent it, and a `mid` says nothing about that on its own. Three
+//! facts, learned at different times, join up to answer it:
+//!
+//! - `mid` -> (participant sid, track sid), from the `msid` of the remote offer
+//!   ([`PcEvent::RemoteTrackAdded`](crate::peer_connection::PcEvent)),
+//! - participant sid -> identity, and
+//! - track sid -> camera or screen, both from `ParticipantInfo` in the join response and
+//!   later participant updates.
+//!
+//! Resolution happens when a frame arrives, not when the track is added, because the
+//! three facts can arrive in any order.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use elementium_platform::FrameSlot;
+use elementium_types::{TrackSource, VideoFrame};
+use livekit_protocol::ParticipantInfo;
+
+/// Routes decoded remote frames into one [`FrameSlot`] per (identity, camera or screen).
+#[derive(Debug, Default)]
+pub struct RemoteVideoRouter {
+    inner: Mutex<Inner>,
+}
+
+#[derive(Debug, Default)]
+struct Inner {
+    /// Participant sid -> `LiveKit` identity.
+    identities: HashMap<String, String>,
+    /// Track sid -> source, for camera and screen-share tracks only.
+    sources: HashMap<String, TrackSource>,
+    /// `mid` -> (participant sid, track sid).
+    mids: HashMap<String, (String, String)>,
+    slots: HashMap<(String, TrackSource), FrameSlot>,
+    /// Frames that had no known owner and were discarded.
+    unrouted: u64,
+}
+
+/// Whether `source` is one this router carries frames for.
+#[must_use]
+pub const fn is_video_source(source: TrackSource) -> bool {
+    matches!(source, TrackSource::Camera | TrackSource::ScreenShare)
+}
+
+/// Split an `msid` stream id, `PA_xxx|TR_yyy`, into participant sid and track sid.
+fn split_stream_id(stream_id: &str) -> Option<(&str, &str)> {
+    let (participant, track) = stream_id.split_once('|')?;
+    (!participant.is_empty() && !track.is_empty()).then_some((participant, track))
+}
+
+fn source_of(raw: i32) -> Option<TrackSource> {
+    match livekit_protocol::TrackSource::try_from(raw).ok()? {
+        livekit_protocol::TrackSource::Camera => Some(TrackSource::Camera),
+        livekit_protocol::TrackSource::ScreenShare => Some(TrackSource::ScreenShare),
+        _ => None,
+    }
+}
+
+impl RemoteVideoRouter {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The slot that receives `identity`'s `source` frames. The same slot every time, whether
+    /// or not a frame has arrived yet.
+    #[must_use]
+    pub fn slot(&self, identity: &str, source: TrackSource) -> FrameSlot {
+        self.lock()
+            .slots
+            .entry((identity.to_owned(), source))
+            .or_default()
+            .clone()
+    }
+
+    /// Learn a participant's sid, identity and track sources from the SFU.
+    pub fn note_participant(&self, info: &ParticipantInfo) {
+        let mut inner = self.lock();
+        inner
+            .identities
+            .insert(info.sid.clone(), info.identity.clone());
+        for track in &info.tracks {
+            if let Some(source) = source_of(track.source) {
+                inner.sources.insert(track.sid.clone(), source);
+            }
+        }
+    }
+
+    /// Forget a participant who left. Their slots stay, so a tile still holding one is not
+    /// orphaned; frames for their `mid`s have no owner any more and are counted.
+    pub fn forget_participant(&self, info: &ParticipantInfo) {
+        let mut inner = self.lock();
+        inner.identities.remove(&info.sid);
+        for track in &info.tracks {
+            inner.sources.remove(&track.sid);
+        }
+    }
+
+    /// Record the owner the remote offer names for `mid`. A `stream_id` that does not parse
+    /// leaves the `mid` unowned.
+    pub fn note_mid(&self, mid: &str, stream_id: Option<&str>) {
+        let Some((participant, track)) = stream_id.and_then(split_stream_id) else {
+            return;
+        };
+        self.lock()
+            .mids
+            .insert(mid.to_owned(), (participant.to_owned(), track.to_owned()));
+    }
+
+    /// Put `frame` in the slot of the participant that owns `mid`.
+    ///
+    /// Decided overnight, review: a frame whose owner is not yet known is dropped and
+    /// counted, never guessed at and never held. The owner is resolved per frame, so the
+    /// first frame after the participant update arrives routes normally; a video stream
+    /// sends a new picture within a frame interval, and holding frames would mean an
+    /// unbounded buffer keyed by an id nothing vouches for.
+    ///
+    /// Returns whether the frame reached a slot.
+    pub fn route(&self, mid: &str, frame: VideoFrame) -> bool {
+        let mut inner = self.lock();
+        let owner = inner.mids.get(mid).and_then(|(participant, track)| {
+            let identity = inner.identities.get(participant)?;
+            let source = *inner.sources.get(track)?;
+            Some((identity.clone(), source))
+        });
+        let slot = if let Some(key) = owner {
+            Some(inner.slots.entry(key).or_default().clone())
+        } else {
+            inner.unrouted = inner.unrouted.saturating_add(1);
+            None
+        };
+        drop(inner);
+        slot.is_some_and(|slot| {
+            slot.put(frame);
+            true
+        })
+    }
+
+    /// How many frames were dropped for want of a known owner.
+    #[must_use]
+    pub fn unrouted_frames(&self) -> u64 {
+        self.lock().unrouted
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RemoteVideoRouter;
+    use elementium_types::{TrackSource, VideoFrame};
+    use livekit_protocol::{ParticipantInfo, TrackInfo};
+
+    fn frame(tag: u64) -> VideoFrame {
+        VideoFrame {
+            width: 1,
+            height: 1,
+            data: vec![0; 4],
+            timestamp_us: tag,
+        }
+    }
+
+    fn participant(sid: &str, identity: &str, tracks: &[(&str, i32)]) -> ParticipantInfo {
+        ParticipantInfo {
+            sid: sid.to_owned(),
+            identity: identity.to_owned(),
+            tracks: tracks
+                .iter()
+                .map(|(sid, source)| TrackInfo {
+                    sid: (*sid).to_owned(),
+                    source: *source,
+                    ..TrackInfo::default()
+                })
+                .collect(),
+            ..ParticipantInfo::default()
+        }
+    }
+
+    fn camera() -> i32 {
+        i32::from(livekit_protocol::TrackSource::Camera)
+    }
+
+    fn screen() -> i32 {
+        i32::from(livekit_protocol::TrackSource::ScreenShare)
+    }
+
+    #[test]
+    fn two_participants_land_in_two_slots() {
+        let router = RemoteVideoRouter::default();
+        router.note_participant(&participant("PA_a", "@a:x:A", &[("TR_a", camera())]));
+        router.note_participant(&participant("PA_b", "@b:x:B", &[("TR_b", camera())]));
+        router.note_mid("0", Some("PA_a|TR_a"));
+        router.note_mid("1", Some("PA_b|TR_b"));
+
+        assert!(router.route("0", frame(10)));
+        assert!(router.route("1", frame(20)));
+
+        let a = router.slot("@a:x:A", TrackSource::Camera);
+        let b = router.slot("@b:x:B", TrackSource::Camera);
+        assert!(!a.is_same_slot(&b));
+        assert_eq!(a.take().map(|f| f.timestamp_us), Some(10));
+        assert_eq!(b.take().map(|f| f.timestamp_us), Some(20));
+    }
+
+    #[test]
+    fn camera_and_screen_of_one_participant_stay_apart() {
+        let router = RemoteVideoRouter::default();
+        router.note_participant(&participant(
+            "PA_a",
+            "@a:x:A",
+            &[("TR_cam", camera()), ("TR_scr", screen())],
+        ));
+        router.note_mid("0", Some("PA_a|TR_cam"));
+        router.note_mid("1", Some("PA_a|TR_scr"));
+
+        assert!(router.route("1", frame(7)));
+
+        assert!(router.slot("@a:x:A", TrackSource::Camera).take().is_none());
+        assert_eq!(
+            router
+                .slot("@a:x:A", TrackSource::ScreenShare)
+                .take()
+                .map(|f| f.timestamp_us),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn the_same_identity_gets_the_same_slot_before_and_after_frames() {
+        let router = RemoteVideoRouter::default();
+        let before = router.slot("@a:x:A", TrackSource::Camera);
+
+        router.note_participant(&participant("PA_a", "@a:x:A", &[("TR_a", camera())]));
+        router.note_mid("0", Some("PA_a|TR_a"));
+        assert!(router.route("0", frame(1)));
+
+        let after = router.slot("@a:x:A", TrackSource::Camera);
+        assert!(before.is_same_slot(&after));
+        assert_eq!(before.take().map(|f| f.timestamp_us), Some(1));
+    }
+
+    #[test]
+    fn a_mid_with_no_owner_writes_nowhere_and_is_counted() {
+        let router = RemoteVideoRouter::default();
+        let slot = router.slot("@a:x:A", TrackSource::Camera);
+        router.note_participant(&participant("PA_a", "@a:x:A", &[("TR_a", camera())]));
+
+        // Never announced, announced with an unparsable stream id, and announced for a
+        // track the SFU has not described.
+        router.note_mid("1", Some("garbage"));
+        router.note_mid("2", Some("PA_a|TR_unknown"));
+        router.note_mid("3", None);
+        for mid in ["0", "1", "2", "3"] {
+            assert!(!router.route(mid, frame(5)));
+        }
+
+        assert!(slot.take().is_none());
+        assert_eq!(router.unrouted_frames(), 4);
+    }
+
+    #[test]
+    fn frames_route_once_the_participant_update_arrives_after_the_track() {
+        let router = RemoteVideoRouter::default();
+        router.note_mid("0", Some("PA_a|TR_a"));
+        assert!(!router.route("0", frame(1)));
+
+        router.note_participant(&participant("PA_a", "@a:x:A", &[("TR_a", camera())]));
+        assert!(router.route("0", frame(2)));
+        assert_eq!(
+            router
+                .slot("@a:x:A", TrackSource::Camera)
+                .take()
+                .map(|f| f.timestamp_us),
+            Some(2)
+        );
+    }
+}

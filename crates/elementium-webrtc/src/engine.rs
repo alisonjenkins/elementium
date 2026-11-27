@@ -1080,6 +1080,8 @@ impl SessionState {
 pub struct LiveKitMediaSession {
     state: Mutex<SessionState>,
     e2ee: E2eeContext,
+    /// Outside `state` so reading a slot never waits on the session lock.
+    video: Arc<crate::livekit::RemoteVideoRouter>,
 }
 
 /// How the frame key ring names a participant: the `LiveKit` identity Element Call uses.
@@ -1112,6 +1114,16 @@ fn subscribed_track(
     )))
 }
 
+/// The identity and video source a [`subscribed_track`] id names; `None` for ids that
+/// carry no video (audio, or not an id this session handed out).
+fn frame_slot_key(track_id: &platform::TrackId) -> Option<(&str, elementium_types::TrackSource)> {
+    let (identity, suffix) = track_id.0.rsplit_once('/')?;
+    [MediaTrackKey::camera(), MediaTrackKey::screen_share()]
+        .into_iter()
+        .find(|key| key.cid_suffix() == suffix)
+        .map(|key| (identity, key.source()))
+}
+
 const fn track_key(track: platform::TrackKind) -> MediaTrackKey {
     match track {
         platform::TrackKind::Camera => MediaTrackKey::camera(),
@@ -1127,6 +1139,7 @@ impl LiveKitMediaSession {
         events: mpsc::UnboundedReceiver<crate::livekit::RoomEvent>,
         e2ee: E2eeContext,
     ) -> Self {
+        let video = room.video_router();
         let mut state = SessionState {
             participants: room
                 .participants()
@@ -1141,6 +1154,7 @@ impl LiveKitMediaSession {
         Self {
             state: Mutex::new(state),
             e2ee,
+            video,
         }
     }
 
@@ -1245,6 +1259,11 @@ impl platform::MediaSession for LiveKitMediaSession {
         self.e2ee
             .set_key(&identity_of(&participant), index, key.expose());
         Ok(())
+    }
+
+    fn frame_slot(&self, track_id: &platform::TrackId) -> Option<platform::FrameSlot> {
+        let (identity, source) = frame_slot_key(track_id)?;
+        Some(self.video.slot(identity, source))
     }
 
     fn stats(&self) -> platform::TransportStats {
@@ -1605,9 +1624,9 @@ mod livekit_session_tests {
     use crate::error::{SignalingError, SignalingOperation, WebRtcError};
     use crate::livekit::{RoomEvent, SignalError};
     use elementium_e2ee::{E2eeContext, E2eeOptions};
-    use elementium_types::MediaTrackKey;
+    use elementium_types::{MediaTrackKey, VideoFrame};
     use std::collections::{HashMap, HashSet};
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tokio::sync::mpsc;
     use tokio_tungstenite::tungstenite::{Error as WsError, http::Response};
@@ -1649,6 +1668,7 @@ mod livekit_session_tests {
                 published: HashMap::new(),
             }),
             e2ee: E2eeContext::new(E2eeOptions::default()),
+            video: Arc::default(),
         };
         (tx, session)
     }
@@ -1798,6 +1818,93 @@ mod livekit_session_tests {
         assert!(
             matches!(err, Err(platform::SessionError::ParticipantNotFound { .. })),
             "bob is not in the room"
+        );
+    }
+
+    fn announce(
+        session: &LiveKitMediaSession,
+        sid: &str,
+        identity: &str,
+        track_sid: &str,
+        mid: &str,
+    ) {
+        session
+            .video
+            .note_participant(&livekit_protocol::ParticipantInfo {
+                sid: sid.to_owned(),
+                identity: identity.to_owned(),
+                tracks: vec![livekit_protocol::TrackInfo {
+                    sid: track_sid.to_owned(),
+                    source: i32::from(livekit_protocol::TrackSource::Camera),
+                    ..livekit_protocol::TrackInfo::default()
+                }],
+                ..livekit_protocol::ParticipantInfo::default()
+            });
+        session
+            .video
+            .note_mid(mid, Some(&format!("{sid}|{track_sid}")));
+    }
+
+    fn rgba(tag: u64) -> VideoFrame {
+        VideoFrame {
+            width: 1,
+            height: 1,
+            data: vec![0; 4],
+            timestamp_us: tag,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_subscribed_camera_has_one_slot_that_receives_that_participants_frames() {
+        use platform::MediaSession as _;
+        let (_tx, session) = roomless_session(&["alice:DEV1", "bob:DEV2"]);
+        announce(&session, "PA_a", "alice:DEV1", "TR_a", "0");
+        announce(&session, "PA_b", "bob:DEV2", "TR_b", "1");
+        let alice = {
+            let mut state = session.lock().expect("lock");
+            state.room = None;
+            subscribed_track(
+                &state.participants,
+                participant("alice", "DEV1"),
+                platform::TrackKind::Camera,
+            )
+            .expect("alice is present")
+        };
+        let bob = {
+            let state = session.lock().expect("lock");
+            subscribed_track(
+                &state.participants,
+                participant("bob", "DEV2"),
+                platform::TrackKind::Camera,
+            )
+            .expect("bob is present")
+        };
+
+        let before = session.frame_slot(&alice).expect("a camera has a slot");
+        assert!(session.video.route("0", rgba(1)));
+        assert!(session.video.route("1", rgba(2)));
+        let after = session.frame_slot(&alice).expect("a camera has a slot");
+        let bobs = session.frame_slot(&bob).expect("a camera has a slot");
+
+        assert!(before.is_same_slot(&after));
+        assert!(!before.is_same_slot(&bobs));
+        assert_eq!(after.take().map(|f| f.timestamp_us), Some(1));
+        assert_eq!(bobs.take().map(|f| f.timestamp_us), Some(2));
+    }
+
+    #[test]
+    fn audio_track_ids_have_no_frame_slot() {
+        use platform::MediaSession as _;
+        let (_tx, session) = roomless_session(&["alice:DEV1"]);
+        let mic = platform::TrackId(format!(
+            "alice:DEV1/{}",
+            MediaTrackKey::microphone().cid_suffix()
+        ));
+        assert!(session.frame_slot(&mic).is_none());
+        assert!(
+            session
+                .frame_slot(&platform::TrackId("nonsense".to_owned()))
+                .is_none()
         );
     }
 

@@ -22,6 +22,7 @@ use crate::e2ee_io::EncryptionPolicy;
 use crate::engine::{IoCommand, VideoFrameBuffer};
 use crate::livekit::signaling::{SignalClient, SignalSender};
 use crate::livekit::transport::{Transport, TransportCommand, TransportEvent};
+use crate::livekit::video_router::RemoteVideoRouter;
 use crate::peer_connection::PcEvent;
 
 /// Events emitted by the room to the Tauri layer.
@@ -112,6 +113,8 @@ pub struct LiveKitRoom {
     publish_state: Arc<Mutex<PublishState>>,
     room_event_tx: mpsc::UnboundedSender<RoomEvent>,
     video_frames: VideoFrameBuffer,
+    /// Where each remote participant's decoded video goes. See [`RemoteVideoRouter`].
+    video_router: Arc<RemoteVideoRouter>,
     /// Where the capture pipelines write encoded media for this room.
     ///
     /// The mic and camera threads speak [`IoCommand`], because they were written against
@@ -358,8 +361,10 @@ impl LiveKitRoom {
 
         // Build initial participant list
         let mut participants = HashMap::new();
+        let video_router = Arc::new(RemoteVideoRouter::default());
         for p in &join_response.other_participants {
             participants.insert(p.sid.clone(), p.clone());
+            video_router.note_participant(p);
         }
 
         // What we will tell the SFU about every track we publish. Decided here, before the
@@ -418,6 +423,7 @@ impl LiveKitRoom {
             publish_state: Arc::clone(&publish_state),
             room_event_tx: room_event_tx.clone(),
             video_frames,
+            video_router,
             media_tx,
             shutdown: false,
             correlation_id,
@@ -432,6 +438,7 @@ impl LiveKitRoom {
         let subscriber_handle = room.transport.subscriber.clone();
         let transport_event_rx = room.transport.event_rx.clone();
         let vf = room.video_frames.clone();
+        let router = Arc::clone(&room.video_router);
         let rid = room_id.clone();
         let evt_tx = room_event_tx;
         let loop_publish_state = Arc::clone(&publish_state);
@@ -447,6 +454,7 @@ impl LiveKitRoom {
                     subscriber_handle,
                     transport_event_rx,
                     vf,
+                    router,
                     rid,
                     evt_tx,
                     loop_publish_state,
@@ -705,6 +713,12 @@ impl LiveKitRoom {
             .await
     }
 
+    /// Where this room's decoded remote video is routed, one slot per participant and source.
+    #[must_use]
+    pub fn video_router(&self) -> Arc<RemoteVideoRouter> {
+        Arc::clone(&self.video_router)
+    }
+
     /// Get the list of current participants.
     #[must_use]
     pub fn participants(&self) -> Vec<&ParticipantInfo> {
@@ -901,6 +915,7 @@ async fn signal_processing_loop(
     subscriber: crate::peer_connection::PeerConnectionHandle,
     transport_event_rx: Arc<Mutex<mpsc::Receiver<TransportEvent>>>,
     video_frames: VideoFrameBuffer,
+    video_router: Arc<RemoteVideoRouter>,
     room_id: String,
     event_tx: mpsc::UnboundedSender<RoomEvent>,
     publish_state: Arc<Mutex<PublishState>>,
@@ -911,12 +926,13 @@ async fn signal_processing_loop(
     // propagate the ambient span on its own, so capture it and enter it inside the
     // closure to keep the same correlation_id on its events.
     let vf = video_frames;
+    let router = Arc::clone(&video_router);
     let rid = room_id.clone();
     let evt = event_tx.clone();
     let transport_events_span = tracing::Span::current();
     tokio::task::spawn_blocking(move || {
         let _guard = transport_events_span.enter();
-        process_transport_events(&transport_event_rx, &vf, &rid, &evt);
+        process_transport_events(&transport_event_rx, &vf, &router, &rid, &evt);
     });
 
     // Process signaling messages
@@ -1058,6 +1074,12 @@ async fn signal_processing_loop(
             }
             signal_response::Message::Update(update) => {
                 for p in &update.participants {
+                    if p.state == i32::from(livekit_protocol::participant_info::State::Disconnected)
+                    {
+                        video_router.forget_participant(p);
+                    } else {
+                        video_router.note_participant(p);
+                    }
                     if p.state == i32::from(livekit_protocol::participant_info::State::Active) {
                         send_room_event(
                             &event_tx,
@@ -1275,6 +1297,9 @@ fn decode_and_play_subscriber_audio(
 /// `tally` is (frames decoded, packets that produced nothing) for this track. Failures are
 /// counted separately rather than ignored because a decoder handed the wrong codec fails on
 /// every packet, and that must not look like a track nobody is publishing on.
+// The decoder state, both frame destinations and the per-track tally are separate
+// borrows of the one caller's locals; bundling them would only add a struct to unpack.
+#[allow(clippy::too_many_arguments)]
 fn decode_and_show_subscriber_video(
     mid: &str,
     video_data: &elementium_types::PlaintextMedia,
@@ -1284,6 +1309,7 @@ fn decode_and_show_subscriber_video(
         elementium_codec::NegotiatedDecoder,
     >,
     video_frames: &VideoFrameBuffer,
+    video_router: &RemoteVideoRouter,
     video_track_key: &str,
     tally: &mut (u64, u64),
 ) {
@@ -1301,6 +1327,7 @@ fn decode_and_show_subscriber_video(
             for i420_frame in frames {
                 tally.0 = tally.0.saturating_add(1);
                 let rgba = elementium_codec::i420_to_rgba(&i420_frame);
+                video_router.route(mid, rgba.clone());
                 // Only the first frame's insert needs to own `video_track_key`; every later
                 // frame overwrites the existing entry in place.
                 if let Ok(mut buf) = video_frames.lock() {
@@ -1335,6 +1362,7 @@ fn decode_and_show_subscriber_video(
 fn process_transport_events(
     event_rx: &Arc<Mutex<mpsc::Receiver<TransportEvent>>>,
     video_frames: &VideoFrameBuffer,
+    video_router: &RemoteVideoRouter,
     room_id: &str,
     event_tx: &mpsc::UnboundedSender<RoomEvent>,
 ) {
@@ -1422,11 +1450,17 @@ fn process_transport_events(
                     codec,
                     &mut video_decoders,
                     video_frames,
+                    video_router,
                     &video_track_key,
                     decoded_video.entry(mid.clone()).or_insert((0, 0)),
                 );
             }
-            Some(TransportEvent::SubscriberEvent(PcEvent::RemoteTrackAdded { mid, kind, .. })) => {
+            Some(TransportEvent::SubscriberEvent(PcEvent::RemoteTrackAdded {
+                mid,
+                kind,
+                stream_id,
+            })) => {
+                video_router.note_mid(&mid, stream_id.as_deref());
                 // Both identifiers here are honest about being unresolved, which they were
                 // not before: `participant_sid` was the literal string "unknown" and
                 // `track_sid` was the m-line id, which is ours and not the SFU's track sid
