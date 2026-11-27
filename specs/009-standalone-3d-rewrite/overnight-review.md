@@ -92,6 +92,12 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 | OTLP export (R13) | Call metrics are parsed from the `line` field of the `call_diagnostics` event, because the call path emits no structured numeric fields and another agent was editing it. Changing the line format changes the gauges |
 | OTLP export (R13) | Export timeout is 2 s per request and shutdown waits at most ~2.5 s. One warning is logged on the first failed export. Targets `hyper*`, `h2`, `reqwest*`, `tower*`, `opentelemetry*` are kept out of the export so it cannot feed itself |
 | Open room before first sync | Decided overnight, review. The native-call e2e failed at setup with `There is no room !...`: sign-in returns before the first sync, and `open_room` looked the room up once. A real user hits the same race with a room link opened right after sign-in, so the app was fixed, not the test: `TimelineHandle::open_by_id_within` waits for the room to arrive (client room-update broadcast, subscribed before the first lookup) and gives up with the same `UnknownRoom` error after 30 s (`ROOM_SYNC_WAIT`, real.rs). No sleep, no test-side change. The browser build keeps `open_by_id`: wasm32 has no timer in this crate, so the same race there is open |
+| Screen share start | Decided overnight, review. The UI hook is two new control requests, `CallControlRequest::StartScreenShare` and `StopScreenShare` (no `src/ui` code writes the mic or camera requests either, so there was no button to copy). `CallControls` runs the whole start itself, through `ScreenBackends` set with `with_screen_backends`: platform picker, then indicator, then the video track, then the share audio. A cancelled or refused start leaves the call untouched and the reason is in `ControlsStatus.screen_error` |
+| Screen share start | Decided overnight, review. A share audio that fails to start (capture or publish) is logged and the video share keeps running without audio. The indicator is not rewritten after that, so it can still say "all system sound" while no audio goes out |
+| Screen share start | Decided overnight, review. The indicator lives inside the controls and is exposed as `ControlsStatus.screen_indicator`. The Bevy `ShareIndicatorState` resource is not updated and nothing draws it, so "the user is told before audio publishes" holds in the model only |
+| Synthetic screen | Decided overnight, review. Only with feature `test-control` and `ELEMENTIUM_TEST_SYNTHETIC_MEDIA=1` (`call/screen.rs`). The screen is one monitor, 640x360 at 10 fps, dark blue with a moving yellow bar; the camera is 320x240, grey and white, so a receiver tells them apart by `frameWidth`. Its audio is a stereo 880 Hz tone at 0.3 level, scope `SystemMix`. In a synthetic run the platform backends are never built, and any source other than the synthetic monitor is refused (`SourceGone`), so no portal opens |
+| Test control | Decided overnight, review. `start_screen_share` needs a connected call (else `NotInCall`) and waits until the share is live or `screen_error` is set; `stop_screen_share` needs a live share (else `NotSharing`). `media_state` gained `screen` (`published` or `muted`) |
+| Native-call e2e | Decided overnight, review. The share test sits after both key-rotation tests and before the leave test, so a share failure cannot hide the rotation results (the suite is serial). The share is told from the camera by `frameWidth` 640. "Gone" after stop means the counter is absent or has not advanced across two readings 3 s apart, because a stopped track can linger in the browser's stats |
 
 ## 3. Known gaps
 
@@ -196,6 +202,12 @@ they block.
 9. `elementium-matrixrtc` is now a dependency of the app. Its wasm32 build was not checked.
 10. A browser reload still signs you out. `default_session_meta_path()` is `None` on wasm,
     so the restore stops before it reads the secret store the passphrase opens.
+11. A reconnect republishes only the camera and microphone, not a live screen share's tracks.
+12. `screen_error` can be stale: the call task keeps an old error until it applies the next
+    start request, so a status report in that window can restore the old error after the test
+    control cleared it. Only after an earlier failed start.
+13. Screen-audio diagnostics do not carry `audio_scope` yet: `share::audio::report_scope` is not
+    called from the controls.
 
 ## 4. Open tasks that need you or a quiet machine
 
