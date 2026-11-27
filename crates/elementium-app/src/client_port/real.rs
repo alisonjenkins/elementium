@@ -198,6 +198,13 @@ fn map_restore(error: &SessionRestoreError) -> ClientPortError {
 }
 
 impl ClientPort for RealPort {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn call_account(&self) -> Result<elementium_client::CallAccount, ClientPortError> {
+        let signed_in = self.inner.signed_in()?;
+        elementium_client::CallAccount::from_client(&signed_in.client)
+            .map_err(|_| ClientPortError::NotSignedIn)
+    }
+
     fn sign_in_password(
         &self,
         request: PasswordSignIn,
