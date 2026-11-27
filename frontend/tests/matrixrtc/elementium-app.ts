@@ -18,6 +18,7 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { createWriteStream, mkdirSync, type WriteStream } from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { cameraEnv } from "./fake-camera";
@@ -290,4 +291,146 @@ export function startElementium(options: {
     },
   };
   return app;
+}
+
+/** What the `media_state` command replies with (`MediaSnapshot` in test_control.rs). */
+export interface MediaState {
+  /** The call is connected to the SFU. */
+  joined: boolean;
+  /** `Idle`, `Joining`, `Connected`, `Reconnecting`, `Failed` or `Leaving`. */
+  call: string;
+  roomId: string | null;
+  /** Why the call failed, when it did. */
+  error: string | null;
+  microphone: "published" | "muted";
+  camera: "published" | "muted";
+  /** Remote participants whose tracks are subscribed. */
+  participants: number;
+}
+
+/** The raw shape of a `media_state` reply, as the application writes it. */
+interface MediaStateReply {
+  joined: boolean;
+  call: string;
+  room_id: string | null;
+  error: string | null;
+  microphone: "published" | "muted";
+  camera: "published" | "muted";
+  participants: number;
+}
+
+/**
+ * A client for the application's test control socket (`test_control.rs`, built with the
+ * `test-control` feature): one JSON object per line, one reply line per request.
+ *
+ * Only the call commands live here; signing in and opening a room are the application's
+ * business to expose to whoever needs them. The token goes on every request and is never
+ * printed, including in an error.
+ */
+export interface TestControl {
+  /** Join the call in `roomId`; resolves once the application reports it connected. */
+  join: (roomId: string) => Promise<void>;
+  /** Leave the current call; resolves once it has ended. */
+  leave: () => Promise<void>;
+  /** The call and media state now. */
+  mediaState: () => Promise<MediaState>;
+  close: () => void;
+}
+
+/** The application gives up on a waiting command after 30 s; allow it a little longer. */
+const CONTROL_REPLY_TIMEOUT_MS = 35_000;
+
+/**
+ * Connect to the test control socket at `host:port`, authorising with `token`.
+ *
+ * Requests are answered in order on one connection, so calls are queued rather than sent
+ * together: two joins in flight would be two replies to match up by position.
+ */
+export async function connectTestControl(options: {
+  host?: string;
+  port: number;
+  token: string;
+}): Promise<TestControl> {
+  const socket = net.connect({ host: options.host ?? "127.0.0.1", port: options.port });
+  await new Promise<void>((resolve, reject) => {
+    socket.once("connect", resolve);
+    socket.once("error", reject);
+  });
+
+  let buffered = "";
+  const lines: string[] = [];
+  let waiter: (() => void) | undefined;
+  let closed = false;
+  socket.setEncoding("utf8");
+  socket.on("data", (chunk: string) => {
+    buffered += chunk;
+    const parts = buffered.split("\n");
+    buffered = parts.pop() ?? "";
+    lines.push(...parts.filter((l) => l !== ""));
+    waiter?.();
+  });
+  socket.on("close", () => {
+    closed = true;
+    waiter?.();
+  });
+  socket.on("error", () => {
+    closed = true;
+    waiter?.();
+  });
+
+  const nextLine = async (command: string): Promise<string> => {
+    const deadline = Date.now() + CONTROL_REPLY_TIMEOUT_MS;
+    for (;;) {
+      const line = lines.shift();
+      if (line !== undefined) return line;
+      if (closed) throw new Error(`test control closed the connection during "${command}"`);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error(`test control did not answer "${command}" in time`);
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, remaining);
+        waiter = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+      waiter = undefined;
+    }
+  };
+
+  let queue: Promise<unknown> = Promise.resolve();
+  const request = <T>(command: string, fields: Record<string, unknown> = {}): Promise<T> => {
+    const run = async (): Promise<T> => {
+      socket.write(`${JSON.stringify({ token: options.token, cmd: command, ...fields })}\n`);
+      const reply = JSON.parse(await nextLine(command)) as { ok: boolean; error?: string } & T;
+      if (!reply.ok) throw new Error(`test control "${command}" failed: ${reply.error ?? "no reason given"}`);
+      return reply;
+    };
+    const result = queue.then(run, run);
+    queue = result.catch(() => undefined);
+    return result;
+  };
+
+  return {
+    join: async (roomId) => {
+      await request("join", { room_id: roomId });
+    },
+    leave: async () => {
+      await request("leave");
+    },
+    mediaState: async () => {
+      const reply = await request<MediaStateReply>("media_state");
+      return {
+        joined: reply.joined,
+        call: reply.call,
+        roomId: reply.room_id,
+        error: reply.error,
+        microphone: reply.microphone,
+        camera: reply.camera,
+        participants: reply.participants,
+      };
+    },
+    close: () => {
+      socket.destroy();
+    },
+  };
 }

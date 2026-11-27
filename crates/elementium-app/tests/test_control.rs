@@ -856,3 +856,279 @@ fn a_timed_out_command_names_itself() {
 fn submit_returns_a_oneshot(world: &mut World) -> oneshot::Receiver<Reply> {
     submit(world, Command::State)
 }
+
+// ---- call: join, leave and media state (T115) ---------------------------------------------
+
+mod call {
+    use super::*;
+    use elementium_app::call::controls::{
+        CallControlRequest, CallControls, ControlsPlugin, ControlsStatus,
+    };
+    use elementium_app::call::session::{CallSession, CallSessionConfig, MembershipPort};
+    use elementium_app::call::state::ReconnectPolicy;
+    use elementium_app::call::{CallJoinRequested, CallPlugin, CallStatus};
+    use elementium_matrixrtc::membership_send::SendError;
+    use elementium_matrixrtc::sfu_grant::{
+        GrantRequest, Jwt, SfuGrant as GrantReply, SfuGrantError, SfuGrantProvider,
+    };
+    use elementium_platform::call_media::TrackKind;
+    use elementium_platform::capture::{AudioFrameSink, VideoFrameSink};
+    use elementium_platform::fake::{FakeAudioDevices, FakeCallMedia, FakeCamera};
+
+    const NOW: Duration = Duration::ZERO;
+    const CALL_ROOM: &str = "!call:example.org";
+
+    struct Grants {
+        fail: bool,
+    }
+
+    impl SfuGrantProvider for Grants {
+        async fn grant(&self, request: &GrantRequest) -> Result<GrantReply, SfuGrantError> {
+            if self.fail {
+                return Err(SfuGrantError::ServiceRequest {
+                    host: "sfu.example.test".to_owned(),
+                    status: Some(503),
+                    reason: "down for the test".to_owned(),
+                });
+            }
+            assert_eq!(request.room_id, CALL_ROOM);
+            Ok(GrantReply {
+                url: "wss://sfu.example.test".to_owned(),
+                jwt: Jwt::new("jwt-for-tests".to_owned()),
+            })
+        }
+    }
+
+    struct Membership;
+
+    impl MembershipPort for Membership {
+        async fn send_join(&self) -> Result<(), SendError> {
+            Ok(())
+        }
+
+        async fn send_leave(&self) -> Result<(), SendError> {
+            Ok(())
+        }
+    }
+
+    type Session = CallSession<FakeCallMedia, Grants, Membership>;
+    type Controls = CallControls<FakeAudioDevices, FakeCamera>;
+
+    /// Stands in for the app's call owner: a real session and controls over the fakes, driven
+    /// by the same messages the test control writes. A `NonSend` resource.
+    struct Owner {
+        runtime: tokio::runtime::Runtime,
+        session: Session,
+        controls: Controls,
+    }
+
+    fn drive(
+        mut joins: MessageReader<CallJoinRequested>,
+        mut requests: MessageReader<CallControlRequest>,
+        mut owner: NonSendMut<Owner>,
+        mut call: ResMut<CallStatus>,
+        mut controls: ResMut<ControlsStatus>,
+    ) {
+        let owner = &mut *owner;
+        for _ in joins.read() {
+            // A refused join leaves the session `Failed`; the status reports it below.
+            if owner.runtime.block_on(owner.session.join(NOW)).is_ok() {
+                owner
+                    .runtime
+                    .block_on(owner.controls.begin(&mut owner.session))
+                    .unwrap();
+            }
+        }
+        for request in requests.read() {
+            owner
+                .runtime
+                .block_on(
+                    owner
+                        .controls
+                        .apply(&mut owner.session, request.clone(), NOW),
+                )
+                .unwrap();
+        }
+        call.state = owner.session.state().clone();
+        *controls = owner.controls.status();
+    }
+
+    fn app_with_call(fail_grant: bool) -> App {
+        let mut app = signed_in_app(&fake());
+        app.add_plugins((CallPlugin, ControlsPlugin));
+        let audio_sink: AudioFrameSink = Arc::new(|_frame| {});
+        let video_sink: VideoFrameSink = Arc::new(|_frame| {});
+        let owner = Owner {
+            runtime: tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap(),
+            session: CallSession::new(
+                FakeCallMedia::default(),
+                Grants { fail: fail_grant },
+                Membership,
+                CallSessionConfig {
+                    grant_request: GrantRequest {
+                        room_id: CALL_ROOM.to_owned(),
+                        device_id: "DEVICE".to_owned(),
+                    },
+                    publish: vec![TrackKind::Camera, TrackKind::Microphone],
+                    reconnect: ReconnectPolicy::default(),
+                },
+            ),
+            controls: CallControls::new(
+                FakeAudioDevices::default(),
+                FakeCamera::default(),
+                audio_sink,
+                video_sink,
+            ),
+        };
+        app.world_mut().insert_non_send(owner);
+        app.add_systems(Update, drive);
+        app
+    }
+
+    fn join_command() -> Command {
+        parse(&json!({"token": TOKEN, "cmd": "join", "room_id": CALL_ROOM}).to_string()).unwrap()
+    }
+
+    fn media(app: &mut App) -> Value {
+        run(app, Command::MediaState).unwrap()
+    }
+
+    #[test]
+    fn join_leave_and_media_state_parse() {
+        match join_command() {
+            Command::Join { room_id } => assert_eq!(room_id, CALL_ROOM),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            parse(&json!({"token": TOKEN, "cmd": "leave"}).to_string()).unwrap(),
+            Command::Leave
+        ));
+        assert!(matches!(
+            parse(&json!({"token": TOKEN, "cmd": "media_state"}).to_string()).unwrap(),
+            Command::MediaState
+        ));
+        let no_room = json!({"token": TOKEN, "cmd": "join"}).to_string();
+        assert!(matches!(
+            parse(&no_room).unwrap_err(),
+            ControlError::Malformed { .. }
+        ));
+        let blank = json!({"token": TOKEN, "cmd": "join", "room_id": " "}).to_string();
+        assert_eq!(
+            parse(&blank).unwrap_err(),
+            ControlError::EmptyField { field: "room_id" }
+        );
+    }
+
+    #[test]
+    fn media_state_before_any_call_is_idle_and_muted() {
+        let mut app = app_with_call(false);
+        let state = media(&mut app);
+        assert_eq!(state["joined"], json!(false));
+        assert_eq!(state["call"], json!("Idle"));
+        assert_eq!(state["room_id"], Value::Null);
+        assert_eq!(state["microphone"], json!("muted"));
+        assert_eq!(state["camera"], json!("muted"));
+        assert_eq!(state["participants"], json!(0));
+    }
+
+    #[test]
+    fn join_connects_and_media_state_shows_both_tracks_published() {
+        let mut app = app_with_call(false);
+        let reply = run(&mut app, join_command()).unwrap();
+        assert_eq!(reply, json!({"room_id": CALL_ROOM}));
+        let state = media(&mut app);
+        assert_eq!(state["joined"], json!(true));
+        assert_eq!(state["call"], json!("Connected"));
+        assert_eq!(state["room_id"], json!(CALL_ROOM));
+        assert_eq!(state["microphone"], json!("published"));
+        assert_eq!(state["camera"], json!("published"));
+    }
+
+    #[test]
+    fn leave_ends_the_call_and_releases_both_tracks() {
+        let mut app = app_with_call(false);
+        run(&mut app, join_command()).unwrap();
+        run(&mut app, Command::Leave).unwrap();
+        let state = media(&mut app);
+        assert_eq!(state["joined"], json!(false));
+        assert_eq!(state["call"], json!("Idle"));
+        assert_eq!(state["microphone"], json!("muted"));
+        assert_eq!(state["camera"], json!("muted"));
+        // A second call can follow.
+        run(&mut app, join_command()).unwrap();
+    }
+
+    #[test]
+    fn muting_shows_in_media_state() {
+        let mut app = app_with_call(false);
+        run(&mut app, join_command()).unwrap();
+        app.world_mut()
+            .write_message(CallControlRequest::SetMuted(true));
+        app.update();
+        let state = media(&mut app);
+        assert_eq!(state["call"], json!("Connected"));
+        assert_eq!(state["microphone"], json!("muted"));
+        assert_eq!(state["camera"], json!("published"));
+    }
+
+    #[test]
+    fn a_failed_join_answers_with_the_reason_and_is_left_before_the_next() {
+        let mut app = app_with_call(true);
+        let error = run(&mut app, join_command()).unwrap_err();
+        assert!(
+            matches!(&error, ControlError::JoinFailed { room_id, .. } if room_id == CALL_ROOM),
+            "{error:?}"
+        );
+        let state = media(&mut app);
+        assert_eq!(state["call"], json!("Failed"));
+        assert!(state["error"].is_string());
+        assert_eq!(
+            run(&mut app, join_command()).unwrap_err(),
+            ControlError::AlreadyInCall { state: "Failed" }
+        );
+        run(&mut app, Command::Leave).unwrap();
+        assert_eq!(media(&mut app)["call"], json!("Idle"));
+    }
+
+    #[test]
+    fn joining_twice_leaving_without_a_call_or_joining_signed_out_are_errors() {
+        let mut app = app_with_call(false);
+        assert_eq!(
+            run(&mut app, Command::Leave).unwrap_err(),
+            ControlError::NotInCall
+        );
+        run(&mut app, join_command()).unwrap();
+        assert_eq!(
+            run(&mut app, join_command()).unwrap_err(),
+            ControlError::AlreadyInCall { state: "Connected" }
+        );
+
+        let mut signed_out = app_over(&fake());
+        signed_out.add_plugins(CallPlugin);
+        signed_out.update();
+        assert_eq!(
+            run(&mut signed_out, join_command()).unwrap_err(),
+            ControlError::NotSignedIn
+        );
+    }
+
+    #[test]
+    fn a_join_nobody_handles_times_out() {
+        let mut app = signed_in_app(&fake());
+        app.add_plugins(CallPlugin)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(COMMAND_TIMEOUT / 3));
+        app.update();
+        let mut answer = submit(app.world_mut(), join_command());
+        for _ in 0..2 {
+            app.update();
+            assert!(answer.try_recv().unwrap().is_none());
+        }
+        app.update();
+        assert_eq!(
+            answer.try_recv().unwrap(),
+            Some(Err(ControlError::TimedOut { command: "join" }))
+        );
+    }
+}

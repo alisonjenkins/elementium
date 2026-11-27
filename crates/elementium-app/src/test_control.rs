@@ -20,12 +20,16 @@
 //! | `setup_recovery` | `passphrase`                    | nothing more, once recovery and key backup are on |
 //! | `restore_recovery` | `passphrase`                   | nothing more, once the secrets are restored |
 //! | `frames`    | `clear` (bool, default false)         | [`FrameStats`] of the frames since the last clear |
+//! | `join`      | `room_id`                             | `room_id`, once the call is connected |
+//! | `leave`     | none                                  | nothing more, once the call has ended |
+//! | `media_state` | none                                | a [`MediaSnapshot`]: `joined`, `call`, `room_id`, `microphone` and `camera` (`published` or `muted`), `participants` |
 //!
 //! A reply is `{"ok":true,...}` or `{"ok":false,"error":"<text>"}`. A command that waits
-//! (sign in, open, send) gives up after [`COMMAND_TIMEOUT`] with an error reply.
+//! (sign in, open, send, join, leave) gives up after [`COMMAND_TIMEOUT`] with an error reply.
 //!
 //! Commands go through the messages the UI itself writes ([`SignInRequested`],
-//! [`OpenRoomRequested`], [`SendMessageRequested`]); there is no second path to the client.
+//! [`OpenRoomRequested`], [`SendMessageRequested`], [`CallJoinRequested`],
+//! [`CallControlRequest::Leave`]); there is no second path to the client.
 //! The password is validated and wrapped as the sign-in form does and is never logged.
 
 use std::borrow::Cow;
@@ -45,6 +49,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
+use crate::call::controls::{CallControlRequest, ControlsStatus};
+use crate::call::state::CallState;
+use crate::call::{CallJoinRequested, CallStatus};
 use crate::client_bridge::{
     AuthState, BridgeSet, OpenRoomRequested, OutgoingState, RecoveryFlow, RestoreRecoveryRequested,
     RoomOpenState, RoomsState, SendMessageRequested, SetupRecoveryRequested, SignInError,
@@ -184,6 +191,12 @@ pub enum ControlError {
     OpenRoom { room_id: String, reason: String },
     #[error("another room was opened before room {room_id} finished opening")]
     Superseded { room_id: String },
+    #[error("a call exists (state {state}); leave it before joining another")]
+    AlreadyInCall { state: &'static str },
+    #[error("not in a call")]
+    NotInCall,
+    #[error("joining the call in room {room_id} failed: {reason}")]
+    JoinFailed { room_id: String, reason: String },
     #[error("recovery is already being set up or restored")]
     RecoveryBusy,
     #[error("recovery failed: {0}")]
@@ -224,6 +237,14 @@ pub enum Command {
     RestoreRecovery {
         passphrase: RecoveryKey,
     },
+    /// Join the call in a room, waiting until it is connected.
+    Join {
+        room_id: String,
+    },
+    /// Leave the current call, waiting until it has ended.
+    Leave,
+    /// The call and media state.
+    MediaState,
 }
 
 impl Command {
@@ -236,6 +257,9 @@ impl Command {
             Self::Frames { .. } => "frames",
             Self::SetupRecovery { .. } => "setup_recovery",
             Self::RestoreRecovery { .. } => "restore_recovery",
+            Self::Join { .. } => "join",
+            Self::Leave => "leave",
+            Self::MediaState => "media_state",
         }
     }
 }
@@ -341,6 +365,13 @@ pub fn parse_request(line: &str, token: &str) -> Result<Command, ControlError> {
                 Command::RestoreRecovery { passphrase }
             })
         }
+        Some("join") => {
+            let OpenRoomBody { room_id } = serde_json::from_str(line).map_err(|e| malformed(&e))?;
+            non_empty("room_id", &room_id)?;
+            Ok(Command::Join { room_id })
+        }
+        Some("leave") => Ok(Command::Leave),
+        Some("media_state") => Ok(Command::MediaState),
         Some("frames") => {
             let FramesBody { clear } = serde_json::from_str(line).map_err(|e| malformed(&e))?;
             Ok(Command::Frames { clear })
@@ -579,6 +610,48 @@ pub fn snapshot(world: &World) -> StateSnapshot {
     }
 }
 
+/// What `media_state` replies with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MediaSnapshot {
+    /// The call is connected to the SFU.
+    pub joined: bool,
+    /// The call state's name: `Idle`, `Joining`, `Connected`, `Reconnecting`, `Failed` or
+    /// `Leaving`.
+    pub call: &'static str,
+    pub room_id: Option<String>,
+    /// Why the call failed, when it did.
+    pub error: Option<String>,
+    /// `published` while capturing and sending, else `muted`.
+    pub microphone: &'static str,
+    /// `published` while capturing and sending, else `muted`.
+    pub camera: &'static str,
+    /// Remote participants whose tracks are subscribed.
+    pub participants: usize,
+}
+
+const fn published_name(live: bool) -> &'static str {
+    if live { "published" } else { "muted" }
+}
+
+/// Read the call resources into a snapshot.
+#[must_use]
+pub fn media_snapshot(world: &World) -> MediaSnapshot {
+    let call = world.resource::<CallStatus>();
+    let controls = world.resource::<ControlsStatus>();
+    MediaSnapshot {
+        joined: call.state == CallState::Connected,
+        call: call.state.name(),
+        room_id: call.room_id.clone(),
+        error: match &call.state {
+            CallState::Failed(error) => Some(error.to_string()),
+            _ => None,
+        },
+        microphone: published_name(controls.microphone_live),
+        camera: published_name(controls.camera_live),
+        participants: call.participants,
+    }
+}
+
 /// Frame times kept for [`Command::Frames`]. At 60 frames a second that is over 16 minutes; an
 /// uncapped run fills it sooner, and `frames` equal to this means the window was truncated.
 pub const FRAME_HISTORY: usize = 60_000;
@@ -654,6 +727,8 @@ enum Wait {
     RestoreRecovery { restored_before: u64 },
     OpenRoom { room_id: String },
     Send { sent_before: u64 },
+    Join { room_id: String },
+    Leave,
 }
 
 struct Waiter {
@@ -716,6 +791,48 @@ enum Started {
     Wait(Wait),
 }
 
+fn start_join(
+    world: &mut World,
+    signed_in: bool,
+    room_id: String,
+) -> Result<Started, ControlError> {
+    if !signed_in {
+        return Err(ControlError::NotSignedIn);
+    }
+    // A failed call is still held by the session until it is left.
+    let state = &world.resource::<CallStatus>().state;
+    if *state != CallState::Idle {
+        return Err(ControlError::AlreadyInCall {
+            state: state.name(),
+        });
+    }
+    // Forget the last call outcome, so a stale Failed is not read as this join.
+    *world.resource_mut::<CallStatus>() = CallStatus {
+        room_id: Some(room_id.clone()),
+        ..CallStatus::default()
+    };
+    world.write_message(CallJoinRequested {
+        room_id: room_id.clone(),
+    });
+    Ok(Started::Wait(Wait::Join { room_id }))
+}
+
+fn start_leave(world: &mut World) -> Result<Started, ControlError> {
+    match world.resource::<CallStatus>().state {
+        CallState::Idle => return Err(ControlError::NotInCall),
+        // Already on its way out: wait for it rather than ask twice.
+        CallState::Leaving(_) => {}
+        // A failed call is left too: leaving releases what the join took.
+        CallState::Joining(_)
+        | CallState::Connected
+        | CallState::Reconnecting { .. }
+        | CallState::Failed(_) => {
+            world.write_message(CallControlRequest::Leave);
+        }
+    }
+    Ok(Started::Wait(Wait::Leave))
+}
+
 fn start(world: &mut World, command: Command) -> Result<Started, ControlError> {
     let (signed_out, signing_in) = match world.resource::<AuthState>() {
         AuthState::SignedOut => (true, false),
@@ -742,6 +859,11 @@ fn start(world: &mut World, command: Command) -> Result<Started, ControlError> {
                 serde_json::to_value(frame_stats(&samples)).unwrap_or(Value::Null),
             ))
         }
+        Command::MediaState => Ok(Started::Done(
+            serde_json::to_value(media_snapshot(world)).unwrap_or(Value::Null),
+        )),
+        Command::Join { room_id } => start_join(world, signed_in, room_id),
+        Command::Leave => start_leave(world),
         Command::SetupRecovery { passphrase } => {
             if !signed_in {
                 return Err(ControlError::NotSignedIn);
@@ -820,6 +942,27 @@ pub fn submit(world: &mut World, command: Command) -> oneshot::Receiver<Reply> {
     answer
 }
 
+fn poll_join(world: &World, seen_busy: &mut bool, room_id: &str) -> Option<Reply> {
+    let call = world.resource::<CallStatus>();
+    let ours = call.room_id.as_deref() == Some(room_id);
+    match &call.state {
+        CallState::Connected if ours => Some(Ok(json!({ "room_id": room_id }))),
+        CallState::Failed(error) if ours => Some(Err(ControlError::JoinFailed {
+            room_id: room_id.to_owned(),
+            reason: error.to_string(),
+        })),
+        CallState::Joining(_) | CallState::Connected | CallState::Reconnecting { .. } => {
+            *seen_busy = true;
+            None
+        }
+        CallState::Idle if *seen_busy => Some(Err(ControlError::JoinFailed {
+            room_id: room_id.to_owned(),
+            reason: "the call ended before it connected".to_owned(),
+        })),
+        CallState::Idle | CallState::Failed(_) | CallState::Leaving(_) => None,
+    }
+}
+
 /// Settle the waiter if the client has finished, or it has timed out. `None` keeps waiting.
 fn poll_waiter(world: &World, waiter: &mut Waiter) -> Option<Reply> {
     let settled = match &waiter.wait {
@@ -884,6 +1027,10 @@ fn poll_waiter(world: &World, waiter: &mut Waiter) -> Option<Reply> {
             }
             RoomOpenState::Opening { .. } | RoomOpenState::Idle => None,
         },
+        Wait::Join { room_id } => poll_join(world, &mut waiter.seen_busy, room_id),
+        Wait::Leave => {
+            (world.resource::<CallStatus>().state == CallState::Idle).then(|| Ok(json!({})))
+        }
         Wait::Send { sent_before } => {
             let outgoing = world.resource::<OutgoingState>();
             if outgoing.in_flight {
@@ -1039,11 +1186,15 @@ impl Plugin for TestControlPlugin {
             .init_resource::<VerificationFlow>()
             .init_resource::<UiFocus>()
             .init_resource::<RoomSelection>()
+            .init_resource::<CallStatus>()
+            .init_resource::<ControlsStatus>()
             .init_resource::<ControlWaiters>()
             .insert_resource(ControlConfig(config))
             .add_message::<SignInRequested>()
             .add_message::<OpenRoomRequested>()
             .add_message::<SendMessageRequested>()
+            .add_message::<CallJoinRequested>()
+            .add_message::<CallControlRequest>()
             .add_systems(Startup, start_listener)
             .add_systems(
                 Update,
