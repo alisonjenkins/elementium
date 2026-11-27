@@ -4616,6 +4616,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "elementium-web"
+version = "0.1.0"
+dependencies = [
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "elementium-webrtc"
 version = "0.1.0"
 dependencies = [
