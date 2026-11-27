@@ -1,34 +1,47 @@
-//! The view: draws the conversation and the composer on one texture-backed quad. Needs the
-//! render plugins.
+//! The view: draws the conversation and the composer on one texture-backed quad, as a glass
+//! card over the backdrop. Needs the render plugins.
 
 use bevy::prelude::*;
 use bevy::ui::UiTargetCamera;
 
-use super::TimelineView;
+use super::{TimelineRow, TimelineView, starts_group};
 use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
 use crate::client_bridge::{AuthState, OutgoingState, RoomOpenState};
 use crate::ui::call_bar::view_model;
 use crate::ui::composer::{self, composer_notice};
 use crate::ui::layout;
-use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel};
+use crate::ui::panel::{
+    Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
+};
 use crate::ui::save_diagnostics::{SaveDiagnosticsStatus, diagnostics_text};
+use crate::ui::style::{EDGE_COLOR, MUTED_TEXT, avatar_color, card, initial};
 use crate::ui::wheel_scroll::{max_scroll, scroll_with_wheel};
 
 const PANEL: PanelSpec = layout::TIMELINE;
 
-const TITLE_FONT: f32 = 34.0;
-const HEADER_FONT: f32 = 22.0;
+const TITLE_FONT: f32 = 38.0;
+const SENDER_FONT: f32 = 24.0;
+const NOTE_FONT: f32 = 22.0;
 const BODY_FONT: f32 = 28.0;
-const HEADER_COLOR: Color = Color::srgb(0.6, 0.72, 1.0);
-const NOTICE_COLOR: Color = Color::srgb(0.75, 0.78, 0.9);
 const ERROR_COLOR: Color = Color::srgb(1.0, 0.55, 0.5);
+const ROOM_AVATAR: f32 = 52.0;
+const SENDER_AVATAR: f32 = 44.0;
+/// Between a sender's avatar and their messages.
+const AVATAR_GAP: f32 = 14.0;
 
 #[derive(Component)]
 struct TimelineRows;
 
 #[derive(Component)]
 struct TitleText;
+
+/// The open room's avatar beside the title.
+#[derive(Component)]
+struct RoomAvatar;
+
+#[derive(Component)]
+struct RoomInitial;
 
 #[derive(Component)]
 struct NoticeText;
@@ -47,7 +60,7 @@ struct TimelineQuad;
 struct TimelineRoot;
 
 /// Space around the timeline's contents, in panel pixels.
-const PADDING: f32 = 16.0;
+const PADDING: f32 = 24.0;
 
 /// The conversation's view. Needs the render plugins.
 #[derive(Debug, Default, Clone, Copy)]
@@ -62,6 +75,8 @@ impl Plugin for TimelineViewPlugin {
                     scroll_rows_with_wheel,
                     rebuild_rows,
                     show_title_and_notice,
+                    show_room_avatar,
+                    collapse_empty_notes,
                     show_send_notice,
                     show_diagnostics_status,
                     show_only_with_a_room,
@@ -85,30 +100,31 @@ fn spawn_view(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let Panel { ui_camera, quad } = spawn_panel(
+    let Panel { ui_camera, quad } = spawn_panel_with(
         &mut commands,
         &mut images,
         &mut meshes,
         &mut materials,
         PANEL,
         2,
+        PanelLook::Glass,
     );
     commands
         .entity(quad)
         .insert((TimelineQuad, Visibility::Hidden));
     commands.spawn((
-        Node {
+        card(Node {
             width: percent(100),
             height: percent(100),
             flex_direction: FlexDirection::Column,
             padding: px(PADDING).all(),
-            row_gap: px(8),
+            row_gap: px(12),
             ..default()
-        },
+        }),
         UiTargetCamera(ui_camera),
         TimelineRoot,
         children![
-            (Text::new(""), font(TITLE_FONT), TitleText),
+            title_bar(),
             (
                 // Newest at the bottom. A spacer row pushes a short conversation down; a
                 // long one scrolls, and stays pinned to the newest message while the
@@ -117,7 +133,7 @@ fn spawn_view(
                     flex_grow: 1.0,
                     flex_basis: px(0),
                     flex_direction: FlexDirection::Column,
-                    row_gap: px(10),
+                    row_gap: px(4),
                     overflow: Overflow::scroll_y(),
                     ..default()
                 },
@@ -126,25 +142,140 @@ fn spawn_view(
             ),
             (
                 Text::new(""),
-                font(HEADER_FONT),
-                TextColor(NOTICE_COLOR),
+                font(NOTE_FONT),
+                TextColor(MUTED_TEXT),
                 NoticeText
             ),
             composer::input_bundle(font(BODY_FONT)),
             (
                 Text::new(""),
-                font(HEADER_FONT),
+                font(NOTE_FONT),
                 TextColor(ERROR_COLOR),
                 SendNoticeText
             ),
             (
                 Text::new(""),
-                font(HEADER_FONT),
-                TextColor(NOTICE_COLOR),
+                font(NOTE_FONT),
+                TextColor(MUTED_TEXT),
                 DiagnosticsText
             ),
         ],
     ));
+}
+
+/// The room's avatar and name over a thin rule.
+fn title_bar() -> impl Bundle {
+    (
+        Node {
+            align_items: AlignItems::Center,
+            column_gap: px(16),
+            padding: UiRect::new(px(8), px(8), px(0), px(14)),
+            border: UiRect::bottom(px(1)),
+            flex_shrink: 0.0,
+            ..default()
+        },
+        BorderColor::all(EDGE_COLOR),
+        children![
+            (
+                circle(ROOM_AVATAR),
+                BackgroundColor(Color::NONE),
+                RoomAvatar,
+                children![(Text::new(""), font(26.0), RoomInitial)],
+            ),
+            (
+                Text::new(""),
+                font(TITLE_FONT),
+                TextLayout::no_wrap(),
+                TitleText
+            ),
+        ],
+    )
+}
+
+fn circle(size: f32) -> Node {
+    Node {
+        width: px(size),
+        height: px(size),
+        flex_shrink: 0.0,
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        border_radius: BorderRadius::all(percent(50)),
+        ..default()
+    }
+}
+
+/// A message. The first of a run from one sender carries their avatar, name and time; the
+/// rest line up under it.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 layout has no overflow to guard"
+)]
+fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool) {
+    let status = row.status.map(|status| {
+        (
+            Text::new(status),
+            font(NOTE_FONT),
+            TextColor(MUTED_TEXT),
+        )
+    });
+    if !first {
+        let mut line = rows.spawn(Node {
+            flex_direction: FlexDirection::Column,
+            flex_shrink: 0.0,
+            padding: UiRect::left(px(SENDER_AVATAR + AVATAR_GAP)),
+            ..default()
+        });
+        line.with_child((Text::new(row.body.clone()), font(BODY_FONT)));
+        if let Some(status) = status {
+            line.with_child(status);
+        }
+        return;
+    }
+    let colour = avatar_color(&row.sender);
+    rows.spawn(Node {
+        column_gap: px(AVATAR_GAP),
+        flex_shrink: 0.0,
+        margin: UiRect::top(px(12)),
+        ..default()
+    })
+    .with_children(|message| {
+        message.spawn((
+            circle(SENDER_AVATAR),
+            BackgroundColor(colour),
+            children![(Text::new(initial(&row.sender)), font(22.0))],
+        ));
+        message
+            .spawn(Node {
+                flex_direction: FlexDirection::Column,
+                flex_grow: 1.0,
+                min_width: px(0),
+                ..default()
+            })
+            .with_children(|column| {
+                column
+                    .spawn(Node {
+                        align_items: AlignItems::Baseline,
+                        column_gap: px(12),
+                        ..default()
+                    })
+                    .with_children(|header| {
+                        header.spawn((
+                            Text::new(row.sender.clone()),
+                            font(SENDER_FONT),
+                            TextColor(colour.lighter(0.15)),
+                        ));
+                        header.spawn((
+                            Text::new(row.time.clone()),
+                            font(NOTE_FONT),
+                            TextColor(MUTED_TEXT),
+                        ));
+                        if let Some(status) = status {
+                            header.spawn(status);
+                        }
+                    });
+                column.spawn((Text::new(row.body.clone()), font(BODY_FONT)));
+            });
+    });
 }
 
 /// While a call is held its video tiles sit over the top of the timeline, so the contents
@@ -208,26 +339,10 @@ fn rebuild_rows(
             flex_grow: 1.0,
             ..default()
         });
+        let mut previous = None;
         for row in &view.rows {
-            let header = row.status.map_or_else(
-                || format!("{}  {}", row.sender, row.time),
-                |status| format!("{}  {}  ({status})", row.sender, row.time),
-            );
-            rows.spawn((
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    flex_shrink: 0.0,
-                    ..default()
-                },
-                children![
-                    (
-                        Text::new(header),
-                        font(HEADER_FONT),
-                        TextColor(HEADER_COLOR)
-                    ),
-                    (Text::new(row.body.clone()), font(BODY_FONT)),
-                ],
-            ));
+            spawn_message(rows, row, starts_group(previous, row));
+            previous = Some(row);
         }
     });
 }
@@ -244,6 +359,42 @@ fn show_title_and_notice(
     }
     title.0.clone_from(&view.title);
     notice.0 = view.notice.clone().unwrap_or_default();
+}
+
+/// The open room's initial in its colour. Keyed by the room's name: the view model carries
+/// no id, and the name is what the reader sees.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn show_room_avatar(
+    view: Res<TimelineView>,
+    mut avatar: Single<&mut BackgroundColor, With<RoomAvatar>>,
+    mut letter: Single<&mut Text, With<RoomInitial>>,
+) {
+    if !view.is_changed() {
+        return;
+    }
+    avatar.0 = if view.title.is_empty() {
+        Color::NONE
+    } else {
+        avatar_color(&view.title)
+    };
+    letter.0 = initial(&view.title);
+}
+
+type Note = Or<(With<NoticeText>, With<SendNoticeText>, With<DiagnosticsText>)>;
+
+/// A note with nothing to say takes no room, so the composer sits at the foot of the card.
+fn collapse_empty_notes(mut notes: Query<(&Text, &mut Node), (Note, Changed<Text>)>) {
+    for (text, mut node) in &mut notes {
+        let wanted = if text.0.is_empty() {
+            Display::None
+        } else {
+            Display::Flex
+        };
+        if node.display != wanted {
+            node.display = wanted;
+        }
+    }
 }
 
 // Bevy systems take their parameters by value.
