@@ -3,7 +3,7 @@
 //!
 //! The SFU is two `RTCPeerConnection`s in the same page driven by this file: one offers media
 //! to the client (the subscriber side), one answers the client's publishes. Signalling goes
-//! over an in-page channel through `SignalDialer`; there is no LiveKit server. Media is
+//! over an in-page channel through `SignalDialer`; there is no `LiveKit` server. Media is
 //! synthetic (a canvas and an oscillator, from `e2ee_loopback_helpers.js`). Nothing here
 //! calls `getUserMedia` or `getDisplayMedia`.
 #![cfg(target_arch = "wasm32")]
@@ -29,7 +29,7 @@ use std::rc::Rc;
 use elementium_platform::BoxFuture;
 use elementium_platform::call_media::{
     CallMediaBackend, CallState, ConnectError, MediaSession, ParticipantId, SessionError, SfuGrant,
-    TrackKind,
+    TrackKind, UnsupportedReason,
 };
 use elementium_web::call_media::{
     Candidate, Dialed, SignalDialer, SignalEvent, SignalLink, Target, TrackProvider, WebCallMedia,
@@ -131,6 +131,35 @@ struct FakeSfu {
     queued_ice: RefCell<Vec<(Target, Candidate)>>,
     ready: RefCell<[bool; 2]>,
     handlers: RefCell<Vec<Box<dyn Any>>>,
+}
+
+/// Offer only codecs whose mime type is `only`, and the RTX or RED entries that ride with them.
+fn prefer_only(transceiver: &web_sys::RtcRtpTransceiver, only: &str) {
+    let class = Reflect::get(&js_sys::global(), &"RTCRtpSender".into()).unwrap();
+    let get: js_sys::Function = Reflect::get(&class, &"getCapabilities".into())
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    let capabilities = get.call1(&class, &"video".into()).unwrap();
+    let codecs: js_sys::Array = Reflect::get(&capabilities, &"codecs".into())
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    let chosen: js_sys::Array = codecs
+        .iter()
+        .filter(|codec| {
+            Reflect::get(codec, &"mimeType".into())
+                .unwrap()
+                .as_string()
+                .is_some_and(|m| m.eq_ignore_ascii_case(only))
+        })
+        .collect();
+    assert!(chosen.length() > 0, "this browser cannot send {only}");
+    let set: js_sys::Function = Reflect::get(transceiver, &"setCodecPreferences".into())
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    set.call1(transceiver, &chosen).unwrap();
 }
 
 fn new_pc() -> RtcPeerConnection {
@@ -260,14 +289,18 @@ impl FakeSfu {
 
     /// Offer `track` to the client as `stream_id`, the way the SFU forwards another
     /// participant's media.
-    async fn offer_media(&self, track: &MediaStreamTrack, stream_id: &str) {
+    async fn offer_media(&self, track: &MediaStreamTrack, stream_id: &str, only: Option<&str>) {
         let init = RtcRtpTransceiverInit::new();
         init.set_direction(RtcRtpTransceiverDirection::Sendonly);
         let stream = MediaStream::new().unwrap();
         stream.add_track(track);
         init.set_streams(&js_sys::Array::of1(&stream));
-        self.to_client
+        let transceiver = self
+            .to_client
             .add_transceiver_with_media_stream_track_and_init(track, &init);
+        if let Some(only) = only {
+            prefer_only(&transceiver, only);
+        }
         let offer = JsFuture::from(self.to_client.create_offer()).await.unwrap();
         let sdp = sdp_of(&offer);
         // The page keeps the original description; only the text the client sees is renamed.
@@ -597,7 +630,7 @@ async fn a_remote_video_track_reaches_its_participants_frame_slot() {
     let slot = session.frame_slot(&track_id).unwrap();
 
     let media = make_media();
-    sfu.offer_media(&video_track(&media), "PA_bob|TR_bob_cam")
+    sfu.offer_media(&video_track(&media), "PA_bob|TR_bob_cam", None)
         .await;
 
     wait_for("the client's answer to the SFU offer", || {
@@ -612,6 +645,15 @@ async fn a_remote_video_track_reaches_its_participants_frame_slot() {
     .await;
     let frame = frame.unwrap();
     assert!(frame.width > 0 && frame.height > 0);
+    wait_for("inbound stats for bob", || {
+        session
+            .stats()
+            .inbound
+            .iter()
+            .any(|t| t.participant == bob() && t.frames_decoded > 0)
+    })
+    .await;
+    assert!(session.take_unsupported_media().is_empty());
     assert_eq!(
         frame.data.len(),
         usize::try_from(frame.width * frame.height * 4).unwrap()
@@ -734,6 +776,40 @@ async fn an_encrypted_publish_declares_gcm_and_still_negotiates() {
         sfu.received_track_ids.borrow().contains(&camera.id())
     })
     .await;
+    drop(session);
+    stop_media(&media);
+}
+
+#[wasm_bindgen_test]
+async fn a_track_in_a_codec_the_client_cannot_decrypt_is_reported_unsupported() {
+    let (sfu, dialer) = scripted(Some(join(vec![participant(
+        "PA_bob",
+        "@bob:example.org:BOBDEVICE",
+        &[("TR_bob_cam", lk::TrackSource::Camera)],
+    )])));
+    let session = connect(&backend(dialer, no_tracks())).await;
+    let media = make_media();
+    sfu.offer_media(&video_track(&media), "PA_bob|TR_bob_cam", Some("video/VP9"))
+        .await;
+
+    let mut reported = Vec::new();
+    wait_for("an unsupported-media report", || {
+        reported.extend(session.take_unsupported_media());
+        !reported.is_empty()
+    })
+    .await;
+    assert_eq!(reported.len(), 1);
+    let report = reported.first().unwrap();
+    assert_eq!(report.participant, bob());
+    assert_eq!(report.track, TrackKind::Camera);
+    assert!(matches!(
+        &report.reason,
+        UnsupportedReason::Codec { codec } if codec.eq_ignore_ascii_case("video/VP9")
+    ));
+    assert!(
+        session.take_unsupported_media().is_empty(),
+        "each report is returned once"
+    );
     drop(session);
     stop_media(&media);
 }
