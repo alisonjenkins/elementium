@@ -1056,6 +1056,9 @@ struct SessionState {
     /// `LiveKit` identities currently in the room, from the room's own events.
     participants: std::collections::HashSet<String>,
     published: HashMap<platform::TrackId, MediaTrackKey>,
+    /// The room reported its signalling connection as gone. `stats` then says `Ended`, which
+    /// is how the call layer learns it must reconnect.
+    connection_lost: bool,
 }
 
 impl SessionState {
@@ -1069,6 +1072,9 @@ impl SessionState {
                 }
                 RoomEvent::ParticipantLeft { identity, .. } => {
                     self.participants.remove(&identity);
+                }
+                RoomEvent::ConnectionStateChanged { state, .. } if state == "disconnected" => {
+                    self.connection_lost = true;
                 }
                 _ => {}
             }
@@ -1149,6 +1155,7 @@ impl LiveKitMediaSession {
             room: Some(room),
             events,
             published: HashMap::new(),
+            connection_lost: false,
         };
         state.drain_events();
         Self {
@@ -1275,7 +1282,7 @@ impl platform::MediaSession for LiveKitMediaSession {
                 .lock()
                 .map_or((platform::CallState::Ended, 0), |mut s| {
                     s.drain_events();
-                    let state = if s.room.is_some() {
+                    let state = if s.room.is_some() && !s.connection_lost {
                         platform::CallState::Connected
                     } else {
                         platform::CallState::Ended
@@ -1666,6 +1673,7 @@ mod livekit_session_tests {
                 events,
                 participants: participants.iter().map(|p| (*p).to_owned()).collect(),
                 published: HashMap::new(),
+                connection_lost: false,
             }),
             e2ee: E2eeContext::new(E2eeOptions::default()),
             video: Arc::default(),
@@ -1749,6 +1757,33 @@ mod livekit_session_tests {
     }
 
     #[test]
+    fn a_disconnected_room_event_marks_the_connection_lost() {
+        let (tx, events) = mpsc::unbounded_channel();
+        let mut state = SessionState {
+            room: None,
+            events,
+            participants: HashSet::new(),
+            published: HashMap::new(),
+            connection_lost: false,
+        };
+        tx.send(RoomEvent::ConnectionStateChanged {
+            room_id: "room".to_owned(),
+            state: "connected".to_owned(),
+        })
+        .expect("receiver is open");
+        state.drain_events();
+        assert!(!state.connection_lost);
+
+        tx.send(RoomEvent::ConnectionStateChanged {
+            room_id: "room".to_owned(),
+            state: "disconnected".to_owned(),
+        })
+        .expect("receiver is open");
+        state.drain_events();
+        assert!(state.connection_lost);
+    }
+
+    #[test]
     fn drain_events_tracks_who_is_in_the_room() {
         let (tx, events) = mpsc::unbounded_channel();
         let mut state = SessionState {
@@ -1756,6 +1791,7 @@ mod livekit_session_tests {
             events,
             participants: HashSet::new(),
             published: HashMap::new(),
+            connection_lost: false,
         };
         tx.send(joined("alice:DEV1")).expect("receiver is open");
         tx.send(joined("bob:DEV2")).expect("receiver is open");
