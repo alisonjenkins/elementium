@@ -452,16 +452,24 @@ where
     }
 
     /// Starts sending `track` mid-call. Publishing a kind that is already published returns its
-    /// existing id.
+    /// existing id. While the call is reconnecting there is no media session: the kind is queued
+    /// for the attempt that connects and a placeholder id (`pending-<kind>`) is returned.
     ///
     /// # Errors
-    /// [`CallSessionError::NoMedia`] without a media session, or
+    /// [`CallSessionError::NoMedia`] without a media session outside a reconnect, or
     /// [`CallSessionError::Publish`] when the transport refuses.
     pub async fn publish(&mut self, track: TrackKind) -> Result<TrackId, CallSessionError> {
         if let Some((_, id)) = self.published.iter().find(|(kind, _)| *kind == track) {
             return Ok(id.clone());
         }
         let Some(media) = self.media.as_ref() else {
+            if matches!(self.machine.state(), CallState::Reconnecting { .. }) {
+                if !self.to_republish.contains(&track) {
+                    self.to_republish.push(track);
+                }
+                tracing::info!(call_id = %self.call_id, ?track, "publish deferred until the reconnect succeeds");
+                return Ok(TrackId(format!("pending-{track:?}")));
+            }
             return Err(CallSessionError::NoMedia {
                 operation: "publish",
                 track,
@@ -478,12 +486,14 @@ where
     }
 
     /// Stops sending `track` mid-call; the call stays up. Unpublishing a kind that is not
-    /// published does nothing.
+    /// published does nothing, except that a reconnect no longer puts it back: while the call is
+    /// reconnecting nothing is published, and the kinds waiting to be restored are dropped here.
     ///
     /// # Errors
     /// [`CallSessionError::NoMedia`] without a media session, or
     /// [`CallSessionError::Unpublish`] when the transport refuses; the track then stays listed.
     pub async fn unpublish(&mut self, track: TrackKind) -> Result<(), CallSessionError> {
+        self.to_republish.retain(|kind| *kind != track);
         let Some(position) = self.published.iter().position(|(kind, _)| *kind == track) else {
             return Ok(());
         };
