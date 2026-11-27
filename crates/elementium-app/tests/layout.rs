@@ -71,6 +71,19 @@ fn overlaps_tells_a_small_gap_from_a_small_overlap() {
 }
 
 #[test]
+fn a_panel_nearer_the_camera_overlaps_where_it_looks_larger() {
+    // Flat, this panel's bottom (-0.58) sits clear of the call bar's top (-0.605); seen from
+    // the camera at the stage's depth it reaches past it.
+    let mut near = PARTICIPANTS;
+    near.world.y = 0.4;
+    near.transform.translation.y = -0.38;
+    let mut flat = near;
+    flat.transform.translation.z = CALL_BAR.transform.translation.z;
+    assert!(!overlaps(&flat, &CALL_BAR));
+    assert!(overlaps(&near, &CALL_BAR));
+}
+
+#[test]
 fn the_passphrase_prompt_takes_the_sign_in_panels_place() {
     // Sign-in is hidden while the prompt shows, so the two never compete for the space.
     assert!(overlaps(&PASSPHRASE, &SIGN_IN));

@@ -77,17 +77,17 @@ pub const STAGE: PanelSpec = PanelSpec {
 
 /// Who is in the call, over the foot of the room list while in a call.
 pub const PARTICIPANTS: PanelSpec = PanelSpec {
-    pixels: UVec2::new(720, 320),
-    world: Vec2::new(0.9, 0.4),
-    transform: Transform::from_xyz(-0.55, -0.38, STAGE_Z),
+    pixels: UVec2::new(720, 240),
+    world: Vec2::new(0.9, 0.3),
+    transform: Transform::from_xyz(-0.55, -0.37, STAGE_Z),
 };
 
 /// Whether two panels' rectangles share any area when seen from the camera. Panels facing
 /// the camera are axis-aligned, so this is a rectangle test on x and y.
 #[must_use]
 pub fn overlaps(a: &PanelSpec, b: &PanelSpec) -> bool {
-    let (a_min, a_max) = bounds(a);
-    let (b_min, b_max) = bounds(b);
+    let (a_min, a_max) = seen_bounds(a);
+    let (b_min, b_max) = seen_bounds(b);
     a_min.x < b_max.x && b_min.x < a_max.x && a_min.y < b_max.y && b_min.y < a_max.y
 }
 
@@ -110,4 +110,16 @@ fn bounds(spec: &PanelSpec) -> (Vec2, Vec2) {
     let centre = spec.transform.translation.truncate();
     let half = spec.world / 2.0;
     (centre - half, centre + half)
+}
+
+/// The panel's rectangle as the camera sees it, projected onto the chat's plane: a panel
+/// nearer the camera looks larger and further from the centre.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+fn seen_bounds(spec: &PanelSpec) -> (Vec2, Vec2) {
+    let (min, max) = bounds(spec);
+    let scale = CAMERA_Z / (CAMERA_Z - spec.transform.translation.z);
+    (min * scale, max * scale)
 }
