@@ -146,6 +146,12 @@ test-native-call:
     cd frontend && ELEMENTIUM_NATIVE_CALL=1 ELEMENTIUM_SKIP_PUBLISHER_BUILD=1 pnpm exec playwright test \
         tests/matrixrtc/native-app-call.spec.ts --reporter=list --workers=1 --retries=0
 
+# SC-005 against the new app: set ELEMENTIUM_KEYFRAME_WATCH_MS=600000 for the full ten minutes.
+test-native-keyframe-rate:
+    cargo build -p elementium-app --features test-control
+    cd frontend && ELEMENTIUM_NATIVE_CALL=1 ELEMENTIUM_SKIP_PUBLISHER_BUILD=1 ELEMENTIUM_SKIP_ROOM_CLEANUP=1 pnpm exec playwright test \
+        tests/matrixrtc/native-app-keyframe-rate.spec.ts --reporter=list --workers=1 --retries=0
+
 # Is the audio that comes out the other end the audio that went in?
 #
 # `just test-app-call` measures that audio flows. This measures that it is the *same audio*:
