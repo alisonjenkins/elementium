@@ -679,6 +679,13 @@ pub fn dialog_commands(title: &str, body: &str) -> Vec<DialogCommand> {
 /// window the user can get. Returns whether a dialog was shown; the caller prints to the
 /// terminal regardless.
 #[must_use]
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::missing_const_for_fn,
+        reason = "the native body spawns the dialog tool, so only the browser body is const-able"
+    )
+)]
 pub fn show_startup_dialog(title: &str, body: &str) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     for command in dialog_commands(title, body) {
