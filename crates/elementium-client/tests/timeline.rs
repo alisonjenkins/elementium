@@ -516,6 +516,50 @@ async fn open_by_id_names_a_missing_room_and_a_bad_id() {
     );
 }
 
+#[tokio::test]
+async fn open_by_id_within_waits_for_a_room_the_first_sync_brings() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    client.event_cache().subscribe().expect("event cache");
+    let room_id = room_id!("!late:example.org");
+    server.mock_room_state_encryption().plain().mount().await;
+    let account = signed_in(client.clone());
+
+    let open = TimelineHandle::open_by_id_within(
+        &account,
+        room_id.as_str(),
+        &account.session_id,
+        std::time::Duration::from_secs(30),
+    );
+    let sync = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        server
+            .sync_room(&client, JoinedRoomBuilder::new(room_id))
+            .await;
+    };
+    let (opened, ()) = tokio::join!(open, sync);
+    opened.expect("opens once the room has synced");
+}
+
+#[tokio::test]
+async fn open_by_id_within_gives_up_on_a_room_that_never_comes() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let account = signed_in(client);
+    let missing = TimelineHandle::open_by_id_within(
+        &account,
+        "!nope:example.org",
+        &account.session_id,
+        std::time::Duration::from_millis(100),
+    )
+    .await
+    .expect_err("no such room");
+    assert!(
+        matches!(&missing, TimelineError::UnknownRoom { room_id } if room_id == "!nope:example.org"),
+        "{missing:?}"
+    );
+}
+
 #[test]
 fn text_item_helper_is_plain() {
     assert_eq!(event(&text_item("x", "y")).decryption, Decryption::Plain);

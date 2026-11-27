@@ -355,6 +355,50 @@ impl TimelineHandle {
         Self::open(&room, session_id).await
     }
 
+    /// [`Self::open_by_id`], but a room the account has not synced yet is waited for, up to
+    /// `wait`, instead of being reported missing at once.
+    ///
+    /// Right after sign-in the first sync has not delivered any room, so a request to open one
+    /// (a link, a command) would otherwise fail for a room the account is in.
+    ///
+    /// # Errors
+    /// As [`Self::open_by_id`]; [`TimelineError::UnknownRoom`] once `wait` has passed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn open_by_id_within(
+        signed_in: &SignedIn,
+        room_id: &str,
+        session_id: &CorrelationId,
+        wait: std::time::Duration,
+    ) -> Result<Self, TimelineError> {
+        use tokio::sync::broadcast::error::RecvError;
+
+        let id = RoomId::parse(room_id).map_err(|source| TimelineError::InvalidRoomId {
+            room_id: room_id.to_owned(),
+            source,
+        })?;
+        // Subscribe before looking, so a room that arrives in between wakes the wait.
+        let mut updates = signed_in.client.subscribe_to_all_room_updates();
+        let wait_for_room = async {
+            loop {
+                if let Some(room) = signed_in.client.get_room(&id) {
+                    return Some(room);
+                }
+                // A lagged receiver missed updates, not the room: look again.
+                if matches!(updates.recv().await, Err(RecvError::Closed)) {
+                    return None;
+                }
+            }
+        };
+        let room = tokio::time::timeout(wait, wait_for_room)
+            .await
+            .ok()
+            .flatten()
+            .ok_or_else(|| TimelineError::UnknownRoom {
+                room_id: room_id.to_owned(),
+            })?;
+        Self::open(&room, session_id).await
+    }
+
     /// Load up to `events` older events. Returns `true` when the start of the room is reached.
     ///
     /// # Errors
