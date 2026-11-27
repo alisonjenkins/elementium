@@ -194,7 +194,7 @@ fn build_backends(_id: &CorrelationId, _secret_passphrase: Option<String>) -> Pl
 
 /// Whether the desktop session is Wayland, from the two variables session managers set.
 #[cfg(target_os = "linux")]
-fn wayland_session() -> bool {
+pub(crate) fn wayland_session() -> bool {
     let session_type = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
     let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default();
     is_wayland_session(&session_type, &display)

@@ -12,6 +12,8 @@ pub mod owner;
 pub mod participants;
 #[cfg(target_os = "linux")]
 pub mod real;
+#[cfg(target_os = "linux")]
+pub mod screen;
 pub mod session;
 pub mod state;
 pub mod tiles;

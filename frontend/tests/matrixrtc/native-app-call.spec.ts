@@ -6,7 +6,8 @@
  * The application runs on a virtual display and is driven over its test control socket. Its
  * microphone is a tone ladder read from a file and its camera is a generated moving picture
  * (`ELEMENTIUM_TEST_SYNTHETIC_MEDIA`), so nothing on this machine is opened: the first test
- * checks that, from `/proc`, rather than trusting it.
+ * checks that, from `/proc`, rather than trusting it. Its screen share is the same kind of
+ * thing: a generated 640x360 picture and a tone, started and stopped over the control socket.
  *
  * Two Element Call participants, both Chromium with a file for a microphone and a fake camera:
  * B is in the call before the application joins, so while it is alone with the application
@@ -21,7 +22,15 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startElementWeb, freshSessions, type Credentials } from "./element-web";
-import { inboundVideo, joinCall, keysInstalled, leaveCall, type Participant } from "./element-call";
+import {
+  inboundAudio,
+  inboundVideo,
+  joinCall,
+  keysInstalled,
+  leaveCall,
+  type Participant,
+} from "./element-call";
+import { inboundVideoDetail } from "./video-accounting";
 import { launchTonePublisher, openRoom, readProbe, startProbe } from "./audio-probe";
 import { startNativeApp, type NativeApp } from "./native-app";
 import { fakeMicEnv, silentPlaybackEnv } from "./fake-audio";
@@ -42,6 +51,13 @@ const MAX_GAP_MS = 300;
 const KEY_AGE_MS = 12_000;
 /** Decoded frames wanted from a 5 s window of the application's 15 fps picture. */
 const MIN_DECODED_FRAMES = 20;
+/**
+ * The synthetic screen is 640 wide and the synthetic camera 320 (`call/screen.rs` and
+ * `call/devices.rs`), which is how the two inbound video streams are told apart.
+ */
+const SCREEN_WIDTH = 640;
+/** Pictures of the share Element Call must have decoded before it counts as received. */
+const MIN_SCREEN_FRAMES = 10;
 
 interface Fixture {
   room_id: string;
@@ -68,6 +84,24 @@ async function until(what: string, check: () => Promise<string | null>, timeoutM
     await wait(1000);
   }
   throw new Error(`${what} did not happen within ${timeoutMs}ms. Last reading: ${last}`);
+}
+
+/**
+ * Resolves once the counter `read` returns stops advancing between two readings `SETTLE_MS`
+ * apart, or has no value at all (the stream is gone).
+ */
+const SETTLE_MS = 3_000;
+async function settles(what: string, read: () => Promise<number | undefined>, timeoutMs: number) {
+  const deadline = Date.now() + timeoutMs;
+  let before = await read();
+  while (Date.now() < deadline) {
+    if (before === undefined) return;
+    await wait(SETTLE_MS);
+    const after = await read();
+    if (after === undefined || after === before) return;
+    before = after;
+  }
+  throw new Error(`${what} did not happen within ${timeoutMs}ms; the counter was still at ${before}`);
 }
 
 /** Keys `p` has installed for participants whose identity starts with `prefix`. */
@@ -271,11 +305,61 @@ test.describe.serial("the new app in a call with Element Call", () => {
     );
   });
 
+  test("Element Call receives the application's screen share, and loses it when it stops", async () => {
+    test.setTimeout(5 * 60 * 1000);
+    const audioBefore = new Set((await inboundAudio(peerB)).map((a) => a.ssrc));
+    const screenStream = async () =>
+      (await inboundVideoDetail(peerB)).find((v) => v.frameWidth === SCREEN_WIDTH);
+    const shareAudio = async () => (await inboundAudio(peerB)).find((a) => !audioBefore.has(a.ssrc));
+
+    await app.control.startScreenShare();
+    expect((await app.control.mediaState()).screen).toBe("published");
+    expect(
+      app.openDeviceHandles(),
+      "sharing opened a camera or capture device; the synthetic screen must stay off hardware",
+    ).toEqual([]);
+
+    await until(
+      "Element Call decoding the application's screen share",
+      async () => {
+        const s = await screenStream();
+        return s && s.framesDecoded >= MIN_SCREEN_FRAMES
+          ? null
+          : `${s ? `${s.framesDecoded} frames decoded` : "no inbound video stream is 640 wide"}`;
+      },
+      90_000,
+    );
+    await until(
+      "Element Call receiving the screen share's audio",
+      async () => {
+        const a = await shareAudio();
+        return a && a.packetsReceived > 0 ? null : "no new inbound audio stream with packets";
+      },
+      60_000,
+    );
+
+    await app.control.stopScreenShare();
+    expect((await app.control.mediaState()).screen).toBe("muted");
+    // A stopped track may linger in the browser's stats, so "gone" is: absent, or no longer
+    // advancing between two readings a few seconds apart.
+    await settles(
+      "the screen share's picture going away at Element Call",
+      async () => (await screenStream())?.framesDecoded,
+      60_000,
+    );
+    await settles(
+      "the screen share's audio going away at Element Call",
+      async () => (await shareAudio())?.packetsReceived,
+      60_000,
+    );
+  });
+
   test("it leaves the call and releases its capture", async () => {
     await app.control.leave();
     const state = await app.control.mediaState();
     expect(state.joined).toBe(false);
     expect(state.microphone).toBe("muted");
     expect(state.camera).toBe("muted");
+    expect(state.screen).toBe("muted");
   });
 });
