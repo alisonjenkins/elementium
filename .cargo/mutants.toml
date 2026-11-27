@@ -29,7 +29,7 @@ exclude_re = [
     # any other remove_file error is ignored too, but the create_private_file call after it
     # (create_new, mode 0o600) fails on the same path, so the export still returns an error.
     # Decided overnight, review.
-    "diagnostics_export\\.rs:109:23: replace match guard error\\.kind\\(\\) == io::ErrorKind::NotFound with true",
+    "diagnostics_export\\.rs:241:23: replace match guard error\\.kind\\(\\) == io::ErrorKind::NotFound with true",
 
     # elementium-keyring
     # `owned_by_current_user` has a cfg(not(unix)) body that is compiled out on Linux, so the
@@ -54,15 +54,15 @@ exclude_re = [
     # discard_new_store in auth/mod.rs. They are compiled out on Linux, so cargo-mutants rewrites
     # code the test build never contains and no test can fail. The native bodies are tested in
     # that file's unit tests. Anchored to the line so the native mutants stay live.
-    "auth/mod\\.rs:83:5: replace wipe_store -> Result<\\(\\), SignOutError> with Ok\\(\\(\\)\\)",
-    "auth/mod\\.rs:125:5: replace store_is_new -> bool with true",
-    "auth/mod\\.rs:140:5: replace discard_new_store with \\(\\)",
+    "auth/mod\\.rs:87:5: replace wipe_store -> Result<\\(\\), SignOutError> with Ok\\(\\(\\)\\)",
+    "auth/mod\\.rs:129:5: replace store_is_new -> bool with true",
+    "auth/mod\\.rs:144:5: replace discard_new_store with \\(\\)",
     # The same for the wasm32 body of spawn_guarded in rooms.rs: compiled out here, the native
     # body is tested in that file's unit tests.
-    "rooms\\.rs:278:5: replace spawn_guarded -> TaskGuard with Default::default\\(\\)",
+    "rooms\\.rs:285:5: replace spawn_guarded -> TaskGuard with Default::default\\(\\)",
     # The wasm32 body of `boxed` in verification.rs: compiled out here, and its native twin
     # (line 169) stays live and is tested through the state stream. Decided overnight, review.
-    "verification\\.rs:173:5: replace boxed",
+    "verification\\.rs:174:5: replace boxed",
 
     # elementium-codec
     # The guard in create_encoder picks between falling back to software and returning the
