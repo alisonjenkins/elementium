@@ -15,7 +15,8 @@ use elementium_app::share::indicator::{
     AudioIndicator, ShareIndicator, ShareIndicatorState, VideoIndicator,
 };
 use elementium_app::ui::call_bar::{
-    CallBarAction, CallBarNotice, CallBarPlugin, JOIN_KEY, NOTICE_FOR, join_hint, view_model,
+    CallBarAction, CallBarClick, CallBarHitAreas, CallBarNotice, CallBarPlugin, CallBarTarget,
+    JOIN_KEY, NOTICE_FOR, hit_test, join_hint, view_model,
 };
 
 #[derive(Resource, Default)]
@@ -358,4 +359,110 @@ fn the_join_hint_shows_only_with_an_open_room_and_no_call() {
     assert_eq!(hint(&app), Some("Join call (Ctrl+Shift+J)"));
     app.world_mut().resource_mut::<CallStatus>().state = CallState::Connected;
     assert_eq!(hint(&app), None, "the call bar replaces it");
+}
+
+/// Four buttons 100 px wide with 10 px gaps, then the join hint on a row below.
+fn areas() -> CallBarHitAreas {
+    let mut found: Vec<_> = CallBarAction::ALL
+        .into_iter()
+        .zip([0.0, 110.0, 220.0, 330.0])
+        .map(|(action, x)| {
+            (
+                CallBarTarget::Button(action),
+                Rect::new(x, 0.0, x + 100.0, 50.0),
+            )
+        })
+        .collect();
+    found.push((CallBarTarget::JoinHint, Rect::new(0.0, 60.0, 300.0, 110.0)));
+    CallBarHitAreas(found)
+}
+
+fn click(app: &mut App, x: f32, y: f32) {
+    app.world_mut().write_message(CallBarClick(Vec2::new(x, y)));
+    // One frame for the click, one for the collector that may run before it.
+    app.update();
+    app.update();
+}
+
+#[test]
+fn the_hit_test_maps_a_point_to_its_button_and_a_gap_to_nothing() {
+    let areas = areas();
+    let at = |x, y| hit_test(&areas, Vec2::new(x, y));
+    assert_eq!(
+        at(50.0, 25.0),
+        Some(CallBarTarget::Button(CallBarAction::Microphone))
+    );
+    assert_eq!(
+        at(160.0, 25.0),
+        Some(CallBarTarget::Button(CallBarAction::Camera))
+    );
+    assert_eq!(
+        at(270.0, 25.0),
+        Some(CallBarTarget::Button(CallBarAction::Share))
+    );
+    assert_eq!(
+        at(380.0, 25.0),
+        Some(CallBarTarget::Button(CallBarAction::Leave))
+    );
+    assert_eq!(at(105.0, 25.0), None, "the gap between two buttons");
+    assert_eq!(at(50.0, 150.0), None, "below the row");
+    assert_eq!(
+        hit_test(&CallBarHitAreas::default(), Vec2::new(50.0, 25.0)),
+        None
+    );
+}
+
+#[test]
+fn a_click_on_mic_asks_for_what_ctrl_shift_m_asks_for() {
+    let mut app = connected();
+    *app.world_mut().resource_mut::<CallBarHitAreas>() = areas();
+    set_controls(&mut app, |controls| controls.microphone_live = true);
+    press(&mut app, CallBarAction::Microphone);
+    let by_key = sent(&mut app);
+    click(&mut app, 50.0, 25.0);
+    let by_click = sent(&mut app);
+    assert_eq!(by_key, vec![CallControlRequest::SetMuted(true)]);
+    assert_eq!(by_click, by_key);
+    // The state is the controls' own: once it reports muted, the click asks to unmute.
+    set_controls(&mut app, |controls| controls.microphone_live = false);
+    click(&mut app, 50.0, 25.0);
+    assert_eq!(sent(&mut app), vec![CallControlRequest::SetMuted(false)]);
+}
+
+#[test]
+fn a_click_outside_every_button_or_on_a_button_not_offered_does_nothing() {
+    let mut app = connected();
+    *app.world_mut().resource_mut::<CallBarHitAreas>() = areas();
+    click(&mut app, 105.0, 25.0);
+    click(&mut app, 50.0, 150.0);
+    assert_eq!(sent(&mut app), vec![]);
+
+    // Joining offers only Leave; a stale area under the mic must not mute.
+    let mut app = app_in(CallState::Joining(JoiningProgress::default()));
+    *app.world_mut().resource_mut::<CallBarHitAreas>() = areas();
+    click(&mut app, 50.0, 25.0);
+    assert_eq!(sent(&mut app), vec![]);
+    click(&mut app, 380.0, 25.0);
+    assert_eq!(sent(&mut app), vec![CallControlRequest::Leave]);
+}
+
+#[test]
+fn a_click_on_the_join_hint_joins_only_with_an_open_room_and_no_call() {
+    let mut app = joins_in(CallState::Idle);
+    *app.world_mut().resource_mut::<CallBarHitAreas>() = areas();
+    click(&mut app, 50.0, 80.0);
+    assert!(app.world().resource::<Joins>().0.is_empty(), "no room open");
+
+    open_room(&mut app, "!open:example.test");
+    click(&mut app, 50.0, 80.0);
+    assert_eq!(
+        std::mem::take(&mut app.world_mut().resource_mut::<Joins>().0),
+        vec![CallJoinRequested {
+            room_id: "!open:example.test".to_owned()
+        }]
+    );
+
+    app.world_mut().resource_mut::<CallStatus>().state = CallState::Connected;
+    click(&mut app, 50.0, 80.0);
+    assert!(app.world().resource::<Joins>().0.is_empty(), "call held");
 }

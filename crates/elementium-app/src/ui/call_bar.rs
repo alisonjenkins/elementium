@@ -5,14 +5,15 @@
 //! comes from the controls' own status, never from a local guess: a press asks for the opposite
 //! of what the status says and the next status shows whether it happened.
 //!
-//! Decided overnight, review: the bar is driven from the keyboard, as the other panels are
-//! (pointing at a quad is not wired up). Ctrl+Shift+M mutes, Ctrl+Shift+C is the camera,
-//! Ctrl+Shift+S the screen share and Ctrl+Shift+L leaves. They work whatever has the focus, so a
-//! user typing a message can still mute.
+//! Decided overnight, review: Ctrl+Shift+M mutes, Ctrl+Shift+C is the camera, Ctrl+Shift+S the
+//! screen share and Ctrl+Shift+L leaves. They work whatever has the focus, so a user typing a
+//! message can still mute. A mouse click on a button does the same through [`press_request`],
+//! the one function both paths call; see [`CallBarClick`] for how a click reaches the bar.
 //!
 //! Decided overnight, review: with a room open and no call, the bar slot shows a join hint and
 //! Ctrl+Shift+J sends [`CallJoinRequested`] for that room. It is offered only while the call is
-//! `Idle`; whether the room already has a call going is not known to the UI yet.
+//! `Idle`; whether the room already has a call going is not known to the UI yet. Clicking the
+//! hint joins through [`join_request`], the same gate the shortcut uses.
 //!
 //! [`CallBarPlugin`] also copies the controls' share indicator into [`ShareIndicatorState`], and
 //! keeps a failed share start in [`CallBarNotice`] for [`NOTICE_FOR`].
@@ -162,6 +163,57 @@ pub fn join_hint(call: &CallStatus, room: &RoomOpenState) -> Option<&'static str
     joinable_room(call, room).map(|_| JOIN_HINT)
 }
 
+/// What the pointer can hit on the bar slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallBarTarget {
+    Button(CallBarAction),
+    JoinHint,
+}
+
+/// Where each target is drawn, in the panel's pixels (origin top left, as the UI lays out).
+/// The view fills it every frame with what is on screen; empty while nothing is shown.
+#[derive(Resource, Debug, Default, Clone, PartialEq)]
+pub struct CallBarHitAreas(pub Vec<(CallBarTarget, Rect)>);
+
+/// A left click that landed on the bar's panel, as a point in the panel's pixels. The view turns
+/// the cursor into this; the logic only ever sees the point.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct CallBarClick(pub Vec2);
+
+/// The target under `point`, the first listed when areas overlap.
+#[must_use]
+pub fn hit_test(areas: &CallBarHitAreas, point: Vec2) -> Option<CallBarTarget> {
+    areas
+        .0
+        .iter()
+        .find(|(_, rect)| rect.contains(point))
+        .map(|(target, _)| *target)
+}
+
+/// What pressing `action` asks for, or `None` while the bar does not offer that button. The
+/// shortcut and the click both go through this.
+#[must_use]
+pub fn press_request(
+    action: CallBarAction,
+    call: &CallStatus,
+    controls: &ControlsStatus,
+) -> Option<CallControlRequest> {
+    view_model(call, controls)?
+        .buttons
+        .iter()
+        .any(|button| button.action == action)
+        .then(|| action.request(controls))
+}
+
+/// The join the open room allows, or `None` while [`joinable_room`] has no room. The shortcut and
+/// the click both go through this.
+#[must_use]
+pub fn join_request(call: &CallStatus, room: &RoomOpenState) -> Option<CallJoinRequested> {
+    joinable_room(call, room).map(|room_id| CallJoinRequested {
+        room_id: room_id.to_owned(),
+    })
+}
+
 /// A failed share start, shown for a moment.
 #[derive(Resource, Debug, Default)]
 pub struct CallBarNotice {
@@ -189,11 +241,14 @@ impl Plugin for CallBarPlugin {
             .init_resource::<ControlsStatus>()
             .init_resource::<ShareIndicatorState>()
             .init_resource::<CallBarNotice>()
+            .init_resource::<CallBarHitAreas>()
+            .add_message::<CallBarClick>()
             .add_systems(
                 Update,
                 (
                     shortcuts.run_if(resource_exists::<ButtonInput<KeyCode>>),
                     join_shortcut.run_if(resource_exists::<ButtonInput<KeyCode>>),
+                    clicks,
                     sync_indicator,
                     update_notice,
                 ),
@@ -215,12 +270,11 @@ fn shortcuts(
     {
         return;
     }
-    let Some(view) = view_model(&call, &controls) else {
-        return;
-    };
-    for button in &view.buttons {
-        if keys.just_pressed(button.action.key()) {
-            requests.write(button.action.request(&controls));
+    for action in CallBarAction::ALL {
+        if keys.just_pressed(action.key())
+            && let Some(request) = press_request(action, &call, &controls)
+        {
+            requests.write(request);
         }
     }
 }
@@ -240,10 +294,36 @@ fn join_shortcut(
     {
         return;
     }
-    if let Some(room_id) = joinable_room(&call, &room) {
-        joins.write(CallJoinRequested {
-            room_id: room_id.to_owned(),
-        });
+    if let Some(join) = join_request(&call, &room) {
+        joins.write(join);
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn clicks(
+    mut clicks: MessageReader<CallBarClick>,
+    areas: Res<CallBarHitAreas>,
+    call: Res<CallStatus>,
+    controls: Res<ControlsStatus>,
+    room: Res<RoomOpenState>,
+    mut requests: MessageWriter<CallControlRequest>,
+    mut joins: MessageWriter<CallJoinRequested>,
+) {
+    for CallBarClick(point) in clicks.read() {
+        match hit_test(&areas, *point) {
+            Some(CallBarTarget::Button(action)) => {
+                if let Some(request) = press_request(action, &call, &controls) {
+                    requests.write(request);
+                }
+            }
+            Some(CallBarTarget::JoinHint) => {
+                if let Some(join) = join_request(&call, &room) {
+                    joins.write(join);
+                }
+            }
+            None => {}
+        }
     }
 }
 
