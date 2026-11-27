@@ -502,6 +502,8 @@ pub struct FakeCallMedia {
     written: Arc<Mutex<Vec<(TrackKind, usize)>>>,
     /// Keyframe asks from [`FakeCallMedia::request_keyframe`], shared with every session.
     keyframes: Arc<KeyframeRequests>,
+    /// The last size announced for each video track, shared with every session.
+    sizes: Arc<Mutex<HashMap<TrackKind, (u32, u32)>>>,
 }
 
 /// Records what is written, as (track, byte count).
@@ -509,6 +511,7 @@ pub struct FakeCallMedia {
 struct FakeWriter {
     written: Arc<Mutex<Vec<(TrackKind, usize)>>>,
     keyframes: Arc<KeyframeRequests>,
+    sizes: Arc<Mutex<HashMap<TrackKind, (u32, u32)>>>,
 }
 
 impl MediaWriter for FakeWriter {
@@ -524,9 +527,19 @@ impl MediaWriter for FakeWriter {
     fn take_keyframe_request(&self, track: TrackKind) -> bool {
         self.keyframes.take(track)
     }
+
+    fn announce_video_size(&self, track: TrackKind, width: u32, height: u32) {
+        lock(&self.sizes).insert(track, (width, height));
+    }
 }
 
 impl FakeCallMedia {
+    /// The size last announced for `track` through any session's writer, if any.
+    #[must_use]
+    pub fn announced_size(&self, track: TrackKind) -> Option<(u32, u32)> {
+        lock(&self.sizes).get(&track).copied()
+    }
+
     /// Play a receiver asking for a keyframe of `track`, as the SFU's PLI would.
     pub fn request_keyframe(&self, track: TrackKind) {
         self.keyframes.request(track);
@@ -572,6 +585,7 @@ impl CallMediaBackend for FakeCallMedia {
         let unsupported = Arc::clone(&self.unsupported);
         let written = Arc::clone(&self.written);
         let keyframes = Arc::clone(&self.keyframes);
+        let sizes = Arc::clone(&self.sizes);
         Box::pin(async move {
             if let Some(error) = refusal {
                 return Err(error);
@@ -580,7 +594,11 @@ impl CallMediaBackend for FakeCallMedia {
                 fail,
                 frames,
                 unsupported,
-                writer: Arc::new(FakeWriter { written, keyframes }),
+                writer: Arc::new(FakeWriter {
+                    written,
+                    keyframes,
+                    sizes,
+                }),
                 published: Mutex::new(Vec::new()),
                 keys: Mutex::new(Vec::new()),
                 next_id: AtomicU64::new(1),
