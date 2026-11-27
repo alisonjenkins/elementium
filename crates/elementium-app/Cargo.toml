@@ -176,3 +176,7 @@ required-features = ["fake"]
 [[test]]
 name = "call_keys_logs"
 required-features = ["fake"]
+
+[[test]]
+name = "call_media_pipeline"
+required-features = ["fake"]
