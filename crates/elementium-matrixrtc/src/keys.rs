@@ -196,6 +196,31 @@ fn parse_key_object(content: &Value) -> Result<(u8, CallKey), KeyError> {
     Ok((index, CallKey::from_base64(text)?))
 }
 
+/// Checks that the member an event names is the Olm-authenticated sender.
+///
+/// Decided overnight, review: two shapes are read. The captured one names `member_id`
+/// (`user:device`), which must equal the sender. The one Element Call's widget sends names only
+/// `member.claimed_device_id`, which must equal the sender's device; its `member.id` is an
+/// opaque membership id and is not compared. An event naming neither is refused.
+fn verify_claimed_sender(content: &Value, sender: &Recipient) -> Result<(), KeyError> {
+    let member_id = content.get("member_id").and_then(Value::as_str);
+    let device = content
+        .get("member")
+        .and_then(|member| member.get("claimed_device_id"))
+        .and_then(Value::as_str);
+    if member_id.is_none() && device.is_none() {
+        return Err(KeyError::MissingField("member_id"));
+    }
+    let id_matches =
+        member_id.is_none_or(|id| id == format!("{}:{}", sender.user_id, sender.device_id));
+    let device_matches = device.is_none_or(|device| device == sender.device_id);
+    if id_matches && device_matches {
+        Ok(())
+    } else {
+        Err(KeyError::SenderMismatch)
+    }
+}
+
 /// Whether a pending switch is due. Pure so the boundary is testable.
 #[must_use]
 pub const fn switch_due(switch_at_ms: u64, now_ms: u64) -> bool {
@@ -453,13 +478,7 @@ impl<S: KeySource> CallKeyRing<S> {
         if room != self.room_id {
             return Err(KeyError::RoomMismatch);
         }
-        let claimed = content
-            .get("member_id")
-            .and_then(Value::as_str)
-            .ok_or(KeyError::MissingField("member_id"))?;
-        if claimed != format!("{}:{}", sender.user_id, sender.device_id) {
-            return Err(KeyError::SenderMismatch);
-        }
+        verify_claimed_sender(content, sender)?;
         let (index, key) = parse_key_object(content)?;
         tracing::Span::current().record("key_index", index);
         self.remote_keys
