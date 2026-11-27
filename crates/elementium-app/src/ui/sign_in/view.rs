@@ -8,17 +8,21 @@ use bevy::ui_widgets::{Activate, Button, TextInput};
 
 use super::{SignInField, SignInFormError, SubmitSignIn, SubmitSso, mask};
 use crate::client_bridge::{AuthState, SignInError};
+use crate::ui::fit::FitToView;
 use crate::ui::focus::{FocusStop, UiFocus};
 use crate::ui::focus_ring::{focus_on, ring};
 use crate::ui::layout;
-use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel};
+use crate::ui::panel::{
+    Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
+};
 use crate::ui::passphrase::PassphraseGate;
+use crate::ui::style::{FIELD_BACKGROUND, PRIMARY_BUTTON, SECONDARY_BUTTON, card, rounded};
 
 const PANEL: PanelSpec = layout::SIGN_IN;
 
 const FIELD_FONT: f32 = 30.0;
 const LABEL_COLOR: Color = Color::srgb(0.75, 0.78, 0.9);
-const FIELD_BACKGROUND: Color = Color::srgb(0.16, 0.17, 0.24);
+
 const ERROR_COLOR: Color = Color::srgb(1.0, 0.55, 0.5);
 
 /// The overlay that shows bullets for the field of this kind. Only the password's is filled.
@@ -80,11 +84,14 @@ fn field(label: &str, kind: SignInField, initial: &str) -> impl Bundle {
         children![
             (Text::new(label), font(24.0), TextColor(LABEL_COLOR)),
             (
-                Node {
-                    width: px(780),
-                    padding: px(10).all(),
-                    ..default()
-                },
+                rounded(
+                    Node {
+                        width: px(780),
+                        padding: px(10).all(),
+                        ..default()
+                    },
+                    10.0,
+                ),
                 BackgroundColor(FIELD_BACKGROUND),
                 children![
                     (
@@ -118,32 +125,48 @@ fn field(label: &str, kind: SignInField, initial: &str) -> impl Bundle {
     )
 }
 
+fn button(label: &str, color: Color) -> impl Bundle {
+    (
+        Button,
+        rounded(
+            Node {
+                padding: UiRect::axes(px(28), px(14)),
+                ..default()
+            },
+            14.0,
+        ),
+        BackgroundColor(color),
+        children![(Text::new(label), font(30.0))],
+    )
+}
+
 fn spawn_view(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let Panel { ui_camera, quad } = spawn_panel(
+    let Panel { ui_camera, quad } = spawn_panel_with(
         &mut commands,
         &mut images,
         &mut meshes,
         &mut materials,
         PANEL,
         0,
+        PanelLook::Glass,
     );
-    commands.entity(quad).insert(SignInQuad);
+    commands.entity(quad).insert((SignInQuad, FitToView(PANEL)));
     let root = commands
         .spawn((
-            Node {
+            card(Node {
                 width: percent(100),
                 height: percent(100),
                 flex_direction: FlexDirection::Column,
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
-                row_gap: px(20),
+                row_gap: px(18),
                 ..default()
-            },
+            }),
             UiTargetCamera(ui_camera),
             FormRoot,
         ))
@@ -157,45 +180,40 @@ fn spawn_view(
         ));
         root.spawn(field("User name", SignInField::Username, ""));
         root.spawn(field("Password", SignInField::Password, ""));
-        root.spawn((
-            Button,
-            Node {
-                padding: px(14).all(),
-                ..default()
-            },
-            BackgroundColor(Color::srgb(0.2, 0.45, 0.9)),
-            ring(FocusStop::SignInButton),
-            children![(Text::new("Sign in"), font(30.0))],
-        ))
-        .observe(
-            |_: On<Activate>,
-             mut submit: MessageWriter<SubmitSignIn>,
-             mut focus: ResMut<UiFocus>,
-             mut input: ResMut<InputFocus>| {
-                focus_on(&mut focus, &mut input, FocusStop::SignInButton);
-                submit.write(SubmitSignIn);
-            },
-        );
-        // Beside the password button: the server field is all this one needs.
-        root.spawn((
-            Button,
-            Node {
-                padding: px(14).all(),
-                ..default()
-            },
-            BackgroundColor(Color::srgb(0.25, 0.27, 0.38)),
-            ring(FocusStop::SignInSsoButton),
-            children![(Text::new("Sign in with SSO"), font(30.0))],
-        ))
-        .observe(
-            |_: On<Activate>,
-             mut submit: MessageWriter<SubmitSso>,
-             mut focus: ResMut<UiFocus>,
-             mut input: ResMut<InputFocus>| {
-                focus_on(&mut focus, &mut input, FocusStop::SignInSsoButton);
-                submit.write(SubmitSso);
-            },
-        );
+        root.spawn(Node {
+            column_gap: px(16),
+            margin: px(6).top(),
+            ..default()
+        })
+        .with_children(|row| {
+            row.spawn((
+                button("Sign in", PRIMARY_BUTTON),
+                ring(FocusStop::SignInButton),
+            ))
+            .observe(
+                |_: On<Activate>,
+                 mut submit: MessageWriter<SubmitSignIn>,
+                 mut focus: ResMut<UiFocus>,
+                 mut input: ResMut<InputFocus>| {
+                    focus_on(&mut focus, &mut input, FocusStop::SignInButton);
+                    submit.write(SubmitSignIn);
+                },
+            );
+            // Beside the password button: the server field is all this one needs.
+            row.spawn((
+                button("Sign in with SSO", SECONDARY_BUTTON),
+                ring(FocusStop::SignInSsoButton),
+            ))
+            .observe(
+                |_: On<Activate>,
+                 mut submit: MessageWriter<SubmitSso>,
+                 mut focus: ResMut<UiFocus>,
+                 mut input: ResMut<InputFocus>| {
+                    focus_on(&mut focus, &mut input, FocusStop::SignInSsoButton);
+                    submit.write(SubmitSso);
+                },
+            );
+        });
         root.spawn((Text::new(""), font(24.0), TextColor(ERROR_COLOR), ErrorText));
     });
 }
