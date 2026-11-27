@@ -108,6 +108,48 @@ pub(crate) mod glue {
 
         #[wasm_bindgen(js_name = enqueueFrame)]
         pub fn enqueue_frame(controller: &JsValue, frame: &JsValue, bytes: &[u8]);
+
+        #[wasm_bindgen(js_name = scriptTransformSupported)]
+        pub fn script_transform_supported() -> bool;
+
+        #[wasm_bindgen(js_name = encodedStreamsSupported)]
+        pub fn encoded_streams_supported() -> bool;
+
+        #[wasm_bindgen(js_name = spawnWorker, catch)]
+        pub fn spawn_worker(
+            glue_url: &str,
+            wasm_module: &JsValue,
+            on_message: &JsValue,
+        ) -> Result<JsValue, JsValue>;
+
+        #[wasm_bindgen(js_name = postToWorker)]
+        pub fn post_to_worker(worker: &JsValue, message: &JsValue);
+
+        #[wasm_bindgen(js_name = terminateWorker)]
+        pub fn terminate_worker(worker: &JsValue);
+
+        #[wasm_bindgen(js_name = setScriptTransform, catch)]
+        pub fn set_script_transform(
+            rtp_object: &JsValue,
+            worker: &JsValue,
+            options: &JsValue,
+        ) -> Result<(), JsValue>;
+
+        #[wasm_bindgen(js_name = createEncodedStreams, catch)]
+        pub fn create_encoded_streams(rtp_object: &JsValue) -> Result<JsValue, JsValue>;
+
+        #[wasm_bindgen(js_name = streamsReadable)]
+        pub fn streams_readable(streams: &JsValue) -> JsValue;
+
+        #[wasm_bindgen(js_name = streamsWritable)]
+        pub fn streams_writable(streams: &JsValue) -> JsValue;
+    }
+
+    #[wasm_bindgen]
+    extern "C" {
+        /// URL of this module's own JS glue, which a worker imports to load the same wasm.
+        #[wasm_bindgen(thread_local_v2, js_namespace = ["import", "meta"], js_name = url)]
+        pub static GLUE_URL: String;
     }
 }
 

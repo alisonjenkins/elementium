@@ -17,31 +17,43 @@ export function encodedStreamsSupported() {
 
 // The worker is a classic worker so its handlers exist synchronously: an `rtctransform`
 // event fired before the wasm module finished loading is queued here and replayed, not lost.
-export function spawnWorker(glueUrl, onMessage) {
+// The page posts its own compiled module as the first message; loading that, rather than
+// letting the glue fetch `*_bg.wasm` by URL, works under any bundler or test runner.
+export function spawnWorker(glueUrl, wasmModule, onMessage) {
   const boot = `
     const queue = [];
     let api = null;
-    self.onmessage = (e) => (api ? api.message(e.data) : queue.push(() => api.message(e.data)));
+    const start = (module) =>
+      import(${JSON.stringify(glueUrl)})
+        .then(async (m) => {
+          await m.default({ module_or_path: module });
+          api = { message: m.e2ee_worker_message, transform: m.e2ee_worker_transform };
+          queue.splice(0).forEach((f) => f());
+        })
+        .catch((err) => self.postMessage({ type: "error", message: String(err) }));
+    self.onmessage = (e) => {
+      if (e.data && e.data.type === "boot") start(e.data.module);
+      else if (api) api.message(e.data);
+      else queue.push(() => api.message(e.data));
+    };
     self.onrtctransform = (e) =>
       api ? api.transform(e.transformer) : queue.push(() => api.transform(e.transformer));
-    import(${JSON.stringify(glueUrl)})
-      .then(async (m) => {
-        await m.default();
-        api = { message: m.e2ee_worker_message, transform: m.e2ee_worker_transform };
-        queue.splice(0).forEach((f) => f());
-      })
-      .catch((err) => self.postMessage({ type: "error", message: String(err) }));
   `;
   const url = URL.createObjectURL(new Blob([boot], { type: "text/javascript" }));
   const worker = new Worker(url);
   worker.onmessage = (e) => onMessage(e.data);
   worker.onerror = (e) => onMessage({ type: "error", message: String(e.message || e) });
   URL.revokeObjectURL(url);
+  worker.postMessage({ type: "boot", module: wasmModule });
   return worker;
 }
 
 export function postToWorker(worker, message) {
   worker.postMessage(message);
+}
+
+export function terminateWorker(worker) {
+  worker.terminate();
 }
 
 export function postToMain(message) {

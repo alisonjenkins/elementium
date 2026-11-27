@@ -5,6 +5,8 @@ pub mod diagnostics_buffer;
 #[cfg(target_arch = "wasm32")]
 pub mod download;
 pub mod e2ee;
+#[cfg(target_arch = "wasm32")]
+pub mod e2ee_attach;
 pub mod e2ee_worker;
 pub mod redact;
 #[cfg(target_arch = "wasm32")]
