@@ -14,6 +14,7 @@ use elementium_matrixrtc::sfu_grant::{GrantRequest, SfuGrantProvider};
 use elementium_platform::call_media::{
     CallMediaBackend, MediaSession, ParticipantId, SessionError, SfuGrant, TrackId, TrackKind,
 };
+use elementium_types::CorrelationId;
 use thiserror::Error;
 
 use super::state::{
@@ -132,6 +133,7 @@ pub struct LeaveReport {
 }
 
 pub struct CallSession<M, G, S> {
+    call_id: CorrelationId,
     machine: CallMachine,
     backend: M,
     grants: G,
@@ -154,6 +156,7 @@ where
     #[must_use]
     pub fn new(backend: M, grants: G, membership: S, config: CallSessionConfig) -> Self {
         Self {
+            call_id: CorrelationId::new(),
             machine: CallMachine::new(config.reconnect),
             backend,
             grants,
@@ -166,6 +169,12 @@ where
             subscribed: Vec::new(),
             leave_failures: Vec::new(),
         }
+    }
+
+    /// The correlation id every span and event of this call carries.
+    #[must_use]
+    pub const fn call_id(&self) -> &CorrelationId {
+        &self.call_id
     }
 
     #[must_use]
