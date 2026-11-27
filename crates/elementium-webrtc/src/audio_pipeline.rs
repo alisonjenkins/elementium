@@ -12,8 +12,9 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
 use elementium_codec::OpusDecoder;
+use elementium_media::audio_events::{AudioCaptureEvents, EventCounter};
 use elementium_media::audio_playback::AudioSink;
-use elementium_types::PlaintextMedia;
+use elementium_types::{AudioFrame, PlaintextMedia};
 
 use crate::peer_connection::PcEvent;
 use crate::video_pipeline::{LinkHealth, PcDiagnostics, bump_optional};
@@ -39,6 +40,9 @@ pub struct OutboundAudioSnapshot {
 #[derive(Default)]
 pub struct OutboundAudioCounters {
     inner: Mutex<OutboundAudioSnapshot>,
+    /// The capture pipeline's own counters, once it has been attached. They are read at
+    /// snapshot time, so the capture thread never takes a lock to report.
+    capture: Mutex<Option<AudioCaptureEvents>>,
 }
 
 impl OutboundAudioCounters {
@@ -69,6 +73,14 @@ impl OutboundAudioCounters {
         self.with(|s| bump_optional(&mut s.capture_overruns));
     }
 
+    /// Report what `events` counts as this track's captured, encoded and overrun totals,
+    /// from now on and for everything counted before.
+    pub fn attach_capture_events(&self, events: AudioCaptureEvents) {
+        if let Ok(mut slot) = self.capture.lock() {
+            *slot = Some(events);
+        }
+    }
+
     pub fn set_source(&self, source: &str) {
         self.with(|s| s.source = Some(source.to_owned()));
     }
@@ -80,8 +92,24 @@ impl OutboundAudioCounters {
 
     #[must_use]
     pub fn snapshot(&self) -> OutboundAudioSnapshot {
-        self.inner.lock().map(|g| g.clone()).unwrap_or_default()
+        let mut snapshot = self.inner.lock().map(|g| g.clone()).unwrap_or_default();
+        if let Some(events) = self.capture.lock().ok().and_then(|g| g.clone()) {
+            snapshot.frames_captured =
+                Some(with_attached(snapshot.frames_captured, &events.captured));
+            snapshot.frames_encoded = Some(with_attached(snapshot.frames_encoded, &events.encoded));
+            if let Some(overruns) = &events.overruns {
+                snapshot.capture_overruns =
+                    Some(with_attached(snapshot.capture_overruns, overruns));
+            }
+        }
+        snapshot
     }
+}
+
+/// `counted` plus what an attached counter has seen: attaching makes the field reported
+/// (possibly 0) even if nothing was counted by hand.
+fn with_attached(counted: Option<u64>, attached: &EventCounter) -> u64 {
+    counted.unwrap_or(0).saturating_add(attached.total())
 }
 
 /// What one inbound audio track has been through, cumulative.
@@ -99,6 +127,8 @@ pub struct InboundAudioSnapshot {
 #[derive(Default)]
 pub struct InboundAudioCounters {
     inner: Mutex<InboundAudioSnapshot>,
+    /// The playout buffer's own underrun count, once playback has been attached.
+    playout_underruns: Mutex<Option<EventCounter>>,
 }
 
 impl InboundAudioCounters {
@@ -121,6 +151,14 @@ impl InboundAudioCounters {
         self.with(|s| bump_optional(&mut s.playout_underruns));
     }
 
+    /// Report what `underruns` counts as this track's playout underruns, from now on and
+    /// for everything counted before.
+    pub fn attach_playout_underruns(&self, underruns: EventCounter) {
+        if let Ok(mut slot) = self.playout_underruns.lock() {
+            *slot = Some(underruns);
+        }
+    }
+
     /// The receive path's latest numbers for this track.
     pub fn set_link(&self, link: LinkHealth) {
         self.with(|s| s.link = link);
@@ -128,7 +166,12 @@ impl InboundAudioCounters {
 
     #[must_use]
     pub fn snapshot(&self) -> InboundAudioSnapshot {
-        self.inner.lock().map(|g| *g).unwrap_or_default()
+        let mut snapshot = self.inner.lock().map(|g| *g).unwrap_or_default();
+        if let Some(underruns) = self.playout_underruns.lock().ok().and_then(|g| g.clone()) {
+            snapshot.playout_underruns =
+                Some(with_attached(snapshot.playout_underruns, &underruns));
+        }
+        snapshot
     }
 }
 
@@ -171,6 +214,62 @@ fn is_decodable_opus(
             false
         }
     }
+}
+
+/// Everything the playback thread keeps per remote track (`mid`), looked up once per packet
+/// instead of re-derived from the mid each time.
+struct TrackPlayback {
+    /// One decoder per track: Opus decoding is stateful, see [`start_playback_with_diagnostics`].
+    decoder: Option<OpusDecoder>,
+    counters: Option<Arc<InboundAudioCounters>>,
+    /// `{pc_id}-{mid}`, the mixer's key for this track.
+    track_id: String,
+    /// Bumped by the output callback each time this track's buffer runs dry.
+    underruns: EventCounter,
+}
+
+impl TrackPlayback {
+    fn new(pc_id: &str, mid: &str, diagnostics: Option<&PcDiagnostics>) -> Self {
+        let underruns = EventCounter::default();
+        let counters = diagnostics.map(|d| d.inbound_audio(mid));
+        if let Some(c) = &counters {
+            c.attach_playout_underruns(underruns.clone());
+        }
+        Self {
+            decoder: None,
+            counters,
+            track_id: format!("{pc_id}-{mid}"),
+            underruns,
+        }
+    }
+}
+
+/// One line per decoded frame, including its peak amplitude so silent or garbage decodes
+/// are visible without having to listen to the audio to know something is wrong.
+fn log_decoded_frame(
+    pc_id: &str,
+    mid: &str,
+    count: u64,
+    opus_packet: &PlaintextMedia,
+    decoded_frame: &AudioFrame,
+) {
+    let peak = decoded_frame
+        .data
+        .iter()
+        .fold(0.0_f32, |acc, s| acc.max(s.abs()));
+    let clipped = decoded_frame.data.iter().filter(|s| s.abs() >= 1.0).count();
+    tracing::info!(
+        pc_id,
+        mid,
+        count,
+        opus_len = opus_packet.len(),
+        decoded_samples = decoded_frame.data.len(),
+        decoded_sample_rate = decoded_frame.sample_rate,
+        decoded_channels = decoded_frame.channels,
+        peak_amplitude = peak,
+        clipped_samples = clipped,
+        "Decoded inbound Opus audio frame"
+    );
 }
 
 /// Start the playback pipeline: peer connection → Opus decode → speakers.
@@ -218,7 +317,7 @@ pub fn start_playback_with_diagnostics(
         // decoder in whatever order they happen to arrive corrupts both streams' decoded
         // output. This was the actual root cause of a real "digital screeching" bug report
         // that survived an earlier E2EE-only fix.
-        let mut decoders: HashMap<String, OpusDecoder> = HashMap::new();
+        let mut tracks: HashMap<String, TrackPlayback> = HashMap::new();
 
         tracing::info!(pc_id, play_rate, play_channels, "Audio playback started");
         let mut decoded_count: u64 = 0;
@@ -245,8 +344,10 @@ pub fn start_playback_with_diagnostics(
             else {
                 continue;
             };
-            let counters = diagnostics.as_ref().map(|d| d.inbound_audio(&mid));
-            if let Some(c) = &counters {
+            let track = tracks
+                .entry(mid.clone())
+                .or_insert_with(|| TrackPlayback::new(&pc_id, &mid, diagnostics.as_deref()));
+            if let Some(c) = &track.counters {
                 c.record_received();
             }
             {
@@ -260,17 +361,23 @@ pub fn start_playback_with_diagnostics(
                     );
                 }
 
-                let decoder = match decoders.entry(mid.clone()) {
-                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(v) => {
-                        match OpusDecoder::new(48000, 2) {
-                            Ok(d) => v.insert(d),
-                            Err(e) => {
-                                tracing::error!(pc_id, mid, error = %e, "Failed to create Opus decoder for track");
-                                continue;
-                            }
+                if track.decoder.is_none() {
+                    match OpusDecoder::new(48000, 2) {
+                        Ok(d) => track.decoder = Some(d),
+                        Err(e) => {
+                            tracing::error!(pc_id, mid, error = %e, "Failed to create Opus decoder for track");
+                            continue;
                         }
                     }
+                }
+                let TrackPlayback {
+                    decoder,
+                    counters,
+                    track_id,
+                    underruns,
+                } = track;
+                let Some(decoder) = decoder.as_mut() else {
+                    continue;
                 };
 
                 // Gap-triggered Opus PLC (calling `OpusDecoder::conceal` when str0m
@@ -297,31 +404,18 @@ pub fn start_playback_with_diagnostics(
                 match decoder.decode(&opus_packet, 960) {
                     Ok(decoded_frame) => {
                         decoded_count = decoded_count.saturating_add(1);
-                        if let Some(c) = &counters {
+                        if let Some(c) = counters {
                             c.record_decoded();
                         }
                         // Logged on the very first frame per mid (so short test calls
-                        // still produce evidence) and then every 20th -- includes peak
-                        // amplitude so silent/garbage decodes are visible without
-                        // having to listen to the audio to know something's wrong.
+                        // still produce evidence) and then every 20th.
                         if decoded_count == 1 || decoded_count.is_multiple_of(20) {
-                            let peak = decoded_frame
-                                .data
-                                .iter()
-                                .fold(0.0_f32, |acc, s| acc.max(s.abs()));
-                            let clipped =
-                                decoded_frame.data.iter().filter(|s| s.abs() >= 1.0).count();
-                            tracing::info!(
-                                pc_id,
-                                mid,
-                                count = decoded_count,
-                                opus_len = opus_packet.len(),
-                                decoded_samples = decoded_frame.data.len(),
-                                decoded_sample_rate = decoded_frame.sample_rate,
-                                decoded_channels = decoded_frame.channels,
-                                peak_amplitude = peak,
-                                clipped_samples = clipped,
-                                "Decoded inbound Opus audio frame"
+                            log_decoded_frame(
+                                &pc_id,
+                                &mid,
+                                decoded_count,
+                                &opus_packet,
+                                &decoded_frame,
                             );
                         }
                         // `{pc_id}-{mid}` uniquely identifies this remote track: one
@@ -329,14 +423,13 @@ pub fn start_playback_with_diagnostics(
                         // PeerConnections share one output stream. The mixer needs
                         // this to play a track's own frames sequentially while
                         // summing distinct tracks -- see `AudioSink::play`.
-                        let track_id = format!("{pc_id}-{mid}");
                         elementium_media::audio_debug_dump::maybe_dump(
-                            &track_id,
+                            track_id,
                             decoded_frame.sample_rate,
                             decoded_frame.channels,
                             &decoded_frame.data,
                         );
-                        player.play(&track_id, decoded_frame);
+                        player.play_counting(track_id, decoded_frame, underruns);
                     }
                     Err(e) => {
                         tracing::warn!(
