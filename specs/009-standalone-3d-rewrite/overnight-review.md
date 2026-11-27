@@ -42,6 +42,10 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 | Web tracing (T141) | The web redaction pattern also covers `passphrase`. The native one does not |
 | Web tracing (T141) | Web log lines have no timestamps, because `SystemTime` panics on wasm32 |
 | Web tracing (T151) | The download's object URL is revoked right after `click()`. Firefox can cancel a download revoked that early; a short delay before revoking is the usual fix. Only Chromium was tested |
+| Web E2EE (T140) | The browser encrypts frames with `elementium-e2ee` itself, compiled to wasm32, not WebCrypto. One framing implementation for both, and WebCrypto is async, which a per-frame transform can't use |
+| Web E2EE (T140) | `elementium-e2ee` now uses `web_time::Instant` (std on native) and aes-gcm without default features. No framing or crypto change; its 55 tests pass |
+| Web E2EE (T140) | `rand = "0.8"` in `elementium-e2ee` is unused. While it stays, the crate alone does not build for wasm32; it does through `elementium-web`. Removing it fixes that |
+| Web E2EE (T140) | The interop tests run in headless Chromium only. The transform and worker wiring (rest of T149) is not done |
 | Web tracing (T141) | The test plants a token, `Bearer`, a password and a passphrase. No message body is planted: keeping bodies out of logs rests on not logging them |
 
 ## 3. Known gaps
