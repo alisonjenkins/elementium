@@ -115,7 +115,7 @@ impl ScreenCapturer for WaylandCapturer {
 
         tracing::info!(node_id, "Portal granted a screencast stream");
 
-        let capture = elementium_media::pipewire_capture::PipewireCapturer::start(node_id)
+        let capture = start_screencast_capture(node_id)
             .map_err(|e| CaptureStartError::Backend { source: Box::new(e) })?;
 
         self.running.store(true, Ordering::SeqCst);
@@ -198,6 +198,30 @@ pub const CAPS: elementium_platform::ScreenCaptureCaps = elementium_platform::Sc
 /// portal is contacted.
 const fn asks_for_nothing(request: elementium_platform::PickRequest) -> bool {
     !request.monitors && !request.windows
+}
+
+/// Connect to a portal-granted node with the screencast parameters.
+///
+/// The camera parameters cap size at 4096 and need a fixed rate, so a large monitor or a
+/// compositor's variable `0/1` rate fails with `no more input formats`.
+fn start_screencast_capture(
+    node_id: u32,
+) -> Result<
+    elementium_media::pipewire_capture::PipewireCapturer,
+    elementium_media::pipewire_nodes::PipewireError,
+> {
+    use elementium_media::pipewire_capture::{
+        CaptureRequest, DEFAULT_CAPTURE_FPS, DEFAULT_CAPTURE_SIZE, PipewireCapturer, SourceProfile,
+    };
+    PipewireCapturer::start_with(
+        node_id,
+        CaptureRequest {
+            target_fps: DEFAULT_CAPTURE_FPS,
+            target_size: DEFAULT_CAPTURE_SIZE,
+            target: elementium_codec::EncodeTarget::software(),
+            profile: SourceProfile::Screencast,
+        },
+    )
 }
 
 /// The share source the picker reports for a granted portal stream.
@@ -289,8 +313,8 @@ impl elementium_platform::ScreenCaptureBackend for WaylandScreenBackend {
                 .ok_or_else(gone)?;
 
             // On failure `session` drops here, which closes the portal session.
-            let capture = elementium_media::pipewire_capture::PipewireCapturer::start(node_id)
-                .map_err(|e| CaptureStartError::Backend {
+            let capture =
+                start_screencast_capture(node_id).map_err(|e| CaptureStartError::Backend {
                     source: Box::new(e),
                 })?;
 
