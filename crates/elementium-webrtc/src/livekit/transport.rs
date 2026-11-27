@@ -440,21 +440,39 @@ fn pc_io_loop(
             .max(Duration::from_millis(1));
         let wait = wait.min(Duration::from_millis(20));
 
-        {
-            let mut pc = lock_pc(&handle);
-            if !pc.alive {
-                tracing::info!(pc_id = %pc.id, "Transport PC no longer alive");
-                return;
-            }
-            match peer_connection::recv_and_feed(&mut pc, &socket, &mut recv_buf, wait) {
-                Ok(true) => peer_connection::drain_backlog(&mut pc, &socket, &mut recv_buf),
-                Ok(false) => {}
-                Err(e) => {
-                    tracing::debug!(reason = %e, "recv_and_feed failed");
-                }
-            }
+        if !receive_phase(&handle, &socket, &mut recv_buf, wait) {
+            return;
         }
     }
+}
+
+/// Wait for inbound UDP and feed it to the connection. Returns `false` when the connection
+/// is no longer alive and the loop should end.
+///
+/// The wait for a datagram is the one long step of the loop, so it happens with the
+/// connection unlocked (see `wait_for_datagram`); only feeding the result in needs the lock.
+fn receive_phase(
+    handle: &PeerConnectionHandle,
+    socket: &UdpSocket,
+    recv_buf: &mut [u8],
+    wait: Duration,
+) -> bool {
+    let received = peer_connection::wait_for_datagram(socket, recv_buf, wait);
+    let mut pc = lock_pc(handle);
+    if !pc.alive {
+        tracing::info!(pc_id = %pc.id, "Transport PC no longer alive");
+        return false;
+    }
+    match received
+        .and_then(|received| peer_connection::feed_received(&mut pc, socket, recv_buf, received))
+    {
+        Ok(true) => peer_connection::drain_backlog(&mut pc, socket, recv_buf),
+        Ok(false) => {}
+        Err(e) => {
+            tracing::debug!(reason = %e, "recv_and_feed failed");
+        }
+    }
+    true
 }
 
 /// What happened to the frames we tried to publish, per media kind.
@@ -846,6 +864,49 @@ mod publish_loop_tests {
         );
 
         assert_eq!(video_write_failures(&handle), 1);
+    }
+
+    /// Publishing waited seconds for the connection because the io loop held its lock for the
+    /// whole of every idle wait for a datagram and, the mutex being unfair, took it straight
+    /// back. Anyone else who needed the connection -- an offer, an applied answer -- was
+    /// starved. With the wait done unlocked, a locker gets in within a poll or two.
+    #[test]
+    fn an_idle_io_loop_leaves_the_connection_free_for_other_users() {
+        let handle = handle();
+        let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").expect("loopback bind"));
+        let (cmd_tx, cmd_rx) = mpsc::channel::<PcCommand>(4);
+        let (event_tx, _event_rx) = mpsc::channel(4);
+        let io = {
+            let handle = Arc::clone(&handle);
+            std::thread::spawn(move || {
+                pc_io_loop(
+                    handle,
+                    socket,
+                    Some(cmd_rx),
+                    event_tx,
+                    EncryptionPolicy::default(),
+                    None,
+                );
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(100));
+
+        let mut worst = std::time::Duration::ZERO;
+        for _ in 0..25 {
+            let asked = std::time::Instant::now();
+            drop(handle.lock().expect("pc lock"));
+            worst = worst.max(asked.elapsed());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        cmd_tx
+            .try_send(PcCommand::Shutdown)
+            .expect("queue has room");
+        io.join().expect("io loop ends");
+
+        assert!(
+            worst < std::time::Duration::from_millis(200),
+            "the connection was unavailable for {worst:?} while the io loop sat idle"
+        );
     }
 
     #[test]

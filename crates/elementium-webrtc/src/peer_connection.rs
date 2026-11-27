@@ -1482,13 +1482,75 @@ fn recv_and_feed_as(
     timeout: Duration,
     operation: crate::error::IoLoopOperation,
 ) -> Result<bool, crate::error::IoLoopError> {
+    let received = wait_for_datagram_as(socket, recv_buf, timeout, operation)?;
+    feed_received_as(pc, socket, recv_buf, received, operation)
+}
+
+/// What one blocking read of the socket produced: a datagram, or the reason there was none.
+pub type SocketRead = std::io::Result<(usize, std::net::SocketAddr)>;
+
+/// Block on the socket for up to `timeout`, touching no connection state.
+///
+/// The wait is the whole point of this being separate from [`feed_received`]: the io loops
+/// used to hold the peer-connection mutex across it, which is ~20 ms of every 20 ms. A
+/// `std::sync::Mutex` is not fair, so the loop took the lock again before a waiter could
+/// run, and anyone else who needed the connection -- applying a signalled answer, creating
+/// an offer -- was starved for seconds (measured: 5.2 s for a publisher offer, 6.5 s for a
+/// subscriber answer, which is most of the delay before audio reaches the far end). Waiting
+/// here with the lock released gives those callers the whole wait to take it.
+///
+/// # Errors
+///
+/// Returns an error only if the socket's read timeout cannot be set; the read's own outcome,
+/// including a timeout, is the `Ok` value for [`feed_received`] to interpret.
+pub fn wait_for_datagram(
+    socket: &UdpSocket,
+    recv_buf: &mut [u8],
+    timeout: Duration,
+) -> Result<SocketRead, crate::error::IoLoopError> {
+    wait_for_datagram_as(socket, recv_buf, timeout, crate::error::IoLoopOperation::Receive)
+}
+
+fn wait_for_datagram_as(
+    socket: &UdpSocket,
+    recv_buf: &mut [u8],
+    timeout: Duration,
+    operation: crate::error::IoLoopOperation,
+) -> Result<SocketRead, crate::error::IoLoopError> {
     use crate::error::{IoLoopError as Error, IoLoopErrorKind as Kind};
 
     socket
         .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
         .map_err(|e| Error { operation, kind: Kind::Socket(e) })?;
+    Ok(socket.recv_from(recv_buf))
+}
 
-    match socket.recv_from(recv_buf) {
+/// Hand what [`wait_for_datagram`] read to the connection. Returns `true` when a datagram
+/// was fed in, so the caller can drain whatever queued behind it.
+///
+/// # Errors
+///
+/// Returns an error if the read failed for a reason other than a timeout or a routine ICMP
+/// refusal, or if the connection rejects the datagram.
+pub fn feed_received(
+    pc: &mut PeerConnectionInner,
+    socket: &UdpSocket,
+    recv_buf: &[u8],
+    received: SocketRead,
+) -> Result<bool, crate::error::IoLoopError> {
+    feed_received_as(pc, socket, recv_buf, received, crate::error::IoLoopOperation::Receive)
+}
+
+fn feed_received_as(
+    pc: &mut PeerConnectionInner,
+    socket: &UdpSocket,
+    recv_buf: &[u8],
+    received: SocketRead,
+    operation: crate::error::IoLoopOperation,
+) -> Result<bool, crate::error::IoLoopError> {
+    use crate::error::{IoLoopError as Error, IoLoopErrorKind as Kind};
+
+    match received {
         Ok((len, source)) => {
             // Saturating: this counter only decides when to throttle the log line below,
             // so overflowing it costs a resumed throttle window, not a lost packet -- an
