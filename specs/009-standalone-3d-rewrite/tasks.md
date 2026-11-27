@@ -263,7 +263,7 @@ with continuous far-end video.
 - [x] T113 [US2] Include recent calls' diagnostics lines in the export in crates/elementium-app/src/diagnostics_export.rs
 - [x] T114 [P] [US2] Tell the user whose media cannot be shown when a participant uses an unsupported codec or encryption setting, in crates/elementium-app/src/call/unsupported.rs
 - [x] T115 [US2] Extend the test control interface with join, leave and media state in crates/elementium-app/src/test_control.rs, and drive it from frontend/tests/matrixrtc/elementium-app.ts
-- [ ] T116 [US2] Add frontend/tests/matrixrtc/native-app-call.spec.ts (both-way audio and video with Element Call, key rotation on join and leave) and a `test-native-call` recipe in justfile
+- [x] T116 [US2] Add frontend/tests/matrixrtc/native-app-call.spec.ts (both-way audio and video with Element Call, key rotation on join and leave) and a `test-native-call` recipe in justfile
 - [ ] T117 [US2] Run frontend/tests/matrixrtc/keyframe-rate.spec.ts against the new app for 10 minutes and record SC-005 in specs/009-standalone-3d-rewrite/quickstart.md §6
 - [ ] T118 [US2] Run `just mutants-diff` over the changes to elementium-matrixrtc, elementium-webrtc, elementium-e2ee and elementium-app (a full `just mutants` for any never run before); kill every surviving mutant with a test or justify it in .cargo/mutants.toml; record each crate's caught percentage in research R14, then `just mutants-mark-clean` (constitution III). Then re-check research R15 against upstream; if a pinned revision or release moved, re-capture the fixtures and re-run the conformance tests (constitution VII)
 
