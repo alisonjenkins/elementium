@@ -299,8 +299,11 @@ lint:
     cargo clippy --workspace -- -D warnings
 
 # Clippy on elementium-app for wasm32, without the `dev` feature (not a default); any warning fails
+# future_not_send and arc_with_non_send_sync are allowed here, not in the source: matrix-sdk's types
+# are !Send on wasm32 where everything runs on the one browser thread, and the platform cfg rule
+# (constitution VI) keeps target cfgs out of the source outside platform.rs.
 web-check:
-    cargo clippy -p elementium-app --target wasm32-unknown-unknown -- -D warnings
+    cargo clippy -p elementium-app --target wasm32-unknown-unknown -- -D warnings -A clippy::future_not_send -A clippy::arc_with_non_send_sync
 
 # Format code
 fmt:
