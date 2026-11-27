@@ -43,7 +43,7 @@ import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { startElementWeb, freshSessions, type Credentials } from "./element-web";
-import { joinCall, type Participant } from "./element-call";
+import { inboundAudio, joinCall, type Participant } from "./element-call";
 import { num, startElementium, type ElementiumApp } from "./elementium-app";
 import {
   clearDumps,
@@ -65,6 +65,8 @@ const FIXTURE = path.join(REPO, "target/test-env-fixture.json");
 const APP_READY_MS = 12 * 60 * 1000;
 /** How long each end is listened to. Three full cycles of a 2.4s ladder, and then some. */
 const LISTEN_MS = 12_000;
+/** Audio packets (20 ms each) that must arrive between two polls before a stream is "flowing". */
+const MIN_FLOWING_PACKETS = 25;
 /**
  * The longest silence, inside a signal that has started, that still counts as intact audio.
  *
@@ -199,6 +201,24 @@ test.describe.serial("audio arrives intact", () => {
         async () => {
           const attached = await startProbe(p);
           return attached >= 2 ? null : `${attached} inbound audio tracks attached`;
+        },
+        120_000,
+      );
+      // An attached track is a negotiated one, not a flowing one. The application reports its
+      // microphone "published" when the track is announced, but the publisher connection to
+      // the SFU can take several seconds more to come up, and until it does nothing is written
+      // to the wire. A window opened at attach caught only part of the ladder, or none. Wait
+      // until both inbound streams are actually delivering packets, then measure.
+      let seen = new Map<number, number>();
+      await until(
+        `audio is arriving at ${p.who.user_id} on both inbound tracks`,
+        async () => {
+          const now = new Map((await inboundAudio(p)).map((s) => [s.ssrc, s.packetsReceived]));
+          const flowing = [...now].filter(
+            ([ssrc, n]) => n - (seen.get(ssrc) ?? n) >= MIN_FLOWING_PACKETS,
+          ).length;
+          seen = now;
+          return flowing >= 2 ? null : `${flowing} of ${now.size} inbound streams flowing`;
         },
         120_000,
       );

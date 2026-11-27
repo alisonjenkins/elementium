@@ -304,6 +304,9 @@ fn recv_phase(
     recv_buf: &mut [u8],
     wait: Duration,
 ) -> bool {
+    // Waited for with the connection unlocked: holding it across the wait starved every other
+    // user of the connection (see `peer_connection::wait_for_datagram`).
+    let received = peer_connection::wait_for_datagram(socket, recv_buf, wait);
     let mut pc = lock_pc(handle);
     if !pc.alive {
         tracing::info!(pc_id = %pc.id, "Peer connection no longer alive");
@@ -321,7 +324,9 @@ fn recv_phase(
         pc.alive = false;
         return false;
     }
-    match peer_connection::recv_and_feed(&mut pc, socket, recv_buf, wait) {
+    match received
+        .and_then(|received| peer_connection::feed_received(&mut pc, socket, recv_buf, received))
+    {
         Ok(true) => peer_connection::drain_backlog(&mut pc, socket, recv_buf),
         Ok(false) => {}
         Err(e) => tracing::debug!("recv_and_feed: {e}"),
