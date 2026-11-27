@@ -328,6 +328,10 @@ interface MediaStateReply {
  * printed, including in an error.
  */
 export interface TestControl {
+  /** Sign in with a password; resolves with the account's Matrix id. The password is never logged. */
+  signIn: (homeserver: string, user: string, password: string) => Promise<string>;
+  /** Open `roomId` in the timeline; resolves once the room is open. */
+  openRoom: (roomId: string) => Promise<void>;
   /** Join the call in `roomId`; resolves once the application reports it connected. */
   join: (roomId: string) => Promise<void>;
   /** Leave the current call; resolves once it has ended. */
@@ -411,6 +415,13 @@ export async function connectTestControl(options: {
   };
 
   return {
+    signIn: async (homeserver, user, password) => {
+      const reply = await request<{ user_id: string }>("sign_in", { homeserver, user, password });
+      return reply.user_id;
+    },
+    openRoom: async (roomId) => {
+      await request("open_room", { room_id: roomId });
+    },
     join: async (roomId) => {
       await request("join", { room_id: roomId });
     },
