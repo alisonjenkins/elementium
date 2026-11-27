@@ -12,7 +12,8 @@ use elementium_matrixrtc::http::HttpPort;
 use elementium_matrixrtc::membership_send::{self, JoinParams, SendError};
 use elementium_matrixrtc::sfu_grant::{GrantRequest, SfuGrantProvider};
 use elementium_platform::call_media::{
-    CallMediaBackend, MediaSession, ParticipantId, SessionError, SfuGrant, TrackId, TrackKind,
+    CallMediaBackend, FrameSlot, MediaSession, ParticipantId, SessionError, SfuGrant, TrackId,
+    TrackKind,
 };
 use elementium_types::CorrelationId;
 use thiserror::Error;
@@ -193,6 +194,13 @@ where
     #[must_use]
     pub fn subscribed(&self) -> &[(ParticipantId, TrackKind, TrackId)] {
         &self.subscribed
+    }
+
+    /// Where the decoded frames of video track `track_id` arrive; `None` without a media
+    /// session or when the transport shows no frames for that track.
+    #[must_use]
+    pub fn frame_slot(&self, track_id: &TrackId) -> Option<FrameSlot> {
+        self.media.as_ref()?.frame_slot(track_id)
     }
 
     /// Joins: sends membership, gets a grant, connects, then publishes the configured tracks.

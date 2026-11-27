@@ -1,6 +1,9 @@
 //! The seam between call logic (`MatrixRTC`, keys, participants) and the media transport.
 
 use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use elementium_types::VideoFrame;
 
 use crate::codec::CodecImpl;
 use crate::share_audio::AudioScope;
@@ -208,6 +211,33 @@ pub struct TransportStats {
     pub call: CallStats,
 }
 
+/// The newest decoded frame of one video track.
+///
+/// The decoder overwrites the slot, so a reader that falls behind loses the stale frames
+/// instead of queueing them, and neither side waits on the other for longer than a swap.
+/// Clones share the slot.
+#[derive(Debug, Clone, Default)]
+pub struct FrameSlot(Arc<Mutex<Option<VideoFrame>>>);
+
+impl FrameSlot {
+    /// Replace whatever frame is waiting.
+    pub fn put(&self, frame: VideoFrame) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame);
+    }
+
+    /// Whether both handles are the same slot.
+    #[must_use]
+    pub fn is_same_slot(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Take the waiting frame, if a new one arrived since the last take.
+    #[must_use]
+    pub fn take(&self) -> Option<VideoFrame> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
 /// A joined call's media transport.
 pub trait MediaSession: MaybeSend + MaybeSync {
     /// Start sending `track`.
@@ -249,6 +279,12 @@ pub trait MediaSession: MaybeSend + MaybeSync {
 
     /// A snapshot of the counters.
     fn stats(&self) -> TransportStats;
+
+    /// Where the decoded frames of the video track `track_id` arrive; `None` when the
+    /// transport shows no frames for it.
+    fn frame_slot(&self, _track_id: &TrackId) -> Option<FrameSlot> {
+        None
+    }
 }
 
 impl<T: MediaSession + ?Sized> MediaSession for Box<T> {
@@ -279,6 +315,10 @@ impl<T: MediaSession + ?Sized> MediaSession for Box<T> {
 
     fn stats(&self) -> TransportStats {
         (**self).stats()
+    }
+
+    fn frame_slot(&self, track_id: &TrackId) -> Option<FrameSlot> {
+        (**self).frame_slot(track_id)
     }
 }
 

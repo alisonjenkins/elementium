@@ -406,3 +406,32 @@ fn connected_fake_session_reports_connected_state() {
         elementium_platform::call_media::CallState::Connected
     );
 }
+
+fn frame_of(shade: u8) -> elementium_types::VideoFrame {
+    elementium_types::VideoFrame {
+        width: 1,
+        height: 1,
+        data: vec![shade; 4],
+        timestamp_us: 0,
+    }
+}
+
+#[test]
+fn call_media_frames_reach_the_slot_of_their_track_and_only_the_newest_is_kept() {
+    let fake = FakeCallMedia::default();
+    let session = block_on(fake.connect(grant())).ok().unwrap();
+    let track = block_on(session.publish(TrackKind::Camera)).unwrap();
+    let slot = session
+        .frame_slot(&track)
+        .expect("a slot for a handed-out track");
+
+    assert!(slot.take().is_none(), "no frame before one is pushed");
+    assert!(fake.push_frame(&track, frame_of(1)));
+    assert!(fake.push_frame(&track, frame_of(2)));
+    assert_eq!(slot.take().map(|f| f.data), Some(vec![2; 4]));
+    assert!(slot.take().is_none(), "a frame is taken once");
+
+    let unknown = TrackId("nope".to_owned());
+    assert!(!fake.push_frame(&unknown, frame_of(3)));
+    assert!(session.frame_slot(&unknown).is_none());
+}
