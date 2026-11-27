@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Elementium</title>
+<style>
+  :root {
+    --bg: #fafafa;
+    --fg: #1b1b1f;
+    --muted: #555a66;
+    --card: #ffffff;
+    --line: #d4d7de;
+    --accent: #7a3ff2;
+    --warn: #8a5a00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #101114;
+      --fg: #ececf1;
+      --muted: #a4a9b6;
+      --card: #1a1c21;
+      --line: #343741;
+      --accent: #b69cff;
+      --warn: #f0c060;
+    }
+  }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); }
+  body {
+    font: 1rem/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    min-height: 100vh;
+  }
+  canvas { display: block; }
+  main {
+    box-sizing: border-box;
+    max-width: 40rem;
+    margin: 0 auto;
+    padding: 2.5rem 1rem;
+  }
+  h1 { font-size: 1.5rem; margin: 0 0 1rem; }
+  h2 { font-size: 1.1rem; margin: 0 0 .5rem; }
+  p { margin: .4rem 0; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: .5rem;
+    padding: 1rem 1.25rem;
+    margin-bottom: 1rem;
+  }
+  .muted { color: var(--muted); }
+  .notice {
+    position: fixed; left: 0; right: 0; bottom: 0;
+    background: var(--card); color: var(--warn);
+    border-top: 1px solid var(--line);
+    padding: .6rem 1rem; z-index: 10;
+  }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+<main id="status">
+  <h1>Elementium</h1>
+  <p id="line" class="muted">Checking what this browser supports&hellip;</p>
+  <noscript><p>Elementium needs JavaScript and WebAssembly. Turn JavaScript on for this page.</p></noscript>
+</main>
+<div id="notice" class="notice" role="status" hidden></div>
+<script type="module">
+// Host page for the wasm build of elementium-app (spec 009, T152).
+// It checks what the browser has before the app starts, so a missing feature gets a
+// readable explanation instead of a blank page or a panic in the console.
+
+const status = document.getElementById("status");
+const line = document.getElementById("line");
+const notice = document.getElementById("notice");
+
+function fail(title, reasons) {
+  status.replaceChildren();
+  const h1 = document.createElement("h1");
+  h1.textContent = title;
+  status.append(h1);
+  for (const r of reasons) {
+    const card = document.createElement("div");
+    card.className = "card";
+    const h2 = document.createElement("h2");
+    h2.textContent = r.heading;
+    card.append(h2);
+    for (const text of r.paragraphs) {
+      const p = document.createElement("p");
+      p.textContent = text;
+      card.append(p);
+    }
+    status.append(card);
+  }
+}
+
+async function hasWebGpu() {
+  if (!("gpu" in navigator)) return false;
+  try {
+    return (await navigator.gpu.requestAdapter()) !== null;
+  } catch {
+    return false;
+  }
+}
+
+function hasInsertableStreams() {
+  return (
+    "RTCRtpScriptTransform" in window ||
+    ("RTCRtpSender" in window && "createEncodedStreams" in RTCRtpSender.prototype)
+  );
+}
+
+const webgpu = await hasWebGpu();
+const streams = hasInsertableStreams();
+
+if (!webgpu) {
+  // The app renders through WebGPU only. There is no WebGL2 fallback (R1 criterion 3), so
+  // this is a stop, not a degraded mode.
+  const reasons = [{
+    heading: "WebGPU is not available",
+    paragraphs: [
+      "Elementium draws its 3D interface with WebGPU, and this browser did not give it a graphics adapter.",
+      "WebGPU works in current desktop Chrome and Edge, in current Safari, and in Firefox on the platforms where it has shipped. Update your browser, or open this page in one of those.",
+      "If your browser is one of those, WebGPU may be turned off or blocked. Check that hardware acceleration is on and that your graphics driver is up to date.",
+    ],
+  }];
+  if (!streams) {
+    reasons.push({
+      heading: "Calls would not work either",
+      paragraphs: [
+        "This browser also lacks the WebRTC encoded transforms that Elementium needs to encrypt call media end to end. Current Chrome, Edge, Safari and Firefox have them.",
+      ],
+    });
+  }
+  fail("Elementium cannot start in this browser", reasons);
+} else {
+  if (!streams) {
+    // Decided overnight, review: call media must be end-to-end encrypted (spec US3), so
+    // without insertable streams calls are off. Chat does not need them, so the app still
+    // starts.
+    notice.textContent =
+      "Calls are unavailable in this browser: it lacks the WebRTC encoded transforms Elementium needs to encrypt call media end to end. Chat works. Use Chrome, Edge, Safari or Firefox for calls.";
+    notice.hidden = false;
+  }
+  line.textContent = "Loading Elementium…";
+  try {
+    const app = await import("./elementium-app.js");
+    await app.default();
+  } catch (error) {
+    // Bevy's winit back-end ends the browser's start-up call with this exception on purpose,
+    // to leave its event loop running. It is not a failure.
+    const message = String(error && error.message ? error.message : error);
+    if (!message.includes("Using exceptions for control flow")) {
+      console.error(error);
+      fail("Elementium failed to start", [{
+        heading: "The app did not load",
+        paragraphs: [message, "Reload the page. If it keeps failing, the browser console has the details."],
+      }]);
+    }
+  }
+}
+</script>
+</body>
+</html>
