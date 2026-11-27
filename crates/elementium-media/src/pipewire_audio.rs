@@ -18,12 +18,13 @@
 //! buffer rather than blocking: a stalled `PipeWire` callback backs up the whole graph, and a
 //! dropped buffer is a click, not a stall.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
 use elementium_types::AudioFrame;
 
+use crate::audio_events::EventCounter;
 use crate::pipewire_nodes::PipewireError;
 
 /// Buffers held before the oldest is dropped.
@@ -79,7 +80,7 @@ pub struct PipewireAudioCapture {
     /// Buffers dropped because the consumer had not taken the previous ones. A plain
     /// counter, not folded into a periodic log line: a caller deciding whether share audio
     /// is healthy needs this number on demand, not only in the logs.
-    dropped: Arc<AtomicU64>,
+    dropped: EventCounter,
 }
 
 impl PipewireAudioCapture {
@@ -104,16 +105,30 @@ impl PipewireAudioCapture {
     /// unreachable. A node that exists but never produces audio is not an error here -- it
     /// surfaces as no frames arriving, which the caller can time out on.
     pub fn start(node_id: u32, kind: AudioSourceKind) -> Result<Self, PipewireError> {
+        Self::start_counting(node_id, kind, EventCounter::default())
+    }
+
+    /// [`Self::start`], counting every buffer dropped because the queue was full into
+    /// `overruns`, so a caller can report them without polling [`Self::dropped`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::start`].
+    pub fn start_counting(
+        node_id: u32,
+        kind: AudioSourceKind,
+        overruns: EventCounter,
+    ) -> Result<Self, PipewireError> {
         let (frame_tx, frame_rx) = mpsc::sync_channel(AUDIO_QUEUE_DEPTH);
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let negotiated = Arc::new(Mutex::new(Negotiated::default()));
         let failed = Arc::new(AtomicBool::new(false));
-        let dropped = Arc::new(AtomicU64::new(0));
+        let dropped = overruns;
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
 
         let thread_negotiated = Arc::clone(&negotiated);
         let thread_failed = Arc::clone(&failed);
-        let thread_dropped = Arc::clone(&dropped);
+        let thread_dropped = dropped.clone();
         std::thread::Builder::new()
             .name(format!("pw-audio-{node_id}"))
             .spawn(move || {
@@ -168,7 +183,7 @@ impl PipewireAudioCapture {
     /// Buffers dropped so far because the consumer was not keeping up.
     #[must_use]
     pub fn dropped(&self) -> u64 {
-        self.dropped.load(Ordering::Relaxed)
+        self.dropped.total()
     }
 
     /// Stop the capture thread.
@@ -192,7 +207,7 @@ fn run_stream(
     stop_rx: mpsc::Receiver<()>,
     negotiated: &Arc<Mutex<Negotiated>>,
     failed: &Arc<AtomicBool>,
-    dropped: &Arc<AtomicU64>,
+    dropped: &EventCounter,
     ready_tx: &mpsc::Sender<Result<(), String>>,
 ) {
     pipewire::init();
@@ -256,12 +271,12 @@ fn attach_and_connect(
     negotiated: &Arc<Mutex<Negotiated>>,
     failed: &Arc<AtomicBool>,
     frame_tx: &mpsc::SyncSender<AudioFrame>,
-    dropped: &Arc<AtomicU64>,
+    dropped: &EventCounter,
 ) -> Result<(), String> {
     let fmt_state = Arc::clone(negotiated);
     let frame_state = Arc::clone(negotiated);
     let tx = frame_tx.clone();
-    let drop_counter = Arc::clone(dropped);
+    let drop_counter = dropped.clone();
     let mut diagnostics = AudioDiagnostics::new(node_id);
 
     let listener = stream
@@ -398,7 +413,7 @@ fn process_buffer(
     stream: &pipewire::stream::Stream,
     frame_state: &Arc<Mutex<Negotiated>>,
     tx: &mpsc::SyncSender<AudioFrame>,
-    drop_counter: &Arc<AtomicU64>,
+    drop_counter: &EventCounter,
     diagnostics: &mut AudioDiagnostics,
 ) {
     let Some(mut buffer) = stream.dequeue_buffer() else {
@@ -407,7 +422,7 @@ fn process_buffer(
     let Ok(n) = frame_state.lock().map(|g| *g) else {
         return;
     };
-    diagnostics.report_if_due(drop_counter.load(Ordering::Relaxed));
+    diagnostics.report_if_due(drop_counter.total());
     if !n.known || n.channels == 0 {
         diagnostics.dropped_not_negotiated = diagnostics.dropped_not_negotiated.saturating_add(1);
         return;
@@ -434,11 +449,21 @@ fn process_buffer(
         data: samples,
         timestamp_us: 0,
     };
-    if tx.try_send(frame).is_err() {
-        diagnostics.dropped_queue_full = diagnostics.dropped_queue_full.saturating_add(1);
-        drop_counter.fetch_add(1, Ordering::Relaxed);
-    } else {
+    if enqueue(tx, frame, drop_counter) {
         diagnostics.delivered = diagnostics.delivered.saturating_add(1);
+    } else {
+        diagnostics.dropped_queue_full = diagnostics.dropped_queue_full.saturating_add(1);
+    }
+}
+
+/// Hand `frame` to the consumer without blocking; a full queue drops it and counts an
+/// overrun. Returns whether the frame was queued.
+fn enqueue(tx: &mpsc::SyncSender<AudioFrame>, frame: AudioFrame, overruns: &EventCounter) -> bool {
+    if tx.try_send(frame).is_err() {
+        overruns.record();
+        false
+    } else {
+        true
     }
 }
 
@@ -519,7 +544,38 @@ fn audio_format_param() -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::bytes_to_f32_samples;
+    use super::{AudioFrame, EventCounter, bytes_to_f32_samples, enqueue, mpsc};
+
+    fn frame() -> AudioFrame {
+        AudioFrame {
+            sample_rate: 48_000,
+            channels: 2,
+            data: vec![0.0; 4],
+            timestamp_us: 0,
+        }
+    }
+
+    #[test]
+    fn a_full_queue_drops_the_buffer_and_counts_one_overrun_each() {
+        let (tx, rx) = mpsc::sync_channel(2);
+        let overruns = EventCounter::default();
+
+        let queued: Vec<bool> = (0..5).map(|_| enqueue(&tx, frame(), &overruns)).collect();
+
+        assert_eq!(queued, [true, true, false, false, false]);
+        assert_eq!(overruns.total(), 3, "every refused buffer is one overrun");
+        assert_eq!(rx.try_iter().count(), 2, "the queued buffers are untouched");
+    }
+
+    #[test]
+    fn a_queue_with_room_counts_no_overrun() {
+        let (tx, _rx) = mpsc::sync_channel(4);
+        let overruns = EventCounter::default();
+
+        assert!(enqueue(&tx, frame(), &overruns));
+
+        assert_eq!(overruns.total(), 0);
+    }
 
     #[test]
     fn decodes_little_endian_f32_samples() {

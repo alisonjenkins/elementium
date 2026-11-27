@@ -6,6 +6,12 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use elementium_types::AudioFrame;
 use thiserror::Error;
 
+use crate::audio_events::EventCounter;
+
+/// What the producer side hands the output callback: the track, one decoded frame, and the
+/// counter that track's underruns are reported to, if anyone is watching.
+type PlayoutMessage = (String, AudioFrame, Option<EventCounter>);
+
 #[derive(Error, Debug)]
 pub enum PlaybackError {
     #[error("No output device available")]
@@ -47,7 +53,7 @@ pub fn active_player_count() -> usize {
 /// a plain, `Send + Sync`, cloneable channel sender, no `Stream`.
 pub struct AudioPlayer {
     _stream: Stream,
-    sender: mpsc::SyncSender<(String, AudioFrame)>,
+    sender: mpsc::SyncSender<PlayoutMessage>,
     sample_rate: u32,
     channels: u16,
     id: u64,
@@ -67,7 +73,7 @@ pub struct AudioPlayer {
 /// resample/submit a frame, which are all `Send + Sync`.
 #[derive(Clone)]
 pub struct AudioSink {
-    sender: mpsc::SyncSender<(String, AudioFrame)>,
+    sender: mpsc::SyncSender<PlayoutMessage>,
     sample_rate: u32,
     channels: u16,
     player_id: u64,
@@ -91,6 +97,19 @@ impl AudioSink {
     /// 44100Hz), and writing samples at the wrong rate straight into the output buffer
     /// produces audible noise rather than a clean error.
     pub fn play(&self, track_id: &str, frame: AudioFrame) {
+        self.submit(track_id, frame, None);
+    }
+
+    /// [`Self::play`], and every time `track_id`'s buffer runs dry in the output callback
+    /// `underruns` counts one.
+    ///
+    /// Pass the same counter with every frame of a track. The callback binds it when it
+    /// first sees the track and keeps it for as long as the track stays queued.
+    pub fn play_counting(&self, track_id: &str, frame: AudioFrame, underruns: &EventCounter) {
+        self.submit(track_id, frame, Some(underruns.clone()));
+    }
+
+    fn submit(&self, track_id: &str, frame: AudioFrame, underruns: Option<EventCounter>) {
         let frame = if frame.sample_rate == self.sample_rate && frame.channels == self.channels {
             frame
         } else {
@@ -108,7 +127,11 @@ impl AudioSink {
                 timestamp_us: frame.timestamp_us,
             }
         };
-        if self.sender.try_send((track_id.to_string(), frame)).is_err() {
+        if self
+            .sender
+            .try_send((track_id.to_string(), frame, underruns))
+            .is_err()
+        {
             let dropped = self
                 .dropped_frames
                 .fetch_add(1, Ordering::Relaxed)
@@ -230,7 +253,7 @@ impl AudioPlayer {
         let device_name = device.name().unwrap_or_else(|_| "unknown".to_string());
 
         // Bounded channel to avoid unbounded buffering
-        let (tx, rx) = mpsc::sync_channel::<(String, AudioFrame)>(32);
+        let (tx, rx) = mpsc::sync_channel::<PlayoutMessage>(32);
 
         let stream = build_output_stream(&device, &config.into(), rx)?;
         stream
@@ -434,6 +457,8 @@ pub fn resample_interleaved(data: &[f32], channels: u16, from_rate: u32, to_rate
 pub struct TrackBuffer {
     samples: std::collections::VecDeque<f32>,
     playing: bool,
+    /// Counted once each time a playing track needs a sample and has none.
+    underruns: Option<EventCounter>,
 }
 
 impl TrackBuffer {
@@ -443,12 +468,17 @@ impl TrackBuffer {
     /// sample before they hear the speaker's next word. Trimming from the front keeps the
     /// delay bounded at the cost of one audible skip, which is the better trade against
     /// a conversation that drifts permanently behind.
-    fn push(&mut self, samples: impl IntoIterator<Item = f32>, config: &JitterConfig) {
+    pub fn push(&mut self, samples: impl IntoIterator<Item = f32>, config: &JitterConfig) {
         self.samples.extend(samples);
         if self.samples.len() > config.max_samples {
             let excess = self.samples.len().saturating_sub(config.max_samples);
             drop(self.samples.drain(..excess));
         }
+    }
+
+    /// Count this track's underruns into `counter`, unless it already reports to one.
+    pub fn observe_underruns(&mut self, counter: EventCounter) {
+        self.underruns.get_or_insert(counter);
     }
 
     /// Whether this track should contribute audio to the next callback.
@@ -554,7 +584,7 @@ impl JitterConfig {
 /// A track that runs dry contributes silence for the remainder of the buffer rather than
 /// stalling the others. Fully-drained tracks are dropped so idle/departed participants
 /// don't accumulate.
-fn mix_tracks_into(output: &mut [f32], tracks: &mut TrackQueues, config: &JitterConfig) {
+pub fn mix_tracks_into(output: &mut [f32], tracks: &mut TrackQueues, config: &JitterConfig) {
     for sample in output.iter_mut() {
         *sample = 0.0;
     }
@@ -569,6 +599,9 @@ fn mix_tracks_into(output: &mut [f32], tracks: &mut TrackQueues, config: &Jitter
                 // jitter actually present. Re-arming the prefill costs one gap now
                 // instead of one per callback for as long as the condition lasts.
                 track.playing = false;
+                if let Some(counter) = &track.underruns {
+                    counter.record();
+                }
                 break;
             };
             *sample += value;
@@ -588,7 +621,7 @@ fn mix_tracks_into(output: &mut [f32], tracks: &mut TrackQueues, config: &Jitter
 fn build_output_stream(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
-    rx: mpsc::Receiver<(String, AudioFrame)>,
+    rx: mpsc::Receiver<PlayoutMessage>,
 ) -> Result<Stream, PlaybackError> {
     let err_fn = |err| tracing::error!("Audio playback error: {err}");
 
@@ -604,11 +637,12 @@ fn build_output_stream(
             move |output: &mut [f32], _info: &cpal::OutputCallbackInfo| {
                 // Append everything that arrived since the last callback to its own
                 // track's queue, preserving arrival order within each track.
-                while let Ok((track_id, frame)) = rx.try_recv() {
-                    tracks
-                        .entry(track_id)
-                        .or_default()
-                        .push(frame.data, &jitter);
+                while let Ok((track_id, frame, underruns)) = rx.try_recv() {
+                    let track = tracks.entry(track_id).or_default();
+                    if let Some(counter) = underruns {
+                        track.observe_underruns(counter);
+                    }
+                    track.push(frame.data, &jitter);
                 }
                 mix_tracks_into(output, &mut tracks, &jitter);
             },
@@ -886,6 +920,70 @@ mod mix_tracks_tests {
         let mut output = [0.0f32; 2];
         mix(&mut output, &mut tracks);
         assert_eq!(output, [1.0, 0.25]);
+    }
+
+    /// Running dry mid-buffer is the one thing the mixer calls an underrun: a playing track
+    /// that has to stop is counted, and one that merely finishes exactly is not.
+    #[test]
+    fn a_track_that_runs_dry_counts_one_underrun_per_starvation() {
+        let counter = EventCounter::default();
+        let mut tracks = queues(&[("short", &[1.0])]);
+        tracks
+            .entry("short".to_owned())
+            .or_default()
+            .observe_underruns(counter.clone());
+
+        let mut output = [0.0f32; 2];
+        mix(&mut output, &mut tracks);
+
+        assert_eq!(counter.total(), 1, "needed 2 samples, had 1");
+    }
+
+    #[test]
+    fn a_track_that_ends_exactly_on_the_buffer_edge_is_not_an_underrun() {
+        let counter = EventCounter::default();
+        let mut tracks = queues(&[("exact", &[0.5, 0.5])]);
+        tracks
+            .entry("exact".to_owned())
+            .or_default()
+            .observe_underruns(counter.clone());
+
+        let mut output = [0.0f32; 2];
+        mix(&mut output, &mut tracks);
+
+        assert_eq!(counter.total(), 0);
+    }
+
+    /// A track still filling its jitter buffer is waiting, not starving.
+    #[test]
+    fn a_track_still_prefilling_is_not_an_underrun() {
+        let counter = EventCounter::default();
+        let cfg = JitterConfig::for_stream(48_000, 2);
+        let mut tracks = TrackQueues::new();
+        let track = tracks.entry("late".to_owned()).or_default();
+        track.observe_underruns(counter.clone());
+        track.push([0.1_f32; 4], &cfg);
+
+        let mut output = [0.0f32; 4];
+        mix_tracks_into(&mut output, &mut tracks, &cfg);
+
+        assert_eq!(counter.total(), 0);
+    }
+
+    /// The first counter a track reports to is the one it keeps.
+    #[test]
+    fn a_track_keeps_the_counter_it_first_reported_to() {
+        let first = EventCounter::default();
+        let second = EventCounter::default();
+        let mut tracks = queues(&[("t", &[1.0])]);
+        let track = tracks.entry("t".to_owned()).or_default();
+        track.observe_underruns(first.clone());
+        track.observe_underruns(second.clone());
+
+        let mut output = [0.0f32; 2];
+        mix(&mut output, &mut tracks);
+
+        assert_eq!((first.total(), second.total()), (1, 0));
     }
 
     /// No queued audio -> silence, not stale samples from the previous callback.
