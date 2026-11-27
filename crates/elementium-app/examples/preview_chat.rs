@@ -10,6 +10,7 @@ use elementium_app::client_bridge::{
     AuthState, ClientHandle, OpenRoomRequested, RoomsState, SignInRequested,
 };
 use elementium_app::client_port::{FakePort, Password, PasswordSignIn};
+use elementium_app::ui::room_list::RoomSelection;
 use elementium_app::{assembly, platform};
 use elementium_client::fake::FakeClient;
 use elementium_client::{
@@ -95,13 +96,14 @@ fn sign_in(mut requests: MessageWriter<SignInRequested>) {
     }));
 }
 
-/// Open the first room once the list arrives.
+/// Select and open the first room once the list arrives.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 fn open_first_room(
     auth: Res<AuthState>,
     rooms: Res<RoomsState>,
     mut opened: Local<bool>,
+    mut selection: ResMut<RoomSelection>,
     mut requests: MessageWriter<OpenRoomRequested>,
 ) {
     if *opened || !matches!(*auth, AuthState::SignedIn(_)) {
@@ -110,6 +112,7 @@ fn open_first_room(
     let Some(first) = rooms.rooms.first() else {
         return;
     };
+    selection.room_id = Some(first.room_id.clone());
     requests.write(OpenRoomRequested {
         room_id: first.room_id.clone(),
     });
