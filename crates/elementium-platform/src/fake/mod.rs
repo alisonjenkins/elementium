@@ -15,8 +15,8 @@ use elementium_types::{AudioFrame, MediaDevice, MediaDeviceKind, VideoFrame};
 use crate::BoxFuture;
 use crate::call_media::{
     CallMediaBackend, CallMediaCaps, CallState, CallStats, ConnectError, FrameKey, FrameSlot,
-    MediaSession, MediaWriter, ParticipantId, SessionError, SfuGrant, TrackId, TrackKind,
-    TransportStats, UnsupportedMedia, WriteError,
+    KeyframeRequests, MediaSession, MediaWriter, ParticipantId, SessionError, SfuGrant, TrackId,
+    TrackKind, TransportStats, UnsupportedMedia, WriteError,
 };
 use crate::capture::{AudioFrameSink, CaptureEnd, CaptureHandle, VideoFrameSink};
 use crate::codec::{
@@ -500,12 +500,15 @@ pub struct FakeCallMedia {
     unsupported: Arc<Mutex<Vec<UnsupportedMedia>>>,
     /// Every encoded frame written through a session's writer, shared with every session.
     written: Arc<Mutex<Vec<(TrackKind, usize)>>>,
+    /// Keyframe asks from [`FakeCallMedia::request_keyframe`], shared with every session.
+    keyframes: Arc<KeyframeRequests>,
 }
 
 /// Records what is written, as (track, byte count).
 #[derive(Debug)]
 struct FakeWriter {
     written: Arc<Mutex<Vec<(TrackKind, usize)>>>,
+    keyframes: Arc<KeyframeRequests>,
 }
 
 impl MediaWriter for FakeWriter {
@@ -517,9 +520,18 @@ impl MediaWriter for FakeWriter {
         lock(&self.written).push((track, media.len()));
         Ok(())
     }
+
+    fn take_keyframe_request(&self, track: TrackKind) -> bool {
+        self.keyframes.take(track)
+    }
 }
 
 impl FakeCallMedia {
+    /// Play a receiver asking for a keyframe of `track`, as the SFU's PLI would.
+    pub fn request_keyframe(&self, track: TrackKind) {
+        self.keyframes.request(track);
+    }
+
     /// Each encoded frame written through any session's writer so far: the track and its size
     /// in bytes.
     #[must_use]
@@ -559,6 +571,7 @@ impl CallMediaBackend for FakeCallMedia {
         let frames = Arc::clone(&self.frames);
         let unsupported = Arc::clone(&self.unsupported);
         let written = Arc::clone(&self.written);
+        let keyframes = Arc::clone(&self.keyframes);
         Box::pin(async move {
             if let Some(error) = refusal {
                 return Err(error);
@@ -567,7 +580,7 @@ impl CallMediaBackend for FakeCallMedia {
                 fail,
                 frames,
                 unsupported,
-                writer: Arc::new(FakeWriter { written }),
+                writer: Arc::new(FakeWriter { written, keyframes }),
                 published: Mutex::new(Vec::new()),
                 keys: Mutex::new(Vec::new()),
                 next_id: AtomicU64::new(1),
