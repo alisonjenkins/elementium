@@ -19,7 +19,8 @@
 //! synthetic media also swaps the audio output for a null sink, so a call never opens a speaker.
 //!
 //! Decided overnight, review: the controls also get the pipeline's screen sinks, so a share
-//! started with them is encoded and sent; nothing in the app starts a share yet (no UI request).
+//! started with them is encoded and sent. They also get the screen backends of `screen` (the
+//! platform's, or the synthetic ones of a test run), so `StartScreenShare` can run the share.
 //!
 //! Not wired yet: remote audio is decoded and played by the room, not
 //! by the call layer, so it has no counters on the app's diagnostics line.
@@ -48,6 +49,7 @@ use super::keys::{KeyExchange, TokioClock};
 use super::media_pipeline::MediaPipeline;
 use super::owner::{CallBuilder, CallParts, SharedStatus, fail_until_left, run_call};
 use super::participants::{POLL_INTERVAL, RoomStateParticipants};
+use super::screen;
 use super::session::{CallSession, CallSessionConfig, HttpMembership};
 use super::state::{CallError, ReconnectPolicy};
 use crate::client_port::ClientPort;
@@ -157,6 +159,8 @@ type Parts = CallParts<
 
 /// Everything one call runs on. Opens no device and no socket: the session and controls do that
 /// when the call starts.
+// One list of the call's parts; splitting it would only move lines between helpers.
+#[allow(clippy::too_many_lines)]
 fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> Option<Parts> {
     let (incoming, feed_guard) = account.key_feed().into_parts();
     let CallAccount {
@@ -234,6 +238,7 @@ fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> O
     let video_sink: VideoFrameSink = pipeline.video_sink();
     let screen_sink: VideoFrameSink = pipeline.screen_sink();
     let screen_audio_sink: AudioFrameSink = pipeline.screen_audio_sink();
+    let screen_backends = screen::backends(&id);
     Some(CallParts {
         session: CallSession::new(
             Traced::new(LiveKitCallMedia::default(), id.clone()),
@@ -255,6 +260,7 @@ fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> O
             video_sink,
         )
         .with_screen_sinks(screen_sink, screen_audio_sink)
+        .with_screen_backends(screen_backends)
         .with_media_tap(pipeline),
         participants,
         keys,
