@@ -109,6 +109,9 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 | Call control bar | Decided overnight, review. `CallBarPlugin` copies `ControlsStatus.screen_indicator` into `ShareIndicatorState` (show or clear) and the view draws its `text()`, which names the video source and the audio scope. This closes the gap two rows up. The controls keep their own indicator for the audio gate; the resource is the UI copy |
 | Call control bar | Decided overnight, review. A share audio that fails to start now rewrites the indicator to `AudioIndicator::None` (`ShareIndicator::without_audio`), so the bar says "no audio" for what is really published. Share audio that never carried audio (`Ok(None)`) already said so |
 | Call control bar | Decided overnight, review. `ControlsStatus.screen_error` is shown in the bar for `NOTICE_FOR` = 6 s (one sentence's reading time; a judgement, not a measurement), then cleared. A changed error restarts the timer. The status keeps the error until the next start or stop, as before. Not drawn or run against a real window here: headless tests only |
+| Join call | Decided overnight, review. Ctrl+Shift+J sends `CallJoinRequested` for the open room (`RoomOpenState::Open`), following the Ctrl+Shift+M/C/S/L pattern; J was free. It works whatever has the focus, as the other bar shortcuts do. |
+| Join call | Decided overnight, review. Joining is offered only while `CallStatus.state` is `Idle`, matching the test control and the owner (which ignores a join while a call is held). A `Failed` call must be left first. An `Opening` or failed room offers nothing. |
+| Join call | Decided overnight, review. With a room open and no call the bar slot shows "Join call (Ctrl+Shift+J)" in the line row, and the quad is visible for it; during a call the bar is unchanged. Whether the room already has an ongoing call is not shown: the UI has no such signal and adding one needs new sync plumbing (open). |
 
 ## 3. Known gaps
 
