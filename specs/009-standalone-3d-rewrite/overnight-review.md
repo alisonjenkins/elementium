@@ -116,11 +116,20 @@ they block.
    paths has been seen against a live session. Still open: share sinks are not fed to the
    transport, and nothing in the app polls for the end of a share.
 5. Key exchange is wired (merge 179a30f): keys go out Olm-encrypted to one device each and
-   are taken only from decrypted events. Still open: the call session does not wire
-   `Reconnect` or handle `Reconnecting`. `CallSession::join` publishes tracks before our key
-   is set, so the first frames may go out with no key. Joins and leaves are seen only by
-   the 5 s state poll, so a leaver keeps the old key for up to 5 s plus the switch delay.
-   `FrameKey` in elementium-platform is a plain `Vec<u8>`, not zeroized.
+   are taken only from decrypted events. Closed on branch 009-gap5-keys-reconnect: our key is
+   set on the session before the join and installed between the SFU connect and the first
+   publish; `Reconnect` is wired (drop the media session, fresh grant, connect, reinstall
+   every stored key, republish, resubscribe); `FrameKey` zeroizes on drop. The trigger is the
+   media session's `stats().call.state`: a `Connected` call whose transport says `Ended`
+   gets `SignallingLost`. The owner polls it every 1 s and uses the key clock as the
+   session clock (decided overnight, review). The native engine now reports `Ended` after the
+   signalling loop ends. The browser transport sets `Ended` only on a failed peer connection
+   and its own `Reconnecting` is left alone, so a web call reconnects only after that
+   failure (decided overnight, review). Still open: a reconnect attempt blocks the owner
+   loop, so a leave during an attempt waits for it; capture sinks are placeholders, so
+   republished tracks carry no frames until capture is wired to the transport; the real
+   (non-fake) reconnect against a live SFU has not been run. Joins and leaves are seen only
+   by the 5 s state poll, so a leaver keeps the old key for up to 5 s plus the switch delay.
 6. Spans named in T107 and T111 are only partly emitted.
 7. QR verification is only tested as Unsupported and InvalidQr. The mock homeserver has no
    cross-signing.
