@@ -186,3 +186,289 @@ pub const fn camera_caps(has_media_devices: bool) -> CameraCaps {
         available: has_media_devices,
     }
 }
+
+#[cfg(target_arch = "wasm32")]
+pub use browser::{WebAudioDevices, WebCamera};
+
+/// The `getUserMedia` / `enumerateDevices` calls. Wasm32 only; each method is a few lines
+/// around a browser call and the pure functions above, so it is checked by building it.
+#[cfg(target_arch = "wasm32")]
+mod browser {
+    // Browser handles are not `Send`, and the platform traits drop that bound on wasm32.
+    #![allow(clippy::future_not_send)]
+
+    use elementium_platform::{
+        AudioDeviceError, AudioDevices, AudioDevicesCaps, AudioFrameSink, AudioPlayback, BoxFuture,
+        CameraBackend, CameraCaps, CameraError, CaptureHandle, VideoFrameSink,
+    };
+    use elementium_types::{MediaDevice, MediaDeviceKind};
+    use js_sys::{Array, Function, Promise, Reflect};
+    use wasm_bindgen::{JsCast, JsValue};
+    use wasm_bindgen_futures::JsFuture;
+    use web_sys::{
+        AudioContext, MediaDeviceInfo, MediaDevices, MediaStream, MediaStreamConstraints,
+    };
+
+    use super::{
+        RawDeviceInfo, audio_caps, audio_error, camera_caps, camera_constraints, camera_error,
+        map_devices, microphone_constraints,
+    };
+    use crate::browser_pump::{
+        capture_handle, dom_error_parts, play_audio, pump_audio, pump_video,
+    };
+    use crate::constraints::{Constraint, StreamRequest};
+
+    /// `navigator.mediaDevices`, which is absent (not just empty) on an insecure origin.
+    fn media_devices() -> Option<MediaDevices> {
+        let navigator = web_sys::window()?.navigator();
+        let value = Reflect::get(&navigator, &JsValue::from_str("mediaDevices")).ok()?;
+        if value.is_undefined() || value.is_null() {
+            return None;
+        }
+        value.dyn_into().ok()
+    }
+
+    fn can_set_sink() -> bool {
+        let name = |text: &str| JsValue::from_str(text);
+        Reflect::get(&js_sys::global(), &name("AudioContext"))
+            .and_then(|constructor| Reflect::get(&constructor, &name("prototype")))
+            .and_then(|prototype| Reflect::has(&prototype, &name("setSinkId")))
+            .unwrap_or(false)
+    }
+
+    fn kind_text(info: &MediaDeviceInfo) -> &'static str {
+        match info.kind() {
+            web_sys::MediaDeviceKind::Audioinput => "audioinput",
+            web_sys::MediaDeviceKind::Audiooutput => "audiooutput",
+            web_sys::MediaDeviceKind::Videoinput => "videoinput",
+            _ => "unknown",
+        }
+    }
+
+    /// Every device the browser lists. Labels are empty until some media permission exists.
+    async fn enumerate(devices: &MediaDevices) -> Result<Vec<RawDeviceInfo>, JsValue> {
+        let list = JsFuture::from(devices.enumerate_devices()?).await?;
+        Ok(Array::from(&list)
+            .iter()
+            .filter_map(|item| item.dyn_into::<MediaDeviceInfo>().ok())
+            .map(|info| RawDeviceInfo {
+                device_id: info.device_id(),
+                label: info.label(),
+                kind: kind_text(&info).to_owned(),
+            })
+            .collect())
+    }
+
+    async fn get_user_media(
+        devices: &MediaDevices,
+        request: &StreamRequest,
+    ) -> Result<MediaStream, JsValue> {
+        let constraints = MediaStreamConstraints::new();
+        constraints.set_audio(
+            &request
+                .audio
+                .as_ref()
+                .map_or(JsValue::FALSE, Constraint::to_js),
+        );
+        constraints.set_video(
+            &request
+                .video
+                .as_ref()
+                .map_or(JsValue::FALSE, Constraint::to_js),
+        );
+        let stream = JsFuture::from(devices.get_user_media_with_constraints(&constraints)?).await?;
+        stream.dyn_into()
+    }
+
+    /// Microphones and speakers through `getUserMedia`, `enumerateDevices` and Web Audio.
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct WebAudioDevices;
+
+    impl WebAudioDevices {
+        #[must_use]
+        pub const fn new() -> Self {
+            Self
+        }
+
+        async fn list(kind: MediaDeviceKind) -> Result<Vec<MediaDevice>, AudioDeviceError> {
+            let direction = if kind == MediaDeviceKind::AudioOutput {
+                "output"
+            } else {
+                "input"
+            };
+            let devices = media_devices().ok_or(AudioDeviceError::Unsupported { direction })?;
+            let raw = enumerate(&devices).await.map_err(|error| {
+                let (name, message) = dom_error_parts(&error);
+                audio_error(&name, &message, None)
+            })?;
+            Ok(map_devices(&raw, kind))
+        }
+    }
+
+    impl AudioDevices for WebAudioDevices {
+        fn capabilities(&self) -> AudioDevicesCaps {
+            audio_caps(media_devices().is_some(), can_set_sink())
+        }
+
+        fn list_inputs(&self) -> BoxFuture<'_, Result<Vec<MediaDevice>, AudioDeviceError>> {
+            Box::pin(Self::list(MediaDeviceKind::AudioInput))
+        }
+
+        fn list_outputs(&self) -> BoxFuture<'_, Result<Vec<MediaDevice>, AudioDeviceError>> {
+            Box::pin(Self::list(MediaDeviceKind::AudioOutput))
+        }
+
+        fn start_capture(
+            &self,
+            device_id: Option<String>,
+            sink: AudioFrameSink,
+        ) -> BoxFuture<'_, Result<CaptureHandle, AudioDeviceError>> {
+            Box::pin(async move {
+                let failed = |error: JsValue| {
+                    let (name, message) = dom_error_parts(&error);
+                    audio_error(&name, &message, device_id.as_deref())
+                };
+                let devices =
+                    media_devices().ok_or(AudioDeviceError::Unsupported { direction: "input" })?;
+                let request = microphone_constraints(device_id.as_deref());
+                let stream = get_user_media(&devices, &request).await.map_err(failed)?;
+                let tracks: Vec<_> = stream
+                    .get_audio_tracks()
+                    .iter()
+                    .filter_map(|track| track.dyn_into().ok())
+                    .collect();
+                let Some(track) = tracks.first() else {
+                    return Err(AudioDeviceError::NotFound {
+                        device_id: device_id.unwrap_or_else(|| "default".to_owned()),
+                    });
+                };
+                let channels = track_channels(track);
+                match pump_audio(track, channels, sink) {
+                    Ok(stop) => Ok(capture_handle(tracks, vec![stop])),
+                    Err(error) => {
+                        // The pump never started; release the microphone.
+                        drop(capture_handle(tracks, Vec::new()));
+                        Err(failed(error))
+                    }
+                }
+            })
+        }
+
+        fn start_playback(
+            &self,
+            device_id: Option<String>,
+        ) -> BoxFuture<'_, Result<AudioPlayback, AudioDeviceError>> {
+            Box::pin(async move {
+                let failed = |error: JsValue| {
+                    let (name, message) = dom_error_parts(&error);
+                    audio_error(&name, &message, device_id.as_deref())
+                };
+                let context = AudioContext::new().map_err(failed)?;
+                if let Some(id) = device_id.as_deref().filter(|id| !id.is_empty()) {
+                    if !can_set_sink() {
+                        return Err(AudioDeviceError::Unsupported {
+                            direction: "output",
+                        });
+                    }
+                    set_sink(&context, id).await.map_err(failed)?;
+                }
+                // Autoplay policy: a context made outside a gesture starts suspended.
+                let _ = context.resume().map_err(failed)?;
+                let (sink, stop) = play_audio(context);
+                Ok(AudioPlayback {
+                    sink,
+                    handle: CaptureHandle::new(move || {
+                        stop();
+                        Ok(())
+                    }),
+                })
+            })
+        }
+    }
+
+    async fn set_sink(context: &AudioContext, id: &str) -> Result<(), JsValue> {
+        let function: Function =
+            Reflect::get(context, &JsValue::from_str("setSinkId"))?.dyn_into()?;
+        let promise: Promise = function
+            .call1(context, &JsValue::from_str(id))?
+            .dyn_into()?;
+        JsFuture::from(promise).await.map(drop)
+    }
+
+    fn track_channels(track: &web_sys::MediaStreamTrack) -> u32 {
+        // Mono unless the browser says otherwise; a stereo interface reports 2.
+        Reflect::get(&track.get_settings(), &JsValue::from_str("channelCount"))
+            .ok()
+            .and_then(|value| value.as_f64())
+            .map_or(1, |count| {
+                #[allow(
+                    clippy::as_conversions,
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss
+                )]
+                let channels = count.clamp(1.0, 8.0) as u32;
+                channels
+            })
+    }
+
+    /// Cameras through `getUserMedia` and `enumerateDevices`.
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct WebCamera;
+
+    impl WebCamera {
+        #[must_use]
+        pub const fn new() -> Self {
+            Self
+        }
+    }
+
+    impl CameraBackend for WebCamera {
+        fn capabilities(&self) -> CameraCaps {
+            camera_caps(media_devices().is_some())
+        }
+
+        fn list(&self) -> BoxFuture<'_, Result<Vec<MediaDevice>, CameraError>> {
+            Box::pin(async {
+                let devices = media_devices().ok_or(CameraError::Unsupported)?;
+                let raw = enumerate(&devices).await.map_err(|error| {
+                    let (name, message) = dom_error_parts(&error);
+                    camera_error(&name, &message, None)
+                })?;
+                Ok(map_devices(&raw, MediaDeviceKind::VideoInput))
+            })
+        }
+
+        fn start(
+            &self,
+            device_id: Option<String>,
+            sink: VideoFrameSink,
+        ) -> BoxFuture<'_, Result<CaptureHandle, CameraError>> {
+            Box::pin(async move {
+                let failed = |error: JsValue| {
+                    let (name, message) = dom_error_parts(&error);
+                    camera_error(&name, &message, device_id.as_deref())
+                };
+                let devices = media_devices().ok_or(CameraError::Unsupported)?;
+                let request = camera_constraints(device_id.as_deref());
+                let stream = get_user_media(&devices, &request).await.map_err(failed)?;
+                let tracks: Vec<_> = stream
+                    .get_video_tracks()
+                    .iter()
+                    .filter_map(|track| track.dyn_into().ok())
+                    .collect();
+                let Some(track) = tracks.first() else {
+                    return Err(CameraError::NotFound {
+                        device_id: device_id.unwrap_or_else(|| "default".to_owned()),
+                    });
+                };
+                match pump_video(track, sink) {
+                    Ok(stop) => Ok(capture_handle(tracks, vec![stop])),
+                    Err(error) => {
+                        drop(capture_handle(tracks, Vec::new()));
+                        Err(failed(error))
+                    }
+                }
+            })
+        }
+    }
+}
