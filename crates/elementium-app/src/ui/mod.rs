@@ -6,6 +6,7 @@ pub mod call_bar;
 pub mod composer;
 pub mod focus;
 pub mod layout;
+pub mod logo;
 pub mod panel;
 pub mod passphrase;
 pub mod recovery;
