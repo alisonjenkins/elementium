@@ -63,7 +63,11 @@ clean_one() {
 
   [ -d "$wt/target" ] || $remove_worktree || return 0
   local kib=0
-  [ -d "$wt/target" ] && kib=$(du -sk "$wt/target" | cut -f1)
+  if $remove_worktree; then
+    kib=$(du -sk "$wt" | cut -f1)
+  elif [ -d "$wt/target" ]; then
+    kib=$(du -sk "$wt/target" | cut -f1)
+  fi
   if $dry_run; then
     echo "would clean ($((kib / 1024)) MiB): $wt"
   else
@@ -91,4 +95,4 @@ done < <(git -C "$main" worktree list --porcelain; echo)
 if $remove_worktree && ! $dry_run; then
   git -C "$main" worktree prune
 fi
-echo "$cleaned worktree(s), $((freed_kib / 1024 / 1024)) GiB $($dry_run && echo 'would be ')freed"
+echo "$cleaned worktree(s), $((freed_kib / 1024)) MiB $($dry_run && echo 'would be ')freed"
