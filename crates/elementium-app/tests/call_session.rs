@@ -22,8 +22,8 @@ use elementium_matrixrtc::sfu_grant::{
 };
 use elementium_platform::BoxFuture;
 use elementium_platform::call_media::{
-    CallMediaBackend, CallMediaCaps, ConnectError, FrameKey, MediaSession, ParticipantId,
-    SessionError, SfuGrant, TrackId, TrackKind, TransportStats,
+    CallMediaBackend, CallMediaCaps, ConnectError, FrameKey, FrameSlot, MediaSession,
+    ParticipantId, SessionError, SfuGrant, TrackId, TrackKind, TransportStats,
 };
 use elementium_platform::fake::FakeCallMedia;
 
@@ -243,6 +243,32 @@ async fn join_reaches_connected_and_publishes_the_requested_tracks() {
     assert!(report.publish_failed.is_empty());
     assert_eq!(session.published(), report.published.as_slice());
     assert_eq!(rig.log.calls(), ["send_join", "grant", "connect"]);
+}
+
+#[tokio::test]
+async fn our_camera_shows_from_its_local_preview_when_the_transport_has_no_slot_for_it() {
+    let (session, _rig) = rig();
+    let preview = FrameSlot::default();
+    let mut session = session.with_local_preview(TrackKind::Camera, preview.clone());
+    assert!(
+        session
+            .frame_slot(&TrackId("video-camera".to_owned()))
+            .is_none()
+    );
+
+    session.join(NOW).await.unwrap();
+
+    let id = |kind| {
+        session
+            .published()
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map(|(_, id)| id.clone())
+            .unwrap()
+    };
+    let camera = session.frame_slot(&id(TrackKind::Camera)).unwrap();
+    assert!(camera.is_same_slot(&preview));
+    assert!(session.frame_slot(&id(TrackKind::Microphone)).is_none());
 }
 
 #[tokio::test]

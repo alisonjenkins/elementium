@@ -36,10 +36,10 @@ use elementium_matrixrtc::sfu_grant::delegated::DelegatedGrant;
 use elementium_matrixrtc::sfu_grant::legacy::LegacyGrant;
 use elementium_matrixrtc::sfu_grant::select::SelectingGrant;
 use elementium_matrixrtc::transports;
-use elementium_platform::call_media::{ParticipantId, TrackKind};
+use elementium_platform::call_media::{FrameSlot, ParticipantId, TrackKind};
 use elementium_platform::capture::{AudioFrameSink, VideoFrameSink};
 use elementium_platform::{BoxFuture, Traced};
-use elementium_types::CorrelationId;
+use elementium_types::{CorrelationId, VideoFrame};
 use elementium_webrtc::LiveKitCallMedia;
 use futures_channel::mpsc::UnboundedReceiver;
 
@@ -235,7 +235,14 @@ fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> O
         }
     };
     let audio_sink: AudioFrameSink = pipeline.audio_sink();
-    let video_sink: VideoFrameSink = pipeline.video_sink();
+    let camera_preview = FrameSlot::default();
+    let video_sink: VideoFrameSink = {
+        let (encode, preview) = (pipeline.video_sink(), camera_preview.clone());
+        Arc::new(move |frame: VideoFrame| {
+            preview.put(frame.clone());
+            encode(frame);
+        })
+    };
     let screen_sink: VideoFrameSink = pipeline.screen_sink();
     let screen_audio_sink: AudioFrameSink = pipeline.screen_audio_sink();
     let screen_backends = screen::backends(&id);
@@ -252,7 +259,8 @@ fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> O
                 publish: vec![TrackKind::Camera, TrackKind::Microphone],
                 reconnect: ReconnectPolicy::default(),
             },
-        ),
+        )
+        .with_local_preview(TrackKind::Camera, camera_preview),
         controls: CallControls::new(
             Traced::new(CallAudio::from_env(), id.clone()),
             Traced::new(CallCamera::from_env(), id),

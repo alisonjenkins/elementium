@@ -193,6 +193,9 @@ pub struct CallSession<M, G, S> {
     /// Latest key per participant and index, kept so a later media session can be given them.
     frame_keys: Mutex<Vec<StoredKey>>,
     leave_failures: Vec<LeaveFailure>,
+    /// Where our own captured pictures are shown, per published kind. The transport only has
+    /// slots for what it decodes, so without one our tracks have no picture.
+    local_previews: Vec<(TrackKind, FrameSlot)>,
 }
 
 impl<M, G, S> CallSession<M, G, S>
@@ -220,7 +223,16 @@ where
             republish_failed: Vec::new(),
             frame_keys: Mutex::new(Vec::new()),
             leave_failures: Vec::new(),
+            local_previews: Vec::new(),
         }
+    }
+
+    /// Show our published `kind` track from `slot`, which the capture side fills.
+    #[must_use]
+    pub fn with_local_preview(mut self, kind: TrackKind, slot: FrameSlot) -> Self {
+        self.local_previews.retain(|(k, _)| *k != kind);
+        self.local_previews.push((kind, slot));
+        self
     }
 
     /// The correlation id every span and event of this call carries.
@@ -252,11 +264,19 @@ where
         &self.subscribed
     }
 
-    /// Where the decoded frames of video track `track_id` arrive; `None` without a media
-    /// session or when the transport shows no frames for that track.
+    /// Where the frames of video track `track_id` arrive: the local preview for one of our
+    /// published tracks that has one, else the transport's decoded frames. `None` without a
+    /// media session or when neither shows frames for that track.
     #[must_use]
     pub fn frame_slot(&self, track_id: &TrackId) -> Option<FrameSlot> {
-        self.media.as_ref()?.frame_slot(track_id)
+        let media = self.media.as_ref()?;
+        let preview = self
+            .published
+            .iter()
+            .find(|(_, id)| id == track_id)
+            .and_then(|(kind, _)| self.local_previews.iter().find(|(k, _)| k == kind))
+            .map(|(_, slot)| slot.clone());
+        preview.or_else(|| media.frame_slot(track_id))
     }
 
     /// Where encoded frames of our tracks are written; `None` without a media session.
