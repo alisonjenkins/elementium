@@ -333,7 +333,7 @@ US2 checks; share says "audio unavailable" where the browser supplies none.
 - [x] T139 [P] [US4] Test that the web `SecretStore` refuses to unlock with a wrong passphrase and reports which failure occurred, in crates/elementium-web/tests/secret_store.rs (wasm-bindgen-test)
 - [ ] T140 [P] [US4] Test that a frame encrypted by the web E2EE path decrypts with `elementium-e2ee`, and the other way round, in crates/elementium-web/tests/e2ee_framing.rs (wasm-bindgen-test)
 - [x] T141 [P] [US4] Test that the web tracing layer writes to the console and the diagnostics buffer after redaction, and that export produces a download, in crates/elementium-web/tests/tracing_web.rs
-- [ ] T142 [P] [US4] Test that `RTCPeerConnection.getStats()` reports map to the media-health fields, in crates/elementium-web/tests/media_health.rs
+- [x] T142 [P] [US4] Test that `RTCPeerConnection.getStats()` reports map to the media-health fields, in crates/elementium-web/tests/media_health.rs
 
 ### Implementation for User Story 4
 
@@ -342,7 +342,7 @@ US2 checks; share says "audio unavailable" where the browser supplies none.
 - [ ] T145 [P] [US4] Implement `AudioDevices` and `CameraBackend` over `getUserMedia` in crates/elementium-web/src/devices.rs
 - [ ] T146 [P] [US4] Implement `ScreenCaptureBackend` and `ShareAudioBackend` over `getDisplayMedia`, reporting no audio in caps where the browser supplies none, in crates/elementium-web/src/screen.rs
 - [ ] T147 [US4] Implement `CallMediaBackend` over `RTCPeerConnection` with LiveKit signalling on a browser WebSocket, using the shared `livekit-protocol` types, in crates/elementium-web/src/call_media.rs
-- [ ] T148 [US4] Map `getStats()` to the media-health fields in crates/elementium-web/src/stats.rs
+- [x] T148 [US4] Map `getStats()` to the media-health fields in crates/elementium-web/src/stats.rs
 - [ ] T149 [US4] Implement frame E2EE through `RTCRtpScriptTransform`, falling back to `createEncodedStreams`, with the `elementium-e2ee` framing, in crates/elementium-web/src/e2ee.rs and its worker crates/elementium-web/src/e2ee_worker.rs
 - [ ] T150 [US4] Add the wasm32 arm to `PlatformBackends` in crates/elementium-app/src/platform.rs
 - [x] T151 [US4] Add the browser tracing layer (research R13 candidate, checked first) and the export-as-download in crates/elementium-web/src/tracing_layer.rs and crates/elementium-web/src/download.rs
