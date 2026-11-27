@@ -224,4 +224,70 @@ mod tests {
         }
         assert!((beam_pulse(0.0) - beam_pulse(1.0)).abs() > 0.05);
     }
+
+    #[test]
+    fn a_point_outside_the_volume_on_one_axis_is_not_contained() {
+        for point in [
+            Vec3::new(VOLUME.max.x + 1.0, 0.0, -3.0),
+            Vec3::new(0.0, VOLUME.max.y + 1.0, -3.0),
+            Vec3::new(0.0, 0.0, VOLUME.max.z + 1.0),
+            Vec3::new(VOLUME.min.x - 1.0, 0.0, -3.0),
+            Vec3::new(0.0, VOLUME.min.y - 1.0, -3.0),
+            Vec3::new(0.0, 0.0, VOLUME.min.z - 1.0),
+        ] {
+            assert!(!VOLUME.contains(point), "{point}");
+        }
+    }
+
+    #[test]
+    fn photons_spread_across_the_volume_and_in_phase() {
+        let size = VOLUME.size();
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_phase = 0.0_f32;
+        for seed in 0..500 {
+            let photon = Photon::from_seed(seed);
+            min_x = min_x.min(photon.origin.x);
+            max_x = max_x.max(photon.origin.x);
+            max_phase = max_phase.max(photon.phase);
+        }
+        assert!(
+            min_x < 0.25f32.mul_add(size.x, VOLUME.min.x),
+            "min_x {min_x}"
+        );
+        assert!(
+            max_x > (-0.25f32).mul_add(size.x, VOLUME.max.x),
+            "max_x {max_x}"
+        );
+        assert!(max_phase > 5.0, "max_phase {max_phase}");
+    }
+
+    #[test]
+    fn the_prism_starts_at_the_identity_rotation() {
+        let angle = prism_rotation(0.0).angle_between(Quat::IDENTITY);
+        assert!(angle < 1e-5, "angle {angle}");
+    }
+
+    #[test]
+    fn the_beam_pulse_starts_at_one() {
+        let pulse = beam_pulse(0.0);
+        assert!((pulse - 1.0).abs() < 1e-6, "pulse {pulse}");
+    }
+
+    #[test]
+    fn hash01_matches_pinned_values_and_salts_differ() {
+        const GOLDEN: [(u32, u32, f32); 3] = [
+            (1, 1, 0.988_472_4),
+            (42, 7, 0.898_283_4),
+            (123_456, 3, 0.410_965_4),
+        ];
+        for (seed, salt, expected) in GOLDEN {
+            let actual = hash01(seed, salt);
+            assert!(
+                (actual - expected).abs() < 1e-6,
+                "({seed}, {salt}): {actual} != {expected}"
+            );
+        }
+        assert!((hash01(1, 1) - hash01(1, 2)).abs() > 1e-7);
+    }
 }
