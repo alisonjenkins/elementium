@@ -302,6 +302,9 @@ struct TrackCounters {
     write_failures: AtomicU64,
     /// Captured while no transport was bound, so never encoded.
     skipped_unbound: AtomicU64,
+    /// Keyframe requests a receiver sent, and those a keyframe answered.
+    keyframe_asks: AtomicU64,
+    keyframe_answers: AtomicU64,
     first_encoded: OnceLock<Instant>,
 }
 
@@ -719,6 +722,12 @@ fn run_video(
         counters
             .encode_failures
             .fetch_add(out.failed, Ordering::Relaxed);
+        counters
+            .keyframe_asks
+            .store(stage.keyframe_asks, Ordering::Relaxed);
+        counters
+            .keyframe_answers
+            .store(stage.keyframe_answers, Ordering::Relaxed);
         if !out.packets.is_empty() {
             // Before the first packet of a size, so the far end is told what is coming.
             let (width, height) = stage.size;
@@ -899,8 +908,8 @@ fn video_stats(
         frames_encoded: counters.encoded.load(Ordering::Relaxed),
         frames_dropped_pacer: queue.dropped(),
         keyframes_encoded: counters.keyframes.load(Ordering::Relaxed),
-        keyframe_requests_received: 0,
-        keyframe_requests_answered: 0,
+        keyframe_requests_received: counters.keyframe_asks.load(Ordering::Relaxed),
+        keyframe_requests_answered: counters.keyframe_answers.load(Ordering::Relaxed),
         bitrate_target_kbps: profile.bitrate_kbps,
         bitrate_actual_kbps,
         encrypt_failures: 0,
@@ -1317,6 +1326,37 @@ mod tests {
         assert!(
             answered < Duration::from_millis(200),
             "answered after {answered:?}"
+        );
+    }
+
+    /// The screen line of what `pipeline` reports.
+    fn screen_stats(pipeline: &MediaPipeline) -> OutboundVideoStats {
+        let mut stats = TransportStats::default();
+        pipeline.add_stats(&mut stats);
+        stats
+            .outbound_video
+            .into_iter()
+            .find(|line| line.track == VideoTrackSource::Screen)
+            .unwrap()
+    }
+
+    #[test]
+    fn the_stats_count_keyframe_requests_and_their_answers() {
+        let (pipeline, recorder) = one_picture(TrackKind::Screen);
+        std::thread::sleep(MIN_KEYFRAME_GAP + Duration::from_millis(100));
+        recorder.keyframe_wanted.store(true, Ordering::Relaxed);
+        let asked = Instant::now();
+        while screen_stats(&pipeline).keyframe_requests_answered == 0 {
+            assert!(asked.elapsed() < Duration::from_secs(5), "never answered");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let line = screen_stats(&pipeline);
+        assert_eq!(
+            (
+                line.keyframe_requests_received,
+                line.keyframe_requests_answered
+            ),
+            (1, 1)
         );
     }
 
