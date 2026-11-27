@@ -16,7 +16,7 @@
 //! 1760 Hz arrives. It cannot test the platform's own per-application filter, which is the
 //! `PipeWire` backend's (quickstart section 6).
 //!
-//! For A/V sync, every 20th picture is a white flash, and the audio carries a 100 ms 1320 Hz
+//! For A/V sync, one picture every 2 s is a white flash, and the audio carries a 100 ms 1320 Hz
 //! beep that starts within one audio frame (20 ms) of that picture being handed to the encoder.
 //! A receiver that measures the flash and the beep at its own end therefore reads the sync the
 //! pipeline delivered, to within that 20 ms.
@@ -89,9 +89,9 @@ mod synthetic {
     const FIELD: [u8; 4] = [20, 40, 160, 255];
     const BAR_COLOUR: [u8; 4] = [255, 220, 0, 255];
     const FLASH_COLOUR: [u8; 4] = [255, 255, 255, 255];
-    /// Every this many pictures one is a white flash: 2 s at 10 fps, so a receiver can pair
-    /// each flash with its beep even when they are a second apart.
-    const FLASH_EVERY: u32 = 20;
+    /// Every this long one picture is a white flash, so a receiver can pair each flash with
+    /// its beep even when they are a second apart.
+    const FLASH_EVERY_US: u64 = 2_000_000;
 
     /// The monitor the synthetic screen offers when only monitors are asked for, and the
     /// window it offers otherwise. Both are accepted; nothing else is.
@@ -253,12 +253,17 @@ mod synthetic {
                 tracing::warn!(
                     "synthetic media: the screen is a generated pattern; no portal or screen is opened"
                 );
+                let mut last_flash: Option<u64> = None;
                 Ok(paced(
                     "screen-synthetic",
                     Duration::from_millis(1000 / FPS),
                     move |count, micros| {
-                        let flash = count % FLASH_EVERY == 0;
+                        // By the clock, not by the count: a loaded machine runs this thread late,
+                        // and a flash every N pictures would then drift from every 2 s.
+                        let period = micros / FLASH_EVERY_US;
+                        let flash = last_flash != Some(period);
                         if flash {
+                            last_flash = Some(period);
                             // Counted before the picture leaves, so the beep is never early.
                             flashes.0.fetch_add(1, Ordering::Release);
                         }
