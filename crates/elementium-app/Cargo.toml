@@ -200,3 +200,7 @@ required-features = ["fake"]
 [[test]]
 name = "share_audio_switch"
 required-features = ["fake"]
+
+[[example]]
+name = "preview_chat"
+required-features = ["fake"]

@@ -1,0 +1,135 @@
+//! The signed-in screens over the client fake, for looking at the chat's look without a
+//! homeserver: signs in, opens the first room and stays there.
+//!
+//! `cargo run -p elementium-app --example preview_chat --features fake`
+
+use std::sync::Arc;
+
+use bevy::prelude::*;
+use elementium_app::client_bridge::{
+    AuthState, ClientHandle, OpenRoomRequested, RoomsState, SignInRequested,
+};
+use elementium_app::client_port::{FakePort, Password, PasswordSignIn};
+use elementium_app::{assembly, platform};
+use elementium_client::fake::FakeClient;
+use elementium_client::{
+    Decryption, EventItem, EventRef, ItemBody, ItemContent, Membership, RoomSummary, SendState,
+    Sender, TimelineItem, UnreadCounts,
+};
+
+const USER: &str = "@preview:example.org";
+const PASSWORD: &str = "preview";
+
+/// A minute apart, from a fixed start, so the preview looks the same every run.
+const START_MS: u64 = 1_700_000_000_000;
+const MINUTE_MS: u64 = 60_000;
+
+fn room(id: &str, name: &str, unread: u64) -> RoomSummary {
+    RoomSummary {
+        room_id: id.to_owned(),
+        display_name: name.to_owned(),
+        encrypted: true,
+        unread: UnreadCounts {
+            notifications: unread,
+            highlights: 0,
+        },
+        membership: Membership::Joined,
+    }
+}
+
+fn message(index: u64, from: &str, body: &str) -> TimelineItem {
+    TimelineItem {
+        id: index.to_string(),
+        body: ItemBody::Event(Box::new(EventItem {
+            event_ref: EventRef::Remote {
+                event_id: format!("$preview{index}"),
+            },
+            sender: Sender {
+                user_id: format!("@{}:example.org", from.to_lowercase()),
+                display_name: Some(from.to_owned()),
+            },
+            timestamp_ms: START_MS.saturating_add(index.saturating_mul(MINUTE_MS)),
+            content: ItemContent::Text {
+                body: body.to_owned(),
+            },
+            decryption: Decryption::Plain,
+            send_state: Some(SendState::Sent),
+        })),
+    }
+}
+
+fn conversation() -> Vec<TimelineItem> {
+    [
+        ("Ada", "Morning! Is the new build up yet?"),
+        ("Grace", "Yes, it went out an hour ago."),
+        ("Ada", "Nice. The panels look much better with the glass."),
+        (
+            "Linus",
+            "Screen sharing with audio worked first time for me, which is a pleasant surprise \
+             after last week.",
+        ),
+        ("Grace", "Shall we try a call later?"),
+        ("Ada", "Sounds good, after lunch."),
+    ]
+    .into_iter()
+    .zip(1_u64..)
+    .map(|((from, body), index)| message(index, from, body))
+    .collect()
+}
+
+fn client() -> FakeClient {
+    FakeClient::new()
+        .with_account(USER, PASSWORD)
+        .with_room(room("!general:example.org", "General", 0), conversation())
+        .with_room(room("!design:example.org", "Design", 4), vec![])
+        .with_room(room("!releases:example.org", "Releases", 0), vec![])
+        .with_room(room("!random:example.org", "Random", 12), vec![])
+        .with_room(room("!calls:example.org", "Call testing", 0), vec![])
+}
+
+fn sign_in(mut requests: MessageWriter<SignInRequested>) {
+    requests.write(SignInRequested(PasswordSignIn {
+        homeserver: "https://example.org".to_owned(),
+        username: USER.to_owned(),
+        password: Password::new(PASSWORD.to_owned()),
+    }));
+}
+
+/// Open the first room once the list arrives.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn open_first_room(
+    auth: Res<AuthState>,
+    rooms: Res<RoomsState>,
+    mut opened: Local<bool>,
+    mut requests: MessageWriter<OpenRoomRequested>,
+) {
+    if *opened || !matches!(*auth, AuthState::SignedIn(_)) {
+        return;
+    }
+    let Some(first) = rooms.rooms.first() else {
+        return;
+    };
+    requests.write(OpenRoomRequested {
+        room_id: first.room_id.clone(),
+    });
+    *opened = true;
+}
+
+fn main() -> AppExit {
+    let logging = platform::init_logging();
+    let mut app = App::new();
+    app.add_plugins(platform::default_plugins(&logging));
+    assembly::add_call_plugins(&mut app);
+    assembly::build(
+        &mut app,
+        ClientHandle::new(Arc::new(FakePort::new(client()))),
+        logging.diagnostics(),
+        logging.call_lines(),
+    );
+    app.add_systems(Startup, sign_in)
+        .add_systems(Update, open_first_room);
+    let exit = app.run();
+    drop(logging);
+    exit
+}
