@@ -4628,10 +4628,15 @@ dependencies = [
  "getrandom 0.2.17",
  "idb",
  "js-sys",
+ "regex",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
+ "tracing-web",
  "uuid",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
  "zeroize",
@@ -13002,6 +13007,19 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "tracing-web"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ad1b385bc34748a00827cfaf5862756937e6738d6df2c9921a1a01ee39fd9bdb"
+dependencies = [
+ "js-sys",
+ "tracing-core",
+ "tracing-subscriber",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
