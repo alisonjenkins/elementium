@@ -16,7 +16,7 @@ use tracing::Instrument;
 use elementium_types::{CorrelationId, IceCandidate, SdpType, SessionDescription};
 use elementium_webrtc::engine::{IceServerConfig, WebRtcEngine};
 use elementium_webrtc::peer_connection;
-use elementium_webrtc::{PcEvent, VideoPipeline, start_audio_playback};
+use elementium_webrtc::{PcEvent, VideoPipeline, start_audio_playback_with_diagnostics};
 
 use super::media_devices::MediaState;
 use super::{IpcErr, IpcErrCoded, LockExt};
@@ -1087,7 +1087,8 @@ async fn forward_events(state: &WebRtcState, app: &AppHandle, pc_id: &str) {
             // than propagated, so there is no error here to handle. It used to return a
             // `Result` that was always `Ok`, which taught this call site to write a branch
             // that could never run.
-            start_audio_playback(audio_rx, pc_id.to_string(), player);
+            let diagnostics = handle.lock().ok().map(|pc| Arc::clone(&pc.diagnostics));
+            start_audio_playback_with_diagnostics(audio_rx, pc_id.to_string(), player, diagnostics);
         }
         None => {
             tracing::error!(

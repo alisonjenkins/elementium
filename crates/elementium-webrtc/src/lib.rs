@@ -7,7 +7,10 @@ pub mod peer_connection;
 pub mod stun;
 pub mod video_pipeline;
 
-pub use audio_pipeline::start_playback as start_audio_playback;
+pub use audio_pipeline::{
+    start_playback as start_audio_playback,
+    start_playback_with_diagnostics as start_audio_playback_with_diagnostics,
+};
 pub use e2ee_io::EncryptionPolicy;
 pub use engine::{IoCommand, LiveKitCallMedia, LiveKitMediaSession, VideoFrameBuffer, WebRtcEngine};
 pub use error::WebRtcError;

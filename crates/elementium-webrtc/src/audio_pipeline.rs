@@ -7,6 +7,7 @@
 //! with the real capture implementation.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use tokio::sync::mpsc;
 
@@ -15,6 +16,121 @@ use elementium_media::audio_playback::AudioSink;
 use elementium_types::PlaintextMedia;
 
 use crate::peer_connection::PcEvent;
+use crate::video_pipeline::{LinkHealth, PcDiagnostics, bump_optional};
+
+/// What one outbound audio track has done, cumulative. Counters nothing feeds are `None`,
+/// not zero, for the same reason as in the video snapshot.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OutboundAudioSnapshot {
+    pub frames_captured: Option<u64>,
+    pub frames_encoded: Option<u64>,
+    pub encrypt_failures: u64,
+    pub write_failures: u64,
+    /// `microphone` or `screen_audio`.
+    pub source: Option<String>,
+    /// Capture buffer full, samples lost. `None` until a capture path reports.
+    pub capture_overruns: Option<u64>,
+    /// Loss and round trip from the SFU's receiver reports.
+    pub link: LinkHealth,
+}
+
+/// Counters for one outbound audio track, shared between capture, encode, transport and the
+/// reporter.
+#[derive(Default)]
+pub struct OutboundAudioCounters {
+    inner: Mutex<OutboundAudioSnapshot>,
+}
+
+impl OutboundAudioCounters {
+    fn with(&self, f: impl FnOnce(&mut OutboundAudioSnapshot)) {
+        if let Ok(mut g) = self.inner.lock() {
+            f(&mut g);
+        }
+    }
+
+    pub fn record_captured(&self) {
+        self.with(|s| bump_optional(&mut s.frames_captured));
+    }
+
+    pub fn record_encoded(&self) {
+        self.with(|s| bump_optional(&mut s.frames_encoded));
+    }
+
+    pub fn record_encrypt_failure(&self) {
+        self.with(|s| s.encrypt_failures = s.encrypt_failures.saturating_add(1));
+    }
+
+    pub fn record_write_failure(&self) {
+        self.with(|s| s.write_failures = s.write_failures.saturating_add(1));
+    }
+
+    /// The capture buffer was full and samples were lost.
+    pub fn record_capture_overrun(&self) {
+        self.with(|s| bump_optional(&mut s.capture_overruns));
+    }
+
+    pub fn set_source(&self, source: &str) {
+        self.with(|s| s.source = Some(source.to_owned()));
+    }
+
+    /// The SFU's latest receiver report for this track.
+    pub fn set_link(&self, link: LinkHealth) {
+        self.with(|s| s.link = link);
+    }
+
+    #[must_use]
+    pub fn snapshot(&self) -> OutboundAudioSnapshot {
+        self.inner.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+}
+
+/// What one inbound audio track has been through, cumulative.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct InboundAudioSnapshot {
+    pub frames_received: u64,
+    pub frames_decoded: u64,
+    /// Playback ran dry. `None` until a playback path reports.
+    pub playout_underruns: Option<u64>,
+    /// Jitter and loss from our own receiver reports for this track.
+    pub link: LinkHealth,
+}
+
+/// Counters for one inbound audio track (one `mid`).
+#[derive(Default)]
+pub struct InboundAudioCounters {
+    inner: Mutex<InboundAudioSnapshot>,
+}
+
+impl InboundAudioCounters {
+    fn with(&self, f: impl FnOnce(&mut InboundAudioSnapshot)) {
+        if let Ok(mut g) = self.inner.lock() {
+            f(&mut g);
+        }
+    }
+
+    pub fn record_received(&self) {
+        self.with(|s| s.frames_received = s.frames_received.saturating_add(1));
+    }
+
+    pub fn record_decoded(&self) {
+        self.with(|s| s.frames_decoded = s.frames_decoded.saturating_add(1));
+    }
+
+    /// Playback needed samples and had none.
+    pub fn record_playout_underrun(&self) {
+        self.with(|s| bump_optional(&mut s.playout_underruns));
+    }
+
+    /// The receive path's latest numbers for this track.
+    pub fn set_link(&self, link: LinkHealth) {
+        self.with(|s| s.link = link);
+    }
+
+    #[must_use]
+    pub fn snapshot(&self) -> InboundAudioSnapshot {
+        self.inner.lock().map(|g| *g).unwrap_or_default()
+    }
+}
 
 /// Whether these bytes really are an Opus packet, checked before decoding them.
 ///
@@ -73,7 +189,18 @@ fn is_decodable_opus(
 /// there is no `Err` this function can ever produce. A `Result` that is always `Ok` taught
 /// every caller to write error handling that could never run; see
 /// `specs/BACKLOG-2026-08-09-errors.md` X4.
-pub fn start_playback(mut event_rx: mpsc::Receiver<PcEvent>, pc_id: String, player: AudioSink) {
+pub fn start_playback(event_rx: mpsc::Receiver<PcEvent>, pc_id: String, player: AudioSink) {
+    start_playback_with_diagnostics(event_rx, pc_id, player, None);
+}
+
+/// [`start_playback`], counting what it receives and decodes into `diagnostics` so the
+/// call-diagnostics line can show where inbound audio is lost.
+pub fn start_playback_with_diagnostics(
+    mut event_rx: mpsc::Receiver<PcEvent>,
+    pc_id: String,
+    player: AudioSink,
+    diagnostics: Option<Arc<PcDiagnostics>>,
+) {
     std::thread::spawn(move || {
         // AudioSink::play() resamples/remixes to the device's actual negotiated
         // rate/channels internally, so the decoder can stay fixed at Opus's native
@@ -118,6 +245,10 @@ pub fn start_playback(mut event_rx: mpsc::Receiver<PcEvent>, pc_id: String, play
             else {
                 continue;
             };
+            let counters = diagnostics.as_ref().map(|d| d.inbound_audio(&mid));
+            if let Some(c) = &counters {
+                c.record_received();
+            }
             {
                 let is_new_track = seen_mids.insert(mid.clone());
                 if is_new_track {
@@ -166,6 +297,9 @@ pub fn start_playback(mut event_rx: mpsc::Receiver<PcEvent>, pc_id: String, play
                 match decoder.decode(&opus_packet, 960) {
                     Ok(decoded_frame) => {
                         decoded_count = decoded_count.saturating_add(1);
+                        if let Some(c) = &counters {
+                            c.record_decoded();
+                        }
                         // Logged on the very first frame per mid (so short test calls
                         // still produce evidence) and then every 20th -- includes peak
                         // amplitude so silent/garbage decodes are visible without
