@@ -13,7 +13,9 @@
 use std::collections::BTreeMap;
 
 use elementium_matrixrtc::keys::EVENT_TYPE;
-use elementium_matrixrtc::to_device::{ToDeviceError, ToDeviceMessage, ToDevicePort};
+use elementium_matrixrtc::to_device::{
+    ReceivedToDevice, ToDeviceError, ToDeviceMessage, ToDevicePort,
+};
 use futures_channel::mpsc::{UnboundedReceiver, unbounded};
 use matrix_sdk::Client;
 use matrix_sdk::deserialized_responses::EncryptionInfo;
@@ -73,26 +75,6 @@ impl ToDevicePort for ClientToDevice {
             return Err(refused("the device is unknown or could not be reached"));
         }
         Ok(())
-    }
-}
-
-/// One decrypted call key event. `user_id` and `device_id` are the Olm-authenticated sender.
-pub struct ReceivedToDevice {
-    pub event_type: String,
-    pub user_id: String,
-    pub device_id: String,
-    /// Holds a key. Never printed by `Debug`.
-    pub content: Value,
-}
-
-impl std::fmt::Debug for ReceivedToDevice {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ReceivedToDevice")
-            .field("event_type", &self.event_type)
-            .field("user_id", &self.user_id)
-            .field("device_id", &self.device_id)
-            .field("content", &"<redacted>")
-            .finish()
     }
 }
 

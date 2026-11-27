@@ -53,7 +53,7 @@ pub use timeline::{
     map_trust, map_utd_reason,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use to_device::{CallKeyFeed, ClientToDevice, ReceivedToDevice};
+pub use to_device::{CallKeyFeed, ClientToDevice};
 pub use verification::{IncomingRequests, StateStream, VerificationHandle, VerificationState};
 
 /// Where the client keeps its state.
