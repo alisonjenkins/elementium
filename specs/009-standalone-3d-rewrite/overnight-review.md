@@ -52,7 +52,7 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 | Web stats (T148) | The output types are redefined in elementium-web, named after elementium-platform's. Not yet fed from a real `RTCPeerConnection` (T147) |
 | Web E2EE (T140) | The browser encrypts frames with `elementium-e2ee` itself, compiled to wasm32, not WebCrypto. One framing implementation for both, and WebCrypto is async, which a per-frame transform can't use |
 | Web E2EE (T140) | `elementium-e2ee` now uses `web_time::Instant` (std on native) and aes-gcm without default features. No framing or crypto change; its 55 tests pass |
-| Web E2EE (T140) | `rand = "0.8"` in `elementium-e2ee` is unused. While it stays, the crate alone does not build for wasm32; it does through `elementium-web`. Removing it fixes that |
+| Web E2EE (T140) | The unused `rand` was removed from `elementium-e2ee`, and `elementium-types` enables uuid's `js` feature on wasm32 (merge c419a58). Both crates now build alone for wasm32 |
 | Web E2EE (T140) | The interop tests run in headless Chromium only. The transform and worker wiring (rest of T149) is not done |
 | Web tracing (T141) | The test plants a token, `Bearer`, a password and a passphrase. No message body is planted: keeping bodies out of logs rests on not logging them |
 | Web E2EE transform (T149) | Script transform first, then `createEncodedStreams`, else an Unsupported error. Detected by feature. A frame that fails to encrypt or decrypt is dropped and counted |
