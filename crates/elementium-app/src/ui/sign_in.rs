@@ -18,6 +18,7 @@ use bevy::text::EditableText;
 use crate::client_bridge::{AuthState, SignInRequested, SsoSignInRequested};
 use crate::client_port::{Password, PasswordSignIn, SsoSignIn};
 use crate::ui::focus::{FocusSet, UiFocus};
+use crate::ui::passphrase::vault_open;
 
 pub use view::SignInViewPlugin;
 
@@ -120,7 +121,8 @@ impl Plugin for SignInPlugin {
                     submit_sso,
                 )
                     .chain()
-                    .after(FocusSet),
+                    .after(FocusSet)
+                    .run_if(vault_open),
             );
     }
 }
