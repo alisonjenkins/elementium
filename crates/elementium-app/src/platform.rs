@@ -314,7 +314,7 @@ impl Executor {
     /// Never fails in the browser; the signature matches the native one.
     #[cfg(target_arch = "wasm32")]
     #[allow(clippy::unnecessary_wraps)]
-    pub fn new() -> std::io::Result<Self> {
+    pub const fn new() -> std::io::Result<Self> {
         Ok(Self {})
     }
 
@@ -435,6 +435,13 @@ impl Drop for Executor {
 ///
 /// The browser build cannot probe synchronously; it reports [`GpuProbe::Unchecked`].
 #[must_use]
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::missing_const_for_fn,
+        reason = "the native body probes the adapter, so only the browser body is const-able"
+    )
+)]
 pub fn probe_gpu() -> GpuProbe {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -476,6 +483,13 @@ pub fn create_private_file(path: &std::path::Path) -> std::io::Result<std::fs::F
 /// Where "Save diagnostics" writes by default, or `None` where the target has no file system
 /// to write to (the browser build downloads instead).
 #[must_use]
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::missing_const_for_fn,
+        reason = "the native body reads the data directory, so only the browser body is const-able"
+    )
+)]
 pub fn default_diagnostics_dir() -> Option<std::path::PathBuf> {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -504,6 +518,13 @@ impl Logging {
     /// The recent redacted log lines, for "Save diagnostics". `None` when the app runs on
     /// Bevy's own logger, which keeps no buffer.
     #[must_use]
+    #[cfg_attr(
+        target_arch = "wasm32",
+        allow(
+            clippy::missing_const_for_fn,
+            reason = "the native body clones the buffer, so only the browser body is const-able"
+        )
+    )]
     pub fn diagnostics(&self) -> Option<crate::diagnostics_buffer::DiagnosticsBuffer> {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -523,6 +544,13 @@ impl Logging {
 /// If it cannot be set up the app runs with Bevy's own logger, which is a degraded state,
 /// not a reason to refuse to start. The browser build always uses Bevy's logger.
 #[must_use]
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::missing_const_for_fn,
+        reason = "the native body sets up tracing, so only the browser body is const-able"
+    )
+)]
 pub fn init_logging() -> Logging {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -604,6 +632,13 @@ pub struct DialogCommand {
 /// The commands to try, in order, to show `title` and `body` in a dialog window. Empty where
 /// this target has none, which leaves the terminal and the log as the only places to say it.
 #[must_use]
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::missing_const_for_fn,
+        reason = "the Linux body allocates, so only the other bodies are const-able"
+    )
+)]
 pub fn dialog_commands(title: &str, body: &str) -> Vec<DialogCommand> {
     #[cfg(target_os = "linux")]
     {
@@ -706,6 +741,13 @@ pub fn default_store_location() -> Option<elementium_client::StoreLocation> {
 /// The file that keeps the signed-in account's non-secret metadata, or `None` where the
 /// target has no file system to keep it in.
 #[must_use]
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::missing_const_for_fn,
+        reason = "the native body reads the data directory, so only the browser body is const-able"
+    )
+)]
 pub fn default_session_meta_path() -> Option<std::path::PathBuf> {
     #[cfg(not(target_arch = "wasm32"))]
     {
