@@ -18,6 +18,7 @@ pub mod room_list;
 pub mod save_diagnostics;
 pub mod sign_in;
 pub mod startup_error;
+pub mod style;
 pub mod timeline;
 pub mod verification;
 pub mod wheel_scroll;
