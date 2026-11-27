@@ -214,7 +214,7 @@ mod browser {
         map_devices, microphone_constraints,
     };
     use crate::browser_pump::{
-        capture_handle, dom_error_parts, play_audio, pump_audio, pump_video,
+        capture_handle, dom_error_parts, play_audio, pump_audio, pump_video, track_channels,
     };
     use crate::constraints::{Constraint, StreamRequest};
 
@@ -393,22 +393,6 @@ mod browser {
             .call1(context, &JsValue::from_str(id))?
             .dyn_into()?;
         JsFuture::from(promise).await.map(drop)
-    }
-
-    fn track_channels(track: &web_sys::MediaStreamTrack) -> u32 {
-        // Mono unless the browser says otherwise; a stereo interface reports 2.
-        Reflect::get(&track.get_settings(), &JsValue::from_str("channelCount"))
-            .ok()
-            .and_then(|value| value.as_f64())
-            .map_or(1, |count| {
-                #[allow(
-                    clippy::as_conversions,
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss
-                )]
-                let channels = count.clamp(1.0, 8.0) as u32;
-                channels
-            })
     }
 
     /// Cameras through `getUserMedia` and `enumerateDevices`.

@@ -11,6 +11,7 @@ use elementium_platform::{
     AudioFrameSink, CaptureEnd, CaptureHandle, CaptureStopError, VideoFrameSink,
 };
 use elementium_types::{AudioFrame, VideoFrame};
+use js_sys::Reflect;
 use wasm_bindgen::prelude::*;
 use web_sys::{
     AudioContext, AudioProcessingEvent, CanvasRenderingContext2d, DomException, HtmlCanvasElement,
@@ -51,6 +52,24 @@ pub fn dom_error_parts(error: &JsValue) -> (String, String) {
     }
     let message = error.as_string().unwrap_or_else(|| format!("{error:?}"));
     ("Error".to_owned(), message)
+}
+
+/// Channels `track` delivers: mono unless the browser says otherwise, at most 8.
+#[must_use]
+pub fn track_channels(track: &MediaStreamTrack) -> u32 {
+    Reflect::get(&track.get_settings(), &JsValue::from_str("channelCount"))
+        .ok()
+        .and_then(|value| value.as_f64())
+        .map_or(1, |count| {
+            // Clamped to 1..=8, so the cast cannot truncate or change sign.
+            #[allow(
+                clippy::as_conversions,
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss
+            )]
+            let channels = count.clamp(1.0, 8.0) as u32;
+            channels
+        })
 }
 
 /// A stream carrying only `track`, so a pump reads one kind of media.
