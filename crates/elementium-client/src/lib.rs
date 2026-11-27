@@ -117,6 +117,9 @@ pub(crate) async fn build_client_with_passphrase(
 ) -> Result<Client, ClientError> {
     let builder = Client::builder()
         .homeserver_url(homeserver_url)
+        // Access tokens from an OIDC homeserver expire within minutes; without this the
+        // stored refresh token is never used and a restored session ends in `M_UNKNOWN_TOKEN`.
+        .handle_refresh_tokens()
         .with_encryption_settings(encryption_settings());
     #[cfg(not(target_arch = "wasm32"))]
     let builder = builder.sqlite_store(store, passphrase);
