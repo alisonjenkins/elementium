@@ -191,9 +191,9 @@ impl AudioSink {
 /// the `AudioPlayer` again (cpal drives playback from its own internal callback thread
 /// from then on) -- this is meant to be a process-lifetime singleton, so leaking it is
 /// the correct lifecycle, not a bug.
+#[must_use]
 pub fn shared_sink() -> Option<AudioSink> {
-    static SHARED: std::sync::OnceLock<Option<AudioSink>> = std::sync::OnceLock::new();
-    SHARED
+    shared_cell()
         .get_or_init(|| match AudioPlayer::start() {
             Ok(player) => {
                 let sink = player.sink();
@@ -207,6 +207,60 @@ pub fn shared_sink() -> Option<AudioSink> {
             }
         })
         .clone()
+}
+
+fn shared_cell() -> &'static std::sync::OnceLock<Option<AudioSink>> {
+    static SHARED: std::sync::OnceLock<Option<AudioSink>> = std::sync::OnceLock::new();
+    &SHARED
+}
+
+/// Frames the null output has swallowed, process-wide. Lets a test see that audio arrived
+/// without any device being opened.
+static NULL_OUTPUT_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+/// How many frames the null output (see [`install_null_shared_sink`]) has received.
+#[must_use]
+pub fn null_output_frames() -> u64 {
+    NULL_OUTPUT_FRAMES.load(Ordering::Relaxed)
+}
+
+/// Make [`shared_sink`] a sink that discards what it is given, so no output device is ever
+/// opened. For tests that must not reach a speaker.
+///
+/// Returns `false`, and changes nothing, if `shared_sink` already started (or was already
+/// replaced): the first caller in the process decides.
+#[must_use]
+pub fn install_null_shared_sink() -> bool {
+    /// Opus's native format, as the real sink would be asked to resample from.
+    const NULL_RATE: u32 = 48_000;
+    const NULL_CHANNELS: u16 = 2;
+    /// Deep enough that the drain thread never makes a sender count a drop.
+    const NULL_QUEUE: usize = 256;
+
+    let (tx, rx) = mpsc::sync_channel::<PlayoutMessage>(NULL_QUEUE);
+    let drained = std::thread::Builder::new()
+        .name("audio-null-output".to_owned())
+        .spawn(move || {
+            while rx.recv().is_ok() {
+                NULL_OUTPUT_FRAMES.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+    if let Err(error) = drained {
+        tracing::error!(%error, "could not start the null audio output");
+        return false;
+    }
+    let sink = AudioSink {
+        sender: tx,
+        sample_rate: NULL_RATE,
+        channels: NULL_CHANNELS,
+        player_id: 0,
+        dropped_frames: Arc::new(AtomicU64::new(0)),
+    };
+    let installed = shared_cell().set(Some(sink)).is_ok();
+    if installed {
+        tracing::warn!("audio output is a null sink: nothing will be played");
+    }
+    installed
 }
 
 impl AudioPlayer {
