@@ -34,6 +34,16 @@ pub mod tracing_setup;
 #[cfg(target_arch = "wasm32")]
 pub mod tracing_setup {}
 
+/// The browser's client lives on the page's one thread; this hands the UI a `Send` handle to it.
+#[cfg(target_arch = "wasm32")]
+#[path = "web_client.rs"]
+mod web_client;
+
+/// The browser's secret store, opened on first use.
+#[cfg(target_arch = "wasm32")]
+#[path = "web_secrets.rs"]
+mod web_secrets;
+
 /// The platform back-ends the app uses, chosen once at startup.
 ///
 /// A `None` field means this target has no such back-end. Each present back-end is wrapped
@@ -132,7 +142,32 @@ fn build_backends(id: &CorrelationId, secret_passphrase: Option<String>) -> Plat
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+/// The browser has the secret store and nothing else yet.
+///
+/// Decided overnight, review: the store's passphrase comes from the builder like the Linux
+/// file fallback's, and nothing in the browser build supplies one yet. Until a prompt does,
+/// the store answers `Locked` and signing in cannot save its session.
+#[cfg(target_arch = "wasm32")]
+fn build_backends(id: &CorrelationId, secret_passphrase: Option<String>) -> PlatformBackends {
+    use elementium_platform::Traced;
+
+    let database = format!("{}-secrets", elementium_types::product::DATA_DIR_NAME);
+    PlatformBackends {
+        screen: None,
+        share_audio: None,
+        audio: None,
+        camera: None,
+        encoders: None,
+        decoders: None,
+        secrets: Some(Box::new(Traced::new(
+            web_secrets::LazyWebSecrets::new(database, secret_passphrase),
+            id.clone(),
+        ))),
+        call_media: None,
+    }
+}
+
+#[cfg(all(not(target_os = "linux"), not(target_arch = "wasm32")))]
 fn build_backends(_id: &CorrelationId, _secret_passphrase: Option<String>) -> PlatformBackends {
     PlatformBackends {
         screen: None,
@@ -680,11 +715,11 @@ mod web_fonts {
 
 /// The real Matrix client as the UI's handle, over this target's secret store.
 ///
-/// The browser build cannot hold it yet: the SDK's client is not `Send`, which Bevy's
-/// resources require, so it reports [`SetupError::BrowserNotReady`] and the app says so.
+/// The browser's client is not `Send`, which Bevy's resources require, so there it stays on
+/// the page's thread and the handle talks to it over a channel (`web_client.rs`).
 ///
 /// # Errors
-/// [`SetupError`] when the target lacks a secret store or data directory, or is the browser.
+/// [`SetupError`] when the target lacks a secret store or data directory.
 pub fn real_client_handle(
     secrets: Option<Box<dyn SecretStore>>,
 ) -> Result<crate::client_bridge::ClientHandle, crate::assembly::SetupError> {
@@ -695,8 +730,11 @@ pub fn real_client_handle(
     }
     #[cfg(target_arch = "wasm32")]
     {
-        drop(secrets);
-        Err(crate::assembly::SetupError::BrowserNotReady)
+        crate::assembly::real_port(secrets).map(|port| {
+            crate::client_bridge::ClientHandle::new(std::sync::Arc::new(
+                web_client::WebClientPort::start(port),
+            ))
+        })
     }
 }
 

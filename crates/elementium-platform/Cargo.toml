@@ -13,8 +13,13 @@ fake = []
 elementium-types = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+# The job queue and one-shot reply of `local_actor`.
+futures-channel = "0.3"
+futures-util = { workspace = true }
 
 [dev-dependencies]
+# Drives `local_actor`'s tests on one thread.
+futures-executor = "0.3"
 # Enables the `fake` feature for this crate's own integration tests.
 elementium-platform = { workspace = true, features = ["fake"] }
 tracing-subscriber = { workspace = true }

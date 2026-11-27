@@ -4429,6 +4429,7 @@ dependencies = [
  "elementium-platform",
  "elementium-screen",
  "elementium-types",
+ "elementium-web",
  "elementium-webrtc",
  "futures-channel",
  "futures-util",
@@ -4589,6 +4590,9 @@ version = "0.1.0"
 dependencies = [
  "elementium-platform",
  "elementium-types",
+ "futures-channel",
+ "futures-executor",
+ "futures-util",
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",

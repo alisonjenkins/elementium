@@ -65,6 +65,8 @@ elementium-webrtc = { workspace = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures = "0.4"
 bevy = { version = "=0.20.1", features = ["webgpu"] }
+# The browser's secret store (IndexedDB sealed under a passphrase); `platform.rs` wires it in.
+elementium-web = { path = "../elementium-web" }
 
 [features]
 # Dev loop only (R12): links Bevy as a dylib so a rebuild does not relink it. Never in
