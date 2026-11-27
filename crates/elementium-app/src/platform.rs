@@ -514,6 +514,13 @@ pub struct Logging {
     tracing: Option<tracing_setup::Tracing>,
 }
 
+// Gives the field-less browser `Logging` drop glue, so main's explicit `drop(logging)` (which
+// flushes the native log file) is not a `drop_non_drop` there.
+#[cfg(target_arch = "wasm32")]
+impl Drop for Logging {
+    fn drop(&mut self) {}
+}
+
 impl Logging {
     /// The recent redacted log lines, for "Save diagnostics". `None` when the app runs on
     /// Bevy's own logger, which keeps no buffer.
