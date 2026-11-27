@@ -20,6 +20,11 @@
 //! (an encoder that cannot keep up) drops one, and counts it. Its audio is Opus, stereo when the capture is
 //! stereo (the encoder is rebuilt if the channel count changes) and mono otherwise.
 //!
+//! Decided overnight, review: share audio in quad, 5.1 or 7.1 is folded to stereo, each
+//! speaker kept on its side, assuming `PipeWire`'s default channel order. Any other channel
+//! count is folded to mono, since a guessed order could swap the sides. The microphone stays
+//! mono.
+//!
 //! Decided overnight, review: a screen capture delivers a frame only when the screen changes,
 //! so a still window gives one picture and a receiver that missed it, or asks for a keyframe,
 //! would see nothing and a receiver's frame rate would fall to the rate the screen changes.
@@ -43,7 +48,7 @@ use elementium_codec::{
     EncoderConfig, NegotiatedEncoder, OpusEncoder, OpusEncoderConfig, VideoCodec, VideoEncoder,
     rgba_to_i420, scale_i420, scaled_dimensions,
 };
-use elementium_media::audio_capture::downmix_to_mono;
+use elementium_media::audio_capture::{downmix_to_mono, downmix_to_stereo};
 use elementium_media::audio_playback::resample_interleaved;
 use elementium_platform::CodecImpl;
 use elementium_platform::call_media::{
@@ -141,7 +146,8 @@ struct AudioProfile {
     /// Names the track in logs.
     label: &'static str,
     track: TrackKind,
-    /// Keep two channels when the capture has exactly two; otherwise fold to mono.
+    /// Send stereo when the capture is stereo or a surround layout with a known channel order
+    /// (quad, 5.1, 7.1), folded to two channels; otherwise fold to mono.
     stereo: bool,
 }
 
@@ -416,7 +422,7 @@ impl Shared {
 }
 
 /// Encodes captured audio to Opus: 48 kHz, 20 ms frames, mono or (when the profile allows and
-/// the capture is stereo) stereo.
+/// the capture is stereo or known surround) stereo.
 struct AudioStage {
     profile: AudioProfile,
     encoder: Option<OpusEncoder>,
@@ -445,11 +451,12 @@ impl AudioStage {
             packets: Vec::new(),
             failed: 0,
         };
-        let channels = if self.profile.stereo && frame.channels == 2 {
-            2
-        } else {
-            1
-        };
+        let stereo = self
+            .profile
+            .stereo
+            .then(|| downmix_to_stereo(&frame.data, frame.channels))
+            .flatten();
+        let channels = if stereo.is_some() { 2 } else { 1 };
         if self.encoder.is_none() || self.channels != channels {
             self.pending.clear();
             match OpusEncoder::with_config(OPUS_RATE, channels, OpusEncoderConfig::default()) {
@@ -468,11 +475,7 @@ impl AudioStage {
         let Some(encoder) = self.encoder.as_mut() else {
             return out;
         };
-        let samples = if channels == 1 {
-            downmix_to_mono(&frame.data, frame.channels)
-        } else {
-            frame.data.clone()
-        };
+        let samples = stereo.unwrap_or_else(|| downmix_to_mono(&frame.data, frame.channels));
         if frame.sample_rate == OPUS_RATE {
             self.pending.extend_from_slice(&samples);
         } else {
@@ -1238,6 +1241,25 @@ mod tests {
         let mut microphone = AudioStage::new(MICROPHONE_AUDIO);
         assert_eq!(microphone.push(&buffer(2)).packets.len(), 1);
         assert_eq!(microphone.channels, 1);
+    }
+
+    #[test]
+    fn surround_screen_audio_is_sent_as_stereo_and_surround_microphones_as_mono() {
+        for channels in [4, 6, 8] {
+            let mut screen = AudioStage::new(SCREEN_AUDIO);
+            assert_eq!(screen.push(&buffer(channels)).packets.len(), 1);
+            assert_eq!(screen.channels, 2, "{channels}-channel share audio");
+            let mut microphone = AudioStage::new(MICROPHONE_AUDIO);
+            assert_eq!(microphone.push(&buffer(channels)).packets.len(), 1);
+            assert_eq!(microphone.channels, 1, "{channels}-channel microphone");
+        }
+    }
+
+    #[test]
+    fn screen_audio_with_an_unknown_channel_order_is_sent_as_mono() {
+        let mut screen = AudioStage::new(SCREEN_AUDIO);
+        assert_eq!(screen.push(&buffer(3)).packets.len(), 1);
+        assert_eq!(screen.channels, 1);
     }
 
     #[test]
