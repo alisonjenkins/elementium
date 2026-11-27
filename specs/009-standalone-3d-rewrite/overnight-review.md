@@ -65,6 +65,10 @@ Agents reported these in hand-backs only. Each one is a choice you may want to c
 | Frame slots (gap 2) | The tests were written together with the code, not run red first |
 | Capture end (gap 4) | X11 treats a window the server no longer lists for 3 frames (~100 ms) as closed. A missing monitor needs the full 90-frame run, because a display change can hide it briefly |
 | Capture end (gap 4) | Only the pure decision functions are tested; the capture loops need a real X server or compositor. The legacy callback `ScreenCapturer::start` paths do not signal |
+| Web host (T152) | Missing WebGPU stops the page (no WebGL2 fallback). Missing insertable streams shows a banner that calls are unavailable, then loads the app, since chat does not need it |
+| Web host (T152) | Fonts: Noto Sans (Latin) plus Noto Sans CJK JP (kana and Han, so Han draws in Japanese forms), one weight each, ~10.6 MB, subset in flake.nix. Hangul is not covered (~3 MB more) |
+| Web host (T152) | `wasm-opt -Os --all-features`, and a new `[profile.web]` (opt-level s, thin LTO). The page hides Bevy's intentional "Using exceptions for control flow" error |
+| Web host (T152) | The app never draws in a browser yet: `real_client_handle` returns `BrowserNotReady` on wasm32 because the SDK client is not `Send`. So the canvas and the shipped fonts are untested in the app, and the 12 MB wasm size is for an app that exits early |
 
 ## 3. Known gaps
 
