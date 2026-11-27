@@ -115,6 +115,23 @@ Connected|Reconnecting --leave--> Leaving --membership removed, media released--
 Each `Joining` sub-step reports separately, so "never sent membership", "JWT refused" and
 "SFU unreachable" are three different failures in the log (constitution II).
 
+Transitions the diagram leaves open (decided overnight, review; implemented in
+`crates/elementium-app/src/call/state.rs`):
+
+- `Joining` steps: the membership and the JWT start together; the SFU connection starts
+  when the JWT arrives and cannot complete before it. The membership may land after the SFU.
+  A step reported twice, or any event that does not apply, is refused and changes nothing.
+- `Tick` is a no-op outside a waiting reconnect, never an error.
+- A `Joining` sub-step failing goes to `Failed` with a step-specific error
+  (`MembershipNotSent`, `JwtRefused`, `SfuUnreachable`); no automatic retry.
+- `Joining|Failed --leave--> Leaving` as well, so a half-made join removes its membership
+  and releases media. `Failed` cannot `join` again; it must leave first.
+- `Reconnecting{attempt}`: attempt 1 starts at once on signalling loss. After a failed
+  attempt the next waits `1 s * 2^(n-1)`, capped at 30 s. After 6 failed attempts the call
+  goes to `Failed{ReconnectGaveUp}`. Both numbers are a `ReconnectPolicy`, not fixed.
+- `Leaving` ends in `Idle` once both the membership removal and the media release have
+  reported, in either order. A failed removal is not modelled yet (open).
+
 ### Participant
 
 | Field | Notes |
