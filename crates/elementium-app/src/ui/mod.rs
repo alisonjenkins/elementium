@@ -6,6 +6,7 @@ pub mod composer;
 pub mod focus;
 pub mod layout;
 pub mod panel;
+pub mod passphrase;
 pub mod recovery;
 pub mod room_list;
 pub mod save_diagnostics;
