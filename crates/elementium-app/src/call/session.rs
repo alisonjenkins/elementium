@@ -12,8 +12,8 @@ use elementium_matrixrtc::http::HttpPort;
 use elementium_matrixrtc::membership_send::{self, JoinParams, SendError};
 use elementium_matrixrtc::sfu_grant::{GrantRequest, SfuGrantProvider};
 use elementium_platform::call_media::{
-    CallMediaBackend, FrameSlot, MediaSession, ParticipantId, SessionError, SfuGrant, TrackId,
-    TrackKind,
+    CallMediaBackend, FrameKey, FrameSlot, MediaSession, ParticipantId, SessionError, SfuGrant,
+    TrackId, TrackKind,
 };
 use elementium_types::CorrelationId;
 use thiserror::Error;
@@ -123,6 +123,20 @@ pub enum CallSessionError {
     #[error("unpublishing {track:?} failed")]
     Unpublish {
         track: TrackKind,
+        #[source]
+        source: SessionError,
+    },
+    #[error(
+        "cannot set the frame key of {participant:?} at index {index}: not connected to the SFU"
+    )]
+    KeyNotConnected {
+        participant: ParticipantId,
+        index: u8,
+    },
+    #[error("the transport refused the frame key of {participant:?} at index {index}")]
+    FrameKey {
+        participant: ParticipantId,
+        index: u8,
         #[source]
         source: SessionError,
     },
@@ -286,6 +300,30 @@ where
                 source,
             }),
         }
+    }
+
+    /// Installs the frame key `participant` uses at `index` on the media session.
+    ///
+    /// # Errors
+    /// [`CallSessionError::KeyNotConnected`] without a media session, or
+    /// [`CallSessionError::FrameKey`] when the transport refuses the key. Neither carries key
+    /// bytes.
+    pub fn set_frame_key(
+        &self,
+        participant: ParticipantId,
+        index: u8,
+        key: FrameKey,
+    ) -> Result<(), CallSessionError> {
+        let Some(media) = self.media.as_ref() else {
+            return Err(CallSessionError::KeyNotConnected { participant, index });
+        };
+        media
+            .set_frame_key(participant.clone(), index, key)
+            .map_err(|source| CallSessionError::FrameKey {
+                participant,
+                index,
+                source,
+            })
     }
 
     /// Starts sending `track` mid-call. Publishing a kind that is already published returns its
