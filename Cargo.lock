@@ -4422,6 +4422,7 @@ dependencies = [
  "elementium-client",
  "elementium-codec",
  "elementium-keyring",
+ "elementium-matrixrtc",
  "elementium-media",
  "elementium-observability-test",
  "elementium-platform",

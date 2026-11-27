@@ -8,6 +8,7 @@ description = "Standalone 3D Matrix client on Bevy (spec 009)"
 [dependencies]
 bevy = "=0.20.1"
 elementium-client = { path = "../elementium-client" }
+elementium-matrixrtc = { workspace = true }
 elementium-platform = { workspace = true }
 elementium-types = { workspace = true }
 regex = "1"
@@ -71,7 +72,7 @@ bevy = { version = "=0.20.1", features = ["webgpu"] }
 dev = ["bevy/dynamic_linking"]
 # The in-memory client stand-in (`elementium-client`'s `fake`) and the app-side port over it,
 # for headless UI tests. Never on by default, so none of it ships in a release.
-fake = ["elementium-client/fake"]
+fake = ["elementium-client/fake", "elementium-platform/fake"]
 # A TCP control interface for an external test harness (test_control.rs). Off unless this
 # feature is built in and ELEMENTIUM_TEST_CONTROL_ADDR is set; never in a release build.
 test-control = []
