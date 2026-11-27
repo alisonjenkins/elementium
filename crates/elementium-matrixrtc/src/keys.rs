@@ -261,6 +261,17 @@ impl<S: KeySource> CallKeyRing<S> {
         self
     }
 
+    /// Tags this ring's key exchange with the call it belongs to, after the fact.
+    pub fn set_call_id(&mut self, call_id: CorrelationId) {
+        self.call_id = Some(call_id);
+    }
+
+    /// One of our own keys, for the media session. Callers must not log the bytes.
+    #[must_use]
+    pub fn own_key(&self, index: u8) -> Option<&CallKey> {
+        self.own_keys.get(&index)
+    }
+
     /// The index our media is encrypted with now.
     #[must_use]
     pub const fn current_index(&self) -> u8 {

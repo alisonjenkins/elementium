@@ -475,3 +475,12 @@ fn a_boxed_key_source_generates_through_the_inner_source() {
     assert_eq!(boxed.generate().expose_bytes(), key_bytes(7));
     assert_eq!(boxed.generate().expose_bytes(), key_bytes(8));
 }
+
+#[test]
+fn own_keys_are_readable_by_index_for_the_media_session() {
+    let mut ring = ring_for_a();
+    assert_eq!(ring.own_key(0).unwrap().expose_bytes(), key_bytes(0));
+    assert!(ring.own_key(1).is_none());
+    ring.rotate(0);
+    assert_eq!(ring.own_key(1).unwrap().expose_bytes(), key_bytes(1));
+}
