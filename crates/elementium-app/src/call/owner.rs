@@ -515,8 +515,8 @@ pub mod fake {
     use elementium_matrixrtc::keys::{CallKeyRing, KeySource, OsKeySource};
     use elementium_matrixrtc::to_device::{ToDeviceError, ToDeviceMessage, ToDevicePort};
     use elementium_platform::call_media::{
-        CallMediaBackend, CallMediaCaps, ConnectError, FrameKey, MediaSession, SessionError,
-        SfuGrant, TrackId, TransportStats,
+        CallMediaBackend, CallMediaCaps, ConnectError, FrameKey, FrameSlot, MediaSession,
+        SessionError, SfuGrant, TrackId, TransportStats,
     };
     use elementium_platform::fake::{FakeAudioDevices, FakeCallMedia, FakeCamera};
     use futures_channel::mpsc::{UnboundedSender, unbounded};
@@ -676,6 +676,10 @@ pub mod fake {
 
         fn stats(&self) -> TransportStats {
             self.inner.stats()
+        }
+
+        fn frame_slot(&self, track_id: &TrackId) -> Option<FrameSlot> {
+            self.inner.frame_slot(track_id)
         }
     }
 
