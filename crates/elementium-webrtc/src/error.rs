@@ -336,6 +336,9 @@ pub enum SignalingOperation {
     /// [`crate::livekit::room::LiveKitRoom::set_track_muted`] failed to send a `Mute`
     /// request.
     SendMute,
+    /// Reporting a published video track's new size failed to send its
+    /// `UpdateVideoTrack` request.
+    SendVideoSize,
 }
 
 impl std::fmt::Display for SignalingOperation {
@@ -345,6 +348,7 @@ impl std::fmt::Display for SignalingOperation {
             Self::SendPublisherOffer => "send_publisher_offer",
             Self::SendAddTrack => "publish_track",
             Self::SendMute => "set_track_muted",
+            Self::SendVideoSize => "update_video_size",
         })
     }
 }

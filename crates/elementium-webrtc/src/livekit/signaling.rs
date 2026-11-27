@@ -88,6 +88,13 @@ pub struct SignalSender {
 }
 
 impl SignalSender {
+    /// A sender wired to a receiver the test reads, standing in for the SFU socket.
+    #[cfg(test)]
+    pub(crate) fn test_channel() -> (Self, mpsc::UnboundedReceiver<SignalRequest>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        (Self { tx }, rx)
+    }
+
     /// Send a signaling request to the SFU.
     ///
     /// # Errors
@@ -128,7 +135,10 @@ impl SignalClient {
     /// Returns [`SignalError::InvalidUrl`], [`SignalError::SchemeRewriteRejected`], or
     /// [`SignalError::UnsupportedScheme`] if `sfu_url` is invalid, and
     /// [`SignalError::Handshake`] if the WebSocket handshake fails.
-    pub async fn connect(sfu_url: &str, token: &str) -> Result<(Self, SignalReceiver), SignalError> {
+    pub async fn connect(
+        sfu_url: &str,
+        token: &str,
+    ) -> Result<(Self, SignalReceiver), SignalError> {
         let ws_url = build_ws_url(sfu_url, token)?;
         tracing::info!(url = %redact_token(&ws_url), "connect attempt started");
 
@@ -395,7 +405,10 @@ mod tests {
     fn the_join_token_never_reaches_the_log_line() {
         let token = "eyJhbGciOiJIUzI1NiJ9.aVeryRealLookingClaimsSection.andASignature";
         let url = build_ws_url("http://127.0.0.1:7880", token).unwrap_or_default();
-        assert!(url.contains(token), "the URL under test must carry the token");
+        assert!(
+            url.contains(token),
+            "the URL under test must carry the token"
+        );
 
         let logged = redact_token(&url);
         assert!(

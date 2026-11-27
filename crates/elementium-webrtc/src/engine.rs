@@ -1048,7 +1048,19 @@ impl platform::CallMediaBackend for LiveKitCallMedia {
 
 /// Video published without a caller-chosen format: what the trait's `publish` can say.
 const DEFAULT_VIDEO_CODEC: elementium_codec::VideoCodec = elementium_codec::VideoCodec::Vp8;
-const DEFAULT_VIDEO_SIZE: (u32, u32) = (1280, 720);
+
+/// The size announced in `AddTrack`, which goes out before the first frame exists: the most
+/// the app's encoders send for the track (see `media_pipeline`'s profiles). The encoder
+/// reports the real size through [`platform::MediaWriter::announce_video_size`] and the room
+/// corrects the SFU with `UpdateVideoTrack`.
+const fn initial_video_size(track: platform::TrackKind) -> (u32, u32) {
+    match track {
+        platform::TrackKind::Screen => (1920, 1080),
+        platform::TrackKind::Camera
+        | platform::TrackKind::Microphone
+        | platform::TrackKind::ScreenAudio => (1280, 720),
+    }
+}
 
 struct SessionState {
     room: Option<LiveKitRoom>,
@@ -1095,6 +1107,7 @@ pub struct LiveKitMediaSession {
 struct LiveKitWriter {
     media: mpsc::Sender<IoCommand>,
     keyframes: Arc<platform::KeyframeRequests>,
+    sizes: crate::livekit::room::VideoSizeAnnouncer,
 }
 
 impl platform::MediaWriter for LiveKitWriter {
@@ -1118,6 +1131,16 @@ impl platform::MediaWriter for LiveKitWriter {
 
     fn take_keyframe_request(&self, track: platform::TrackKind) -> bool {
         self.keyframes.take(track)
+    }
+
+    fn announce_video_size(&self, track: platform::TrackKind, width: u32, height: u32) {
+        let key = track_key(track);
+        if !publishes_video(key) {
+            return;
+        }
+        if let Err(error) = self.sizes.announce(key, width, height) {
+            tracing::warn!(%error, ?track, "could not report a video size to the SFU");
+        }
     }
 }
 
@@ -1180,6 +1203,7 @@ impl LiveKitMediaSession {
         let writer = Arc::new(LiveKitWriter {
             media: room.media_sender(),
             keyframes: room.keyframe_requests(),
+            sizes: room.video_size_announcer(),
         });
         let mut state = SessionState {
             participants: room
@@ -1231,12 +1255,8 @@ impl platform::MediaSession for LiveKitMediaSession {
             let mut state = self.lock()?;
             let room = state.room.as_mut().ok_or(platform::SessionError::Closed)?;
             let sent = if publishes_video(key) {
-                room.publish_video_track(
-                    key,
-                    DEFAULT_VIDEO_CODEC,
-                    DEFAULT_VIDEO_SIZE.0,
-                    DEFAULT_VIDEO_SIZE.1,
-                )
+                let (width, height) = initial_video_size(track);
+                room.publish_video_track(key, DEFAULT_VIDEO_CODEC, width, height)
             } else {
                 room.publish_track(key)
             };
@@ -1399,6 +1419,7 @@ mod media_writer_tests {
         let writer = LiveKitWriter {
             media: tx,
             keyframes: Arc::default(),
+            sizes: crate::livekit::room::VideoSizeAnnouncer::for_test().0,
         };
         writer.write(TrackKind::Microphone, media()).expect("room");
         writer.write(TrackKind::Camera, media()).expect("room");
@@ -1413,12 +1434,38 @@ mod media_writer_tests {
         ));
     }
 
+    /// A video size reaches the SFU as an update for the video track; audio has no size.
+    #[test]
+    fn a_video_size_is_announced_and_an_audio_one_is_ignored() {
+        use crate::livekit::room::VideoSizeAnnouncer;
+        let (sizes, mut requests, state) = VideoSizeAnnouncer::for_test();
+        state
+            .lock()
+            .expect("lock")
+            .confirm_for_test(MediaTrackKey::camera(), "TR_9");
+        let writer = LiveKitWriter {
+            media: mpsc::channel(1).0,
+            keyframes: Arc::default(),
+            sizes,
+        };
+        writer.announce_video_size(TrackKind::Microphone, 640, 360);
+        assert!(requests.try_recv().is_err());
+        writer.announce_video_size(TrackKind::Camera, 320, 240);
+        let sent = requests.try_recv().expect("an update");
+        assert!(matches!(
+            sent.message,
+            Some(livekit_protocol::signal_request::Message::UpdateVideoTrack(u))
+                if (u.track_sid.as_str(), u.width, u.height) == ("TR_9", 320, 240)
+        ));
+    }
+
     #[test]
     fn the_writer_hands_out_a_keyframe_ask_the_transport_latched() {
         let keyframes = Arc::<KeyframeRequests>::default();
         let writer = LiveKitWriter {
             media: mpsc::channel(1).0,
             keyframes: Arc::clone(&keyframes),
+            sizes: crate::livekit::room::VideoSizeAnnouncer::for_test().0,
         };
         assert!(!writer.take_keyframe_request(TrackKind::Camera));
         keyframes.request(TrackKind::Camera);
@@ -1432,6 +1479,7 @@ mod media_writer_tests {
         let writer = LiveKitWriter {
             media: tx,
             keyframes: Arc::default(),
+            sizes: crate::livekit::room::VideoSizeAnnouncer::for_test().0,
         };
         writer.write(TrackKind::Microphone, media()).expect("room");
         assert_eq!(
@@ -1826,6 +1874,7 @@ mod livekit_session_tests {
             writer: Arc::new(LiveKitWriter {
                 media: mpsc::channel(1).0,
                 keyframes: Arc::default(),
+                sizes: crate::livekit::room::VideoSizeAnnouncer::for_test().0,
             }),
         };
         (tx, session)

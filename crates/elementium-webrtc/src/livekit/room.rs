@@ -99,6 +99,69 @@ const fn declared_encryption(policy: &EncryptionPolicy) -> encryption::Type {
     }
 }
 
+/// Tells the SFU the size a published video track is really sent at.
+///
+/// `AddTrack` carries a size, but it goes out before the first frame exists. `LiveKit`
+/// accepts a correction with `UpdateVideoTrack`, which is also how a track that changes size
+/// (a shared window resized, a monitor switched) stays described correctly. Cloneable and
+/// independent of the room's own lock, so an encoder thread can call it.
+#[derive(Clone)]
+pub struct VideoSizeAnnouncer {
+    signal_sender: SignalSender,
+    publish_state: Arc<Mutex<PublishState>>,
+}
+
+impl VideoSizeAnnouncer {
+    /// Report that `key` is now sent at `width`x`height`. Free when the SFU already has that
+    /// size; held until the SFU confirms the track when it has not yet.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::error::WebRtcError::LockPoisoned`], or the signalling channel is closed.
+    pub fn announce(
+        &self,
+        key: MediaTrackKey,
+        width: u32,
+        height: u32,
+    ) -> Result<(), crate::error::WebRtcError> {
+        let update = self
+            .publish_state
+            .lock()
+            .map_err(|_| crate::error::WebRtcError::LockPoisoned)?
+            .report_size(key, (width, height));
+        let Some(update) = update else {
+            return Ok(());
+        };
+        tracing::info!(track = %key, width, height, "telling the SFU a video track's size");
+        self.signal_sender
+            .send(signal_request::Message::UpdateVideoTrack(update))
+            .map_err(|e| {
+                crate::error::WebRtcError::Signaling(crate::error::SignalingError {
+                    operation: crate::error::SignalingOperation::SendVideoSize,
+                    source: e,
+                })
+            })
+    }
+}
+
+#[cfg(test)]
+impl VideoSizeAnnouncer {
+    /// An announcer over a fresh state, and the requests it sends.
+    pub(crate) fn for_test() -> (
+        Self,
+        mpsc::UnboundedReceiver<livekit_protocol::SignalRequest>,
+        Arc<Mutex<PublishState>>,
+    ) {
+        let (signal_sender, rx) = SignalSender::test_channel();
+        let publish_state = Arc::new(Mutex::new(PublishState::default()));
+        let announcer = Self {
+            signal_sender,
+            publish_state: Arc::clone(&publish_state),
+        };
+        (announcer, rx, publish_state)
+    }
+}
+
 /// The `LiveKit` room manages signaling, transport, and participant state.
 pub struct LiveKitRoom {
     pub room_id: String,
@@ -141,7 +204,7 @@ pub struct LiveKitRoom {
 /// one conversation: one side starts an offer, the other applies the answer, and only the
 /// second knows when the first may start another.
 #[derive(Debug, Default)]
-struct PublishState {
+pub(crate) struct PublishState {
     /// The `cid` announced for each track published so far, in publish order.
     ///
     /// Ordered rather than a map because an offer's m-lines are positional: an established
@@ -156,6 +219,13 @@ struct PublishState {
     /// changed nothing anyone else could see -- the mute stayed local, every other
     /// participant's UI kept showing them unmuted, and the SFU kept forwarding.
     sids: HashMap<MediaTrackKey, String>,
+    /// The size the SFU has been told each video track has: from `AddTrack`, then from each
+    /// `UpdateVideoTrack`. What `LiveKit` uses to pick layers and to describe the track to
+    /// subscribers, so it has to follow what the encoder sends.
+    video_sizes: HashMap<MediaTrackKey, (u32, u32)>,
+    /// A size the encoder reported before the SFU confirmed the track. An update is
+    /// addressed by sid, which only the confirmation carries, so it waits for it.
+    pending_sizes: HashMap<MediaTrackKey, (u32, u32)>,
     /// An offer has been sent and its answer has not been applied.
     ///
     /// str0m keeps exactly one pending offer. Creating a second one while the first is
@@ -175,6 +245,54 @@ impl PublishState {
     /// Re-publishing the same track must not add a second m-line for it: the SFU pairs by
     /// `cid`, so a duplicate would leave two sections claiming the same track and the
     /// association would depend on which the server matched first.
+    /// The size `AddTrack` carried for `key`.
+    #[cfg(test)]
+    pub(crate) fn confirm_for_test(&mut self, key: MediaTrackKey, sid: &str) {
+        self.sids.insert(key, sid.to_owned());
+    }
+
+    fn announced_size(&mut self, key: MediaTrackKey, size: (u32, u32)) {
+        self.video_sizes.insert(key, size);
+        self.pending_sizes.remove(&key);
+    }
+
+    /// The encoder of `key` now produces `size`. Returns the request that tells the SFU, or
+    /// `None` when it already knows or the track has no sid yet (then it is sent on
+    /// confirmation, see [`PublishState::confirmed`]).
+    fn report_size(
+        &mut self,
+        key: MediaTrackKey,
+        size: (u32, u32),
+    ) -> Option<livekit_protocol::UpdateLocalVideoTrack> {
+        if self.video_sizes.get(&key) == Some(&size) {
+            self.pending_sizes.remove(&key);
+            return None;
+        }
+        let Some(sid) = self.sids.get(&key) else {
+            self.pending_sizes.insert(key, size);
+            return None;
+        };
+        let update = livekit_protocol::UpdateLocalVideoTrack {
+            track_sid: sid.clone(),
+            width: size.0,
+            height: size.1,
+        };
+        self.video_sizes.insert(key, size);
+        self.pending_sizes.remove(&key);
+        Some(update)
+    }
+
+    /// The SFU confirmed `key` under `sid`: the update that was waiting for it, if any.
+    fn confirmed(
+        &mut self,
+        key: MediaTrackKey,
+        sid: &str,
+    ) -> Option<livekit_protocol::UpdateLocalVideoTrack> {
+        self.sids.insert(key, sid.to_owned());
+        let size = self.pending_sizes.remove(&key)?;
+        self.report_size(key, size)
+    }
+
     fn announce(&mut self, key: MediaTrackKey, cid: String) {
         if !self.published.iter().any(|(k, _)| *k == key) {
             self.published.push((key, cid));
@@ -649,6 +767,9 @@ impl LiveKitRoom {
             .lock()
             .map_err(|_| crate::error::WebRtcError::LockPoisoned)?;
         state.announce(key, cid);
+        if let Some((_, width, height)) = video {
+            state.announced_size(key, (width, height));
+        }
 
         // Renegotiation is one at a time. Publishing a second track while the first offer
         // is still unanswered used to replace str0m's pending offer, so the first answer
@@ -680,6 +801,15 @@ impl LiveKitRoom {
     #[must_use]
     pub fn media_sender(&self) -> mpsc::Sender<IoCommand> {
         self.media_tx.clone()
+    }
+
+    /// A handle for reporting a published video track's size from the encoder's thread.
+    #[must_use]
+    pub fn video_size_announcer(&self) -> VideoSizeAnnouncer {
+        VideoSizeAnnouncer {
+            signal_sender: self.signal_sender.clone(),
+            publish_state: Arc::clone(&self.publish_state),
+        }
     }
 
     /// Where the SFU's keyframe asks (PLI/FIR) for our published video land.
@@ -1170,7 +1300,19 @@ async fn signal_processing_loop(
                         .find(|(_, cid)| *cid == track_published.cid)
                         .map(|(k, _)| *k);
                     if let Some(key) = key {
-                        state.sids.insert(key, info.sid.clone());
+                        if let Some(update) = state.confirmed(key, &info.sid) {
+                            tracing::info!(
+                                track = %key,
+                                width = update.width,
+                                height = update.height,
+                                "sending the size reported before the SFU confirmed the track"
+                            );
+                            if let Err(error) = signal_sender
+                                .send(signal_request::Message::UpdateVideoTrack(update))
+                            {
+                                tracing::warn!(%error, track = %key, "could not send a video size");
+                            }
+                        }
                     } else {
                         tracing::warn!(
                             cid = %track_published.cid,
@@ -1705,5 +1847,85 @@ mod signaling_error_tests {
                 other => panic!("expected Signaling({operation:?}), got {other:?}"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic)]
+mod video_size_tests {
+    use super::{PublishState, VideoSizeAnnouncer};
+    use elementium_types::MediaTrackKey;
+    use livekit_protocol::signal_request::Message;
+
+    fn next_update(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<livekit_protocol::SignalRequest>,
+    ) -> Option<livekit_protocol::UpdateLocalVideoTrack> {
+        match rx.try_recv().ok()?.message? {
+            Message::UpdateVideoTrack(update) => Some(update),
+            other => panic!("expected UpdateVideoTrack, got {other:?}"),
+        }
+    }
+
+    /// The SFU was told 1280x720 in `AddTrack`; the encoder then sends 2560x1440. The SFU
+    /// must be told, once.
+    #[test]
+    fn a_size_that_differs_from_the_announced_one_is_sent_once_the_sid_is_known() {
+        let key = MediaTrackKey::screen_share();
+        let mut state = PublishState::default();
+        state.announced_size(key, (1280, 720));
+        assert!(state.confirmed(key, "TR_1").is_none());
+        let update = state.report_size(key, (1920, 1080)).expect("changed");
+        assert_eq!(
+            (update.track_sid.as_str(), update.width, update.height),
+            ("TR_1", 1920, 1080)
+        );
+        assert!(
+            state.report_size(key, (1920, 1080)).is_none(),
+            "a repeat is free"
+        );
+        assert!(
+            state.report_size(key, (1280, 720)).is_some(),
+            "a resize is sent"
+        );
+    }
+
+    #[test]
+    fn the_announced_size_needs_no_update() {
+        let key = MediaTrackKey::camera();
+        let mut state = PublishState::default();
+        state.announced_size(key, (640, 360));
+        assert!(state.report_size(key, (640, 360)).is_none());
+    }
+
+    /// The encoder reports before the SFU's `TrackPublished` arrives: the size waits, and
+    /// only the latest of several is sent.
+    #[test]
+    fn sizes_reported_before_confirmation_are_sent_on_confirmation() {
+        let key = MediaTrackKey::camera();
+        let mut state = PublishState::default();
+        state.announced_size(key, (1280, 720));
+        assert!(state.report_size(key, (320, 240)).is_none());
+        assert!(state.report_size(key, (640, 480)).is_none());
+        let update = state.confirmed(key, "TR_2").expect("pending size");
+        assert_eq!((update.width, update.height), (640, 480));
+        assert!(state.confirmed(key, "TR_2").is_none());
+    }
+
+    #[test]
+    fn the_announcer_sends_an_update_request_only_when_the_size_changes() {
+        let (announcer, mut rx, state) = VideoSizeAnnouncer::for_test();
+        let key = MediaTrackKey::screen_share();
+        {
+            let mut state = state.lock().expect("lock");
+            state.announced_size(key, (1920, 1080));
+            state.sids.insert(key, "TR_3".into());
+        }
+        announcer.announce(key, 1920, 1080).expect("send");
+        assert!(next_update(&mut rx).is_none());
+        announcer.announce(key, 2560, 1440).expect("send");
+        let update = next_update(&mut rx).expect("an update");
+        assert_eq!((update.width, update.height), (2560, 1440));
+        announcer.announce(key, 2560, 1440).expect("send");
+        assert!(next_update(&mut rx).is_none());
     }
 }
