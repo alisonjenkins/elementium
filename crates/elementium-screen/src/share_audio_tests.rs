@@ -337,3 +337,32 @@ fn the_backend_asks_its_resolver_and_offers_nothing_for_a_monitor() {
     assert_eq!(backend.choices(&window("x")).len(), 2);
     assert!(backend.choices(&monitor()).is_empty());
 }
+
+/// An effect chain's output is a `Stream/Output/Audio` node like any app's, but it carries
+/// the whole mix going to the device, the call's own playback included.
+fn effect_output(node_id: u32) -> PipewireAudioSource {
+    PipewireAudioSource {
+        description: "Surround effect".to_owned(),
+        serial: u64::from(node_id),
+        virtual_output: true,
+        ..app(node_id, "effect_output.surround", None)
+    }
+}
+
+#[test]
+fn a_virtual_or_effect_output_is_never_offered_matched_or_selected() {
+    let nodes = [effect_output(4), stream(5, 51, Some(7), "Tab")];
+    assert_eq!(
+        share_audio_choices(&nodes, OWN_PID, None),
+        [picked("Browser: Tab", "51")]
+    );
+    assert_eq!(
+        scope_for_source(&window("Surround effect"), &nodes, OWN_PID, None),
+        AudioScope::NoAudio
+    );
+    let effect = AudioScope::Application {
+        name: "effect_output.surround".into(),
+        stream: Some("4".into()),
+    };
+    assert!(select_node(&effect, &nodes, OWN_PID).is_err());
+}

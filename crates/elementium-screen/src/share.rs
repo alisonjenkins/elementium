@@ -725,7 +725,8 @@ pub fn share_audio_choices(
     first.into_iter().map(stream_scope).collect()
 }
 
-/// Playback streams of other applications: never a sink, never one of ours, by either pid.
+/// Playback streams of other applications: never a sink, never one of ours, by either pid, and
+/// never a virtual or effect output, which carries our own playback too.
 #[cfg(target_os = "linux")]
 fn application_streams(
     nodes: &[elementium_media::pipewire_nodes::PipewireAudioSource],
@@ -737,6 +738,7 @@ fn application_streams(
         node.class == AudioSourceClass::AppStream
             && node.application_pid != Some(own_pid)
             && node.client_pid != Some(own_pid)
+            && !node.virtual_output
     })
 }
 
