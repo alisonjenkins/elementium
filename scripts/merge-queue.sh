@@ -8,9 +8,8 @@
 # Each run, oldest PR first, for every open PR whose base is main:
 #   - skip drafts, PRs from forks, PRs by anyone but the repository owner (a bot's onboarding
 #     PR must not land unreviewed) and PRs labelled `queue:hold`;
-#   - wait until every check on the head commit has passed. A head that has no CI workflow
-#     (the backlog from before CI existed) may land with no checks; any later head must have
-#     at least one passing check;
+#   - wait until every check on the head commit has passed, and at least one has run: a head
+#     with no checks never lands;
 #   - if main has moved, rebase the PR onto main, re-signing each commit, force-push it with a
 #     lease and leave it for the next run, once its checks pass on the new head. A conflict
 #     labels the PR `queue:conflict` and the PR is skipped until the label is removed;
@@ -37,7 +36,6 @@ remote="${QUEUE_REMOTE:-origin}"
 base="${QUEUE_BASE:-main}"
 hold_label="queue:hold"
 conflict_label="queue:conflict"
-ci_workflow=".github/workflows/ci.yml"
 
 log() { printf '%s merge-queue: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 
@@ -136,16 +134,10 @@ try_pr() {
         log "PR #$number: head is already on $base"
     else
         state="$(checks_state "$head")"
-        if [[ "$state" == "none" ]] && git cat-file -e "$head:$ci_workflow" 2>/dev/null; then
-            state="pending"
+        if [[ "$state" != "ok" ]]; then
+            log "PR #$number: checks $state on $head; waiting"
+            return 1
         fi
-        case "$state" in
-            ok | none) ;;
-            *)
-                log "PR #$number: checks $state on $head; waiting"
-                return 1
-                ;;
-        esac
         no_fixups "$base_sha..$head" || return 1
         all_signed "$base_sha..$head" || return 1
 
