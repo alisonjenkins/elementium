@@ -2,7 +2,7 @@
 //! card over the backdrop. Needs the render plugins.
 
 use bevy::input_focus::InputFocus;
-use bevy::picking::events::PointerClick;
+use bevy::picking::events::{PointerClick, PointerEnter, PointerLeave};
 use bevy::prelude::*;
 use bevy::text::EditableText;
 use bevy::ui::{UiSystems, UiTargetCamera};
@@ -29,6 +29,7 @@ use crate::ui::layout::{self, ChatPanel};
 use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
 };
+use crate::ui::reply::{CancelReply, ReplyDraft, ReplyRequested};
 use crate::ui::save_diagnostics::{SaveDiagnosticsStatus, diagnostics_text};
 use crate::ui::style::{
     EDGE_COLOR, MUTED_TEXT, PRIMARY_BUTTON, SECONDARY_BUTTON, avatar_color, card, initial, rounded,
@@ -144,6 +145,8 @@ impl Plugin for TimelineViewPlugin {
                     show_header_call_button,
                     join_from_the_header,
                     show_composer_placeholder,
+                    show_reply_pill,
+                    cancel_from_the_pill,
                     show_thread_back,
                     close_thread_from_the_header,
                     show_the_invite_card,
@@ -218,6 +221,7 @@ fn spawn_view(
                 NoticeText
             ),
             invite_card(),
+            reply_pill(),
             (composer::input_bundle(font(BODY_FONT)), ComposerBox),
             (
                 Text::new(""),
@@ -559,7 +563,7 @@ fn circle(size: f32) -> Node {
     clippy::arithmetic_side_effects,
     reason = "f32 layout has no overflow to guard"
 )]
-fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool) {
+fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool, can_reply: bool) {
     let status = row
         .status
         .map(|status| (Text::new(status), font(NOTE_FONT), TextColor(MUTED_TEXT)));
@@ -580,16 +584,17 @@ fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool
                 spawn_thread_link(line, link);
             }
         });
+        offer_reply(&mut line, row, can_reply);
         return;
     }
     let colour = avatar_color(&row.sender);
-    rows.spawn(Node {
+    let mut message = rows.spawn(Node {
         column_gap: px(AVATAR_GAP),
         flex_shrink: 0.0,
         margin: UiRect::top(px(12)),
         ..default()
-    })
-    .with_children(|message| {
+    });
+    message.with_children(|message| {
         message.spawn((
             circle(SENDER_AVATAR),
             BackgroundColor(colour),
@@ -631,6 +636,149 @@ fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool
                 }
             });
     });
+    offer_reply(&mut message, row, can_reply);
+}
+
+/// Marks a message's Reply button, shown while the pointer is over the message.
+#[derive(Component)]
+pub struct ReplyButton;
+
+/// A "Reply" pill at the message's top right, shown while the pointer is over the message.
+/// Only a sent message of the room's own timeline can be replied to.
+fn offer_reply(message: &mut EntityCommands, row: &TimelineRow, can_reply: bool) {
+    let Some(event_id) = row.event_id.clone().filter(|_| can_reply) else {
+        return;
+    };
+    let mut button = Entity::PLACEHOLDER;
+    message.with_children(|message| {
+        button = message
+            .spawn((
+                rounded(
+                    Node {
+                        position_type: PositionType::Absolute,
+                        top: px(0),
+                        right: px(0),
+                        padding: UiRect::axes(px(14), px(4)),
+                        ..default()
+                    },
+                    999.0,
+                ),
+                BackgroundColor(SECONDARY_BUTTON),
+                Visibility::Hidden,
+                ReplyButton,
+                children![(
+                    Text::new("Reply"),
+                    font(NOTE_FONT),
+                    TextColor(EDGE_COLOR.with_alpha(1.0)),
+                    Pickable::IGNORE,
+                )],
+            ))
+            .observe(
+                move |_: On<PointerClick>, mut replies: MessageWriter<ReplyRequested>| {
+                    replies.write(ReplyRequested {
+                        event_id: event_id.clone(),
+                    });
+                },
+            )
+            .id();
+    });
+    message
+        .observe(
+            move |_: On<PointerEnter>, mut shown: Query<&mut Visibility, With<ReplyButton>>| {
+                if let Ok(mut visibility) = shown.get_mut(button) {
+                    *visibility = Visibility::Inherited;
+                }
+            },
+        )
+        .observe(
+            move |_: On<PointerLeave>, mut shown: Query<&mut Visibility, With<ReplyButton>>| {
+                if let Ok(mut visibility) = shown.get_mut(button) {
+                    *visibility = Visibility::Hidden;
+                }
+            },
+        );
+}
+
+/// Marks the "Replying to ..." pill above the composer.
+#[derive(Component)]
+struct ReplyPill;
+
+/// Marks the pill's label.
+#[derive(Component)]
+struct ReplyPillText;
+
+/// Marks the pill's close button.
+#[derive(Component)]
+struct ReplyPillClose;
+
+/// The button is spawned inside `children!`, where it cannot be given an observer.
+fn cancel_from_the_pill(mut commands: Commands, added: Query<Entity, Added<ReplyPillClose>>) {
+    for button in &added {
+        commands.entity(button).observe(
+            |_: On<PointerClick>, mut cancels: MessageWriter<CancelReply>| {
+                cancels.write(CancelReply);
+            },
+        );
+    }
+}
+
+/// "Replying to Alice: lunch?" with a close button, over the composer while a reply is
+/// being written.
+fn reply_pill() -> impl Bundle {
+    (
+        rounded(
+            Node {
+                display: Display::None,
+                align_self: AlignSelf::FlexStart,
+                align_items: AlignItems::Center,
+                column_gap: px(12),
+                padding: UiRect::axes(px(16), px(6)),
+                max_width: percent(100),
+                ..default()
+            },
+            999.0,
+        ),
+        BackgroundColor(SECONDARY_BUTTON),
+        ReplyPill,
+        children![
+            (
+                Text::new(""),
+                font(NOTE_FONT),
+                TextColor(MUTED_TEXT),
+                TextLayout::no_wrap(),
+                Pickable::IGNORE,
+                ReplyPillText,
+            ),
+            (
+                Node {
+                    padding: UiRect::horizontal(px(6)),
+                    ..default()
+                },
+                children![(Text::new("✕"), font(NOTE_FONT), Pickable::IGNORE)],
+                ReplyPillClose,
+            ),
+        ],
+    )
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn show_reply_pill(
+    draft: Res<ReplyDraft>,
+    mut pill: Single<&mut Node, With<ReplyPill>>,
+    mut text: Single<&mut Text, With<ReplyPillText>>,
+) {
+    if !draft.is_changed() {
+        return;
+    }
+    let (display, label) = draft
+        .0
+        .as_ref()
+        .map_or((Display::None, String::new()), |reply| {
+            (Display::Flex, reply.label.clone())
+        });
+    pill.display = display;
+    text.0 = label;
 }
 
 /// The quoted line of a reply, such as "Alice: lunch?".
@@ -881,7 +1029,7 @@ fn rebuild_rows(
             if let Some(day) = &row.day {
                 spawn_day_divider(rows, day);
             }
-            spawn_message(rows, row, starts_group(previous, row));
+            spawn_message(rows, row, starts_group(previous, row), !view.in_thread);
             previous = Some(row);
         }
     });
