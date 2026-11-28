@@ -18,6 +18,15 @@ app-dev:
 run-otlp endpoint="http://127.0.0.1:4318":
     OTEL_EXPORTER_OTLP_ENDPOINT={{endpoint}} cargo run -p elementium-app --features dev
 
+# As run-otlp, but edits to system bodies are patched into the running app instead of
+# restarting it (Bevy hotpatching via `dx serve --hot-patch`). Start-up code, new systems,
+# plugins, components and resources, struct layouts and dependency changes still need a
+# restart: press `r` in the dx window. The first build is a full one (~15 min at -j2).
+dev-hot endpoint="http://127.0.0.1:4318" jobs="2":
+    CARGO_BUILD_JOBS={{jobs}} CARGO_MANIFEST_DIR={{justfile_directory()}}/crates/elementium-app \
+        OTEL_EXPORTER_OTLP_ENDPOINT={{endpoint}} \
+        dx serve --hot-patch --platform linux -p elementium-app --features hot
+
 # Run against the local MatrixRTC stack in test-env/ rather than a real homeserver.
 #
 # Brings the stack up, points Element Web at it, and creates participants. Use this
