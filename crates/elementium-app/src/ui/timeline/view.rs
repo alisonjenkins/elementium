@@ -29,7 +29,7 @@ use crate::ui::composer::{
 use crate::ui::delete::DeleteRequested;
 use crate::ui::edit::{CancelEdit, EditDraft, EditRequested};
 use crate::ui::emoji_picker::OpenEmojiPickerRequested;
-use crate::ui::files::SaveFileRequested;
+use crate::ui::files::{FileNotice, SaveFileRequested};
 use crate::ui::fit::{FitChat, PlacedChat};
 use crate::ui::focus::{FocusStop, UiFocus};
 use crate::ui::focus_ring::{focus_on, ring};
@@ -1399,11 +1399,23 @@ fn collapse_empty_notes(mut notes: Query<(&Text, &mut Node), (Note, Changed<Text
 #[allow(clippy::needless_pass_by_value)]
 fn show_send_notice(
     outgoing: Res<OutgoingState>,
-    mut text: Single<&mut Text, With<SendNoticeText>>,
+    files: Res<FileNotice>,
+    mut notice: Single<(&mut Text, &mut TextColor), With<SendNoticeText>>,
 ) {
-    let wanted = composer_notice(&outgoing);
+    let (text, color) = &mut *notice;
+    let mut wanted = composer_notice(&outgoing);
+    let problem = if wanted.is_empty() {
+        wanted.clone_from(&files.text);
+        files.failed
+    } else {
+        true
+    };
     if text.0 != wanted {
         text.0 = wanted;
+    }
+    let tone = if problem { ERROR_COLOR } else { MUTED_TEXT };
+    if color.0 != tone {
+        color.0 = tone;
     }
 }
 
