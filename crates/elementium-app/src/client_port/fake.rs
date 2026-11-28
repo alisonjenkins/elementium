@@ -421,6 +421,27 @@ impl ClientPort for FakePort {
         })
     }
 
+    fn start_user_verification(
+        &self,
+        room_id: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let client = self.client.clone();
+        let port = self.clone();
+        Box::pin(async move {
+            let (other_user_id, state) = client
+                .start_user_verification(&room_id)
+                .await
+                .map_err(|error| map_error("Starting verification", error))?;
+            port.push_verification(VerificationUpdate::Began {
+                other_user_id,
+                we_started: true,
+                is_self: false,
+            });
+            port.push_verification(VerificationUpdate::State(state));
+            Ok(())
+        })
+    }
+
     fn verification_command(
         &self,
         command: VerificationCommand,

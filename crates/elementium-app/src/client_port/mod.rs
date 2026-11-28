@@ -381,6 +381,20 @@ pub trait ClientPort: MaybeSend + MaybeSync {
     /// [`Self::poll_verification`].
     fn start_verification(&self) -> BoxFuture<'static, Result<(), ClientPortError>>;
 
+    /// Ask the other person in the direct message `room_id` to verify. The flow shows up
+    /// through [`Self::poll_verification`].
+    fn start_user_verification(
+        &self,
+        room_id: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let _ = room_id;
+        Box::pin(async {
+            Err(ClientPortError::Unsupported {
+                operation: "Verifying someone else",
+            })
+        })
+    }
+
     /// Take a step in the running verification. The new state shows up through
     /// [`Self::poll_verification`].
     fn verification_command(

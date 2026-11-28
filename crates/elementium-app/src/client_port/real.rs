@@ -196,6 +196,21 @@ impl Inner {
         self.live.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Follow `handle`, a flow we started, as the running verification.
+    fn track_verification(&self, handle: VerificationHandle, other_user_id: String, is_self: bool) {
+        if let Some(live) = self.live().as_mut() {
+            live.pending.push_back(VerificationUpdate::Began {
+                other_user_id,
+                we_started: true,
+                is_self,
+            });
+            live.verification = Some(ActiveVerification {
+                states: handle.states(),
+                handle,
+            });
+        }
+    }
+
     /// The signed-in account, cloned out so a future can use it without the lock.
     fn signed_in(&self) -> Result<SignedIn, ClientPortError> {
         self.live()
@@ -720,17 +735,32 @@ impl ClientPort for RealPort {
                         operation: "Starting verification",
                         source: cause(&error),
                     })?;
-            if let Some(live) = inner.live().as_mut() {
-                live.pending.push_back(VerificationUpdate::Began {
-                    other_user_id: String::new(),
-                    we_started: true,
-                    is_self: true,
-                });
-                live.verification = Some(ActiveVerification {
-                    states: handle.states(),
-                    handle,
-                });
-            }
+            inner.track_verification(handle, String::new(), true);
+            Ok(())
+        })
+    }
+
+    fn start_user_verification(
+        &self,
+        room_id: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let signed_in = inner.signed_in()?;
+            let target = verification::direct_target(&signed_in.client, &room_id)
+                .map_err(|_| ClientPortError::NotDirect { room_id })?;
+            let handle = VerificationHandle::request_user(
+                &signed_in.client,
+                &signed_in.session_id,
+                target.as_str(),
+            )
+            .await
+            .map_err(|error| ClientPortError::Failed {
+                operation: "Starting verification",
+                source: cause(&error),
+            })?;
+            let other = handle.other_user_id();
+            inner.track_verification(handle, other, false);
             Ok(())
         })
     }

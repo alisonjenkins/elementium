@@ -231,6 +231,15 @@ impl ClientPort for WebClientPort {
         self.forward("Starting verification", |port| port.start_verification())
     }
 
+    fn start_user_verification(
+        &self,
+        room_id: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        self.forward("Starting verification", move |port| {
+            port.start_user_verification(room_id)
+        })
+    }
+
     fn verification_command(
         &self,
         command: VerificationCommand,
