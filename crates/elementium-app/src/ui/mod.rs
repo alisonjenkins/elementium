@@ -51,7 +51,7 @@ use recovery::{RecoveryPlugin, RecoveryViewPlugin};
 use room_list::{RoomListPlugin, RoomListViewPlugin};
 use room_switcher::{RoomSwitcherPlugin, RoomSwitcherViewPlugin};
 use sign_in::{SignInPlugin, SignInViewPlugin};
-use sign_out::SignOutPlugin;
+use sign_out::{SignOutPlugin, SignOutViewPlugin};
 use stage_avatars::StageAvatarsViewPlugin;
 use start_dm::{StartDmPlugin, StartDmViewPlugin};
 use timeline::{TimelineLogicPlugin, TimelineViewPlugin};
@@ -115,6 +115,7 @@ impl Plugin for ChatViewPlugin {
                 StartDmViewPlugin,
                 RoomSwitcherViewPlugin,
                 DevicePickerViewPlugin,
+                SignOutViewPlugin,
             ),
             CallBarViewPlugin,
             ParticipantsViewPlugin,

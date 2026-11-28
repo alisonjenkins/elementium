@@ -5,6 +5,8 @@
 //! ([`FocusStop::SignOut`]): Enter signs out and Escape keeps the session. In a call, the call is
 //! left first so the others see this account go.
 
+mod view;
+
 use std::time::Duration;
 
 use bevy::input_focus::InputFocus;
@@ -16,6 +18,8 @@ use crate::call::controls::CallControlRequest;
 use crate::client_bridge::{AuthState, SignOutRequested};
 use crate::ui::call_bar::held_call_room;
 use crate::ui::focus::{FocusSet, FocusStop, GateStops, OpenPanels, UiFocus};
+
+pub use view::SignOutViewPlugin;
 
 /// The letter after Ctrl+Shift that opens and closes the card. Q would quit the browser.
 pub const SIGN_OUT_KEY: KeyCode = KeyCode::KeyO;

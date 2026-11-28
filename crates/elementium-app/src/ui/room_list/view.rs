@@ -21,6 +21,7 @@ use crate::ui::layout::{self, ChatPanel};
 use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
 };
+use crate::ui::sign_out::OpenSignOutRequested;
 use crate::ui::start_dm::OpenStartDmRequested;
 use crate::ui::style::{
     BADGE, EDGE_COLOR, MENTION_BADGE, MUTED_TEXT, SECONDARY_BUTTON, SELECTED_GLOW, SELECTED_ROW,
@@ -341,11 +342,12 @@ fn show_clicked_entry(
 #[allow(clippy::needless_pass_by_value)]
 fn rebuild_rail(
     mut commands: Commands,
+    auth: Res<AuthState>,
     rooms: Res<RoomsState>,
     rail: Res<RailSelection>,
     container: Single<Entity, With<RailIcons>>,
 ) {
-    if !rooms.is_changed() && !rail.is_changed() {
+    if !auth.is_changed() && !rooms.is_changed() && !rail.is_changed() {
         return;
     }
     commands.entity(*container).despawn_children();
@@ -354,7 +356,35 @@ fn rebuild_rail(
             spawn_rail_icon(icons, &rooms.rooms, &entry, entry == rail.entry);
         }
         spawn_create_room_icon(icons);
+        if let AuthState::SignedIn(info) = &*auth {
+            spawn_account_icon(icons, &info.user_id);
+        }
     });
+}
+
+/// The account's own initial at the foot of the rail opens the sign-out card, as Ctrl+Shift+O
+/// does.
+fn spawn_account_icon(rail: &mut ChildSpawnerCommands, user_id: &str) {
+    rail.spawn((
+        Node {
+            width: px(RAIL_ICON),
+            height: px(RAIL_ICON),
+            flex_shrink: 0.0,
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            border: px(2).all(),
+            border_radius: BorderRadius::all(px(RAIL_ICON / 2.0)),
+            ..default()
+        },
+        BackgroundColor(avatar_color(user_id)),
+        BorderColor::all(EDGE_COLOR.with_alpha(0.25)),
+        children![(Text::new(initial(user_id)), font(RAIL_FONT))],
+    ))
+    .observe(
+        |_: On<PointerClick>, mut opens: MessageWriter<OpenSignOutRequested>| {
+            opens.write(OpenSignOutRequested);
+        },
+    );
 }
 
 /// The "+" at the foot of the rail opens the start-chat dialog under People, as Ctrl+Shift+P
