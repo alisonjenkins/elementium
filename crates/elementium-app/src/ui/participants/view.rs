@@ -23,7 +23,7 @@ use crate::ui::style::{
 
 const PANEL: PanelSpec = layout::PARTICIPANTS;
 
-const TITLE_FONT: f32 = 24.0;
+const TITLE_FONT: f32 = 20.0;
 const NAME_FONT: f32 = 24.0;
 const AVATAR_FONT: f32 = 20.0;
 const AVATAR_SIZE: f32 = 38.0;
@@ -104,8 +104,8 @@ fn spawn_view(
         width: percent(100),
         height: percent(100),
         flex_direction: FlexDirection::Column,
-        padding: UiRect::axes(px(24), px(18)),
-        row_gap: px(12),
+        padding: UiRect::axes(px(24), px(10)),
+        row_gap: px(6),
         ..default()
     });
     commands.spawn((
@@ -123,7 +123,7 @@ fn spawn_view(
                 Node {
                     flex_wrap: FlexWrap::Wrap,
                     column_gap: px(10),
-                    row_gap: px(10),
+                    row_gap: px(6),
                     overflow: Overflow::clip(),
                     ..default()
                 },
@@ -160,8 +160,11 @@ fn chip(line: &str) -> impl Bundle {
         BoxShadow::default(),
         rounded(
             Node {
+                max_width: percent(100),
                 padding: UiRect::new(px(5), px(16), px(5), px(5)),
+                flex_wrap: FlexWrap::Wrap,
                 column_gap: px(10),
+                row_gap: px(6),
                 align_items: AlignItems::Center,
                 ..default()
             },
@@ -201,6 +204,7 @@ fn spawn_control(
             Button,
             rounded(
                 Node {
+                    flex_shrink: 0.0,
                     padding: UiRect::axes(px(10), px(2)),
                     ..default()
                 },
@@ -218,24 +222,49 @@ fn spawn_control(
         );
 }
 
-/// Volume down, the level, volume up, and a watch control while they share a screen.
-fn spawn_person_controls(person: &mut ChildSpawnerCommands<'_>, user: &str, remote: &RemoteMedia) {
-    spawn_control(person, user, "−", SECONDARY_BUTTON, ChipAction::Quieter);
-    person.spawn((
+/// A volume level between its buttons, wide enough that stepping does not resize the chip.
+fn volume_level(percent: u16) -> impl Bundle {
+    (
         Node {
             width: px(VOLUME_WIDTH),
             justify_content: JustifyContent::Center,
             ..default()
         },
         children![(
-            Text::new(format!("{}%", remote.volume(user))),
+            Text::new(format!("{percent}%")),
             font(CONTROL_FONT),
             TextColor(MUTED_TEXT),
         )],
-    ));
+    )
+}
+
+/// Voice volume down, its level and up; a watch control while they share a screen; and,
+/// while it is watched, the share's own volume.
+fn spawn_person_controls(person: &mut ChildSpawnerCommands<'_>, user: &str, remote: &RemoteMedia) {
+    spawn_control(person, user, "−", SECONDARY_BUTTON, ChipAction::Quieter);
+    person.spawn(volume_level(remote.volume(user)));
     spawn_control(person, user, "+", SECONDARY_BUTTON, ChipAction::Louder);
     if let Some(label) = watch_label(remote, user) {
         spawn_control(person, user, label, PRIMARY_BUTTON, ChipAction::ToggleWatch);
+    }
+    if remote.is_sharing(user) && remote.is_watching(user) {
+        // Its own group, so the chip wraps it whole onto a second line when narrow.
+        person
+            .spawn(Node {
+                column_gap: px(10),
+                align_items: AlignItems::Center,
+                ..default()
+            })
+            .with_children(|share| {
+                share.spawn((
+                    Text::new("Screen"),
+                    font(CONTROL_FONT),
+                    TextColor(MUTED_TEXT),
+                ));
+                spawn_control(share, user, "−", SECONDARY_BUTTON, ChipAction::ShareQuieter);
+                share.spawn(volume_level(remote.share_volume(user)));
+                spawn_control(share, user, "+", SECONDARY_BUTTON, ChipAction::ShareLouder);
+            });
     }
 }
 

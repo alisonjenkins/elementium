@@ -15,29 +15,47 @@ use crate::call::remote::{MAX_VOLUME_PERCENT, RemoteMedia, VOLUME_STEP_PERCENT};
 pub enum ChipAction {
     Quieter,
     Louder,
+    ShareQuieter,
+    ShareLouder,
     ToggleWatch,
 }
 
 /// The request a chip control sends for `user_id`, from what is known now.
 #[must_use]
 pub fn chip_request(remote: &RemoteMedia, user_id: &str, action: ChipAction) -> CallControlRequest {
-    let volume = remote.volume(user_id);
-    let percent = match action {
-        ChipAction::Quieter => volume.saturating_sub(VOLUME_STEP_PERCENT),
-        ChipAction::Louder => volume
-            .saturating_add(VOLUME_STEP_PERCENT)
-            .min(MAX_VOLUME_PERCENT),
-        ChipAction::ToggleWatch => {
-            return CallControlRequest::WatchShare {
-                user_id: user_id.to_owned(),
-                watched: !remote.is_watching(user_id),
-            };
-        }
-    };
-    CallControlRequest::SetVolume {
-        user_id: user_id.to_owned(),
-        percent,
+    let user_id = user_id.to_owned();
+    match action {
+        ChipAction::Quieter => CallControlRequest::SetVolume {
+            percent: quieter(remote.volume(&user_id)),
+            user_id,
+        },
+        ChipAction::Louder => CallControlRequest::SetVolume {
+            percent: louder(remote.volume(&user_id)),
+            user_id,
+        },
+        ChipAction::ShareQuieter => CallControlRequest::SetShareVolume {
+            percent: quieter(remote.share_volume(&user_id)),
+            user_id,
+        },
+        ChipAction::ShareLouder => CallControlRequest::SetShareVolume {
+            percent: louder(remote.share_volume(&user_id)),
+            user_id,
+        },
+        ChipAction::ToggleWatch => CallControlRequest::WatchShare {
+            watched: !remote.is_watching(&user_id),
+            user_id,
+        },
     }
+}
+
+const fn quieter(percent: u16) -> u16 {
+    percent.saturating_sub(VOLUME_STEP_PERCENT)
+}
+
+fn louder(percent: u16) -> u16 {
+    percent
+        .saturating_add(VOLUME_STEP_PERCENT)
+        .min(MAX_VOLUME_PERCENT)
 }
 
 /// The label of the watch control, when `user_id` is sharing.
@@ -116,6 +134,29 @@ mod tests {
         assert_eq!(
             volume_sent(&chip_request(&remote, PEER, ChipAction::Quieter)),
             Some(0)
+        );
+    }
+
+    #[test]
+    fn share_volume_steps_apart_from_the_voice() {
+        let mut playback = RemotePlayback::default();
+        playback.set_volume(PEER, 50);
+        playback.set_share_volume(PEER, 175);
+        let remote = RemoteMedia::new(Vec::new(), &playback);
+
+        assert_eq!(
+            chip_request(&remote, PEER, ChipAction::ShareLouder),
+            CallControlRequest::SetShareVolume {
+                user_id: PEER.to_owned(),
+                percent: 200,
+            }
+        );
+        assert_eq!(
+            chip_request(&remote, PEER, ChipAction::ShareQuieter),
+            CallControlRequest::SetShareVolume {
+                user_id: PEER.to_owned(),
+                percent: 150,
+            }
         );
     }
 
