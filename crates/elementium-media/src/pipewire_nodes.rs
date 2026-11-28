@@ -348,9 +348,10 @@ pub fn list_audio_sources() -> Result<Vec<PipewireAudioSource>, PipewireError> {
     drop(bound);
 
     let sources = globals.borrow().assemble();
-    tracing::info!(count = sources.len(), "PipeWire audio sources enumerated");
+    // Debug, not info: "follow active tab" lists the graph every second.
+    tracing::debug!(count = sources.len(), "PipeWire audio sources enumerated");
     for s in &sources {
-        tracing::info!(
+        tracing::debug!(
             node_id = s.node_id,
             serial = s.serial,
             name = %s.name,
@@ -358,6 +359,8 @@ pub fn list_audio_sources() -> Result<Vec<PipewireAudioSource>, PipewireError> {
             class = ?s.class,
             application_pid = s.application_pid,
             client_pid = s.client_pid,
+            virtual_output = s.virtual_output,
+            running = s.running,
             "PipeWire audio source"
         );
     }
