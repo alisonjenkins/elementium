@@ -22,7 +22,7 @@ use elementium_app::client_bridge::{
 use elementium_app::client_port::{ClientPortError, FakePort, Password, PasswordSignIn};
 use elementium_app::runtime::RuntimePlugin;
 use elementium_app::ui::ChatLogicPlugin;
-use elementium_app::ui::composer::{ComposerInput, compose, composer_notice};
+use elementium_app::ui::composer::{ComposerInput, compose, composer_notice, placeholder};
 use elementium_app::ui::focus::{FocusStop, UiFocus};
 use elementium_app::ui::focus_ring::{FocusRingViewPlugin, ring};
 use elementium_app::ui::room_list::{RoomNav, RoomSelection, moved_to, row_label};
@@ -1262,4 +1262,12 @@ fn a_failed_single_sign_on_is_shown_as_text() {
         app.world().resource::<AuthState>(),
         AuthState::SignedOut
     ));
+}
+
+#[test]
+fn the_empty_composer_names_the_room_until_something_is_typed() {
+    assert_eq!(placeholder("General", ""), "Message General");
+    assert_eq!(placeholder("General", " "), "");
+    assert_eq!(placeholder("General", "hi"), "");
+    assert_eq!(placeholder("", ""), "");
 }

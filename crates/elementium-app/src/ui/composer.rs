@@ -54,6 +54,17 @@ pub fn composer_notice(outgoing: &OutgoingState) -> String {
     }
 }
 
+/// The faint text in an empty field: whom a message goes to. Empty once anything is typed,
+/// or with no room title to name.
+#[must_use]
+pub fn placeholder(title: &str, typed: &str) -> String {
+    if typed.is_empty() && !title.is_empty() {
+        format!("Message {title}")
+    } else {
+        String::new()
+    }
+}
+
 /// The field for the view to spawn: a rounded frost pill on the glass card.
 #[must_use]
 pub fn input_bundle(font: TextFont) -> impl Bundle {
