@@ -103,6 +103,13 @@ pub struct EditMessageRequested {
     pub body: String,
 }
 
+/// Ask to delete this account's message `event_id` in the open room.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct DeleteMessageRequested {
+    pub room_id: String,
+    pub event_id: String,
+}
+
 /// Ask to open the thread at the event `root` in the open room, replacing any open thread.
 #[derive(Message, Debug, Clone, PartialEq, Eq)]
 pub struct OpenThreadRequested {
@@ -214,6 +221,12 @@ pub struct EditState {
     pub error: Option<ClientPortError>,
 }
 
+/// Why the latest delete did not go through; cleared when the next one starts.
+#[derive(Resource, Debug, Default)]
+pub struct DeleteState {
+    pub error: Option<ClientPortError>,
+}
+
 /// The bridge's systems. Anything that reads the state they write runs after this set.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct BridgeSet;
@@ -233,6 +246,7 @@ impl Plugin for ClientBridgePlugin {
             .add_message::<SendMessageRequested>()
             .add_message::<ToggleReactionRequested>()
             .add_message::<EditMessageRequested>()
+            .add_message::<DeleteMessageRequested>()
             .add_message::<OpenThreadRequested>()
             .add_message::<CloseThreadRequested>()
             .add_message::<SignOutRequested>()
@@ -246,6 +260,7 @@ impl Plugin for ClientBridgePlugin {
             .init_resource::<OutgoingState>()
             .init_resource::<ReactionState>()
             .init_resource::<EditState>()
+            .init_resource::<DeleteState>()
             .add_systems(
                 Update,
                 (
@@ -263,7 +278,7 @@ impl Plugin for ClientBridgePlugin {
                     poll_thread,
                     handle_send_message,
                     handle_toggle_reaction,
-                    handle_edit_message,
+                    (handle_edit_message, handle_delete_message),
                 )
                     .chain()
                     .in_set(BridgeSet),
@@ -700,6 +715,29 @@ fn handle_edit_message(
             if let Err(error) = result {
                 tracing::warn!(%error, cause = ?std::error::Error::source(&error), "message not edited");
                 world.resource_mut::<EditState>().error = Some(error);
+            }
+        });
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+#[tracing::instrument(name = "client_bridge.delete_message", skip_all)]
+fn handle_delete_message(
+    mut requests: MessageReader<DeleteMessageRequested>,
+    mut deletes: ResMut<DeleteState>,
+    client: Res<ClientHandle>,
+    bridge: Res<AsyncBridge>,
+) {
+    for request in requests.read() {
+        deletes.error = None;
+        let delete = client
+            .0
+            .delete_message(request.room_id.clone(), request.event_id.clone());
+        bridge.spawn(delete, |result, world: &mut World| {
+            if let Err(error) = result {
+                tracing::warn!(%error, cause = ?std::error::Error::source(&error), "message not deleted");
+                world.resource_mut::<DeleteState>().error = Some(error);
             }
         });
     }
