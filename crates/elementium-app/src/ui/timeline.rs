@@ -10,12 +10,13 @@ mod view;
 
 use bevy::prelude::*;
 use elementium_client::{
-    Decryption, EventItem, EventRef, ItemBody, ItemContent, SendState, TimelineItem,
+    Decryption, EventItem, EventRef, ItemBody, ItemContent, ReplyQuote, SendState, Sender,
+    TimelineItem,
 };
 
 use crate::client_bridge::{BridgeSet, RoomOpenState, RoomsState, ThreadState, TimelineState};
 
-pub use view::TimelineViewPlugin;
+pub use view::{ReplyQuoteText, TimelineViewPlugin};
 
 /// One line of the conversation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +35,10 @@ pub struct TimelineRow {
     /// The thread this message starts, when it has replies; `None` otherwise and inside a
     /// thread.
     pub thread: Option<ThreadLink>,
+    /// The server's event id, which a reply names; `None` for a local echo.
+    pub event_id: Option<String>,
+    /// The message this one answers, such as "Alice: lunch?"; `None` when it is not a reply.
+    pub quote: Option<String>,
 }
 
 /// The way into a thread from its root: the root's event id and how many replies wait.
@@ -152,25 +157,68 @@ pub fn format_day(timestamp_ms: u64) -> String {
 }
 
 fn sender_name(event: &EventItem) -> String {
-    event
-        .sender
+    display_name(&event.sender)
+}
+
+fn display_name(sender: &Sender) -> String {
+    sender
         .display_name
         .clone()
         .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| event.sender.user_id.clone())
+        .unwrap_or_else(|| sender.user_id.clone())
 }
 
 fn body_text(event: &EventItem, sender: &str) -> String {
     if matches!(event.decryption, Decryption::UnableToDecrypt { .. }) {
         return "Unable to decrypt this message.".to_owned();
     }
-    match &event.content {
+    content_text(&event.content, sender)
+}
+
+fn content_text(content: &ItemContent, sender: &str) -> String {
+    match content {
         ItemContent::Text { body } | ItemContent::Notice { body } => body.clone(),
         ItemContent::Emote { body } => format!("* {sender} {body}"),
         ItemContent::Unsupported { event_type } if event_type == "redacted" => {
             "Message deleted.".to_owned()
         }
         ItemContent::Unsupported { event_type } => format!("[{event_type} is not shown yet]"),
+    }
+}
+
+/// How much of a quoted message a reply shows, in characters.
+const QUOTE_CHARS: usize = 80;
+
+/// One line of `text` at most `max` characters long, ending in "..." when cut.
+#[must_use]
+pub fn preview(text: &str, max: usize) -> String {
+    let line = text.lines().next().unwrap_or_default().trim();
+    let cut = text.lines().nth(1).is_some() || line.chars().count() > max;
+    if cut {
+        let kept: String = line.chars().take(max).collect();
+        format!("{}...", kept.trim_end())
+    } else {
+        line.to_owned()
+    }
+}
+
+/// What a reply shows of the message it answers: "Alice: lunch?", or that it is not loaded.
+#[must_use]
+pub fn quote_text(quote: &ReplyQuote) -> String {
+    quote.quoted.as_ref().map_or_else(
+        || "A message that is not loaded".to_owned(),
+        |quoted| {
+            let name = display_name(&quoted.sender);
+            let said = content_text(&quoted.content, &name);
+            format!("{name}: {}", preview(&said, QUOTE_CHARS))
+        },
+    )
+}
+
+fn remote_id(event: &EventItem) -> Option<String> {
+    match &event.event_ref {
+        EventRef::Remote { event_id } => Some(event_id.clone()),
+        EventRef::LocalEcho { .. } => None,
     }
 }
 
@@ -219,6 +267,8 @@ pub fn rows(items: &[TimelineItem]) -> Vec<TimelineRow> {
                     time: format_time(event.timestamp_ms),
                     status: status(event),
                     thread: thread_link(event),
+                    event_id: remote_id(event),
+                    quote: event.in_reply_to.as_ref().map(quote_text),
                     sender,
                     day: day.take(),
                 })

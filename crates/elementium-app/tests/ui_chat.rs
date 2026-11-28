@@ -558,6 +558,20 @@ fn a_sent_reply_joins_the_timeline_quoting_the_message_it_answers() {
             body: "hello".to_owned()
         })
     );
+
+    app.update();
+    let view = app.world().resource::<TimelineView>();
+    let quotes: Vec<_> = view.rows.iter().map(|row| row.quote.as_deref()).collect();
+    assert_eq!(quotes, [None, None, Some("alice: hello")]);
+    assert_eq!(view.rows[0].event_id.as_deref(), Some("$1"));
+}
+
+#[test]
+fn a_quote_shows_one_short_line_of_the_message_it_answers() {
+    assert_eq!(timeline::preview("lunch?", 80), "lunch?");
+    assert_eq!(timeline::preview("first line\nsecond", 80), "first line...");
+    assert_eq!(timeline::preview("abcdef", 3), "abc...");
+    assert_eq!(timeline::preview("ab de", 3), "ab...");
 }
 
 #[test]
@@ -1132,6 +1146,8 @@ fn messages_in_a_row_from_one_sender_share_one_header() {
         status: None,
         day: None,
         thread: None,
+        event_id: None,
+        quote: None,
     };
     let (ada, ada_again, grace) = (said("Ada"), said("Ada"), said("Grace"));
     assert!(timeline::starts_group(None, &ada));

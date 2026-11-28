@@ -42,6 +42,8 @@ mod tests {
             status: None,
             day: None,
             thread: None,
+            event_id: None,
+            quote: None,
         }
     }
 

@@ -571,6 +571,7 @@ fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool
             ..default()
         });
         line.with_children(|line| {
+            spawn_quote(line, row);
             line.spawn((Text::new(row.body.clone()), font(BODY_FONT)));
             if let Some(status) = status {
                 line.spawn(status);
@@ -623,12 +624,39 @@ fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool
                             header.spawn(status);
                         }
                     });
+                spawn_quote(column, row);
                 column.spawn((Text::new(row.body.clone()), font(BODY_FONT)));
                 if let Some(link) = &row.thread {
                     spawn_thread_link(column, link);
                 }
             });
     });
+}
+
+/// The quoted line of a reply, such as "Alice: lunch?".
+#[derive(Component)]
+pub struct ReplyQuoteText;
+
+/// The message a reply answers, as a muted line with an accent bar on its left.
+fn spawn_quote(parent: &mut ChildSpawnerCommands, row: &TimelineRow) {
+    let Some(quote) = &row.quote else {
+        return;
+    };
+    parent.spawn((
+        Node {
+            border: UiRect::left(px(4)),
+            margin: UiRect::vertical(px(4)),
+            padding: UiRect::left(px(12)),
+            ..default()
+        },
+        BorderColor::all(EDGE_COLOR),
+        children![(
+            Text::new(quote.clone()),
+            font(NOTE_FONT),
+            TextColor(MUTED_TEXT),
+            ReplyQuoteText,
+        )],
+    ));
 }
 
 /// "N replies" under a thread's root; a click opens the thread.
