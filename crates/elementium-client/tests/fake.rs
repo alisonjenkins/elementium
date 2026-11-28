@@ -334,12 +334,13 @@ async fn a_scripted_failure_fires_once_or_until_cleared() {
 }
 
 #[tokio::test]
-async fn a_failed_sign_out_keeps_the_session() {
+async fn a_failed_sign_out_still_ends_the_session() {
     let fake = client();
     fake.sign_in_with_oauth().await.expect("sign in");
     fake.fail_next(Operation::SignOut, "server");
     assert!(fake.sign_out().await.is_err());
-    assert!(fake.room_list().await.is_ok(), "still signed in");
+    assert!(fake.room_list().await.is_err(), "signed out anyway");
+    assert!(fake.restore().await.is_err(), "nothing saved");
 }
 
 #[tokio::test]

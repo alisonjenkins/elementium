@@ -320,18 +320,19 @@ impl FakeClient {
         Ok(session)
     }
 
-    /// End the session and forget the saved one. A failed sign-out leaves the session as is.
+    /// End the session and forget the saved one. A scripted failure still ends both, as the
+    /// real sign-out does: its server logout is best effort and its local steps always run.
     ///
     /// # Errors
-    /// [`FakeError::SignedOut`] when nobody is signed in.
+    /// [`FakeError::SignedOut`] when nobody is signed in; the scripted failure.
     #[allow(clippy::unused_async, reason = "same shape as the real async API")]
     pub async fn sign_out(&self) -> Result<(), FakeError> {
         let mut state = self.state();
-        Self::check(&mut state, Operation::SignOut)?;
         Self::signed_in(&state, Operation::SignOut)?;
+        let scripted = Self::check(&mut state, Operation::SignOut);
         state.session = None;
         state.saved = None;
-        Ok(())
+        scripted
     }
 
     /// # Errors
