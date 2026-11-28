@@ -6,7 +6,8 @@
 # its own signed commits instead.
 #
 # Each run, oldest PR first, for every open PR whose base is main:
-#   - skip drafts and PRs labelled `queue:hold`;
+#   - skip drafts, PRs from forks, PRs by anyone but the repository owner (a bot's onboarding
+#     PR must not land unreviewed) and PRs labelled `queue:hold`;
 #   - wait until every check on the head commit has passed. A head that has no CI workflow
 #     (the backlog from before CI existed) may land with no checks; any later head must have
 #     at least one passing check;
@@ -174,13 +175,15 @@ run_queue() {
                 break
             fi
         done < <(gh pr list --base "$base" --state open --limit 100 \
-            --json number,headRefName,headRefOid,isDraft,labels,isCrossRepository \
+            --json number,headRefName,headRefOid,isDraft,labels,isCrossRepository,author \
             --jq "sort_by(.number) | .[]
                 | select(.isDraft | not) | select(.isCrossRepository | not)
+                | select(.author.login == \"$owner\")
                 | select([.labels[].name] | index(\"$hold_label\") or index(\"$conflict_label\") | not)
                 | [.number, .headRefName, .headRefOid] | @tsv")
     done
 }
 
 fetch
+owner="$(gh repo view --json owner --jq .owner.login)"
 run_queue
