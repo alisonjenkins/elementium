@@ -50,9 +50,15 @@ impl SourceProfile {
     const fn max_size(self) -> libspa::utils::Rectangle {
         match self {
             // Bigger than any webcam, small enough to rule out a nonsense negotiation.
-            Self::Camera => libspa::utils::Rectangle { width: 4096, height: 4096 },
+            Self::Camera => libspa::utils::Rectangle {
+                width: 4096,
+                height: 4096,
+            },
             // 8K, which is past any display sold today and still a real bound.
-            Self::Screencast => libspa::utils::Rectangle { width: 7680, height: 4320 },
+            Self::Screencast => libspa::utils::Rectangle {
+                width: 7680,
+                height: 4320,
+            },
         }
     }
 
@@ -92,8 +98,10 @@ pub struct CaptureRequest {
 ///
 /// 720p: what this negotiation has always defaulted to, kept as the default so that adding
 /// the parameter changes nothing for a caller that does not set it.
-pub const DEFAULT_CAPTURE_SIZE: libspa::utils::Rectangle =
-    libspa::utils::Rectangle { width: 1280, height: 720 };
+pub const DEFAULT_CAPTURE_SIZE: libspa::utils::Rectangle = libspa::utils::Rectangle {
+    width: 1280,
+    height: 720,
+};
 
 /// Frames buffered before the oldest is dropped.
 ///
@@ -650,6 +658,8 @@ enum DropReason {
 /// CPU taken from whatever else the machine is doing.
 #[derive(Default)]
 struct CaptureTiming {
+    /// When the first buffer of the current window arrived.
+    window_started: Option<std::time::Instant>,
     frames: u64,
     total: std::time::Duration,
     worst: std::time::Duration,
@@ -683,13 +693,56 @@ struct CaptureTiming {
     not_negotiated: u64,
 }
 
+/// One window of [`CaptureTiming`], ready to log.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CaptureReport {
+    window_secs: f64,
+    frames: u64,
+    mean_ms: f64,
+    worst_ms: f64,
+    mean_source_kb: u64,
+    min_source_bytes: u64,
+    offered: u64,
+    rate_limited: u64,
+    queue_full: u64,
+    unusable: u64,
+    not_negotiated: u64,
+}
+
+impl CaptureReport {
+    fn log(&self) {
+        tracing::info!(
+            window_secs = self.window_secs,
+            frames = self.frames,
+            mean_ms = self.mean_ms,
+            worst_ms = self.worst_ms,
+            mean_source_kb = self.mean_source_kb,
+            min_source_bytes = self.min_source_bytes,
+            offered = self.offered,
+            rate_limited = self.rate_limited,
+            queue_full = self.queue_full,
+            unusable = self.unusable,
+            not_negotiated = self.not_negotiated,
+            "capture decode cost"
+        );
+    }
+}
+
 impl CaptureTiming {
     /// Frames between reports. 300 is five seconds at 60fps -- often enough to notice a
     /// change, rare enough that the logging itself is not part of the cost.
     const REPORT_EVERY: u64 = 300;
 
+    /// Longest window between reports, so a slow stream reports too. A damage-driven
+    /// screencast offers a buffer only when the screen changes, and is exactly the stream
+    /// whose rate needs explaining.
+    const REPORT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
     /// A buffer arrived from the source.
-    const fn offered(&mut self) {
+    const fn offered(&mut self, now: std::time::Instant) {
+        if self.window_started.is_none() {
+            self.window_started = Some(now);
+        }
         self.offered = self.offered.saturating_add(1);
     }
 
@@ -712,30 +765,38 @@ impl CaptureTiming {
         let bytes64 = u64::try_from(bytes).unwrap_or(0);
         self.bytes = self.bytes.saturating_add(bytes64);
         self.min_bytes = Some(self.min_bytes.map_or(bytes64, |m| m.min(bytes64)));
+    }
 
-        if self.frames.is_multiple_of(Self::REPORT_EVERY) {
-            let mean = self
-                .total
-                .checked_div(u32::try_from(self.frames).unwrap_or(u32::MAX));
-            tracing::info!(
-                frames = self.frames,
-                mean_ms = mean.map_or(0.0, |d| d.as_secs_f64() * 1000.0),
-                worst_ms = self.worst.as_secs_f64() * 1000.0,
-                mean_source_kb = self
-                    .bytes
-                    .checked_div(self.frames)
-                    .and_then(|b| b.checked_div(1024))
-                    .unwrap_or(0),
-                min_source_bytes = self.min_bytes.unwrap_or(0),
-                offered = self.offered,
-                rate_limited = self.rate_limited,
-                queue_full = self.queue_full,
-                unusable = self.unusable,
-                not_negotiated = self.not_negotiated,
-                "capture decode cost"
-            );
-            *self = Self::default();
+    /// The window so far, and a fresh one started, once it holds [`Self::REPORT_EVERY`]
+    /// frames or has run for [`Self::REPORT_INTERVAL`].
+    fn take_report(&mut self, now: std::time::Instant) -> Option<CaptureReport> {
+        let started = self.window_started?;
+        let window = now.saturating_duration_since(started);
+        if self.frames < Self::REPORT_EVERY && window < Self::REPORT_INTERVAL {
+            return None;
         }
+        let mean = self
+            .total
+            .checked_div(u32::try_from(self.frames).unwrap_or(u32::MAX));
+        let report = CaptureReport {
+            window_secs: window.as_secs_f64(),
+            frames: self.frames,
+            mean_ms: mean.map_or(0.0, |d| d.as_secs_f64() * 1000.0),
+            worst_ms: self.worst.as_secs_f64() * 1000.0,
+            mean_source_kb: self
+                .bytes
+                .checked_div(self.frames)
+                .and_then(|b| b.checked_div(1024))
+                .unwrap_or(0),
+            min_source_bytes: self.min_bytes.unwrap_or(0),
+            offered: self.offered,
+            rate_limited: self.rate_limited,
+            queue_full: self.queue_full,
+            unusable: self.unusable,
+            not_negotiated: self.not_negotiated,
+        };
+        *self = Self::default();
+        Some(report)
     }
 }
 
@@ -1197,13 +1258,16 @@ fn attach_and_connect(
             let Ok(n) = frame_state.lock().map(|g| *g) else {
                 return;
             };
-            timing.offered();
+            let now = std::time::Instant::now();
+            if let Some(report) = timing.take_report(now) {
+                report.log();
+            }
+            timing.offered(now);
             if n.encoding == Encoding::Unsupported {
                 timing.dropped(DropReason::NotNegotiated);
                 return;
             }
             // Checked before anything is read out of the buffer, let alone decoded.
-            let now = std::time::Instant::now();
             match next_due {
                 Some(due) if now.checked_add(early_tolerance).is_some_and(|t| t < due) => {
                     timing.dropped(DropReason::RateLimited);
@@ -1762,10 +1826,19 @@ impl DmaBufMapping {
             )
         };
         if std::ptr::eq(ptr, libc::MAP_FAILED) {
-            return Err(DmaBufMapError::Mmap { len, source: std::io::Error::last_os_error() });
+            return Err(DmaBufMapError::Mmap {
+                len,
+                source: std::io::Error::last_os_error(),
+            });
         }
 
-        let mapping = Self { ptr, len, fd, offset, size };
+        let mapping = Self {
+            ptr,
+            len,
+            fd,
+            offset,
+            size,
+        };
         mapping.sync(DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
         Ok(mapping)
     }
@@ -1782,7 +1855,10 @@ impl DmaBufMapping {
         // reads one `dma_buf_sync` through the pointer, which is what is passed.
         let rc = unsafe { libc::ioctl(self.fd, DMA_BUF_IOCTL_SYNC, std::ptr::from_ref(&arg)) };
         if rc != 0 {
-            tracing::trace!(flags, "dma-buf sync ioctl was refused; reading the mapping anyway");
+            tracing::trace!(
+                flags,
+                "dma-buf sync ioctl was refused; reading the mapping anyway"
+            );
         }
     }
 
@@ -1902,7 +1978,10 @@ fn video_size_property(
             Range,
             Rectangle,
             target_size,
-            libspa::utils::Rectangle { width: 160, height: 120 },
+            libspa::utils::Rectangle {
+                width: 160,
+                height: 120
+            },
             max_size
         ),
     }
@@ -2065,7 +2144,10 @@ mod tests {
         ));
         assert!(matches!(
             DmaBufMapping::map(0, usize::MAX, 1),
-            Err(DmaBufMapError::OffsetOverflow { offset: usize::MAX, size: 1 })
+            Err(DmaBufMapError::OffsetOverflow {
+                offset: usize::MAX,
+                size: 1
+            })
         ));
     }
 
@@ -2393,5 +2475,91 @@ mod tests {
     #[test]
     fn yuy2_reports_two_bytes_per_pixel_for_stride_maths() {
         assert_eq!(SourceFormat::Yuy2.bytes_per_pixel(), 2);
+    }
+
+    /// A damage-driven screencast can offer one buffer a second, so a report gated on 300
+    /// decoded frames never appears for exactly the stream whose rate is in question.
+    #[test]
+    fn capture_stats_report_after_five_seconds_even_with_few_frames() {
+        use super::{CaptureTiming, DropReason};
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let mut timing = CaptureTiming::default();
+        for _ in 0..4 {
+            timing.offered(start);
+            timing.dropped(DropReason::RateLimited);
+        }
+        timing.offered(start);
+        timing.record(Duration::from_millis(2), 1024);
+
+        assert!(
+            timing.take_report(start + Duration::from_secs(4)).is_none(),
+            "reported before the window elapsed"
+        );
+        let report = timing
+            .take_report(start + Duration::from_secs(5))
+            .expect("no report after five seconds of a slow stream");
+        assert_eq!(report.offered, 5);
+        assert_eq!(report.frames, 1);
+        assert_eq!(report.rate_limited, 4);
+        assert!((report.window_secs - 5.0).abs() < 1e-6);
+    }
+
+    /// Every buffer dropped is the case where the counters matter most, and no buffer reached
+    /// `record` to trigger the old report.
+    #[test]
+    fn capture_stats_report_when_every_buffer_was_dropped() {
+        use super::{CaptureTiming, DropReason};
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let mut timing = CaptureTiming::default();
+        timing.offered(start);
+        timing.dropped(DropReason::QueueFull);
+        let report = timing
+            .take_report(start + Duration::from_secs(6))
+            .expect("no report for a window of drops");
+        assert_eq!(
+            (report.offered, report.frames, report.queue_full),
+            (1, 0, 1)
+        );
+    }
+
+    #[test]
+    fn capture_stats_start_a_fresh_window_after_reporting() {
+        use super::CaptureTiming;
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let mut timing = CaptureTiming::default();
+        timing.offered(start);
+        assert!(timing.take_report(start + Duration::from_secs(5)).is_some());
+        assert!(
+            timing.take_report(start + Duration::from_secs(9)).is_none(),
+            "an empty window reported"
+        );
+        timing.offered(start + Duration::from_secs(9));
+        assert!(
+            timing
+                .take_report(start + Duration::from_secs(13))
+                .is_none()
+        );
+        assert!(
+            timing
+                .take_report(start + Duration::from_secs(14))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn capture_stats_still_report_early_on_a_fast_stream() {
+        use super::CaptureTiming;
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let mut timing = CaptureTiming::default();
+        for _ in 0..CaptureTiming::REPORT_EVERY {
+            timing.offered(start);
+            timing.record(Duration::from_millis(1), 10);
+        }
+        let report = timing.take_report(start + Duration::from_secs(1));
+        assert_eq!(report.map(|r| r.frames), Some(CaptureTiming::REPORT_EVERY));
     }
 }
