@@ -18,7 +18,7 @@
 //! on this machine (see [`AudioSourceClass`]) rather than assumed from documentation.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -261,6 +261,10 @@ pub struct PipewireAudioSource {
     /// A virtual node (`node.virtual`) or one half of a filter (`node.link-group`), such as an
     /// effect chain's output stream. It carries other nodes' audio, our own playback included.
     pub virtual_output: bool,
+    /// The node is running: `PipeWire` is moving audio through it. A browser tab's stream is
+    /// suspended or idle while the tab is paused and running while it plays, even when what it
+    /// plays is silent.
+    pub running: bool,
 }
 
 /// Which relationship a `PipeWire` audio node has to the graph.
@@ -372,6 +376,8 @@ struct AudioGlobals {
     client_pids: HashMap<u32, u32>,
     /// Node id -> info props, filled by the bound node proxies.
     infos: HashMap<u32, Props>,
+    /// Ids of the nodes whose last info event said they were running.
+    running: HashSet<u32>,
 }
 
 impl AudioGlobals {
@@ -406,7 +412,11 @@ impl AudioGlobals {
                 let info = self.infos.get(id);
                 let sec_pid = node_client_id(global, info)
                     .and_then(|client| self.client_pids.get(&client).copied());
-                audio_source_from_props(*id, global, info, sec_pid)
+                let source = audio_source_from_props(*id, global, info, sec_pid)?;
+                Some(PipewireAudioSource {
+                    running: self.running.contains(id),
+                    ..source
+                })
             })
             .collect()
     }
@@ -473,8 +483,14 @@ fn bind_audio_nodes(
         let listener = node
             .add_listener_local()
             .info(move |info| {
+                let mut globals = sink.borrow_mut();
+                if matches!(info.state(), pipewire::node::NodeState::Running) {
+                    globals.running.insert(id);
+                } else {
+                    globals.running.remove(&id);
+                }
                 if let Some(props) = info.props() {
-                    sink.borrow_mut().infos.insert(id, dict_to_props(props));
+                    globals.infos.insert(id, dict_to_props(props));
                 }
             })
             .register();
@@ -525,6 +541,7 @@ fn audio_source_from_props(
         application_pid: get("application.process.id").and_then(|p| p.parse().ok()),
         client_pid: if via_pulse { None } else { client_sec_pid },
         virtual_output: get("node.virtual") == Some("true") || get("node.link-group").is_some(),
+        running: false,
     })
 }
 
@@ -588,7 +605,7 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)] // test fixtures always map to a source
 mod audio_props_tests {
-    use super::{AudioSourceClass, Props, audio_source_from_props, node_client_id};
+    use super::{AudioGlobals, AudioSourceClass, Props, audio_source_from_props, node_client_id};
 
     fn props(pairs: &[(&str, &str)]) -> Props {
         pairs
@@ -653,6 +670,16 @@ mod audio_props_tests {
         g.insert("object.serial".to_owned(), "nope".to_owned());
         let s = audio_source_from_props(9, &g, None, None).unwrap();
         assert_eq!(s.serial, 0);
+    }
+
+    #[test]
+    fn only_nodes_reported_running_are_running() {
+        let mut globals = AudioGlobals::default();
+        globals.nodes.push((9, stream_global()));
+        globals.nodes.push((10, stream_global()));
+        globals.running.insert(10);
+        let running: Vec<_> = globals.assemble().iter().map(|s| (s.node_id, s.running)).collect();
+        assert_eq!(running, [(9, false), (10, true)]);
     }
 
     #[test]

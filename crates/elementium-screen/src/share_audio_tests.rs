@@ -25,6 +25,7 @@ fn app(node_id: u32, name: &str, pid: Option<u32>) -> PipewireAudioSource {
         application_pid: pid,
         client_pid: None,
         virtual_output: false,
+        running: false,
     }
 }
 
@@ -40,6 +41,7 @@ fn sink(node_id: u32) -> PipewireAudioSource {
         application_pid: None,
         client_pid: None,
         virtual_output: false,
+        running: false,
     }
 }
 
