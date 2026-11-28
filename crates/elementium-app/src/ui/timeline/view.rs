@@ -9,7 +9,10 @@ use bevy::ui::{UiSystems, UiTargetCamera};
 use bevy::ui_widgets::{Activate, Button};
 
 use super::history::{kept_from_bottom, near_top, prepended};
-use super::{ThreadLink, TimelineRow, TimelineView, heading, note, starts_group};
+use super::{
+    Attachment, ThreadLink, TimelineRow, TimelineView, format_size, heading, image_box, note,
+    starts_group,
+};
 use crate::call::controls::ControlsStatus;
 use crate::call::presence::CallPresence;
 use crate::call::{CallJoinRequested, CallStatus};
@@ -27,6 +30,7 @@ use crate::ui::fit::{FitChat, PlacedChat};
 use crate::ui::focus::{FocusStop, UiFocus};
 use crate::ui::focus_ring::{focus_on, ring};
 use crate::ui::layout::{self, ChatPanel};
+use crate::ui::media::{MediaCache, MediaState};
 use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
 };
@@ -153,6 +157,7 @@ impl Plugin for TimelineViewPlugin {
                     show_the_invite_card,
                     show_invite_status,
                     answer_from_the_card,
+                    show_message_images,
                 ),
             )
             .add_systems(PostUpdate, keep_from_bottom.after(UiSystems::Layout));
@@ -575,7 +580,7 @@ fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool
         });
         line.with_children(|line| {
             spawn_quote(line, row);
-            line.spawn((Text::new(row.body.clone()), font(BODY_FONT)));
+            spawn_body(line, row);
             if let Some(status) = status {
                 line.spawn(status);
             }
@@ -630,7 +635,7 @@ fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool
                         }
                     });
                 spawn_quote(column, row);
-                column.spawn((Text::new(row.body.clone()), font(BODY_FONT)));
+                spawn_body(column, row);
                 if let Some(link) = &row.thread {
                     spawn_thread_link(column, link);
                 }
@@ -638,6 +643,117 @@ fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool
             });
     });
     offer_actions(&mut message, row, can_reply);
+}
+
+/// A message's content: its picture, its file card, or its text.
+fn spawn_body(parent: &mut ChildSpawnerCommands, row: &TimelineRow) {
+    match &row.attachment {
+        Some(Attachment::Image {
+            media,
+            width,
+            height,
+        }) => {
+            let size = image_box(*width, *height);
+            parent.spawn((
+                rounded(
+                    Node {
+                        width: px(size.x),
+                        height: px(size.y),
+                        margin: UiRect::vertical(px(4)),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        overflow: Overflow::clip(),
+                        ..default()
+                    },
+                    12.0,
+                ),
+                BackgroundColor(SECONDARY_BUTTON),
+                MessageImage {
+                    key: media.key().to_owned(),
+                    sized: width.is_some() && height.is_some(),
+                },
+            ));
+        }
+        Some(Attachment::File { name, size }) => {
+            parent
+                .spawn((
+                    rounded(
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            align_self: AlignSelf::FlexStart,
+                            padding: UiRect::axes(px(18), px(12)),
+                            margin: UiRect::vertical(px(4)),
+                            ..default()
+                        },
+                        12.0,
+                    ),
+                    BackgroundColor(SECONDARY_BUTTON),
+                ))
+                .with_children(|card| {
+                    card.spawn((Text::new(name.clone()), font(BODY_FONT)));
+                    if let Some(size) = size {
+                        card.spawn((
+                            Text::new(format_size(*size)),
+                            font(NOTE_FONT),
+                            TextColor(MUTED_TEXT),
+                        ));
+                    }
+                });
+        }
+        None => {
+            parent.spawn((Text::new(row.body.clone()), font(BODY_FONT)));
+        }
+    }
+}
+
+/// A picture's box, waiting for the [`MediaCache`] to have the picture. `sized` is false
+/// when the sender gave no size, so the box takes the decoded picture's shape.
+#[derive(Component)]
+struct MessageImage {
+    key: String,
+    sized: bool,
+}
+
+/// Put each waiting picture in its box once decoded, or say it is not available.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn show_message_images(
+    mut commands: Commands,
+    cache: Res<MediaCache>,
+    images: Option<Res<Assets<Image>>>,
+    mut waiting: Query<(Entity, &MessageImage, &mut Node)>,
+) {
+    for (entity, image, mut node) in &mut waiting {
+        match cache.get(&image.key) {
+            Some(MediaState::Ready(handle)) => {
+                if !image.sized
+                    && let Some(size) = images
+                        .as_deref()
+                        .and_then(|images| images.get(handle))
+                        .map(Image::size)
+                {
+                    let fitted = image_box(Some(size.x), Some(size.y));
+                    node.width = px(fitted.x);
+                    node.height = px(fitted.y);
+                }
+                commands
+                    .entity(entity)
+                    .remove::<MessageImage>()
+                    .insert((ImageNode::new(handle.clone()), BackgroundColor(Color::NONE)));
+            }
+            Some(MediaState::Failed) => {
+                commands
+                    .entity(entity)
+                    .remove::<MessageImage>()
+                    .with_child((
+                        Text::new("Image not available"),
+                        font(NOTE_FONT),
+                        TextColor(MUTED_TEXT),
+                    ));
+            }
+            Some(MediaState::Loading) | None => {}
+        }
+    }
 }
 
 /// Marks a message's hover bar: the quick reactions, Reply, and Edit on own messages.
