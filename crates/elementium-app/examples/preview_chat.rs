@@ -3,7 +3,8 @@
 //!
 //! `cargo run -p elementium-app --example preview_chat --features fake`
 //!
-//! With `PREVIEW_CALL=1` it also shows a held call with a peer, for the call bar's look.
+//! With `PREVIEW_CALL=1` it also shows a held call with peers, one sharing a screen not yet
+//! watched, for the call view's look.
 
 use std::sync::Arc;
 
@@ -11,6 +12,7 @@ use bevy::prelude::*;
 use elementium_app::call::CallStatus;
 use elementium_app::call::controls::ControlsStatus;
 use elementium_app::call::members::{CallMembers, Speaking};
+use elementium_app::call::remote::{RemoteMedia, RemotePlayback};
 use elementium_app::call::state::CallState;
 use elementium_app::call::tiles::{TileRoster, TileTrack};
 use elementium_app::client_bridge::{
@@ -145,6 +147,7 @@ fn fake_call(
     mut members: ResMut<CallMembers>,
     mut speaking: ResMut<Speaking>,
     mut roster: ResMut<TileRoster>,
+    mut remote: ResMut<RemoteMedia>,
 ) {
     let Some(room_id) = selection.room_id.clone() else {
         return;
@@ -170,6 +173,9 @@ fn fake_call(
         ],
     };
     *speaking = Speaking::new(vec![participant("@alex:example.org")]);
+    let mut playback = RemotePlayback::default();
+    playback.set_volume("@alex:example.org", 150);
+    *remote = RemoteMedia::new(vec!["@sam:example.org".to_owned()], &playback);
     let slot = FrameSlot::default();
     slot.put(camera_frame());
     roster.set(vec![TileTrack {
