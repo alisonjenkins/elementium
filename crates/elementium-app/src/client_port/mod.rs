@@ -14,7 +14,7 @@ use std::fmt;
 #[cfg(not(target_arch = "wasm32"))]
 use elementium_client::CallAccount;
 use elementium_client::{
-    CorrelationId, EncryptionStatus, ListDiff, RecoveryKey, RoomSummary, TimelineItem,
+    CorrelationId, EncryptionStatus, ListDiff, NewRoom, RecoveryKey, RoomSummary, TimelineItem,
     VerificationState,
 };
 use elementium_platform::{BoxError, BoxFuture, MaybeSend, MaybeSync};
@@ -159,6 +159,8 @@ pub enum ClientPortError {
     NotSignedIn,
     #[error("Your session has ended. Sign in again.")]
     SessionEnded,
+    #[error("{user_id} is not a Matrix user id. It looks like @name:server.")]
+    InvalidUserId { user_id: String },
     #[error("There is no room {room_id}.")]
     UnknownRoom { room_id: String },
     #[error("{operation} is not available in this build yet.")]
@@ -240,6 +242,17 @@ pub trait ClientPort: MaybeSend + MaybeSync {
         room_id: String,
         body: String,
     ) -> BoxFuture<'static, Result<(), ClientPortError>>;
+
+    /// Create `room` with the signed-in account and return its id. The room reaches the room
+    /// list through [`Self::poll_room_list`] once the homeserver reports it.
+    fn create_room(&self, room: NewRoom) -> BoxFuture<'static, Result<String, ClientPortError>> {
+        drop(room);
+        Box::pin(async {
+            Err(ClientPortError::Unsupported {
+                operation: "Creating a room",
+            })
+        })
+    }
 
     /// Read whether recovery and key backup are set up and whether older history can be read.
     fn encryption_status(&self) -> BoxFuture<'static, Result<EncryptionStatus, ClientPortError>>;

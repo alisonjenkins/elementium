@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use elementium_client::fake::{FakeClient, FakeError, FakeSession};
 use elementium_client::{
-    EncryptionStatus, ListDiff, RecoveryKey, RoomSummary, TimelineItem, VerificationState,
+    EncryptionStatus, ListDiff, NewRoom, RecoveryKey, RoomSummary, TimelineItem, VerificationState,
 };
 use elementium_platform::BoxFuture;
 
@@ -190,6 +190,23 @@ impl ClientPort for FakePort {
                 }
             }
             Ok(())
+        })
+    }
+
+    fn create_room(&self, room: NewRoom) -> BoxFuture<'static, Result<String, ClientPortError>> {
+        let client = self.client.clone();
+        let diffs = Arc::clone(&self.diffs);
+        Box::pin(async move {
+            let created = client
+                .create_room(&room)
+                .await
+                .map_err(|error| map_error("Creating the room", error))?;
+            let room_id = created.room_id.clone();
+            diffs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push_back(vec![ListDiff::PushBack { value: created }]);
+            Ok(room_id)
         })
     }
 

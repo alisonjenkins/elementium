@@ -9,12 +9,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use futures_util::{FutureExt, StreamExt};
 
 use elementium_client::{
-    EncryptionStatus, IncomingRequests, ListDiff, OAuthSignInError, OAuthSignInRequest,
-    PasswordCredentials, PasswordSignInError, RecoveryKey, RecoveryRestoreError,
-    RecoverySetupError, RoomListUpdates, RoomSummary, SessionMeta, SessionRestoreError,
-    SessionWatch, SignedIn, StateStream, StoreLocation, SyncHandle, TimelineError, TimelineHandle,
-    TimelineSender, VerificationHandle, recovery, sign_in_with_oauth, sign_in_with_password,
-    sign_out, verification,
+    CreateRoomError, EncryptionStatus, IncomingRequests, ListDiff, NewRoom, OAuthSignInError,
+    OAuthSignInRequest, PasswordCredentials, PasswordSignInError, RecoveryKey,
+    RecoveryRestoreError, RecoverySetupError, RoomListUpdates, RoomSummary, SessionMeta,
+    SessionRestoreError, SessionWatch, SignedIn, StateStream, StoreLocation, SyncHandle,
+    TimelineError, TimelineHandle, TimelineSender, VerificationHandle, create_room, recovery,
+    sign_in_with_oauth, sign_in_with_password, sign_out, verification,
 };
 use elementium_platform::{BoxFuture, SecretStore};
 
@@ -441,6 +441,24 @@ impl ClientPort for RealPort {
                 .send_text(&body)
                 .await
                 .map_err(|error| map_timeline("Sending the message", &room_id, &error))
+        })
+    }
+
+    fn create_room(&self, room: NewRoom) -> BoxFuture<'static, Result<String, ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let signed_in = inner.signed_in()?;
+            create_room(&signed_in, &room)
+                .await
+                .map_err(|error| match error {
+                    CreateRoomError::InvalidUserId { user_id, .. } => {
+                        ClientPortError::InvalidUserId { user_id }
+                    }
+                    CreateRoomError::Request { .. } => ClientPortError::Failed {
+                        operation: "Creating the room",
+                        source: cause(&error),
+                    },
+                })
         })
     }
 
