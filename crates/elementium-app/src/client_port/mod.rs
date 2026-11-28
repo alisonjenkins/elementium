@@ -179,6 +179,8 @@ pub enum ClientPortError {
     UnknownRoom { room_id: String },
     #[error("Only a direct message with one other person can verify them.")]
     NotDirect { room_id: String },
+    #[error("{filename} is larger than {limit_mib} MiB, too large to attach.")]
+    FileTooLarge { filename: String, limit_mib: u64 },
     #[error("{operation} is not available in this build yet.")]
     Unsupported { operation: &'static str },
     #[error("{operation} failed. The log has details.")]

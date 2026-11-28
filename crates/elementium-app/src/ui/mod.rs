@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 
+pub mod attach;
 pub mod avatars;
 pub mod backdrop;
 pub mod call_bar;
@@ -44,6 +45,7 @@ use crate::client_bridge::{
     ClientBridgePlugin, CreateRoomBridgePlugin, EncryptionBridgePlugin, HistoryBridgePlugin,
     InviteBridgePlugin, StartDmBridgePlugin,
 };
+use attach::AttachPlugin;
 use avatars::AvatarsPlugin;
 use backdrop::BackdropViewPlugin;
 use call_bar::{CallBarPlugin, CallBarViewPlugin};
@@ -113,7 +115,7 @@ impl Plugin for ChatLogicPlugin {
                 MediaPlugin,
                 DeletePlugin,
                 EmojiPickerPlugin,
-                FilesPlugin,
+                (FilesPlugin, AttachPlugin),
                 AvatarsPlugin,
             ),
         ));
