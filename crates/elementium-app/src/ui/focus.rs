@@ -54,6 +54,9 @@ pub enum FocusStop {
     /// The create-room dialog's "Create room" button.
     CreateRoomSubmit,
     CreateRoomCancel,
+    /// The invite card's "Accept" button, while an invited room is open.
+    InviteAccept,
+    InviteDecline,
 }
 
 impl FocusStop {
@@ -124,7 +127,9 @@ impl FocusStop {
             | Self::CreateRoomTopic
             | Self::CreateRoomPrivacy
             | Self::CreateRoomSubmit
-            | Self::CreateRoomCancel => None,
+            | Self::CreateRoomCancel
+            | Self::InviteAccept
+            | Self::InviteDecline => None,
         }
     }
 
@@ -180,12 +185,16 @@ pub enum GateStops {
 }
 
 /// Which of the optional panels are open. An open panel is a stop; a closed one is not.
+// Each panel opens and closes on its own; several can be open at once.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct OpenPanels {
     pub verification: bool,
     pub recovery: bool,
     /// The create-room dialog. While it is open it is the only thing that takes keys.
     pub create_room: bool,
+    /// The invite card of an invited room the user has open.
+    pub invite: bool,
     pub gate: GateStops,
 }
 
@@ -241,6 +250,9 @@ pub fn stops_with(signed_in: bool, room_open: bool, panels: OpenPanels) -> Vec<F
     }
     let mut all = stops(signed_in, room_open).to_vec();
     if signed_in {
+        if panels.invite {
+            all.extend([FocusStop::InviteAccept, FocusStop::InviteDecline]);
+        }
         if panels.verification {
             all.push(FocusStop::Verification);
         }

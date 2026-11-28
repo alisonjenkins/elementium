@@ -9,6 +9,7 @@ pub mod create_room;
 pub mod fit;
 pub mod focus;
 pub mod focus_ring;
+pub mod invite;
 pub mod layout;
 pub mod logo;
 pub mod panel;
@@ -37,6 +38,7 @@ use create_room::{CreateRoomPlugin, CreateRoomViewPlugin};
 use fit::FitPlugin;
 use focus::FocusPlugin;
 use focus_ring::FocusRingViewPlugin;
+use invite::InvitePlugin;
 use panel_pointer::PanelPointerPlugin;
 use participants::ParticipantsViewPlugin;
 use passphrase::{PassphrasePlugin, PassphraseViewPlugin};
@@ -71,7 +73,7 @@ impl Plugin for ChatLogicPlugin {
             VerificationPlugin,
             RecoveryPlugin,
             CallBarPlugin,
-            InviteBridgePlugin,
+            (InviteBridgePlugin, InvitePlugin),
         ));
     }
 }

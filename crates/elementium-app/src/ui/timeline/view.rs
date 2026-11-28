@@ -1,10 +1,12 @@
 //! The view: draws the conversation and the composer on one texture-backed quad, as a glass
 //! card over the backdrop. Needs the render plugins.
 
+use bevy::input_focus::InputFocus;
 use bevy::picking::events::PointerClick;
 use bevy::prelude::*;
 use bevy::text::EditableText;
 use bevy::ui::{UiSystems, UiTargetCamera};
+use bevy::ui_widgets::{Activate, Button};
 
 use super::history::{kept_from_bottom, near_top, prepended};
 use super::{ThreadLink, TimelineRow, TimelineView, heading, starts_group};
@@ -12,14 +14,16 @@ use crate::call::controls::ControlsStatus;
 use crate::call::presence::CallPresence;
 use crate::call::{CallJoinRequested, CallStatus};
 use crate::client_bridge::{
-    AuthState, CloseThreadRequested, HistoryState, LoadOlderRequested, OpenThreadRequested,
-    OutgoingState, RoomOpenState, TimelineState,
+    AnswerInviteRequested, AuthState, CloseThreadRequested, HistoryState, InviteFlow,
+    LoadOlderRequested, OpenThreadRequested, OutgoingState, RoomOpenState, TimelineState,
 };
 use crate::ui::call_bar::{join_label, join_request, view_model};
 use crate::ui::composer::{
     self, ComposerInput, ComposerPlaceholder, composer_notice, placeholder, thread_placeholder,
 };
 use crate::ui::fit::{FitChat, PlacedChat};
+use crate::ui::focus::{FocusStop, UiFocus};
+use crate::ui::focus_ring::{focus_on, ring};
 use crate::ui::layout::{self, ChatPanel};
 use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
@@ -96,6 +100,24 @@ struct HeaderCallLabel;
 #[derive(Component)]
 struct ThreadBackButton;
 
+/// The composer's frost pill; hidden while the room is only an invite.
+#[derive(Component)]
+struct ComposerBox;
+
+/// Accept and Decline under an invite's notice.
+#[derive(Component)]
+struct InviteCard;
+
+#[derive(Component)]
+struct InviteAcceptButton;
+
+#[derive(Component)]
+struct InviteDeclineButton;
+
+/// "Joining…", "Declining…", or why the answer failed.
+#[derive(Component)]
+struct InviteStatusText;
+
 /// Space around the timeline's contents, in panel pixels.
 const PADDING: f32 = 24.0;
 
@@ -123,6 +145,9 @@ impl Plugin for TimelineViewPlugin {
                     show_composer_placeholder,
                     show_thread_back,
                     close_thread_from_the_header,
+                    show_the_invite_card,
+                    show_invite_status,
+                    answer_from_the_card,
                 ),
             )
             .add_systems(PostUpdate, keep_from_bottom.after(UiSystems::Layout));
@@ -191,7 +216,8 @@ fn spawn_view(
                 TextColor(MUTED_TEXT),
                 NoticeText
             ),
-            composer::input_bundle(font(BODY_FONT)),
+            invite_card(),
+            (composer::input_bundle(font(BODY_FONT)), ComposerBox),
             (
                 Text::new(""),
                 font(NOTE_FONT),
@@ -363,6 +389,148 @@ fn join_from_the_header(mut commands: Commands, added: Query<Entity, Added<Heade
              mut joins: MessageWriter<CallJoinRequested>| {
                 if let Some(join) = join_request(&call, &room) {
                     joins.write(join);
+                }
+            },
+        );
+    }
+}
+
+/// Hidden until an invited room is open.
+fn invite_card() -> impl Bundle {
+    (
+        Node {
+            display: Display::None,
+            flex_direction: FlexDirection::Column,
+            row_gap: px(12),
+            ..default()
+        },
+        InviteCard,
+        children![
+            (
+                Node {
+                    column_gap: px(16),
+                    ..default()
+                },
+                children![
+                    (
+                        invite_button("Accept", PRIMARY_BUTTON),
+                        ring(FocusStop::InviteAccept),
+                        InviteAcceptButton,
+                    ),
+                    (
+                        invite_button("Decline", SECONDARY_BUTTON),
+                        ring(FocusStop::InviteDecline),
+                        InviteDeclineButton,
+                    ),
+                ],
+            ),
+            (
+                Text::new(""),
+                font(NOTE_FONT),
+                TextColor(MUTED_TEXT),
+                InviteStatusText,
+            ),
+        ],
+    )
+}
+
+fn invite_button(label: &str, color: Color) -> impl Bundle {
+    (
+        Button,
+        rounded(
+            Node {
+                padding: UiRect::axes(px(28), px(14)),
+                ..default()
+            },
+            14.0,
+        ),
+        BackgroundColor(color),
+        children![(Text::new(label), font(BODY_FONT), Pickable::IGNORE)],
+    )
+}
+
+/// The conversation and the composer, which an invite's card replaces.
+type HiddenByInvite = (
+    Or<(With<TimelineRows>, With<ComposerBox>)>,
+    Without<InviteCard>,
+);
+
+/// An invite shows its card in place of the conversation and the composer.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn show_the_invite_card(
+    view: Res<TimelineView>,
+    mut cards: Query<&mut Node, With<InviteCard>>,
+    mut hidden: Query<&mut Node, HiddenByInvite>,
+) {
+    if !view.is_changed() {
+        return;
+    }
+    let (card, rest) = if view.invite {
+        (Display::Flex, Display::None)
+    } else {
+        (Display::None, Display::Flex)
+    };
+    for mut node in &mut cards {
+        if node.display != card {
+            node.display = card;
+        }
+    }
+    for mut node in &mut hidden {
+        if node.display != rest {
+            node.display = rest;
+        }
+    }
+}
+
+/// What the card says under its buttons.
+#[must_use]
+fn invite_status(flow: &InviteFlow) -> String {
+    match (&flow.error, flow.busy, flow.accepting) {
+        (_, true, true) => "Joining\u{2026}".to_owned(),
+        (_, true, false) => "Declining\u{2026}".to_owned(),
+        (Some(error), false, _) => format!("The invite was not answered: {error}"),
+        (None, false, _) => String::new(),
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn show_invite_status(flow: Res<InviteFlow>, mut text: Single<&mut Text, With<InviteStatusText>>) {
+    let wanted = invite_status(&flow);
+    if text.0 != wanted {
+        text.0 = wanted;
+    }
+}
+
+/// The buttons are spawned inside `children!`, where they cannot be given an observer.
+fn answer_from_the_card(
+    mut commands: Commands,
+    accepts: Query<Entity, Added<InviteAcceptButton>>,
+    declines: Query<Entity, Added<InviteDeclineButton>>,
+) {
+    for (button, accept) in accepts
+        .iter()
+        .map(|button| (button, true))
+        .chain(declines.iter().map(|button| (button, false)))
+    {
+        let stop = if accept {
+            FocusStop::InviteAccept
+        } else {
+            FocusStop::InviteDecline
+        };
+        commands.entity(button).observe(
+            move |_: On<Activate>,
+                  open: Res<RoomOpenState>,
+                  mut focus: ResMut<UiFocus>,
+                  mut input: ResMut<InputFocus>,
+                  mut answers: MessageWriter<AnswerInviteRequested>| {
+                focus_on(&mut focus, &mut input, stop);
+                if let RoomOpenState::Invited { room_id } = &*open {
+                    answers.write(AnswerInviteRequested {
+                        room_id: room_id.clone(),
+                        accept,
+                    });
                 }
             },
         );
