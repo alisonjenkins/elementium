@@ -57,6 +57,11 @@ pub enum CallControlRequest {
         user_id: String,
         percent: u16,
     },
+    /// Play `user_id`'s screen-share audio at `percent` of its level, apart from their voice.
+    SetShareVolume {
+        user_id: String,
+        percent: u16,
+    },
     /// Show and hear `user_id`'s screen share, or stop. A share is hidden until watched.
     WatchShare {
         user_id: String,
@@ -681,6 +686,10 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             }
             CallControlRequest::SetVolume { user_id, percent } => {
                 session.set_volume(&user_id, percent);
+                Ok(())
+            }
+            CallControlRequest::SetShareVolume { user_id, percent } => {
+                session.set_share_volume(&user_id, percent);
                 Ok(())
             }
             CallControlRequest::WatchShare { user_id, watched } => {

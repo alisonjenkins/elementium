@@ -4,6 +4,7 @@
 //! A remote screen share is opt in. Its tile stays hidden and its audio silent until the user
 //! asks to watch it, and a share that ends is forgotten, so the next one is opt in again.
 //! Volume is per Matrix user, so every device of theirs follows it, and lasts for the call.
+//! A share's audio has a volume of its own, apart from the sharer's voice.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,35 +31,44 @@ pub struct RemotePlayback {
     volumes: BTreeMap<String, u16>,
     /// User ids whose screen share is watched.
     watching: BTreeSet<String>,
+    /// User id -> screen-share audio volume percent, for users not at
+    /// [`FULL_VOLUME_PERCENT`].
+    share_volumes: BTreeMap<String, u16>,
 }
 
 impl RemotePlayback {
     /// Sets `user_id`'s volume, clamped to [`MAX_VOLUME_PERCENT`], and returns what it was set
     /// to.
     pub fn set_volume(&mut self, user_id: &str, percent: u16) -> u16 {
-        let percent = percent.min(MAX_VOLUME_PERCENT);
-        if percent == FULL_VOLUME_PERCENT {
-            self.volumes.remove(user_id);
-        } else {
-            self.volumes.insert(user_id.to_owned(), percent);
-        }
-        percent
+        set_percent(&mut self.volumes, user_id, percent)
     }
 
     /// `user_id`'s volume percent.
     #[must_use]
     pub fn volume(&self, user_id: &str) -> u16 {
-        self.volumes
-            .get(user_id)
-            .copied()
-            .unwrap_or(FULL_VOLUME_PERCENT)
+        percent_of(&self.volumes, user_id)
     }
 
     /// Every user not at full volume, with their percent.
     pub fn volumes(&self) -> impl Iterator<Item = (&str, u16)> {
-        self.volumes
-            .iter()
-            .map(|(user, percent)| (user.as_str(), *percent))
+        entries(&self.volumes)
+    }
+
+    /// Sets the volume of `user_id`'s screen-share audio, clamped to [`MAX_VOLUME_PERCENT`],
+    /// and returns what it was set to.
+    pub fn set_share_volume(&mut self, user_id: &str, percent: u16) -> u16 {
+        set_percent(&mut self.share_volumes, user_id, percent)
+    }
+
+    /// `user_id`'s screen-share audio volume percent.
+    #[must_use]
+    pub fn share_volume(&self, user_id: &str) -> u16 {
+        percent_of(&self.share_volumes, user_id)
+    }
+
+    /// Every user whose share audio is not at full volume, with its percent.
+    pub fn share_volumes(&self) -> impl Iterator<Item = (&str, u16)> {
+        entries(&self.share_volumes)
     }
 
     /// Records whether `user_id`'s share is watched; `false` when that changed nothing.
@@ -95,6 +105,29 @@ impl RemotePlayback {
     }
 }
 
+fn set_percent(percents: &mut BTreeMap<String, u16>, user_id: &str, percent: u16) -> u16 {
+    let percent = percent.min(MAX_VOLUME_PERCENT);
+    if percent == FULL_VOLUME_PERCENT {
+        percents.remove(user_id);
+    } else {
+        percents.insert(user_id.to_owned(), percent);
+    }
+    percent
+}
+
+fn percent_of(percents: &BTreeMap<String, u16>, user_id: &str) -> u16 {
+    percents
+        .get(user_id)
+        .copied()
+        .unwrap_or(FULL_VOLUME_PERCENT)
+}
+
+fn entries(percents: &BTreeMap<String, u16>) -> impl Iterator<Item = (&str, u16)> {
+    percents
+        .iter()
+        .map(|(user, percent)| (user.as_str(), *percent))
+}
+
 /// The gain a media session plays `percent` at.
 #[must_use]
 pub fn gain_of(percent: u16) -> f32 {
@@ -110,6 +143,9 @@ pub struct RemoteMedia {
     pub watching: Vec<String>,
     /// User id -> volume percent, for users not at [`FULL_VOLUME_PERCENT`], sorted.
     pub volumes: Vec<(String, u16)>,
+    /// User id -> screen-share audio volume percent, for users not at
+    /// [`FULL_VOLUME_PERCENT`], sorted.
+    pub share_volumes: Vec<(String, u16)>,
 }
 
 impl RemoteMedia {
@@ -118,10 +154,8 @@ impl RemoteMedia {
         Self {
             sharing,
             watching: playback.watching().map(str::to_owned).collect(),
-            volumes: playback
-                .volumes()
-                .map(|(user, percent)| (user.to_owned(), percent))
-                .collect(),
+            volumes: owned(playback.volumes()),
+            share_volumes: owned(playback.share_volumes()),
         }
     }
 
@@ -138,11 +172,27 @@ impl RemoteMedia {
     /// `user_id`'s volume percent.
     #[must_use]
     pub fn volume(&self, user_id: &str) -> u16 {
-        self.volumes
-            .iter()
-            .find(|(user, _)| user == user_id)
-            .map_or(FULL_VOLUME_PERCENT, |(_, percent)| *percent)
+        listed_percent(&self.volumes, user_id)
     }
+
+    /// `user_id`'s screen-share audio volume percent.
+    #[must_use]
+    pub fn share_volume(&self, user_id: &str) -> u16 {
+        listed_percent(&self.share_volumes, user_id)
+    }
+}
+
+fn owned<'a>(entries: impl Iterator<Item = (&'a str, u16)>) -> Vec<(String, u16)> {
+    entries
+        .map(|(user, percent)| (user.to_owned(), percent))
+        .collect()
+}
+
+fn listed_percent(percents: &[(String, u16)], user_id: &str) -> u16 {
+    percents
+        .iter()
+        .find(|(user, _)| user == user_id)
+        .map_or(FULL_VOLUME_PERCENT, |(_, percent)| *percent)
 }
 
 /// `tracks` without the remote screen shares nobody chose to watch. Our own share's preview
@@ -229,6 +279,21 @@ mod tests {
         let media = RemoteMedia::new(Vec::new(), &playback);
         assert_eq!(media.volumes, [("@c:x".to_owned(), 50)]);
         assert_eq!(media.volume("@b:x"), FULL_VOLUME_PERCENT);
+    }
+
+    #[test]
+    fn share_volume_is_apart_from_the_voice() {
+        let mut playback = RemotePlayback::default();
+        playback.set_volume("@b:x", 50);
+        assert_eq!(playback.set_share_volume("@b:x", 500), MAX_VOLUME_PERCENT);
+
+        let media = RemoteMedia::new(Vec::new(), &playback);
+        assert_eq!(media.volume("@b:x"), 50);
+        assert_eq!(media.share_volume("@b:x"), MAX_VOLUME_PERCENT);
+        assert_eq!(media.share_volume("@c:x"), FULL_VOLUME_PERCENT);
+
+        playback.set_share_volume("@b:x", FULL_VOLUME_PERCENT);
+        assert_eq!(playback.share_volumes().count(), 0);
     }
 
     #[test]

@@ -148,3 +148,32 @@ fn a_volume_reaches_the_media_as_a_gain() {
             })
     );
 }
+
+#[test]
+fn a_share_volume_reaches_the_media_apart_from_the_voice() {
+    let harness = FakeCallHarness::new(vec![peer()]);
+    let mut app = connected(&harness);
+
+    app.world_mut()
+        .write_message(CallControlRequest::SetShareVolume {
+            user_id: PEER.to_owned(),
+            percent: 50,
+        });
+    assert!(
+        run_until(&mut app, |w| remote(w).share_volume(PEER) == 50),
+        "the share volume never showed: {:?}",
+        remote(app.world())
+    );
+    assert_eq!(remote(app.world()).volume(PEER), 100);
+    let changes = harness.playback_changes();
+    assert!(changes.contains(&PlaybackChange::ShareVolume {
+        user_id: PEER.to_owned(),
+        gain: 0.5,
+    }));
+    assert!(
+        !changes
+            .iter()
+            .any(|change| matches!(change, PlaybackChange::Volume { .. })),
+        "the voice volume changed too: {changes:?}"
+    );
+}

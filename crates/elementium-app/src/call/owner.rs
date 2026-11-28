@@ -1006,6 +1006,16 @@ pub mod fake {
                 });
             self.inner.set_share_audio_heard(user_id, heard);
         }
+
+        fn set_share_volume(&self, user_id: &str, gain: f32) {
+            lock(&self.state)
+                .playback
+                .push(PlaybackChange::ShareVolume {
+                    user_id: user_id.to_owned(),
+                    gain,
+                });
+            self.inner.set_share_volume(user_id, gain);
+        }
     }
 
     const FAKE_POLL_MS: u64 = 5;

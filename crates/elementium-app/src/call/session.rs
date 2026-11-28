@@ -333,6 +333,16 @@ where
         }
     }
 
+    /// Plays `user_id`'s screen-share audio at `percent` of its level, apart from their
+    /// voice, up to [`super::remote::MAX_VOLUME_PERCENT`].
+    pub fn set_share_volume(&mut self, user_id: &str, percent: u16) {
+        let percent = self.playback.set_share_volume(user_id, percent);
+        tracing::info!(call_id = %self.call_id, user_id, percent, "remote share volume set");
+        if let Some(media) = self.media.as_ref() {
+            media.set_share_volume(user_id, gain_of(percent));
+        }
+    }
+
     /// Starts or stops watching `user_id`'s screen share: its tile and its audio. Watching
     /// subscribes to the share of each of their devices sharing now.
     pub async fn watch_share(&mut self, user_id: &str, watched: bool) {
@@ -390,6 +400,9 @@ where
         };
         for (user_id, percent) in self.playback.volumes() {
             media.set_volume(user_id, gain_of(percent));
+        }
+        for (user_id, percent) in self.playback.share_volumes() {
+            media.set_share_volume(user_id, gain_of(percent));
         }
         for user_id in self.playback.watching() {
             media.set_share_audio_heard(user_id, true);
