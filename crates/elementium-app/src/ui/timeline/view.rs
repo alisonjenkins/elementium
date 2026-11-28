@@ -3,6 +3,7 @@
 
 use bevy::picking::events::PointerClick;
 use bevy::prelude::*;
+use bevy::text::EditableText;
 use bevy::ui::UiTargetCamera;
 
 use super::{TimelineRow, TimelineView, starts_group};
@@ -11,7 +12,7 @@ use crate::call::presence::CallPresence;
 use crate::call::{CallJoinRequested, CallStatus};
 use crate::client_bridge::{AuthState, OutgoingState, RoomOpenState};
 use crate::ui::call_bar::{join_label, join_request, view_model};
-use crate::ui::composer::{self, composer_notice};
+use crate::ui::composer::{self, ComposerInput, ComposerPlaceholder, composer_notice, placeholder};
 use crate::ui::fit::{FitChat, PlacedChat};
 use crate::ui::layout::{self, ChatPanel};
 use crate::ui::panel::{
@@ -95,6 +96,7 @@ impl Plugin for TimelineViewPlugin {
                     clear_the_call_stage,
                     show_header_call_button,
                     join_from_the_header,
+                    show_composer_placeholder,
                 ),
             );
     }
@@ -250,6 +252,26 @@ fn show_header_call_button(
     for mut shown in &mut labels {
         if shown.0 != text {
             text.clone_into(&mut shown.0);
+        }
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn show_composer_placeholder(
+    view: Res<TimelineView>,
+    inputs: Query<&EditableText, With<ComposerInput>>,
+    mut shown: Query<&mut Text, With<ComposerPlaceholder>>,
+) {
+    let typed = inputs
+        .iter()
+        .next()
+        .map(|input| input.value().to_string())
+        .unwrap_or_default();
+    let wanted = placeholder(&view.title, &typed);
+    for mut text in &mut shown {
+        if text.0 != wanted {
+            text.0.clone_from(&wanted);
         }
     }
 }

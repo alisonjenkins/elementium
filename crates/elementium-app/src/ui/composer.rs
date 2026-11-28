@@ -14,7 +14,7 @@ use bevy::ui_widgets::TextInput;
 
 use crate::client_bridge::{OutgoingState, RoomOpenState, SendMessageRequested};
 use crate::ui::focus::{FocusSet, FocusStop, UiFocus};
-use crate::ui::style::{FIELD_BACKGROUND, rounded};
+use crate::ui::style::{FIELD_BACKGROUND, MUTED_TEXT, rounded};
 
 /// Half the field's height, so its ends are round.
 const FIELD_RADIUS: f32 = 26.0;
@@ -22,6 +22,14 @@ const FIELD_RADIUS: f32 = 26.0;
 /// Marks the composer's `EditableText`.
 #[derive(Component, Debug, Clone, Copy, Default)]
 pub struct ComposerInput;
+
+/// Marks the faint [`placeholder`] text laid over the empty field.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct ComposerPlaceholder;
+
+/// The field's inner space, so the placeholder sits exactly where typed text starts.
+const FIELD_PADDING_X: f32 = 20.0;
+const FIELD_PADDING_Y: f32 = 14.0;
 
 /// Ask for the composer's text to be sent: Enter in the field.
 #[derive(Message, Debug, Clone, Copy, Default)]
@@ -72,25 +80,43 @@ pub fn input_bundle(font: TextFont) -> impl Bundle {
         rounded(
             Node {
                 width: percent(100),
-                padding: UiRect::axes(px(20), px(14)),
+                padding: UiRect::axes(px(FIELD_PADDING_X), px(FIELD_PADDING_Y)),
                 ..default()
             },
             FIELD_RADIUS,
         ),
         BackgroundColor(FIELD_BACKGROUND),
-        children![(
-            Node {
-                width: percent(100),
-                ..default()
-            },
-            TextInput,
-            EditableText::new(""),
-            TextLayout::no_wrap(),
-            font,
-            TextColor(Color::WHITE),
-            TextCursorStyle::default(),
-            ComposerInput,
-        )],
+        // Lifts the field off the card.
+        BoxShadow::new(Color::BLACK.with_alpha(0.35), px(0), px(4), px(0), px(14)),
+        children![
+            (
+                Node {
+                    width: percent(100),
+                    ..default()
+                },
+                TextInput,
+                EditableText::new(""),
+                TextLayout::no_wrap(),
+                font.clone(),
+                TextColor(Color::WHITE),
+                TextCursorStyle::default(),
+                ComposerInput,
+            ),
+            (
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(FIELD_PADDING_X),
+                    top: px(FIELD_PADDING_Y),
+                    ..default()
+                },
+                Text::new(""),
+                font,
+                TextLayout::no_wrap(),
+                TextColor(MUTED_TEXT),
+                Pickable::IGNORE,
+                ComposerPlaceholder,
+            ),
+        ],
     )
 }
 
