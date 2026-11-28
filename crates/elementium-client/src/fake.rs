@@ -17,8 +17,8 @@ use matrix_sdk::ruma::UserId;
 
 use crate::{
     AuthKind, BackupStatus, CorrelationId, Decryption, EncryptionStatus, EventItem, EventRef,
-    ItemBody, ItemContent, Membership, NewRoom, OlderHistory, QuotedEvent, Reaction,
-    RecoveryStatus, ReplyQuote, RoomKind, RoomPrivacy, RoomSummary, SendState, Sender,
+    ItemBody, ItemContent, Media, MediaSize, Membership, NewRoom, OlderHistory, QuotedEvent,
+    Reaction, RecoveryStatus, ReplyQuote, RoomKind, RoomPrivacy, RoomSummary, SendState, Sender,
     StartDmError, SyncStatus, TimelineItem, UnreadCounts, VerificationState, dm_target,
 };
 
@@ -35,6 +35,7 @@ pub enum Operation {
     SendMessage,
     React,
     Edit,
+    FetchMedia,
     CreateRoom,
     AcceptInvite,
     DeclineInvite,
@@ -79,6 +80,8 @@ pub enum FakeError {
     UnknownEvent { room_id: String, event_id: String },
     #[error("{event_id} in {room_id} is not this account's text message")]
     NotEditable { room_id: String, event_id: String },
+    #[error("there is no media {key}")]
+    UnknownMedia { key: String },
 }
 
 /// The signed-in account, as the UI sees it.
@@ -118,6 +121,8 @@ struct State {
     next_local: u64,
     /// The direct message room with each user, by user id.
     dms: HashMap<String, String>,
+    /// Uploaded files' bytes, by `mxc://` URI.
+    media: HashMap<String, Vec<u8>>,
 }
 
 /// What one [`FakeClient::paginate_back`] revealed.
@@ -176,6 +181,7 @@ impl FakeClient {
                 failures: HashMap::new(),
                 next_local: 0,
                 dms: HashMap::new(),
+                media: HashMap::new(),
             })),
         }
     }
@@ -246,6 +252,30 @@ impl FakeClient {
 
     pub fn set_verification_state(&self, verification: VerificationState) {
         self.state().verification = verification;
+    }
+
+    /// Store `bytes` as the file at `mxc`, for [`Self::fetch_media`].
+    pub fn set_media(&self, mxc: &str, bytes: Vec<u8>) {
+        self.state().media.insert(mxc.to_owned(), bytes);
+    }
+
+    /// The stored file behind `media`. The fake has no thumbnails: every size is the file.
+    ///
+    /// # Errors
+    /// A scripted failure, [`FakeError::SignedOut`], or [`FakeError::UnknownMedia`].
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn fetch_media(&self, media: &Media, size: MediaSize) -> Result<Vec<u8>, FakeError> {
+        let _ = size;
+        let mut state = self.state();
+        Self::check(&mut state, Operation::FetchMedia)?;
+        Self::signed_in(&state, Operation::FetchMedia)?;
+        state
+            .media
+            .get(media.key())
+            .cloned()
+            .ok_or_else(|| FakeError::UnknownMedia {
+                key: media.key().to_owned(),
+            })
     }
 
     fn check(state: &mut State, operation: Operation) -> Result<(), FakeError> {
