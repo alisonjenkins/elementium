@@ -3,19 +3,22 @@
 
 use bevy::prelude::*;
 use bevy::ui::UiTargetCamera;
+use bevy::ui_widgets::{Activate, Button};
 
 use crate::call::CallStatus;
-use crate::call::controls::ControlsStatus;
+use crate::call::controls::{CallControlRequest, ControlsStatus};
 use crate::call::members::{CallMembers, Speaking};
+use crate::call::remote::RemoteMedia;
 use crate::ui::call_bar::view_model;
 use crate::ui::fit::FitChat;
 use crate::ui::layout::{self, ChatPanel};
 use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
 };
-use crate::ui::participants::{line_user, own_marks};
+use crate::ui::participants::{ChipAction, chip_request, line_user, own_marks, watch_label};
 use crate::ui::style::{
-    EDGE_COLOR, FIELD_BACKGROUND, MUTED_TEXT, SELECTED_GLOW, avatar_color, card, initial, rounded,
+    EDGE_COLOR, FIELD_BACKGROUND, MUTED_TEXT, PRIMARY_BUTTON, SECONDARY_BUTTON, SELECTED_GLOW,
+    avatar_color, card, initial, rounded,
 };
 
 const PANEL: PanelSpec = layout::PARTICIPANTS;
@@ -27,6 +30,9 @@ const AVATAR_SIZE: f32 = 38.0;
 const CHIP_RADIUS: f32 = 24.0;
 const SPEAKING_GLOW_BLUR: f32 = 14.0;
 const MARK_FONT: f32 = 16.0;
+const CONTROL_FONT: f32 = 18.0;
+/// Wide enough for "200%", so the chip does not change width as the volume steps.
+const VOLUME_WIDTH: f32 = 52.0;
 /// A mark that warns: the microphone is off.
 const MUTED_MARK: Color = Color::srgba(0.93, 0.36, 0.42, 0.85);
 /// A mark that says something is being sent.
@@ -53,6 +59,7 @@ pub struct ParticipantsViewPlugin;
 impl Plugin for ParticipantsViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Speaking>()
+            .init_resource::<RemoteMedia>()
             .add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
             .add_systems(
                 Update,
@@ -180,15 +187,68 @@ fn chip(line: &str) -> impl Bundle {
     )
 }
 
+/// A small round button on another person's chip that sends `action` for `user`.
+fn spawn_control(
+    person: &mut ChildSpawnerCommands<'_>,
+    user: &str,
+    label: &str,
+    fill: Color,
+    action: ChipAction,
+) {
+    let user = user.to_owned();
+    person
+        .spawn((
+            Button,
+            rounded(
+                Node {
+                    padding: UiRect::axes(px(10), px(2)),
+                    ..default()
+                },
+                12.0,
+            ),
+            BackgroundColor(fill),
+            children![(Text::new(label.to_owned()), font(CONTROL_FONT))],
+        ))
+        .observe(
+            move |_: On<Activate>,
+                  remote: Res<RemoteMedia>,
+                  mut requests: MessageWriter<CallControlRequest>| {
+                requests.write(chip_request(&remote, &user, action));
+            },
+        );
+}
+
+/// Volume down, the level, volume up, and a watch control while they share a screen.
+fn spawn_person_controls(person: &mut ChildSpawnerCommands<'_>, user: &str, remote: &RemoteMedia) {
+    spawn_control(person, user, "−", SECONDARY_BUTTON, ChipAction::Quieter);
+    person.spawn((
+        Node {
+            width: px(VOLUME_WIDTH),
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+        children![(
+            Text::new(format!("{}%", remote.volume(user))),
+            font(CONTROL_FONT),
+            TextColor(MUTED_TEXT),
+        )],
+    ));
+    spawn_control(person, user, "+", SECONDARY_BUTTON, ChipAction::Louder);
+    if let Some(label) = watch_label(remote, user) {
+        spawn_control(person, user, label, PRIMARY_BUTTON, ChipAction::ToggleWatch);
+    }
+}
+
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 fn show_names(
     mut commands: Commands,
     members: Res<CallMembers>,
     controls: Res<ControlsStatus>,
+    remote: Res<RemoteMedia>,
     chips: Single<Entity, With<NameChips>>,
 ) {
-    if !members.is_changed() && !controls.is_changed() {
+    if !members.is_changed() && !controls.is_changed() && !remote.is_changed() {
         return;
     }
     let marks = own_marks(&controls);
@@ -196,12 +256,17 @@ fn show_names(
     commands.entity(*chips).with_children(|chips| {
         for line in members.lines() {
             let mut person = chips.spawn(chip(&line));
-            if members.own.is_some() && line.ends_with(" (you)") {
-                person.with_children(|person| {
-                    for label in &marks {
-                        person.spawn(mark(label));
-                    }
-                });
+            if line.ends_with(" (you)") {
+                if members.own.is_some() {
+                    person.with_children(|person| {
+                        for label in &marks {
+                            person.spawn(mark(label));
+                        }
+                    });
+                }
+            } else {
+                let user = line_user(&line).to_owned();
+                person.with_children(|person| spawn_person_controls(person, &user, &remote));
             }
         }
     });

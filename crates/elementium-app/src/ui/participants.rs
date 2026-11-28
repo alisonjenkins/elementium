@@ -7,7 +7,51 @@ mod view;
 
 pub use view::ParticipantsViewPlugin;
 
-use crate::call::controls::ControlsStatus;
+use crate::call::controls::{CallControlRequest, ControlsStatus};
+use crate::call::remote::{MAX_VOLUME_PERCENT, RemoteMedia, VOLUME_STEP_PERCENT};
+
+/// What a control on another person's chip asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChipAction {
+    Quieter,
+    Louder,
+    ToggleWatch,
+}
+
+/// The request a chip control sends for `user_id`, from what is known now.
+#[must_use]
+pub fn chip_request(remote: &RemoteMedia, user_id: &str, action: ChipAction) -> CallControlRequest {
+    let volume = remote.volume(user_id);
+    let percent = match action {
+        ChipAction::Quieter => volume.saturating_sub(VOLUME_STEP_PERCENT),
+        ChipAction::Louder => volume
+            .saturating_add(VOLUME_STEP_PERCENT)
+            .min(MAX_VOLUME_PERCENT),
+        ChipAction::ToggleWatch => {
+            return CallControlRequest::WatchShare {
+                user_id: user_id.to_owned(),
+                watched: !remote.is_watching(user_id),
+            };
+        }
+    };
+    CallControlRequest::SetVolume {
+        user_id: user_id.to_owned(),
+        percent,
+    }
+}
+
+/// The label of the watch control, when `user_id` is sharing.
+#[must_use]
+pub fn watch_label(remote: &RemoteMedia, user_id: &str) -> Option<&'static str> {
+    if !remote.is_sharing(user_id) {
+        return None;
+    }
+    Some(if remote.is_watching(user_id) {
+        "Hide screen"
+    } else {
+        "Watch screen"
+    })
+}
 
 /// The user id a member line names: its first word, so "(you)" is not part of it.
 #[must_use]
@@ -34,7 +78,74 @@ pub fn own_marks(controls: &ControlsStatus) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::line_user;
+    use super::{ChipAction, chip_request, line_user, watch_label};
+    use crate::call::controls::CallControlRequest;
+    use crate::call::remote::{RemoteMedia, RemotePlayback};
+
+    const PEER: &str = "@a:x.test";
+
+    fn volume_sent(request: &CallControlRequest) -> Option<u16> {
+        match request {
+            CallControlRequest::SetVolume { percent, .. } => Some(*percent),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn volume_steps_from_the_current_level_and_stops_at_the_ends() {
+        let mut playback = RemotePlayback::default();
+        let remote = RemoteMedia::new(Vec::new(), &playback);
+        assert_eq!(
+            volume_sent(&chip_request(&remote, PEER, ChipAction::Louder)),
+            Some(125)
+        );
+        assert_eq!(
+            volume_sent(&chip_request(&remote, PEER, ChipAction::Quieter)),
+            Some(75)
+        );
+
+        playback.set_volume(PEER, 200);
+        let remote = RemoteMedia::new(Vec::new(), &playback);
+        assert_eq!(
+            volume_sent(&chip_request(&remote, PEER, ChipAction::Louder)),
+            Some(200)
+        );
+
+        playback.set_volume(PEER, 0);
+        let remote = RemoteMedia::new(Vec::new(), &playback);
+        assert_eq!(
+            volume_sent(&chip_request(&remote, PEER, ChipAction::Quieter)),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn the_watch_control_shows_only_for_a_share_and_toggles_it() {
+        let mut playback = RemotePlayback::default();
+        let quiet = RemoteMedia::new(Vec::new(), &playback);
+        assert_eq!(watch_label(&quiet, PEER), None);
+
+        let offered = RemoteMedia::new(vec![PEER.to_owned()], &playback);
+        assert_eq!(watch_label(&offered, PEER), Some("Watch screen"));
+        assert_eq!(
+            chip_request(&offered, PEER, ChipAction::ToggleWatch),
+            CallControlRequest::WatchShare {
+                user_id: PEER.to_owned(),
+                watched: true,
+            }
+        );
+
+        playback.set_watching(PEER, true);
+        let watched = RemoteMedia::new(vec![PEER.to_owned()], &playback);
+        assert_eq!(watch_label(&watched, PEER), Some("Hide screen"));
+        assert_eq!(
+            chip_request(&watched, PEER, ChipAction::ToggleWatch),
+            CallControlRequest::WatchShare {
+                user_id: PEER.to_owned(),
+                watched: false,
+            }
+        );
+    }
 
     #[test]
     fn a_line_names_its_user_without_the_you_mark() {
