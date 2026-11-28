@@ -52,8 +52,7 @@ tokio = { workspace = true }
 tracing-appender = "0.2.5"
 tracing-log = "0.2"
 dirs = "6.0.0"
-# Desktop notifications for new messages (notifications/desktop.rs). Already in the lock
-# through tauri-plugin-notification.
+# Desktop notifications for new messages (notifications/desktop.rs).
 notify-rust = "4.19"
 # Opens saved files with the desktop's default app (ui/files.rs).
 open = "5.4"
