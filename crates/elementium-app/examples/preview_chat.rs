@@ -4,7 +4,7 @@
 //! `cargo run -p elementium-app --example preview_chat --features fake`
 //!
 //! With `PREVIEW_CALL=1` it also shows a held call with peers, one sharing a screen not yet
-//! watched, for the call view's look.
+//! watched and one whose watched share plays quieter, for the call view's look.
 
 use std::sync::Arc;
 
@@ -138,7 +138,7 @@ fn open_first_room(
 
 /// Shows a held call in the open room, without a media backend, once it is open.
 // Bevy systems take their parameters by value.
-#[allow(clippy::needless_pass_by_value)]
+#[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)]
 fn fake_call(
     selection: Res<RoomSelection>,
     mut shown: Local<bool>,
@@ -175,7 +175,15 @@ fn fake_call(
     *speaking = Speaking::new(vec![participant("@alex:example.org")]);
     let mut playback = RemotePlayback::default();
     playback.set_volume("@alex:example.org", 150);
-    *remote = RemoteMedia::new(vec!["@sam:example.org".to_owned()], &playback);
+    playback.set_watching("@alex:example.org", true);
+    playback.set_share_volume("@alex:example.org", 75);
+    *remote = RemoteMedia::new(
+        vec![
+            "@alex:example.org".to_owned(),
+            "@sam:example.org".to_owned(),
+        ],
+        &playback,
+    );
     let slot = FrameSlot::default();
     slot.put(camera_frame());
     roster.set(vec![TileTrack {
