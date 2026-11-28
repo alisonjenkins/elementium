@@ -47,6 +47,8 @@ struct Inner {
     volumes: HashMap<String, f32>,
     /// Matrix user ids whose screen-share audio is heard.
     share_audio_heard: HashSet<String>,
+    /// Matrix user id -> screen-share audio gain, for users set to other than 1.
+    share_volumes: HashMap<String, f32>,
 }
 
 /// One remote track, as the latest participant update describes it.
@@ -172,13 +174,12 @@ impl RemoteVideoRouter {
     /// Play `user_id`'s audio at `gain` times its volume. Takes a Matrix user id, so every
     /// device of that user follows it.
     pub fn set_volume(&self, user_id: &str, gain: f32) {
-        let gain = if gain.is_finite() { gain.max(0.0) } else { 1.0 };
-        let mut inner = self.lock();
-        if (gain - 1.0).abs() < f32::EPSILON {
-            inner.volumes.remove(user_id);
-        } else {
-            inner.volumes.insert(user_id.to_owned(), gain);
-        }
+        set_gain(&mut self.lock().volumes, user_id, gain);
+    }
+
+    /// Play `user_id`'s screen-share audio at `gain`, apart from their voice volume.
+    pub fn set_share_volume(&self, user_id: &str, gain: f32) {
+        set_gain(&mut self.lock().share_volumes, user_id, gain);
     }
 
     /// Whether `user_id`'s screen-share audio is heard. It is not until asked for.
@@ -204,10 +205,13 @@ impl RemoteVideoRouter {
             return 1.0;
         };
         let user = user_of(identity);
-        let volume = inner.volumes.get(user).copied().unwrap_or(1.0);
+        let gain_of = |gains: &HashMap<String, f32>| gains.get(user).copied().unwrap_or(1.0);
         match inner.tracks.get(track).map(|known| known.source) {
-            Some(TrackSource::ScreenShareAudio) if !inner.share_audio_heard.contains(user) => 0.0,
-            _ => volume,
+            Some(TrackSource::ScreenShareAudio) if inner.share_audio_heard.contains(user) => {
+                gain_of(&inner.share_volumes)
+            }
+            Some(TrackSource::ScreenShareAudio) => 0.0,
+            _ => gain_of(&inner.volumes),
         }
     }
 
@@ -293,6 +297,17 @@ impl RemoteVideoRouter {
     #[must_use]
     pub fn unrouted_frames(&self) -> u64 {
         self.lock().unrouted
+    }
+}
+
+/// Store `gain` for `user_id`, dropping the entry at 1. A gain that is not a number resets
+/// to 1; a negative one is silent.
+fn set_gain(gains: &mut HashMap<String, f32>, user_id: &str, gain: f32) {
+    let gain = if gain.is_finite() { gain.max(0.0) } else { 1.0 };
+    if (gain - 1.0).abs() < f32::EPSILON {
+        gains.remove(user_id);
+    } else {
+        gains.insert(user_id.to_owned(), gain);
     }
 }
 
@@ -508,11 +523,29 @@ mod tests {
         assert!(router.audio_gain("0").abs() < f32::EPSILON);
 
         router.set_share_audio_heard("@a:x", true);
-        router.set_volume("@a:x", 0.5);
-        assert!((router.audio_gain("0") - 0.5).abs() < f32::EPSILON);
+        assert!((router.audio_gain("0") - 1.0).abs() < f32::EPSILON);
 
         router.set_share_audio_heard("@a:x", false);
         assert!(router.audio_gain("0").abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn share_audio_follows_its_own_volume_not_the_voice() {
+        let router = RemoteVideoRouter::default();
+        router.note_participant(&participant(
+            "PA_a",
+            "@a:x:A",
+            &[("TR_a", mic()), ("TR_sa", share_audio())],
+        ));
+        router.note_mid("0", Some("PA_a|TR_a"));
+        router.note_mid("1", Some("PA_a|TR_sa"));
+        router.set_share_audio_heard("@a:x", true);
+
+        router.set_volume("@a:x", 0.5);
+        router.set_share_volume("@a:x", 1.5);
+
+        assert!((router.audio_gain("0") - 0.5).abs() < f32::EPSILON);
+        assert!((router.audio_gain("1") - 1.5).abs() < f32::EPSILON);
     }
 
     #[test]
