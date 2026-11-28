@@ -81,7 +81,7 @@ fn push_own_echo(timeline: &Mutex<OpenTimeline>, room_id: &str, echo: Option<Tim
     }
 }
 
-/// Report the event `event_id` again, as the real timeline does when its reactions change.
+/// Report the event `event_id` again, as the real timeline does when its reactions or text change.
 fn push_changed_event(
     timeline: &Mutex<OpenTimeline>,
     room_id: &str,
@@ -311,6 +311,29 @@ impl ClientPort for FakePort {
         Box::pin(async move {
             client
                 .toggle_reaction(&room_id, &event_id, &key)
+                .await
+                .map_err(|error| map_error(OPERATION, error))?;
+            let items = client
+                .open_timeline(&room_id)
+                .await
+                .map_err(|error| map_error(OPERATION, error))?;
+            push_changed_event(&timeline, &room_id, items, &event_id);
+            Ok(())
+        })
+    }
+
+    fn edit_message(
+        &self,
+        room_id: String,
+        event_id: String,
+        body: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        const OPERATION: &str = "Editing a message";
+        let client = self.client.clone();
+        let timeline = Arc::clone(&self.timeline);
+        Box::pin(async move {
+            client
+                .edit(&room_id, &event_id, &body)
                 .await
                 .map_err(|error| map_error(OPERATION, error))?;
             let items = client

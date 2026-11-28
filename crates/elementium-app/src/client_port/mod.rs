@@ -312,6 +312,22 @@ pub trait ClientPort: MaybeSend + MaybeSync {
         })
     }
 
+    /// Replace the text of this account's message `event_id` in the open room `room_id`.
+    /// The edited event arrives through [`Self::poll_timeline`].
+    fn edit_message(
+        &self,
+        room_id: String,
+        event_id: String,
+        body: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let _ = (room_id, event_id, body);
+        Box::pin(async {
+            Err(ClientPortError::Unsupported {
+                operation: "Editing a message",
+            })
+        })
+    }
+
     /// Load older history into the open room `room_id`'s timeline. The items arrive through
     /// [`Self::poll_timeline`]; this resolves `true` once the start of the room is reached.
     fn paginate_back(&self, room_id: String) -> BoxFuture<'static, Result<bool, ClientPortError>> {
