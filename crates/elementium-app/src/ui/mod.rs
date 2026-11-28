@@ -47,7 +47,7 @@ use recovery::{RecoveryPlugin, RecoveryViewPlugin};
 use room_list::{RoomListPlugin, RoomListViewPlugin};
 use sign_in::{SignInPlugin, SignInViewPlugin};
 use stage_avatars::StageAvatarsViewPlugin;
-use start_dm::StartDmPlugin;
+use start_dm::{StartDmPlugin, StartDmViewPlugin};
 use timeline::{TimelineLogicPlugin, TimelineViewPlugin};
 use verification::{VerificationPlugin, VerificationViewPlugin};
 
@@ -102,6 +102,7 @@ impl Plugin for ChatViewPlugin {
             VerificationViewPlugin,
             RecoveryViewPlugin,
             CreateRoomViewPlugin,
+            StartDmViewPlugin,
             CallBarViewPlugin,
             ParticipantsViewPlugin,
             StageAvatarsViewPlugin,

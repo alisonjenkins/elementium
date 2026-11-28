@@ -7,12 +7,16 @@
 //! there, opens and the dialog closes; a refused one leaves the dialog and its text as they
 //! were, with the reason.
 
+mod view;
+
 use bevy::input_focus::{FocusCause, InputFocus};
 use bevy::prelude::*;
 use bevy::text::EditableText;
 
 use crate::client_bridge::{AuthState, StartDmFlow, StartDmRequested};
 use crate::ui::focus::{FocusSet, FocusStop, GateStops, OpenPanels, UiFocus};
+
+pub use view::StartDmViewPlugin;
 
 /// Marks the dialog's user id field.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
