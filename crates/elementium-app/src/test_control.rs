@@ -595,6 +595,8 @@ pub fn snapshot(world: &World) -> StateSnapshot {
                         ItemContent::Text { body }
                         | ItemContent::Notice { body }
                         | ItemContent::Emote { body } => body.clone(),
+                        ItemContent::Image { body, .. } => format!("[image: {body}]"),
+                        ItemContent::File { name, .. } => format!("[file: {name}]"),
                         ItemContent::Unsupported { event_type } => {
                             format!("[unsupported: {event_type}]")
                         }

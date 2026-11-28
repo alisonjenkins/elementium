@@ -21,6 +21,7 @@ use matrix_sdk_ui::timeline::{
 };
 use tokio::sync::mpsc;
 
+use crate::media::Media;
 use crate::rooms::{TaskGuard, spawn_guarded};
 use crate::{CorrelationId, ListDiff, ListUpdates, SignedIn, TimelineError};
 
@@ -110,6 +111,21 @@ pub enum ItemContent {
     Emote {
         body: String,
     },
+    /// A picture. `body` is its caption or file name.
+    Image {
+        body: String,
+        media: Media,
+        /// The size the sender gave, in pixels, if any.
+        width: Option<u32>,
+        height: Option<u32>,
+    },
+    /// A file, video or voice message, shown as a card with its name and size.
+    File {
+        name: String,
+        /// In bytes, if the sender gave it.
+        size: Option<u64>,
+        media: Media,
+    },
     /// Shown as a one-line placeholder naming the type.
     Unsupported {
         event_type: String,
@@ -192,6 +208,10 @@ pub const fn map_utd_reason(cause: UtdCause) -> UtdReason {
     }
 }
 
+fn pixels(value: matrix_sdk::ruma::UInt) -> Option<u32> {
+    u32::try_from(u64::from(value)).ok()
+}
+
 fn unsupported(event_type: impl Into<String>) -> ItemContent {
     ItemContent::Unsupported {
         event_type: event_type.into(),
@@ -208,6 +228,52 @@ fn map_message(msgtype: &MessageType) -> ItemContent {
         },
         MessageType::Emote(emote) => ItemContent::Emote {
             body: emote.body.clone(),
+        },
+        MessageType::Image(image) => {
+            let info = image.info.as_deref();
+            ItemContent::Image {
+                body: image
+                    .caption()
+                    .unwrap_or_else(|| image.filename())
+                    .to_owned(),
+                media: Media::new(
+                    image.source.clone(),
+                    info.and_then(|info| info.thumbnail_source.clone()),
+                ),
+                width: info.and_then(|info| info.width).and_then(pixels),
+                height: info.and_then(|info| info.height).and_then(pixels),
+            }
+        }
+        MessageType::File(file) => {
+            let info = file.info.as_deref();
+            ItemContent::File {
+                name: file.filename().to_owned(),
+                size: info.and_then(|info| info.size).map(u64::from),
+                media: Media::new(
+                    file.source.clone(),
+                    info.and_then(|info| info.thumbnail_source.clone()),
+                ),
+            }
+        }
+        MessageType::Video(video) => {
+            let info = video.info.as_deref();
+            ItemContent::File {
+                name: video.filename().to_owned(),
+                size: info.and_then(|info| info.size).map(u64::from),
+                media: Media::new(
+                    video.source.clone(),
+                    info.and_then(|info| info.thumbnail_source.clone()),
+                ),
+            }
+        }
+        MessageType::Audio(audio) => ItemContent::File {
+            name: audio.filename().to_owned(),
+            size: audio
+                .info
+                .as_deref()
+                .and_then(|info| info.size)
+                .map(u64::from),
+            media: Media::new(audio.source.clone(), None),
         },
         other => unsupported(other.msgtype()),
     }

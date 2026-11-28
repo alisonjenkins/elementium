@@ -24,6 +24,7 @@ pub mod fake;
 #[cfg(not(target_arch = "wasm32"))]
 mod http;
 mod invites;
+mod media;
 pub mod recovery;
 mod rooms;
 mod session;
@@ -48,6 +49,7 @@ pub use error::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use http::{CallAccount, CallAccountError, ClientHttp};
 pub use invites::{InviteError, accept_invite, decline_invite};
+pub use media::{Media, MediaError, MediaSize, fetch_media};
 pub use recovery::{BackupStatus, EncryptionStatus, OlderHistory, RecoveryKey, RecoveryStatus};
 pub use rooms::{
     Membership, RoomKind, RoomListUpdates, RoomSummary, SyncHandle, SyncStatus, SyncStatusReceiver,

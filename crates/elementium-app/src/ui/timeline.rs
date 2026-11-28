@@ -225,6 +225,8 @@ fn content_text(content: &ItemContent, sender: &str) -> String {
     match content {
         ItemContent::Text { body } | ItemContent::Notice { body } => body.clone(),
         ItemContent::Emote { body } => format!("* {sender} {body}"),
+        ItemContent::Image { body, .. } => format!("Image: {body}"),
+        ItemContent::File { name, .. } => format!("File: {name}"),
         ItemContent::Unsupported { event_type } if event_type == "redacted" => {
             "Message deleted.".to_owned()
         }
