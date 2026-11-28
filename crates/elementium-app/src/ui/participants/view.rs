@@ -1,4 +1,5 @@
-//! The view: draws the participant list on a texture-backed quad. Needs the render plugins.
+//! The view: draws the participant list on a texture-backed quad, as a glass card of name
+//! chips, each with an avatar. Needs the render plugins.
 
 use bevy::prelude::*;
 use bevy::ui::UiTargetCamera;
@@ -8,19 +9,25 @@ use crate::call::controls::ControlsStatus;
 use crate::call::members::CallMembers;
 use crate::ui::call_bar::view_model;
 use crate::ui::layout;
-use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel};
+use crate::ui::panel::{
+    Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
+};
+use crate::ui::style::{FIELD_BACKGROUND, MUTED_TEXT, avatar_color, card, initial, rounded};
 
 const PANEL: PanelSpec = layout::PARTICIPANTS;
 
-const TITLE_FONT: f32 = 26.0;
-const NAME_FONT: f32 = 30.0;
-const TITLE: Color = Color::srgb(0.6, 0.72, 1.0);
+const TITLE_FONT: f32 = 24.0;
+const NAME_FONT: f32 = 24.0;
+const AVATAR_FONT: f32 = 20.0;
+const AVATAR_SIZE: f32 = 38.0;
+const CHIP_RADIUS: f32 = 24.0;
 
 #[derive(Component)]
 struct ParticipantsQuad;
 
+/// The wrapping row the name chips are rebuilt into.
 #[derive(Component)]
-struct NamesText;
+struct NameChips;
 
 /// The participant list's view. Needs the render plugins.
 #[derive(Debug, Default, Clone, Copy)]
@@ -47,44 +54,98 @@ fn spawn_view(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let Panel { ui_camera, quad } = spawn_panel(
+    let Panel { ui_camera, quad } = spawn_panel_with(
         &mut commands,
         &mut images,
         &mut meshes,
         &mut materials,
         PANEL,
         6,
+        PanelLook::Glass,
     );
     commands
         .entity(quad)
         .insert((ParticipantsQuad, Visibility::Hidden));
     commands.spawn((
-        Node {
+        card(Node {
             width: percent(100),
             height: percent(100),
             flex_direction: FlexDirection::Column,
-            padding: px(16).all(),
-            row_gap: px(6),
+            padding: UiRect::axes(px(24), px(18)),
+            row_gap: px(12),
             ..default()
-        },
+        }),
         UiTargetCamera(ui_camera),
         children![
             (
                 Text::new("In this call"),
                 font(TITLE_FONT),
-                TextColor(TITLE)
+                TextColor(MUTED_TEXT)
             ),
-            (Text::new(""), font(NAME_FONT), NamesText),
+            (
+                Node {
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: px(10),
+                    row_gap: px(10),
+                    overflow: Overflow::clip(),
+                    ..default()
+                },
+                NameChips,
+            ),
         ],
     ));
 }
 
+/// One person: an avatar circle in their colour, then the line naming them.
+fn chip(line: &str) -> impl Bundle {
+    // The colour follows the user id, so "(you)" does not change it.
+    let user = line.split(' ').next().unwrap_or(line);
+    (
+        rounded(
+            Node {
+                padding: UiRect::new(px(5), px(16), px(5), px(5)),
+                column_gap: px(10),
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            CHIP_RADIUS,
+        ),
+        BackgroundColor(FIELD_BACKGROUND),
+        children![
+            (
+                Node {
+                    width: px(AVATAR_SIZE),
+                    height: px(AVATAR_SIZE),
+                    flex_shrink: 0.0,
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    border_radius: BorderRadius::all(percent(50)),
+                    ..default()
+                },
+                BackgroundColor(avatar_color(user)),
+                children![(Text::new(initial(user)), font(AVATAR_FONT))],
+            ),
+            (Text::new(line.to_owned()), font(NAME_FONT)),
+        ],
+    )
+}
+
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
-fn show_names(members: Res<CallMembers>, mut names: Single<&mut Text, With<NamesText>>) {
-    if members.is_changed() {
-        names.0 = members.lines().join("\n");
+fn show_names(
+    mut commands: Commands,
+    members: Res<CallMembers>,
+    chips: Single<Entity, With<NameChips>>,
+) {
+    if !members.is_changed() {
+        return;
     }
+    commands.entity(*chips).despawn_children();
+    commands.entity(*chips).with_children(|chips| {
+        for line in members.lines() {
+            chips.spawn(chip(&line));
+        }
+    });
 }
 
 // Bevy systems take their parameters by value.
