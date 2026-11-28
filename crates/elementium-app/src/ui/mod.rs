@@ -18,6 +18,7 @@ pub mod participants;
 pub mod passphrase;
 pub mod recovery;
 pub mod room_list;
+pub mod room_switcher;
 pub mod save_diagnostics;
 pub mod sign_in;
 pub mod stage_avatars;
@@ -45,6 +46,7 @@ use participants::ParticipantsViewPlugin;
 use passphrase::{PassphrasePlugin, PassphraseViewPlugin};
 use recovery::{RecoveryPlugin, RecoveryViewPlugin};
 use room_list::{RoomListPlugin, RoomListViewPlugin};
+use room_switcher::RoomSwitcherPlugin;
 use sign_in::{SignInPlugin, SignInViewPlugin};
 use stage_avatars::StageAvatarsViewPlugin;
 use start_dm::{StartDmPlugin, StartDmViewPlugin};
@@ -80,6 +82,7 @@ impl Plugin for ChatLogicPlugin {
                 InvitePlugin,
                 StartDmBridgePlugin,
                 StartDmPlugin,
+                RoomSwitcherPlugin,
             ),
         ));
     }
