@@ -350,6 +350,38 @@ async fn toggling_a_reaction_adds_it_then_takes_it_back() {
 }
 
 #[tokio::test]
+async fn editing_an_own_message_replaces_its_text_and_marks_it_edited() {
+    let mut own = common::text_item("1", "lunch at 12?");
+    if let ItemBody::Event(event) = &mut own.body {
+        event.send_state = Some(SendState::Sent);
+    }
+    let fake = FakeClient::new()
+        .with_account("@alice:example.org", "hunter2")
+        .with_room(room(), vec![own, common::text_item("2", "sure")]);
+    fake.sign_in_with_oauth().await.expect("sign in");
+
+    fake.edit(ROOM, "$1", "lunch at 1?").await.expect("edit");
+    let items = fake.open_timeline(ROOM).await.expect("timeline");
+    let edited = common::event(&items[0]);
+    assert_eq!(
+        edited.content,
+        ItemContent::Text {
+            body: "lunch at 1?".into()
+        }
+    );
+    assert!(edited.edited);
+
+    assert_eq!(
+        fake.edit(ROOM, "$2", "no").await.expect_err("not ours"),
+        FakeError::NotEditable {
+            room_id: ROOM.into(),
+            event_id: "$2".into()
+        }
+    );
+    assert!(!common::event(&items[1]).edited);
+}
+
+#[tokio::test]
 async fn a_created_room_joins_the_list_with_an_empty_timeline() {
     let fake = client();
     let room = NewRoom {

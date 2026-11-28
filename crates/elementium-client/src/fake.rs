@@ -34,6 +34,7 @@ pub enum Operation {
     PaginateBack,
     SendMessage,
     React,
+    Edit,
     CreateRoom,
     AcceptInvite,
     DeclineInvite,
@@ -76,6 +77,8 @@ pub enum FakeError {
     NotDirect { room_id: String },
     #[error("there is no event {event_id} in {room_id}")]
     UnknownEvent { room_id: String, event_id: String },
+    #[error("{event_id} in {room_id} is not this account's text message")]
+    NotEditable { room_id: String, event_id: String },
 }
 
 /// The signed-in account, as the UI sees it.
@@ -514,6 +517,48 @@ impl FakeClient {
                 event_id: event_id.to_owned(),
             })?;
         toggle_own_reaction(&mut event.reactions, key);
+        Ok(())
+    }
+
+    /// Replace the text of the event `event_id`, which this account sent, and mark it edited.
+    ///
+    /// # Errors
+    /// [`FakeError::UnknownRoom`] for a room that was not added;
+    /// [`FakeError::UnknownEvent`] for an event not in its timeline;
+    /// [`FakeError::NotEditable`] for someone else's event or one that is not text.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn edit(&self, room_id: &str, event_id: &str, body: &str) -> Result<(), FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::Edit)?;
+        Self::signed_in(&state, Operation::Edit)?;
+        let items = state
+            .timelines
+            .get_mut(room_id)
+            .ok_or_else(|| FakeError::UnknownRoom {
+                room_id: room_id.to_owned(),
+            })?;
+        let event = items
+            .iter_mut()
+            .find_map(|item| match &mut item.body {
+                ItemBody::Event(event) if remote_id(event) == Some(event_id) => Some(event),
+                _ => None,
+            })
+            .ok_or_else(|| FakeError::UnknownEvent {
+                room_id: room_id.to_owned(),
+                event_id: event_id.to_owned(),
+            })?;
+        let own_text =
+            event.send_state.is_some() && matches!(event.content, ItemContent::Text { .. });
+        if !own_text {
+            return Err(FakeError::NotEditable {
+                room_id: room_id.to_owned(),
+                event_id: event_id.to_owned(),
+            });
+        }
+        event.content = ItemContent::Text {
+            body: body.to_owned(),
+        };
+        event.edited = true;
         Ok(())
     }
 
