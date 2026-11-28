@@ -197,6 +197,9 @@ fn spawn_view(
         card(Node {
             width: percent(100),
             height: percent(100),
+            // Bevy lays the root out in a flex row, so without this one long word in a
+            // message widens the whole card past the panel and its right side is cut.
+            min_width: px(0),
             flex_direction: FlexDirection::Column,
             padding: px(PADDING).all(),
             row_gap: px(12),

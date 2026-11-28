@@ -107,6 +107,10 @@ name = "ui_chat"
 required-features = ["fake"]
 
 [[test]]
+name = "ui_timeline_layout"
+required-features = ["fake"]
+
+[[test]]
 name = "ui_spaces"
 required-features = ["fake"]
 
