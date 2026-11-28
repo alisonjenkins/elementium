@@ -12,11 +12,11 @@
 //!    node kept working, which is why it went unnoticed, but nothing ever told the portal
 //!    the share had ended.
 //! 2. **The portal call ran on a nested runtime.** It built a `current_thread` runtime and
-//!    `block_on`ed inside it. Called from an async Tauri command -- which is where it would
-//!    be called from -- that panics outright. It never fired only because the Wayland path
-//!    was unreachable: source enumeration fell back to the portal while starting a capture
-//!    always constructed the X11 capturer. Everything here is `async` and awaited on the
-//!    caller's runtime instead.
+//!    `block_on`ed inside it. Called from an async context -- which is where it would be
+//!    called from -- that panics outright. It never fired only because the Wayland path was
+//!    unreachable: source enumeration fell back to the portal while starting a capture always
+//!    constructed the X11 capturer. Everything here is `async` and awaited on the caller's
+//!    runtime instead.
 
 use elementium_types::CaptureSourceKind;
 
