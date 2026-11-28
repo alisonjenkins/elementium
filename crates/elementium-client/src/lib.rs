@@ -61,7 +61,7 @@ pub use timeline::{
     map_content, map_send_state, map_timeline_item, map_trust, map_utd_reason,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use to_device::{CallKeyFeed, ClientToDevice, FeedGuard};
+pub use to_device::{CallKeyFeed, CallKeyInbox, ClientToDevice, FeedGuard};
 pub use verification::{
     IncomingRequests, StateStream, VerificationHandle, VerificationState, direct_target,
 };

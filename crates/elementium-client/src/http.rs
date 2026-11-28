@@ -9,7 +9,7 @@ use elementium_matrixrtc::http::{HttpError, HttpPort, HttpRequest, HttpResponse,
 use matrix_sdk::Client;
 use url::Url;
 
-use crate::to_device::{CallKeyFeed, ClientToDevice};
+use crate::to_device::{CallKeyFeed, CallKeyInbox, ClientToDevice};
 
 /// Sends [`HttpRequest`]s with the SDK's HTTP client.
 ///
@@ -46,7 +46,7 @@ pub struct CallAccount {
     pub http: ClientHttp,
     /// Sends Olm-encrypted to-device messages as this device.
     pub to_device: ClientToDevice,
-    client: Client,
+    keys: CallKeyInbox,
 }
 
 /// Why no [`CallAccount`] could be made.
@@ -59,7 +59,7 @@ pub enum CallAccountError {
 impl CallAccount {
     /// # Errors
     /// [`CallAccountError::NotSignedIn`] when the client has no user id or device id yet.
-    pub fn from_client(client: &Client) -> Result<Self, CallAccountError> {
+    pub fn from_client(client: &Client, keys: CallKeyInbox) -> Result<Self, CallAccountError> {
         let (Some(user_id), Some(device_id)) = (client.user_id(), client.device_id()) else {
             return Err(CallAccountError::NotSignedIn);
         };
@@ -69,15 +69,15 @@ impl CallAccount {
             device_id: device_id.to_string(),
             http: ClientHttp::new(client.clone()),
             to_device: ClientToDevice::new(client.clone()),
-            client: client.clone(),
+            keys,
         })
     }
 
-    /// Starts a feed of the decrypted call key events this device receives. Start it before
-    /// the membership event is sent, so no key sent in reply is missed; drop it to stop.
+    /// A feed of the decrypted call key events this device receives for `room_id`, starting
+    /// with those that arrived before the call. Drop it to stop.
     #[must_use]
-    pub fn key_feed(&self) -> CallKeyFeed {
-        CallKeyFeed::start(&self.client)
+    pub fn key_feed(&self, room_id: &str) -> CallKeyFeed {
+        self.keys.feed(room_id)
     }
 }
 

@@ -3,7 +3,7 @@
 //! The `HttpPort` adapter over the signed-in client: where the access token goes and where it
 //! never does.
 
-use elementium_client::{CallAccount, CallAccountError, ClientHttp};
+use elementium_client::{CallAccount, CallAccountError, CallKeyInbox, ClientHttp};
 use elementium_matrixrtc::http::{HttpPort, HttpRequest, Method};
 use matrix_sdk::Client;
 use matrix_sdk::ruma::{device_id, user_id};
@@ -202,7 +202,8 @@ async fn call_account_carries_the_signed_in_identity_and_a_working_adapter() {
     let client = signed_in(&server).await;
     echo_ok(server.server(), "/thing").await;
 
-    let account = CallAccount::from_client(&client).expect("signed in");
+    let account =
+        CallAccount::from_client(&client, CallKeyInbox::start(&client)).expect("signed in");
 
     assert_eq!(account.user_id, "@alice:example.org");
     assert_eq!(account.device_id, "DEVICE");
@@ -223,7 +224,8 @@ async fn call_account_needs_a_signed_in_client() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().unlogged().build().await;
 
-    let error = CallAccount::from_client(&client).expect_err("not signed in");
+    let error =
+        CallAccount::from_client(&client, CallKeyInbox::start(&client)).expect_err("not signed in");
 
     assert_eq!(error, CallAccountError::NotSignedIn);
 }

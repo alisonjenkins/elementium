@@ -170,7 +170,7 @@ fn with_preview(encode: VideoFrameSink, preview: FrameSlot) -> VideoFrameSink {
 // One list of the call's parts; splitting it would only move lines between helpers.
 #[allow(clippy::too_many_lines)]
 fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> Option<Parts> {
-    let (incoming, feed_guard) = account.key_feed().into_parts();
+    let (incoming, feed_guard) = account.key_feed(room_id).into_parts();
     let CallAccount {
         homeserver,
         user_id,

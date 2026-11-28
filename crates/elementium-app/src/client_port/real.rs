@@ -78,6 +78,9 @@ struct Live {
     verification: Option<ActiveVerification>,
     incoming: IncomingRequests,
     pending: VecDeque<VerificationUpdate>,
+    /// Call keys from the first sync on, for calls joined later.
+    #[cfg(not(target_arch = "wasm32"))]
+    call_keys: elementium_client::CallKeyInbox,
     /// The runtime the session went live on, entered again when the session is dropped.
     #[cfg(not(target_arch = "wasm32"))]
     runtime: Option<tokio::runtime::Handle>,
@@ -143,6 +146,8 @@ async fn end_live(inner: &Inner, live: Live) -> Result<(), ClientPortError> {
         verification,
         incoming,
         pending,
+        #[cfg(not(target_arch = "wasm32"))]
+            call_keys: _,
         #[cfg(not(target_arch = "wasm32"))]
             runtime: _,
     } = live;
@@ -231,6 +236,9 @@ impl Inner {
             user_id: signed_in.session.meta.user_id.clone(),
             session_id: signed_in.session_id.clone(),
         };
+        // Before the first sync: a peer can send its key in that sync, before any call is open.
+        #[cfg(not(target_arch = "wasm32"))]
+        let call_keys = elementium_client::CallKeyInbox::start(&signed_in.client);
         let sync = SyncHandle::new(signed_in.client.clone(), &signed_in.session_id)
             .await
             .map_err(|source| ClientPortError::Failed {
@@ -254,6 +262,8 @@ impl Inner {
             pending: VecDeque::new(),
             timeline: None,
             thread: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            call_keys,
             #[cfg(not(target_arch = "wasm32"))]
             runtime: tokio::runtime::Handle::try_current().ok(),
         });
@@ -327,8 +337,13 @@ fn map_restore(error: &SessionRestoreError) -> ClientPortError {
 impl ClientPort for RealPort {
     #[cfg(not(target_arch = "wasm32"))]
     fn call_account(&self) -> Result<elementium_client::CallAccount, ClientPortError> {
-        let signed_in = self.inner.signed_in()?;
-        elementium_client::CallAccount::from_client(&signed_in.client)
+        let (client, call_keys) = self
+            .inner
+            .live()
+            .as_ref()
+            .map(|live| (live.signed_in.client.clone(), live.call_keys.clone()))
+            .ok_or(ClientPortError::NotSignedIn)?;
+        elementium_client::CallAccount::from_client(&client, call_keys)
             .map_err(|_| ClientPortError::NotSignedIn)
     }
 
