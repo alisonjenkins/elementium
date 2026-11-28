@@ -22,6 +22,9 @@ const NAME_FONT: f32 = 24.0;
 const AVATAR_FONT: f32 = 20.0;
 const AVATAR_SIZE: f32 = 38.0;
 const CHIP_RADIUS: f32 = 24.0;
+/// Near opaque: the card sits over the foot of the room list, whose rows would show through
+/// the usual glass.
+const BACKGROUND: Color = Color::srgba(0.03, 0.05, 0.14, 0.94);
 
 #[derive(Component)]
 struct ParticipantsQuad;
@@ -69,15 +72,18 @@ fn spawn_view(
         FitChat(ChatPanel::Participants),
         Visibility::Hidden,
     ));
+    let (node, _, border) = card(Node {
+        width: percent(100),
+        height: percent(100),
+        flex_direction: FlexDirection::Column,
+        padding: UiRect::axes(px(24), px(18)),
+        row_gap: px(12),
+        ..default()
+    });
     commands.spawn((
-        card(Node {
-            width: percent(100),
-            height: percent(100),
-            flex_direction: FlexDirection::Column,
-            padding: UiRect::axes(px(24), px(18)),
-            row_gap: px(12),
-            ..default()
-        }),
+        node,
+        BackgroundColor(BACKGROUND),
+        border,
         UiTargetCamera(ui_camera),
         children![
             (
