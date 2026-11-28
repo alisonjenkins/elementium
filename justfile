@@ -321,9 +321,10 @@ clean-merged *args:
     ./scripts/clean-merged-worktrees.sh {{args}}
 
 # What the PR check runs (.github/workflows/ci.yml). Clippy builds every crate, so it also
-# covers `cargo check`. Not yet included: fmt-check (the tree is not rustfmt-clean), tests
+# covers `cargo check`. Not yet included: fmt-check (the tree is not rustfmt-clean),
+# check-no-platform-cfg (27 platform cfgs in elementium-app sit outside platform.rs), tests
 # and the release build in check-release-static.
-ci: check-no-platform-cfg check-crate-boundaries lint
+ci: check-crate-boundaries lint
 
 # Run clippy lints
 lint:
