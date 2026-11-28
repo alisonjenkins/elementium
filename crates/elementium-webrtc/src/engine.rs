@@ -1158,6 +1158,8 @@ pub struct LiveKitMediaSession {
     e2ee: E2eeContext,
     /// Outside `state` so reading a slot never waits on the session lock.
     video: Arc<crate::livekit::RemoteVideoRouter>,
+    /// Asks the SFU for a remote screen share only while it is watched.
+    shares: crate::livekit::room::ShareSubscriptions,
     writer: Arc<LiveKitWriter>,
 }
 
@@ -1268,6 +1270,7 @@ impl LiveKitMediaSession {
         e2ee: E2eeContext,
     ) -> Self {
         let video = room.video_router();
+        let shares = room.share_subscriptions();
         let writer = Arc::new(LiveKitWriter {
             media: room.media_sender(),
             keyframes: room.keyframe_requests(),
@@ -1295,6 +1298,7 @@ impl LiveKitMediaSession {
             state: Mutex::new(state),
             e2ee,
             video,
+            shares,
             writer,
         }
     }
@@ -1433,6 +1437,7 @@ impl platform::MediaSession for LiveKitMediaSession {
 
     fn set_share_audio_heard(&self, user_id: &str, heard: bool) {
         self.video.set_share_audio_heard(user_id, heard);
+        self.shares.sync();
     }
 
     fn set_share_volume(&self, user_id: &str, gain: f32) {
@@ -1960,6 +1965,7 @@ mod livekit_session_tests {
         participants: &[&str],
     ) -> (mpsc::UnboundedSender<RoomEvent>, LiveKitMediaSession) {
         let (tx, events) = mpsc::unbounded_channel();
+        let video = Arc::<crate::livekit::RemoteVideoRouter>::default();
         let session = LiveKitMediaSession {
             state: Mutex::new(SessionState {
                 room: None,
@@ -1970,7 +1976,8 @@ mod livekit_session_tests {
                 connection_lost: false,
             }),
             e2ee: E2eeContext::new(E2eeOptions::default()),
-            video: Arc::default(),
+            video: Arc::clone(&video),
+            shares: crate::livekit::room::ShareSubscriptions::for_test(video).0,
             writer: Arc::new(LiveKitWriter {
                 media: mpsc::channel(1).0,
                 keyframes: Arc::default(),

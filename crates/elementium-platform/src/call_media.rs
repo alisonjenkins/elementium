@@ -417,8 +417,9 @@ pub trait MediaSession: MaybeSend + MaybeSync {
     /// 0 is silent, 1 as sent. Until set, a user plays at 1.
     fn set_volume(&self, _user_id: &str, _gain: f32) {}
 
-    /// Whether `user_id`'s screen-share audio is heard. Off until turned on, so a share is
-    /// heard only once the user chooses to watch it.
+    /// Whether `user_id`'s screen share is watched, and so its audio heard. Off until turned
+    /// on, so a share is heard only once the user chooses to watch it. A transport may also
+    /// stop receiving an unwatched share at all.
     fn set_share_audio_heard(&self, _user_id: &str, _heard: bool) {}
 
     /// Play `user_id`'s screen-share audio at `gain` times its level, apart from their voice:
