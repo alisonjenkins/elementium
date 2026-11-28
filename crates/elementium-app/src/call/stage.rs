@@ -3,11 +3,16 @@
 //!
 //! The quad is part of the tile's entity, so it goes when the tile does. The local preview is
 //! mirrored, as a mirror would show it.
+//!
+//! A person with no camera in the call still gets a cell: [`StageSlots`] lists the video tiles
+//! first, then one avatar per such person, and the UI draws the avatars in their cells.
 
 use bevy::math::Affine2;
 use bevy::prelude::*;
+use elementium_platform::call_media::{TrackId, TrackKind};
 
-use super::tiles::{TileRoster, VideoTile};
+use super::members::CallMembers;
+use super::tiles::{TileRoster, TileTrack, VideoTile};
 use crate::ui::fit::PlacedChat;
 use crate::ui::layout;
 
@@ -55,6 +60,110 @@ pub fn fit(aspect: f32, cell: Vec2) -> Vec2 {
     let room = (cell - Vec2::splat(GAP)).max(Vec2::ZERO);
     let width = room.x.min(room.y * aspect);
     Vec2::new(width, width / aspect)
+}
+
+/// What fills one cell of the stage grid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StageSlot {
+    Video(TrackId),
+    /// A person with no camera in the call, by user id.
+    Avatar(String),
+}
+
+/// The stage's cells in order: every video tile as the roster lists it, then the avatars.
+///
+/// An avatar goes to each person in the call without a camera track, this user first. A person
+/// sharing their screen
+/// with the camera off gets both the screen tile and an avatar.
+#[must_use]
+pub fn slots(tracks: &[TileTrack], members: &CallMembers) -> Vec<StageSlot> {
+    let own_user = members.own.as_ref().map(|own| own.user_id.as_str());
+    let has_camera = |user: &str| {
+        tracks.iter().any(|track| {
+            track.kind == TrackKind::Camera
+                && track
+                    .participant
+                    .as_ref()
+                    .map_or(own_user, |who| Some(who.user_id.as_str()))
+                    == Some(user)
+        })
+    };
+    let mut people: Vec<&str> = own_user.into_iter().collect();
+    for other in &members.others {
+        if !people.contains(&other.user_id.as_str()) {
+            people.push(&other.user_id);
+        }
+    }
+    let videos = tracks
+        .iter()
+        .map(|track| StageSlot::Video(track.track_id.clone()));
+    let avatars = people
+        .into_iter()
+        .filter(|user| !has_camera(user))
+        .map(|user| StageSlot::Avatar(user.to_owned()));
+    videos.chain(avatars).collect()
+}
+
+/// The stage's cells now, as [`slots`] gives them. Empty while there is no call.
+#[derive(Resource, Debug, Default, Clone, PartialEq, Eq)]
+pub struct StageSlots(pub Vec<StageSlot>);
+
+impl StageSlots {
+    /// The cell index of a video track, if it has one.
+    #[must_use]
+    pub fn video_index(&self, track_id: &TrackId) -> Option<usize> {
+        self.0
+            .iter()
+            .position(|slot| matches!(slot, StageSlot::Video(id) if id == track_id))
+    }
+
+    /// The people shown as avatars, with each one's cell index.
+    pub fn avatars(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.0
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| match slot {
+                StageSlot::Avatar(user) => Some((index, user.as_str())),
+                StageSlot::Video(_) => None,
+            })
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn update_slots(
+    roster: Res<TileRoster>,
+    members: Res<CallMembers>,
+    mut current: ResMut<StageSlots>,
+) {
+    if !roster.is_changed() && !members.is_changed() {
+        return;
+    }
+    let wanted = slots(roster.tracks(), &members);
+    if current.0 != wanted {
+        tracing::debug!(
+            cells = wanted.len(),
+            avatars = wanted
+                .iter()
+                .filter(|slot| matches!(slot, StageSlot::Avatar(_)))
+                .count(),
+            "stage cells changed"
+        );
+        current.0 = wanted;
+    }
+}
+
+/// Where a stage cell sits on the stage's UI image: `cell` is in world units centred on the
+/// stage with y up, as [`cells`] gives it, and the result is in pixels from the top left.
+#[must_use]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+pub fn cell_in_pixels(cell: Rect, world: Vec2, pixels: UVec2) -> Rect {
+    let per_unit = pixels.as_vec2() / world;
+    let flip = |point: Vec2| Vec2::new(point.x + world.x / 2.0, world.y / 2.0 - point.y) * per_unit;
+    Rect::from_corners(flip(cell.min), flip(cell.max))
 }
 
 /// The material transform that flips a texture left to right.
@@ -105,7 +214,7 @@ fn add_quads(
     reason = "f32 geometry has no overflow to guard"
 )]
 fn lay_out(
-    roster: Res<TileRoster>,
+    slots: Res<StageSlots>,
     images: Res<Assets<Image>>,
     placed: Option<Res<PlacedChat>>,
     mut tiles: Query<(&VideoTile, &mut Transform), With<Mesh3d>>,
@@ -113,12 +222,10 @@ fn lay_out(
     let chat = placed.map_or_else(layout::ChatLayout::design, |placed| placed.0);
     let stage = chat.stage;
     let centre = layout::fitted(&stage, chat.scale).translation;
-    let cells = cells(roster.tracks().len(), stage.world);
+    let cells = cells(slots.0.len(), stage.world);
     for (tile, mut transform) in &mut tiles {
-        let Some(cell) = roster
-            .tracks()
-            .iter()
-            .position(|track| track.track_id == tile.track_id)
+        let Some(cell) = slots
+            .video_index(&tile.track_id)
             .and_then(|index| cells.get(index))
         else {
             continue;
@@ -187,12 +294,14 @@ pub struct StagePlugin;
 
 impl Plugin for StagePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            Update,
-            (add_quads, lay_out, refresh_resized)
-                .chain()
-                .after(super::tiles::upload_frames),
-        );
+        app.init_resource::<CallMembers>()
+            .init_resource::<StageSlots>()
+            .add_systems(
+                Update,
+                (update_slots, add_quads, lay_out, refresh_resized)
+                    .chain()
+                    .after(super::tiles::upload_frames),
+            );
     }
 }
 
@@ -202,6 +311,8 @@ impl Plugin for StagePlugin {
     reason = "tests index fixed-length grids they just built"
 )]
 mod tests {
+    use elementium_platform::call_media::{FrameSlot, ParticipantId};
+
     use super::*;
 
     const AREA: Vec2 = Vec2::new(2.0, 1.0);
@@ -265,5 +376,103 @@ mod tests {
     #[test]
     fn a_cell_smaller_than_the_gap_gives_an_empty_quad_not_a_negative_one() {
         assert_eq!(fit(1.0, Vec2::splat(GAP / 2.0)), Vec2::ZERO);
+    }
+
+    fn person(user: &str, device: &str) -> ParticipantId {
+        ParticipantId {
+            user_id: user.to_owned(),
+            device_id: device.to_owned(),
+        }
+    }
+
+    fn track(id: &str, kind: TrackKind, participant: Option<ParticipantId>) -> TileTrack {
+        TileTrack {
+            track_id: TrackId(id.to_owned()),
+            kind,
+            participant,
+            slot: FrameSlot::default(),
+        }
+    }
+
+    fn members() -> CallMembers {
+        CallMembers {
+            own: Some(person("@me:x", "A")),
+            others: vec![
+                person("@cam:x", "B"),
+                person("@off:x", "C"),
+                person("@off:x", "D"),
+            ],
+        }
+    }
+
+    fn avatar(user: &str) -> StageSlot {
+        StageSlot::Avatar(user.to_owned())
+    }
+
+    fn video(id: &str) -> StageSlot {
+        StageSlot::Video(TrackId(id.to_owned()))
+    }
+
+    #[test]
+    fn no_call_has_no_slots() {
+        assert!(slots(&[], &CallMembers::default()).is_empty());
+    }
+
+    #[test]
+    fn everyone_without_a_camera_gets_one_avatar_after_the_videos() {
+        let tracks = [track("cam", TrackKind::Camera, Some(person("@cam:x", "B")))];
+        assert_eq!(
+            slots(&tracks, &members()),
+            [video("cam"), avatar("@me:x"), avatar("@off:x")]
+        );
+    }
+
+    #[test]
+    fn the_local_camera_counts_as_this_users_camera() {
+        let tracks = [
+            track("mine", TrackKind::Camera, None),
+            track("cam", TrackKind::Camera, Some(person("@cam:x", "B"))),
+        ];
+        assert_eq!(
+            slots(&tracks, &members()),
+            [video("mine"), video("cam"), avatar("@off:x")]
+        );
+    }
+
+    #[test]
+    fn a_screen_share_is_not_a_camera() {
+        let tracks = [track(
+            "screen",
+            TrackKind::Screen,
+            Some(person("@off:x", "C")),
+        )];
+        let shown = slots(&tracks, &members());
+        assert_eq!(shown[0], video("screen"));
+        assert!(shown.contains(&avatar("@off:x")));
+    }
+
+    #[test]
+    fn slot_indices_follow_the_order() {
+        let shown = StageSlots(vec![video("cam"), avatar("@me:x"), avatar("@off:x")]);
+        assert_eq!(shown.video_index(&TrackId("cam".to_owned())), Some(0));
+        assert_eq!(shown.video_index(&TrackId("gone".to_owned())), None);
+        assert_eq!(
+            shown.avatars().collect::<Vec<_>>(),
+            [(1, "@me:x"), (2, "@off:x")]
+        );
+    }
+
+    #[test]
+    fn a_cell_maps_to_pixels_from_the_top_left() {
+        let pixels = UVec2::new(200, 100);
+        let whole = cell_in_pixels(Rect::from_center_size(Vec2::ZERO, AREA), AREA, pixels);
+        assert_eq!(whole, Rect::new(0.0, 0.0, 200.0, 100.0));
+        let top_left = cells(4, AREA)[0];
+        let shown = cell_in_pixels(top_left, AREA, pixels);
+        assert!(shown.min.abs_diff_eq(Vec2::ZERO, 1e-4), "{shown:?}");
+        assert!(
+            shown.max.abs_diff_eq(Vec2::new(100.0, 50.0), 1e-4),
+            "{shown:?}"
+        );
     }
 }
