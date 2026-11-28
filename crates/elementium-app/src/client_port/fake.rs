@@ -347,6 +347,28 @@ impl ClientPort for FakePort {
         })
     }
 
+    fn delete_message(
+        &self,
+        room_id: String,
+        event_id: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        const OPERATION: &str = "Deleting a message";
+        let client = self.client.clone();
+        let timeline = Arc::clone(&self.timeline);
+        Box::pin(async move {
+            client
+                .redact(&room_id, &event_id)
+                .await
+                .map_err(|error| map_error(OPERATION, error))?;
+            let items = client
+                .open_timeline(&room_id)
+                .await
+                .map_err(|error| map_error(OPERATION, error))?;
+            push_changed_event(&timeline, &room_id, items, &event_id);
+            Ok(())
+        })
+    }
+
     fn fetch_media(
         &self,
         media: Media,

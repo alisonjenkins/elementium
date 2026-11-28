@@ -200,6 +200,16 @@ impl ClientPort for WebClientPort {
         })
     }
 
+    fn delete_message(
+        &self,
+        room_id: String,
+        event_id: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        self.forward("Deleting a message", move |port| {
+            port.delete_message(room_id, event_id)
+        })
+    }
+
     fn fetch_media(
         &self,
         media: Media,

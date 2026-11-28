@@ -328,6 +328,21 @@ pub trait ClientPort: MaybeSend + MaybeSync {
         })
     }
 
+    /// Delete the message `event_id` in the open room `room_id`. The deleted placeholder
+    /// arrives through [`Self::poll_timeline`].
+    fn delete_message(
+        &self,
+        room_id: String,
+        event_id: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let _ = (room_id, event_id);
+        Box::pin(async {
+            Err(ClientPortError::Unsupported {
+                operation: "Deleting a message",
+            })
+        })
+    }
+
     /// The bytes of `media` at `size`, decrypted. The client caches them, so asking again is
     /// cheap.
     fn fetch_media(

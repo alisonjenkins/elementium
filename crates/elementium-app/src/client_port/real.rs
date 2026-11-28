@@ -654,6 +654,31 @@ impl ClientPort for RealPort {
         })
     }
 
+    fn delete_message(
+        &self,
+        room_id: String,
+        event_id: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let sender = inner
+                .live()
+                .as_ref()
+                .ok_or(ClientPortError::NotSignedIn)?
+                .timeline
+                .as_ref()
+                .filter(|open| open.room_id == room_id)
+                .map(|open| open.sender.clone());
+            let sender = sender.ok_or_else(|| ClientPortError::UnknownRoom {
+                room_id: room_id.clone(),
+            })?;
+            sender
+                .redact(&event_id)
+                .await
+                .map_err(|error| map_timeline("Deleting a message", &room_id, &error))
+        })
+    }
+
     fn fetch_media(
         &self,
         media: Media,
