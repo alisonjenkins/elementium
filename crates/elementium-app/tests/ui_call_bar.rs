@@ -17,7 +17,7 @@ use elementium_app::share::indicator::{
 };
 use elementium_app::ui::call_bar::{
     CallBarAction, CallBarClick, CallBarHitAreas, CallBarNotice, CallBarPlugin, CallBarTarget,
-    JOIN_KEY, NOTICE_FOR, hit_test, join_hint, view_model,
+    JOIN_KEY, NOTICE_FOR, hit_test, join_hint, join_label, view_model,
 };
 use elementium_platform::AudioScope;
 
@@ -387,6 +387,28 @@ fn the_join_hint_says_when_the_open_room_has_a_call_going() {
     );
     set_presence(&mut app, "!open:example.test", 0);
     assert_eq!(hint(&app).as_deref(), Some("Ctrl+Shift+J to start a call"));
+}
+
+fn label(app: &App) -> Option<&'static str> {
+    join_label(
+        app.world().resource::<CallStatus>(),
+        app.world().resource::<RoomOpenState>(),
+        app.world().resource::<CallPresence>(),
+    )
+}
+
+#[test]
+fn the_header_call_button_starts_or_joins_only_with_an_open_room_and_no_call() {
+    let mut app = joins_in(CallState::Idle);
+    assert_eq!(label(&app), None, "no room is open");
+    open_room(&mut app, "!open:example.test");
+    assert_eq!(label(&app), Some("Start call"));
+    set_presence(&mut app, "!open:example.test", 2);
+    assert_eq!(label(&app), Some("Join call"));
+    set_presence(&mut app, "!elsewhere:example.test", 2);
+    assert_eq!(label(&app), Some("Start call"));
+    app.world_mut().resource_mut::<CallStatus>().state = CallState::Connected;
+    assert_eq!(label(&app), None, "the call bar replaces it");
 }
 
 #[test]

@@ -224,6 +224,23 @@ pub fn join_hint(
     joinable_room(call, room).map(|room_id| hint_text(presence.people_in(room_id)))
 }
 
+/// The label of the room header's call button, shown while [`joinable_room`] has a room:
+/// "Join call" when that room already has a call going, else "Start call".
+#[must_use]
+pub fn join_label(
+    call: &CallStatus,
+    room: &RoomOpenState,
+    presence: &CallPresence,
+) -> Option<&'static str> {
+    joinable_room(call, room).map(|room_id| {
+        if presence.people_in(room_id) == 0 {
+            "Start call"
+        } else {
+            "Join call"
+        }
+    })
+}
+
 /// What the pointer can hit on the bar slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallBarTarget {
