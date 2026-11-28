@@ -10,7 +10,7 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use elementium_app::call::CallStatus;
 use elementium_app::call::controls::ControlsStatus;
-use elementium_app::call::members::CallMembers;
+use elementium_app::call::members::{CallMembers, Speaking};
 use elementium_app::call::state::CallState;
 use elementium_app::client_bridge::{
     AuthState, ClientHandle, OpenRoomRequested, RoomsState, SignInRequested,
@@ -141,6 +141,7 @@ fn fake_call(
     mut call: ResMut<CallStatus>,
     mut controls: ResMut<ControlsStatus>,
     mut members: ResMut<CallMembers>,
+    mut speaking: ResMut<Speaking>,
 ) {
     let Some(room_id) = selection.room_id.clone() else {
         return;
@@ -165,6 +166,7 @@ fn fake_call(
             participant("@sam:example.org"),
         ],
     };
+    *speaking = Speaking::new(vec![participant("@alex:example.org")]);
     *shown = true;
 }
 
