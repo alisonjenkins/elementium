@@ -320,6 +320,11 @@ build-slot log +cmd:
 clean-merged *args:
     ./scripts/clean-merged-worktrees.sh {{args}}
 
+# What the PR check runs (.github/workflows/ci.yml). Clippy builds every crate, so it also
+# covers `cargo check`. Not yet included: fmt-check (the tree is not rustfmt-clean), tests
+# and the release build in check-release-static.
+ci: check-no-platform-cfg check-crate-boundaries lint
+
 # Run clippy lints
 lint:
     cargo clippy --workspace -- -D warnings
