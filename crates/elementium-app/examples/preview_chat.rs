@@ -5,7 +5,8 @@
 //!
 //! With `PREVIEW_CALL=1` it also shows a held call with peers, one sharing a screen not yet
 //! watched and one whose watched share plays quieter, for the call view's look. With
-//! `PREVIEW_CREATE_ROOM=1` it opens the create-room dialog with a name typed in.
+//! `PREVIEW_CREATE_ROOM=1` it opens the create-room dialog with a name typed in. With
+//! `PREVIEW_THREAD=1` it opens the room's thread.
 
 use std::sync::Arc;
 
@@ -17,7 +18,8 @@ use elementium_app::call::remote::{RemoteMedia, RemotePlayback};
 use elementium_app::call::state::CallState;
 use elementium_app::call::tiles::{TileRoster, TileTrack};
 use elementium_app::client_bridge::{
-    AuthState, ClientHandle, OpenRoomRequested, RoomsState, SignInRequested,
+    AuthState, ClientHandle, OpenRoomRequested, OpenThreadRequested, RoomOpenState, RoomsState,
+    SignInRequested,
 };
 use elementium_app::client_port::{FakePort, Password, PasswordSignIn};
 use elementium_app::ui::create_room::{CreateRoomField, OpenCreateRoomRequested};
@@ -75,6 +77,20 @@ fn message(index: u64, from: &str, body: &str) -> TimelineItem {
     }
 }
 
+/// The message that starts the room's thread, and its replies.
+const THREAD_ROOT: u64 = 5;
+const THREAD_REPLIES: [(&str, &str); 2] = [
+    ("Linus", "I can do three, I'll bring the headset."),
+    ("Ada", "Three works. I'll share my screen."),
+];
+
+fn in_thread(mut item: TimelineItem) -> TimelineItem {
+    if let ItemBody::Event(event) = &mut item.body {
+        event.thread_root = Some(format!("$preview{THREAD_ROOT}"));
+    }
+    item
+}
+
 fn conversation() -> Vec<TimelineItem> {
     let day = TimelineItem {
         id: "day".to_owned(),
@@ -96,8 +112,21 @@ fn conversation() -> Vec<TimelineItem> {
     ]
     .into_iter()
     .zip(1_u64..)
-    .map(|((from, body), index)| message(index, from, body));
-    std::iter::once(day).chain(messages).collect()
+    .map(|((from, body), index)| {
+        let mut item = message(index, from, body);
+        if let (ItemBody::Event(event), THREAD_ROOT) = (&mut item.body, index) {
+            event.thread_replies = u32::try_from(THREAD_REPLIES.len()).unwrap_or(u32::MAX);
+        }
+        item
+    });
+    let replies = THREAD_REPLIES
+        .into_iter()
+        .zip(20_u64..)
+        .map(|((from, body), index)| in_thread(message(index, from, body)));
+    std::iter::once(day)
+        .chain(messages)
+        .chain(replies)
+        .collect()
 }
 
 fn client() -> FakeClient {
@@ -169,6 +198,27 @@ fn open_create_room(
         }
     }
     *done = true;
+}
+
+/// Opens the room's thread once the room is open.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn open_the_thread(
+    room: Res<RoomOpenState>,
+    mut opened: Local<bool>,
+    mut requests: MessageWriter<OpenThreadRequested>,
+) {
+    let RoomOpenState::Open(room) = &*room else {
+        return;
+    };
+    if *opened {
+        return;
+    }
+    requests.write(OpenThreadRequested {
+        room_id: room.room_id.clone(),
+        root: format!("$preview{THREAD_ROOT}"),
+    });
+    *opened = true;
 }
 
 /// Shows a held call in the open room, without a media backend, once it is open.
@@ -290,6 +340,9 @@ fn main() -> AppExit {
     }
     if std::env::var_os("PREVIEW_CREATE_ROOM").is_some() {
         app.add_systems(Update, open_create_room.after(open_first_room));
+    }
+    if std::env::var_os("PREVIEW_THREAD").is_some() {
+        app.add_systems(Update, open_the_thread.after(open_first_room));
     }
     let exit = app.run();
     drop(logging);
