@@ -10,7 +10,7 @@ use elementium_client::fake::{FakeClient, FakeError, Operation};
 use elementium_client::{
     AuthKind, BackupStatus, Decryption, EncryptionStatus, EventItem, EventRef, ItemBody,
     ItemContent, Membership, NewRoom, OlderHistory, RecoveryStatus, RoomKind, RoomPrivacy,
-    RoomSummary, SendState, Sender, TimelineItem, UnreadCounts, VerificationState,
+    RoomSummary, SendState, Sender, SyncStatus, TimelineItem, UnreadCounts, VerificationState,
 };
 
 const ROOM: &str = "!room:example.org";
@@ -497,4 +497,50 @@ async fn a_dm_needs_another_valid_user_and_can_be_scripted_to_fail() {
     ));
     let rooms = fake.room_list().await.expect("rooms");
     assert_eq!(rooms, vec![room()]);
+}
+
+#[tokio::test]
+async fn sync_status_changes_are_read_once_and_a_restart_runs_again() {
+    let fake = client();
+    fake.sign_in_with_password("@alice:example.org", "hunter2")
+        .await
+        .expect("sign in");
+    assert_eq!(fake.take_sync_status(), None);
+
+    fake.set_sync_status(SyncStatus::Error {
+        message: "gone".into(),
+    });
+    assert_eq!(
+        fake.take_sync_status(),
+        Some(SyncStatus::Error {
+            message: "gone".into()
+        })
+    );
+    assert_eq!(fake.take_sync_status(), None);
+
+    fake.restart_sync().await.expect("restarts");
+    assert_eq!(fake.sync_restarts(), 1);
+    assert_eq!(fake.take_sync_status(), Some(SyncStatus::Running));
+}
+
+#[tokio::test]
+async fn a_restart_needs_a_session_and_can_be_scripted_to_fail() {
+    let fake = client();
+    assert_eq!(
+        fake.restart_sync().await,
+        Err(FakeError::SignedOut {
+            operation: Operation::RestartSync
+        })
+    );
+    fake.sign_in_with_password("@alice:example.org", "hunter2")
+        .await
+        .expect("sign in");
+    fake.fail_next(Operation::RestartSync, "still down");
+
+    assert!(matches!(
+        fake.restart_sync().await,
+        Err(FakeError::Scripted { .. })
+    ));
+    assert_eq!(fake.sync_restarts(), 0);
+    assert_eq!(fake.take_sync_status(), None);
 }

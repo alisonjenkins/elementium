@@ -18,8 +18,8 @@ use matrix_sdk::ruma::UserId;
 use crate::{
     AuthKind, BackupStatus, CorrelationId, Decryption, EncryptionStatus, EventItem, EventRef,
     ItemBody, ItemContent, Membership, NewRoom, OlderHistory, RecoveryStatus, RoomKind,
-    RoomPrivacy, RoomSummary, SendState, Sender, StartDmError, TimelineItem, UnreadCounts,
-    VerificationState, dm_target,
+    RoomPrivacy, RoomSummary, SendState, Sender, StartDmError, SyncStatus, TimelineItem,
+    UnreadCounts, VerificationState, dm_target,
 };
 
 /// An operation of [`FakeClient`] that can be scripted to fail.
@@ -42,6 +42,7 @@ pub enum Operation {
     Recover,
     SetupRecovery,
     Verify,
+    RestartSync,
 }
 
 /// Why a [`FakeClient`] operation failed.
@@ -102,6 +103,9 @@ struct State {
     flow_active: bool,
     incoming: Option<String>,
     session_ended: bool,
+    /// A sync status change not yet read.
+    sync_status: Option<SyncStatus>,
+    sync_restarts: u32,
     failures: HashMap<Operation, Failure>,
     next_local: u64,
     /// The direct message room with each user, by user id.
@@ -159,6 +163,8 @@ impl FakeClient {
                 flow_active: false,
                 incoming: None,
                 session_ended: false,
+                sync_status: None,
+                sync_restarts: 0,
                 failures: HashMap::new(),
                 next_local: 0,
                 dms: HashMap::new(),
@@ -706,6 +712,37 @@ impl FakeClient {
     #[must_use]
     pub fn take_session_ended(&self) -> bool {
         std::mem::take(&mut self.state().session_ended)
+    }
+
+    /// Test helper: sync moves to `status`. Read it with [`Self::take_sync_status`].
+    pub fn set_sync_status(&self, status: SyncStatus) {
+        self.state().sync_status = Some(status);
+    }
+
+    /// The sync status, if it changed since the last call.
+    #[must_use]
+    pub fn take_sync_status(&self) -> Option<SyncStatus> {
+        self.state().sync_status.take()
+    }
+
+    /// Start sync again; it reports [`SyncStatus::Running`].
+    ///
+    /// # Errors
+    /// [`FakeError::SignedOut`] when nobody is signed in.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn restart_sync(&self) -> Result<(), FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::RestartSync)?;
+        Self::signed_in(&state, Operation::RestartSync)?;
+        state.sync_restarts = state.sync_restarts.saturating_add(1);
+        state.sync_status = Some(SyncStatus::Running);
+        Ok(())
+    }
+
+    /// How many times [`Self::restart_sync`] succeeded.
+    #[must_use]
+    pub fn sync_restarts(&self) -> u32 {
+        self.state().sync_restarts
     }
 
     /// The user id of a request that arrived and has not been taken yet.
