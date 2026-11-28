@@ -4,6 +4,8 @@
 #![cfg(feature = "fake")]
 #![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
+mod common;
+
 use elementium_client::fake::{FakeClient, FakeError, Operation};
 use elementium_client::{
     AuthKind, BackupStatus, EncryptionStatus, ItemBody, ItemContent, Membership, NewRoom,
@@ -106,6 +108,55 @@ async fn rooms_timeline_and_send() {
 
     assert_eq!(
         fake.open_timeline("!nope:example.org")
+            .await
+            .expect_err("unknown room"),
+        FakeError::UnknownRoom {
+            room_id: "!nope:example.org".into()
+        }
+    );
+}
+
+fn replies(items: &[TimelineItem]) -> Vec<(Option<String>, u32)> {
+    items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ItemBody::Event(event) => Some((event.thread_root.clone(), event.thread_replies)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_thread_is_its_root_then_its_replies_and_each_reply_counts_on_the_root() {
+    let fake = FakeClient::new()
+        .with_account("@alice:example.org", "hunter2")
+        .with_room(
+            room(),
+            vec![
+                common::text_item("1", "start"),
+                common::text_item("2", "aside"),
+            ],
+        );
+    fake.sign_in_with_oauth().await.expect("sign in");
+
+    fake.send_thread_message(ROOM, "$1", "first")
+        .await
+        .expect("reply");
+    fake.send_thread_message(ROOM, "$1", "second")
+        .await
+        .expect("reply");
+
+    let thread = fake.open_thread(ROOM, "$1").await.expect("thread");
+    assert_eq!(bodies(&thread), vec!["start", "first", "second"]);
+    let root = Some("$1".to_owned());
+    assert_eq!(
+        replies(&thread),
+        vec![(None, 2), (root.clone(), 0), (root, 0)]
+    );
+    let room_items = fake.open_timeline(ROOM).await.expect("timeline");
+    assert_eq!(replies(&room_items)[0], (None, 2));
+    assert_eq!(
+        fake.open_thread("!nope:example.org", "$1")
             .await
             .expect_err("unknown room"),
         FakeError::UnknownRoom {

@@ -335,6 +335,62 @@ impl FakeClient {
     /// [`FakeError::UnknownRoom`] for a room that was not added.
     #[allow(clippy::unused_async, reason = "same shape as the real async API")]
     pub async fn send_message(&self, room_id: &str, body: &str) -> Result<(), FakeError> {
+        self.append_own_text(room_id, body, None)
+    }
+
+    /// The thread of `room_id` that starts at the event `root`: the root, then its replies,
+    /// oldest first.
+    ///
+    /// # Errors
+    /// [`FakeError::UnknownRoom`] for a room that was not added.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn open_thread(
+        &self,
+        room_id: &str,
+        root: &str,
+    ) -> Result<Vec<TimelineItem>, FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::OpenTimeline)?;
+        Self::signed_in(&state, Operation::OpenTimeline)?;
+        let items = state
+            .timelines
+            .get(room_id)
+            .ok_or_else(|| FakeError::UnknownRoom {
+                room_id: room_id.to_owned(),
+            })?;
+        Ok(items
+            .iter()
+            .filter(|item| match &item.body {
+                ItemBody::Event(event) => {
+                    remote_id(event) == Some(root) || event.thread_root.as_deref() == Some(root)
+                }
+                _ => false,
+            })
+            .cloned()
+            .collect())
+    }
+
+    /// Append a reply from the signed-in user to the thread at `root`, already `Sent`, and
+    /// count it on the root.
+    ///
+    /// # Errors
+    /// [`FakeError::UnknownRoom`] for a room that was not added.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn send_thread_message(
+        &self,
+        room_id: &str,
+        root: &str,
+        body: &str,
+    ) -> Result<(), FakeError> {
+        self.append_own_text(room_id, body, Some(root))
+    }
+
+    fn append_own_text(
+        &self,
+        room_id: &str,
+        body: &str,
+        thread_root: Option<&str>,
+    ) -> Result<(), FakeError> {
         let mut state = self.state();
         Self::check(&mut state, Operation::SendMessage)?;
         let user_id = Self::signed_in(&state, Operation::SendMessage)?
@@ -358,17 +414,26 @@ impl FakeClient {
                 },
                 decryption: Decryption::Plain,
                 send_state: Some(SendState::Sent),
-                thread_root: None,
+                thread_root: thread_root.map(ToOwned::to_owned),
                 thread_replies: 0,
             })),
         };
-        state
+        let items = state
             .timelines
             .get_mut(room_id)
             .ok_or_else(|| FakeError::UnknownRoom {
                 room_id: room_id.to_owned(),
-            })?
-            .push(item);
+            })?;
+        if let Some(root) = thread_root {
+            for item in items.iter_mut() {
+                if let ItemBody::Event(event) = &mut item.body
+                    && remote_id(event) == Some(root)
+                {
+                    event.thread_replies = event.thread_replies.saturating_add(1);
+                }
+            }
+        }
+        items.push(item);
         Ok(())
     }
 
@@ -605,5 +670,12 @@ impl FakeClient {
             older_history: OlderHistory::Available,
         };
         Ok(key)
+    }
+}
+
+fn remote_id(event: &EventItem) -> Option<&str> {
+    match &event.event_ref {
+        EventRef::Remote { event_id } => Some(event_id),
+        EventRef::LocalEcho { .. } => None,
     }
 }
