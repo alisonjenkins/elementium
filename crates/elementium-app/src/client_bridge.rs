@@ -95,6 +95,14 @@ pub struct ToggleReactionRequested {
     pub key: String,
 }
 
+/// Ask to replace the text of this account's message `event_id` in the open room.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct EditMessageRequested {
+    pub room_id: String,
+    pub event_id: String,
+    pub body: String,
+}
+
 /// Ask to open the thread at the event `root` in the open room, replacing any open thread.
 #[derive(Message, Debug, Clone, PartialEq, Eq)]
 pub struct OpenThreadRequested {
@@ -200,6 +208,12 @@ pub struct ReactionState {
     pub error: Option<ClientPortError>,
 }
 
+/// Why the latest edit did not go through; cleared when the next one starts.
+#[derive(Resource, Debug, Default)]
+pub struct EditState {
+    pub error: Option<ClientPortError>,
+}
+
 /// The bridge's systems. Anything that reads the state they write runs after this set.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct BridgeSet;
@@ -218,6 +232,7 @@ impl Plugin for ClientBridgePlugin {
             .add_message::<OpenRoomRequested>()
             .add_message::<SendMessageRequested>()
             .add_message::<ToggleReactionRequested>()
+            .add_message::<EditMessageRequested>()
             .add_message::<OpenThreadRequested>()
             .add_message::<CloseThreadRequested>()
             .add_message::<SignOutRequested>()
@@ -230,6 +245,7 @@ impl Plugin for ClientBridgePlugin {
             .init_resource::<ThreadState>()
             .init_resource::<OutgoingState>()
             .init_resource::<ReactionState>()
+            .init_resource::<EditState>()
             .add_systems(
                 Update,
                 (
@@ -247,6 +263,7 @@ impl Plugin for ClientBridgePlugin {
                     poll_thread,
                     handle_send_message,
                     handle_toggle_reaction,
+                    handle_edit_message,
                 )
                     .chain()
                     .in_set(BridgeSet),
@@ -658,6 +675,31 @@ fn handle_toggle_reaction(
             if let Err(error) = result {
                 tracing::warn!(%error, cause = ?std::error::Error::source(&error), "reaction not changed");
                 world.resource_mut::<ReactionState>().error = Some(error);
+            }
+        });
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+#[tracing::instrument(name = "client_bridge.edit_message", skip_all)]
+fn handle_edit_message(
+    mut requests: MessageReader<EditMessageRequested>,
+    mut edits: ResMut<EditState>,
+    client: Res<ClientHandle>,
+    bridge: Res<AsyncBridge>,
+) {
+    for request in requests.read() {
+        edits.error = None;
+        let edit = client.0.edit_message(
+            request.room_id.clone(),
+            request.event_id.clone(),
+            request.body.clone(),
+        );
+        bridge.spawn(edit, |result, world: &mut World| {
+            if let Err(error) = result {
+                tracing::warn!(%error, cause = ?std::error::Error::source(&error), "message not edited");
+                world.resource_mut::<EditState>().error = Some(error);
             }
         });
     }
