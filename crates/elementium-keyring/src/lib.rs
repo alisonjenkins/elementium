@@ -65,8 +65,7 @@ pub enum BackendType {
 /// indirection/no-generics-across-the-call-site tradeoffs of a trait object. It also
 /// doubles as the single source of truth for [`BackendType`] via [`SecretBackend::kind`]
 /// -- callers no longer need to keep a backend and a separately-tracked `BackendType`
-/// in sync by hand (previously two independent `Mutex`es in Tauri's `SecretStoreState`
-/// that could in principle drift apart).
+/// in sync by hand.
 pub enum SecretBackend {
     Keyring(keyring_backend::KeyringBackend),
     File(file_backend::FileBackend),
@@ -148,9 +147,9 @@ pub fn is_sensitive_key(key: &str) -> bool {
 /// Platform [`elementium_platform::SecretStore`]: Secret Service when it is reachable,
 /// otherwise the passphrase-encrypted 0600 file.
 ///
-/// Named apart from the crate-root [`SecretStore`] trait, which src-tauri still uses under
-/// [`SERVICE_NAME`]. This type files its keyring entries under [`KEYRING_SERVICE`] instead,
-/// so it does not see entries that src-tauri wrote under [`SERVICE_NAME`].
+/// Named apart from the crate-root [`SecretStore`] trait, which uses [`SERVICE_NAME`]. This
+/// type files its keyring entries under [`KEYRING_SERVICE`] instead, so the two namespaces
+/// remain separate.
 pub struct PlatformSecretStore {
     backend: PlatformBackend,
 }
