@@ -11,7 +11,8 @@
 //! editing one message, so the composer holds its text under an "Editing" pill. With
 //! `PREVIEW_DELETE=1` it asks to delete one message, so the delete card shows. With
 //! `PREVIEW_EMOJI=1` it opens the emoji picker on one message. With
-//! `PREVIEW_MEDIA=1` the room ends with a picture and a file. With
+//! `PREVIEW_MEDIA=1` the room ends with a picture and a file; adding `PREVIEW_SAVE=1` saves the
+//! file to Downloads, so the composer shows the saved notice. With
 //! `PREVIEW_CALL=1 PREVIEW_SHARE=1` the call also carries our own share of a tab's audio,
 //! followed. With `PREVIEW_MANY_ROOMS=1` the space holds more rooms than its list can show.
 
@@ -34,11 +35,12 @@ use elementium_app::ui::create_room::{CreateRoomField, OpenCreateRoomRequested};
 use elementium_app::ui::delete::DeleteRequested;
 use elementium_app::ui::edit::EditRequested;
 use elementium_app::ui::emoji_picker::OpenEmojiPickerRequested;
+use elementium_app::ui::files::SaveFileRequested;
 use elementium_app::ui::focus::OpenPanels;
 use elementium_app::ui::reply::ReplyRequested;
 use elementium_app::ui::room_list::RoomSelection;
 use elementium_app::ui::room_list::rail::{RailEntry, RailSelection};
-use elementium_app::ui::timeline::TimelineView;
+use elementium_app::ui::timeline::{Attachment, TimelineView};
 use elementium_app::{assembly, platform};
 use elementium_client::fake::FakeClient;
 use elementium_client::{
@@ -221,6 +223,9 @@ fn conversation() -> Vec<TimelineItem> {
 /// The picture `PREVIEW_MEDIA` shows, drawn here so the preview carries no real media.
 const PICTURE: &str = "mxc://example.org/preview-picture";
 
+/// The file `PREVIEW_MEDIA` shows.
+const FILE: &str = "mxc://example.org/preview-file";
+
 fn media_messages() -> Vec<TimelineItem> {
     if std::env::var_os("PREVIEW_MEDIA").is_none() {
         return Vec::new();
@@ -242,7 +247,7 @@ fn media_messages() -> Vec<TimelineItem> {
             ItemContent::File {
                 name: "build-notes.pdf".to_owned(),
                 size: Some(2_400_000),
-                media: Media::plain("mxc://example.org/preview-file"),
+                media: Media::plain(FILE),
             },
         ),
     ] {
@@ -481,6 +486,31 @@ fn open_the_picker(
     *asked = true;
 }
 
+/// Saves the file `PREVIEW_MEDIA` shows once it is on screen.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn save_the_file(
+    view: Res<TimelineView>,
+    mut asked: Local<bool>,
+    mut requests: MessageWriter<SaveFileRequested>,
+) {
+    if *asked {
+        return;
+    }
+    let Some((name, media)) = view.rows.iter().find_map(|row| match &row.attachment {
+        Some(Attachment::File { name, media, .. }) => Some((name.clone(), media.clone())),
+        _ => None,
+    }) else {
+        return;
+    };
+    requests.write(SaveFileRequested {
+        media,
+        name,
+        open: false,
+    });
+    *asked = true;
+}
+
 /// Opens the room's thread once the room is open.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
@@ -640,6 +670,7 @@ fn main() -> AppExit {
         ClientHandle::new(Arc::new(FakePort::new({
             let client = client();
             client.set_media(PICTURE, picture_bytes());
+            client.set_media(FILE, b"preview file".to_vec());
             client
         }))),
         logging.diagnostics(),
@@ -664,6 +695,9 @@ fn main() -> AppExit {
     }
     if std::env::var_os("PREVIEW_EMOJI").is_some() {
         app.add_systems(Update, open_the_picker.after(open_first_room));
+    }
+    if std::env::var_os("PREVIEW_SAVE").is_some() {
+        app.add_systems(Update, save_the_file.after(open_first_room));
     }
     if std::env::var_os("PREVIEW_THREAD").is_some() {
         app.add_systems(Update, open_the_thread.after(open_first_room));
