@@ -23,6 +23,7 @@ mod create_room;
 mod encryption;
 mod history;
 mod invites;
+mod receipts;
 mod start_dm;
 
 pub use create_room::{CreateRoomBridgePlugin, CreateRoomFlow, CreateRoomRequested};
@@ -33,6 +34,7 @@ pub use encryption::{
 };
 pub use history::{HistoryBridgePlugin, HistoryState, LoadOlderRequested};
 pub use invites::{AnswerInviteRequested, InviteBridgePlugin, InviteFlow};
+pub use receipts::{ReadReceiptBridgePlugin, ReadReceiptState, latest_remote_event};
 pub use start_dm::{StartDmBridgePlugin, StartDmFlow, StartDmRequested};
 
 /// The port the app talks to. `Send + Sync` because Bevy stores resources across threads.

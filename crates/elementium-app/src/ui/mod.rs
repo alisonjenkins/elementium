@@ -42,7 +42,7 @@ pub mod wheel_scroll;
 
 use crate::client_bridge::{
     ClientBridgePlugin, CreateRoomBridgePlugin, EncryptionBridgePlugin, HistoryBridgePlugin,
-    InviteBridgePlugin, StartDmBridgePlugin,
+    InviteBridgePlugin, ReadReceiptBridgePlugin, StartDmBridgePlugin,
 };
 use avatars::AvatarsPlugin;
 use backdrop::BackdropViewPlugin;
@@ -114,7 +114,7 @@ impl Plugin for ChatLogicPlugin {
                 DeletePlugin,
                 EmojiPickerPlugin,
                 FilesPlugin,
-                AvatarsPlugin,
+                (AvatarsPlugin, ReadReceiptBridgePlugin),
             ),
         ));
     }
