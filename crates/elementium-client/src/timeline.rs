@@ -56,6 +56,8 @@ pub struct EventItem {
     pub in_reply_to: Option<ReplyQuote>,
     /// The reactions on this event, in the order each key was first used.
     pub reactions: Vec<Reaction>,
+    /// The sender changed the message after sending it; `content` is the latest version.
+    pub edited: bool,
 }
 
 /// Everyone who reacted to an event with one key, such as "👍".
@@ -328,6 +330,13 @@ fn map_event_item(item: &EventTimelineItem, own_user_id: &UserId) -> EventItem {
         ),
         _ => (None, Vec::new()),
     };
+    let edited = match item.content() {
+        TimelineItemContent::MsgLike(msg) => match &msg.kind {
+            MsgLikeKind::Message(message) => message.is_edited(),
+            _ => false,
+        },
+        _ => false,
+    };
     EventItem {
         event_ref,
         sender: Sender {
@@ -342,6 +351,7 @@ fn map_event_item(item: &EventTimelineItem, own_user_id: &UserId) -> EventItem {
         thread_replies,
         in_reply_to,
         reactions,
+        edited,
     }
 }
 
