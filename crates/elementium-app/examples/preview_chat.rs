@@ -67,7 +67,13 @@ fn message(index: u64, from: &str, body: &str) -> TimelineItem {
 }
 
 fn conversation() -> Vec<TimelineItem> {
-    [
+    let day = TimelineItem {
+        id: "day".to_owned(),
+        body: ItemBody::DateDivider {
+            timestamp_ms: START_MS,
+        },
+    };
+    let messages = [
         ("Ada", "Morning! Is the new build up yet?"),
         ("Grace", "Yes, it went out an hour ago."),
         ("Ada", "Nice. The panels look much better with the glass."),
@@ -81,8 +87,8 @@ fn conversation() -> Vec<TimelineItem> {
     ]
     .into_iter()
     .zip(1_u64..)
-    .map(|((from, body), index)| message(index, from, body))
-    .collect()
+    .map(|((from, body), index)| message(index, from, body));
+    std::iter::once(day).chain(messages).collect()
 }
 
 fn client() -> FakeClient {
