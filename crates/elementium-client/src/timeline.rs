@@ -8,7 +8,9 @@
 use std::sync::Arc;
 
 use matrix_sdk::Room;
-use matrix_sdk::ruma::events::room::message::{MessageType, RoomMessageEventContent};
+use matrix_sdk::ruma::events::room::message::{
+    MessageType, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
+};
 use matrix_sdk::ruma::{EventId, RoomId};
 use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk_ui::timeline::{
@@ -597,6 +599,30 @@ impl TimelineSender {
         let content = RoomMessageEventContent::text_plain(body);
         self.timeline
             .send(content.into())
+            .await
+            .map(|_handle| ())
+            .map_err(|source| TimelineError::Send {
+                room_id: self.room_id.clone(),
+                source,
+            })
+    }
+
+    /// Send a plain-text reply to the event `in_reply_to`. It shows up as a local echo like
+    /// [`Self::send_text`], with [`EventItem::in_reply_to`] naming that event.
+    ///
+    /// # Errors
+    /// [`TimelineError::InvalidEventId`] when `in_reply_to` is not an event id;
+    /// [`TimelineError::Send`] when the reply cannot even be queued.
+    #[tracing::instrument(name = "timeline.send_reply", skip_all, fields(room_id = %self.room_id, session_id = %self.session_id))]
+    pub async fn send_reply(&self, body: &str, in_reply_to: &str) -> Result<(), TimelineError> {
+        let event_id =
+            EventId::parse(in_reply_to).map_err(|source| TimelineError::InvalidEventId {
+                event_id: in_reply_to.to_owned(),
+                source,
+            })?;
+        let content = RoomMessageEventContentWithoutRelation::text_plain(body);
+        self.timeline
+            .send_reply(content, event_id)
             .await
             .map(|_handle| ())
             .map_err(|source| TimelineError::Send {

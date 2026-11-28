@@ -765,3 +765,68 @@ async fn a_reply_names_the_message_it_answers() {
     }
     panic!("the reply never named the message it answers");
 }
+
+#[tokio::test]
+async fn a_sent_reply_answers_the_message_it_was_sent_to() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    client.event_cache().subscribe().expect("event cache");
+    let room_id = room_id!("!room:example.org");
+    let f = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@bob:example.org"));
+    server.mock_room_state_encryption().plain().mount().await;
+    server.mock_room_send().ok(event_id!("$sent")).mount().await;
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(f.text_msg("lunch?").event_id(event_id!("$ask"))),
+        )
+        .await;
+    let mut handle = TimelineHandle::open(&room, &CorrelationId::new())
+        .await
+        .expect("opens");
+    handle
+        .sender()
+        .send_reply("yes", "$ask")
+        .await
+        .expect("queued");
+    let mut mirror = ListMirror::default();
+    for _ in 0..500 {
+        mirror.sync(&mut handle.updates).expect("fits");
+        let reply = mirror.items().iter().find_map(|i| match &i.body {
+            ItemBody::Event(e) if e.content == ItemContent::Text { body: "yes".into() } => {
+                e.in_reply_to.clone()
+            }
+            _ => None,
+        });
+        if let Some(quote) = reply {
+            assert_eq!(quote.event_id, "$ask");
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the sent reply never named the message it answers");
+}
+
+#[tokio::test]
+async fn a_reply_to_something_that_is_not_an_event_id_is_refused() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room = server
+        .sync_joined_room(&client, room_id!("!room:example.org"))
+        .await;
+    let handle = TimelineHandle::open(&room, &CorrelationId::new())
+        .await
+        .expect("opens");
+    let error = handle
+        .sender()
+        .send_reply("yes", "not an id")
+        .await
+        .expect_err("refused");
+    assert!(
+        matches!(error, TimelineError::InvalidEventId { .. }),
+        "{error:?}"
+    );
+}
