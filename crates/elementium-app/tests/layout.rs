@@ -1,9 +1,10 @@
 //! The panels' positions, checked against each other (no window, no GPU).
 
 use elementium_app::ui::layout::{
-    CALL_BAR, LOGO, OVERLAY_Z, PARTICIPANTS, PASSPHRASE, RECOVERY, ROOM_LIST, SIGN_IN, SIGNED_IN,
-    SIGNED_OUT, STACKED, STAGE, TIMELINE, VERIFICATION, chat_layout, chat_layout_in_call,
-    covered_from_bottom, covered_from_top, fit_scale, fits_in_view, fitted, overlaps, seen_rect,
+    CALL_BAR, CAMERA_Z, ChatLayout, LOGO, OVERLAY_Z, PARTICIPANTS, PASSPHRASE, RECOVERY, ROOM_LIST,
+    SIGN_IN, SIGNED_IN, SIGNED_OUT, STACKED, STAGE, TIMELINE, VERIFICATION, chat_layout,
+    chat_layout_in_call, covered_from_bottom, covered_from_top, fit_scale, fits_in_view, fitted,
+    overlaps, seen_rect,
 };
 use elementium_app::ui::panel::PanelSpec;
 
@@ -45,18 +46,18 @@ fn every_panel_fits_in_a_wide_window() {
         ("timeline", TIMELINE),
         ("verification", VERIFICATION),
         ("recovery", RECOVERY),
-        ("call bar", CALL_BAR),
     ] {
+        // The call bar shows only in a call, where it is checked centred with the stage.
         assert!(fits_in_view(&spec, ASPECT), "{name} is cut off");
     }
 }
 
 #[test]
 fn the_call_stage_sits_between_the_chat_and_the_overlays_without_covering_itself() {
+    // Whether they fit is checked where they are centred, in a call.
     for stage in [STAGE, PARTICIPANTS] {
         assert!(stage.transform.translation.z > ROOM_LIST.transform.translation.z);
         assert!(stage.transform.translation.z < OVERLAY_Z);
-        assert!(fits_in_view(&stage, ASPECT));
     }
     assert!(!overlaps(&STAGE, &PARTICIPANTS));
     assert!(!overlaps(&STAGE, &CALL_BAR));
@@ -77,6 +78,7 @@ fn a_panel_nearer_the_camera_overlaps_where_it_looks_larger() {
     // Flat, this panel's bottom (-0.58) sits clear of the call bar's top (-0.605); seen from
     // the camera at the stage's depth it reaches past it.
     let mut near = PARTICIPANTS;
+    near.transform.translation.x = CALL_BAR.transform.translation.x;
     near.world.y = 0.4;
     near.transform.translation.y = -0.38;
     let mut flat = near;
@@ -92,38 +94,34 @@ fn the_passphrase_prompt_takes_the_sign_in_panels_place() {
 }
 
 #[test]
-fn the_stage_hides_the_top_of_the_timeline_and_nothing_of_the_room_list() {
-    let hidden = covered_from_top(&TIMELINE, &STAGE);
-    assert!((0.3..0.6).contains(&hidden), "{hidden}");
-    assert!(covered_from_top(&ROOM_LIST, &STAGE).abs() < f32::EPSILON);
+fn the_stage_takes_the_room_lists_side_and_clears_the_timeline() {
+    assert!(overlaps(&ROOM_LIST, &STAGE));
+    assert!(!overlaps(&TIMELINE, &STAGE));
+    let hidden = covered_from_top(&TIMELINE, &PARTICIPANTS);
+    assert!((0.2..0.5).contains(&hidden), "{hidden}");
 }
 
 #[test]
-fn the_call_cards_are_seen_inside_the_chat_panels_they_cover() {
+fn the_participants_card_is_seen_inside_the_timeline() {
     for aspect in [2.0, 0.5] {
         let layout = chat_layout_in_call(aspect, true);
-        for (over, under) in [
-            (layout.participants, layout.room_list),
-            (layout.stage, layout.timeline),
-        ] {
-            let (over, under) = (seen_rect(&over), seen_rect(&under));
-            assert!(
-                under.contains(over.min) && under.contains(over.max),
-                "{over:?} spills out of {under:?} at aspect {aspect}"
-            );
-            assert!(
-                over.width() < under.width(),
-                "edges coincide at aspect {aspect}"
-            );
-        }
+        let (over, under) = (seen_rect(&layout.participants), seen_rect(&layout.timeline));
+        assert!(
+            under.contains(over.min) && under.contains(over.max),
+            "{over:?} spills out of {under:?} at aspect {aspect}"
+        );
+        assert!(
+            over.width() < under.width(),
+            "edges coincide at aspect {aspect}"
+        );
     }
 }
 
 #[test]
-fn a_panel_over_the_foot_of_another_hides_none_of_its_top() {
-    // The participant list covers the foot of the room list, which needs no room at the top.
-    assert!(overlaps(&ROOM_LIST, &PARTICIPANTS));
-    assert!(covered_from_top(&ROOM_LIST, &PARTICIPANTS).abs() < f32::EPSILON);
+fn a_panel_over_the_top_of_another_hides_none_of_its_foot() {
+    // The participant list covers the top of the timeline, which keeps its composer.
+    assert!(overlaps(&TIMELINE, &PARTICIPANTS));
+    assert!(covered_from_bottom(&TIMELINE, &PARTICIPANTS).abs() < f32::EPSILON);
 }
 
 /// The spec a panel ends up with once its group is scaled.
@@ -256,8 +254,8 @@ fn aspects() -> impl Iterator<Item = f32> {
 fn in_a_call_every_panel_fits_any_window_from_tall_to_ultrawide() {
     for aspect in aspects() {
         let chat = chat_layout_in_call(aspect, true);
+        // The room list is hidden in a call, so it need not fit.
         for (name, spec) in [
-            ("room list", chat.room_list),
             ("timeline", chat.timeline),
             ("call bar", chat.call_bar),
             ("participants", chat.participants),
@@ -277,7 +275,7 @@ fn in_a_call_the_call_bar_clears_the_chat_in_either_shape() {
     for aspect in aspects() {
         let chat = chat_layout_in_call(aspect, true);
         let bar = scaled(&chat.call_bar, chat.scale);
-        for spec in [chat.room_list, chat.timeline, chat.participants] {
+        for spec in [chat.timeline, chat.participants] {
             assert!(
                 !overlaps(&scaled(&spec, chat.scale), &bar),
                 "call bar overlaps at aspect {aspect}"
@@ -288,26 +286,69 @@ fn in_a_call_the_call_bar_clears_the_chat_in_either_shape() {
 
 #[test]
 fn in_a_call_the_stage_and_participants_follow_the_chat_shape() {
-    for aspect in [9.0 / 16.0, ASPECT] {
+    for aspect in aspects() {
         let chat = chat_layout_in_call(aspect, true);
-        let hidden = covered_from_top(&chat.timeline, &chat.stage);
+        // Overlapping from the side would hide messages the timeline's padding cannot clear.
+        assert!(!overlaps(&chat.timeline, &chat.stage), "at {aspect}");
+        assert!(!overlaps(&chat.participants, &chat.stage), "at {aspect}");
+        let hidden = covered_from_top(&chat.timeline, &chat.participants);
         assert!(
-            (0.3..0.6).contains(&hidden),
-            "stage hides {hidden} at {aspect}"
+            (0.2..0.5).contains(&hidden),
+            "participants hide {hidden} at {aspect}"
         );
-        assert!(covered_from_top(&chat.room_list, &chat.stage).abs() < f32::EPSILON);
-        assert!(!overlaps(&chat.timeline, &chat.participants), "at {aspect}");
-        assert!(overlaps(&chat.room_list, &chat.participants), "at {aspect}");
-        assert!(covered_from_top(&chat.room_list, &chat.participants).abs() < f32::EPSILON);
     }
 }
 
 #[test]
 fn a_portrait_call_stacks_and_a_wide_one_sits_side_by_side() {
     let tall = chat_layout_in_call(9.0 / 16.0, true);
-    assert!(tall.room_list.transform.translation.y > tall.timeline.transform.translation.y);
+    assert!(tall.stage.transform.translation.y > tall.timeline.transform.translation.y);
     let wide = chat_layout_in_call(ASPECT, true);
-    assert!(wide.room_list.transform.translation.x < wide.timeline.transform.translation.x);
+    assert!(wide.stage.transform.translation.x < wide.timeline.transform.translation.x);
+}
+
+/// The share of the view a panel covers once its group is scaled.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+fn view_share(spec: &PanelSpec, scale: f32, aspect: f32) -> f32 {
+    let seen = seen_rect(&scaled(spec, scale));
+    // Bevy's default vertical field of view is PI / 4.
+    let half_height = CAMERA_Z * std::f32::consts::FRAC_PI_8.tan();
+    seen.width() * seen.height() / (4.0 * half_height * half_height * aspect)
+}
+
+#[test]
+fn in_a_wide_call_the_stage_is_the_largest_panel_and_a_third_of_the_view() {
+    let chat = chat_layout_in_call(ASPECT, true);
+    let stage = view_share(&chat.stage, chat.scale, ASPECT);
+    assert!(stage > 1.0 / 3.0, "stage covers {stage}");
+    for other in [chat.timeline, chat.call_bar, chat.participants] {
+        assert!(view_share(&other, chat.scale, ASPECT) < stage);
+    }
+}
+
+#[test]
+fn every_placed_panel_keeps_the_size_it_was_spawned_with() {
+    // A layout only moves and scales the quads; their meshes and images are made once.
+    let mut layouts: Vec<ChatLayout> = vec![ChatLayout::design()];
+    for aspect in aspects() {
+        layouts.push(chat_layout_in_call(aspect, true));
+        layouts.push(chat_layout_in_call(aspect, false));
+    }
+    for chat in layouts {
+        for (placed, spawned) in [
+            (chat.room_list, ROOM_LIST),
+            (chat.timeline, TIMELINE),
+            (chat.call_bar, CALL_BAR),
+            (chat.participants, PARTICIPANTS),
+            (chat.stage, STAGE),
+        ] {
+            assert_eq!(placed.world, spawned.world);
+            assert_eq!(placed.pixels, spawned.pixels);
+        }
+    }
 }
 
 #[test]
@@ -318,14 +359,9 @@ fn out_of_a_call_the_layout_is_as_before() {
 }
 
 #[test]
-fn the_participants_card_hides_the_foot_of_the_room_list_and_none_of_the_timeline() {
+fn the_participants_card_hides_none_of_the_timelines_foot() {
     for aspect in [2.0, 0.5] {
         let chat = chat_layout_in_call(aspect, true);
-        let hidden = covered_from_bottom(&chat.room_list, &chat.participants);
-        assert!(
-            (0.2..0.6).contains(&hidden),
-            "participants hide {hidden} of the room list at {aspect}"
-        );
         assert!(covered_from_bottom(&chat.timeline, &chat.participants).abs() < f32::EPSILON);
         assert!(covered_from_bottom(&chat.timeline, &chat.stage).abs() < f32::EPSILON);
     }

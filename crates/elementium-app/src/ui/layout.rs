@@ -9,8 +9,10 @@
 //! - z = 0, signed in: the room list and the timeline, side by side, or stacked in a tall
 //!   window.
 //! - z = [`STAGE_Z`]: the call's video tiles and participant list, in front of the chat while a
-//!   call is held. They and the call bar follow the chat into its stacked shape, and while a
-//!   call is held the whole group is centred and scaled with the call bar under it.
+//!   call is held. The stage takes the room list's side of the window and more, with the call
+//!   bar under it; the room list is hidden for the call and the participants sit over the top
+//!   of the timeline. They follow the chat into its stacked shape, and while a call is held the
+//!   stage, timeline and call bar are centred and scaled as one group.
 //! - z = [`OVERLAY_Z`]: verification and recovery, in front of the chat when they are on.
 //!
 //! Within a plane no two panels that can be on at the same time overlap. An overlay covers
@@ -78,18 +80,18 @@ pub const STACKED_TIMELINE: PanelSpec = PanelSpec {
 
 pub const STACKED: [PanelSpec; 2] = [STACKED_ROOM_LIST, STACKED_TIMELINE];
 
-/// The call bar under the stacked timeline, a 0.05 gap below it.
+/// The call bar under the stacked timeline, a 0.05 gap below it, centred under the stage.
 pub const STACKED_CALL_BAR: PanelSpec = PanelSpec {
     transform: Transform::from_xyz(0.0, -1.295, 0.0),
     ..CALL_BAR
 };
 
-/// Over the foot of the stacked room list, as [`PARTICIPANTS`] sits on the side-by-side one.
+/// Over the top of the stacked timeline, as [`PARTICIPANTS`] sits on the side-by-side one.
 pub const STACKED_PARTICIPANTS: PanelSpec =
-    seen_as(PARTICIPANTS_PIXELS, 0.0, 0.155, PARTICIPANTS_SEEN);
+    seen_as(PARTICIPANTS_PIXELS, 0.0, -0.255, PARTICIPANTS_SEEN);
 
-/// Over the top of the stacked timeline, as [`STAGE`] sits on the side-by-side one.
-pub const STACKED_STAGE: PanelSpec = seen_as(STAGE_PIXELS, 0.0, -0.355, STAGE_SEEN);
+/// Above the stacked timeline with a 0.05 gap, over the room list it hides for the call.
+pub const STACKED_STAGE: PanelSpec = seen_as(STAGE_PIXELS, 0.0, 0.525, STAGE_SEEN);
 
 /// A panel that follows the chat's shape: the chat panels and the call's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,20 +162,21 @@ impl ChatLayout {
         ]
     }
 
-    /// Every panel moved up or down so the room list, timeline and call bar are centred
-    /// as one group.
+    /// Every panel moved so the stage, timeline and call bar are centred as one group, as the
+    /// camera sees them. The room list is hidden in a call, so it does not count.
     #[allow(
         clippy::arithmetic_side_effects,
         reason = "f32 geometry has no overflow to guard"
     )]
-    fn centred_with_call_bar(mut self) -> Self {
-        let group = [self.room_list, self.timeline, self.call_bar];
-        let (low, high) = group
-            .iter()
-            .fold((f32::MAX, f32::MIN), |(low, high), spec| {
-                let (min, max) = bounds(spec);
-                (low.min(min.y), high.max(max.y))
-            });
+    fn centred_for_call(mut self) -> Self {
+        let group = [self.stage, self.timeline, self.call_bar];
+        let (low, high) = group.iter().fold(
+            (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)),
+            |(low, high), spec| {
+                let (min, max) = seen_bounds(spec);
+                (low.min(min), high.max(max))
+            },
+        );
         let shift = -(low + high) / 2.0;
         for spec in [
             &mut self.room_list,
@@ -184,16 +187,22 @@ impl ChatLayout {
         ] {
             // A nearer panel moves further on screen; shift it less so it keeps its place.
             let z = spec.transform.translation.z;
-            spec.transform.translation.y += shift * (CAMERA_Z - z) / CAMERA_Z;
+            let moved = shift * (CAMERA_Z - z) / CAMERA_Z;
+            spec.transform.translation += moved.extend(0.0);
         }
         self
     }
 
-    /// The panels the window must hold: the chat, and every call panel while a call is held.
+    /// The panels the window must hold: the chat out of a call, and in one the timeline and
+    /// the call's panels, the room list being hidden.
     fn fitted_scale(&self, aspect: f32, in_call: bool) -> f32 {
         let panels = self.panels();
-        let held = if in_call { panels.len() } else { 2 };
-        fit_scale(panels.get(..held).unwrap_or(&panels), aspect)
+        let held = if in_call {
+            panels.get(1..)
+        } else {
+            panels.get(..2)
+        };
+        fit_scale(held.unwrap_or(&panels), aspect)
     }
 }
 
@@ -207,13 +216,13 @@ pub fn chat_layout(aspect: f32) -> ChatLayout {
     chat_layout_in_call(aspect, false)
 }
 
-/// As [`chat_layout`], but while a call is held the call bar must fit too, so the group is
-/// centred with it and may shrink a little.
+/// As [`chat_layout`], but while a call is held the stage takes the room list's side and the
+/// call bar must fit too, so the group is centred with them and may shrink a little.
 #[must_use]
 pub fn chat_layout_in_call(aspect: f32, in_call: bool) -> ChatLayout {
     let [side, stacked] = [ChatLayout::design(), ChatLayout::stacked()].map(|layout| {
         let layout = if in_call {
-            layout.centred_with_call_bar()
+            layout.centred_for_call()
         } else {
             layout
         };
@@ -241,33 +250,36 @@ pub const RECOVERY: PanelSpec = PanelSpec {
     transform: Transform::from_xyz(0.5, -0.1, OVERLAY_Z),
 };
 
-/// The in-call controls, under the chat on the same plane. It only shows during a call.
+/// The in-call controls, under the stage on the chat's plane. It only shows during a call.
 pub const CALL_BAR: PanelSpec = PanelSpec {
     pixels: UVec2::new(1280, 112),
     world: Vec2::new(1.6, 0.14),
-    transform: Transform::from_xyz(0.1, -0.675, 0.0),
+    transform: Transform::from_xyz(-0.75, -0.675, 0.0),
 };
 
 /// The plane the call stage sits on: in front of the chat, behind the overlays.
 pub const STAGE_Z: f32 = 0.2;
 
-/// The stage's size as seen on the chat's plane: inset 0.025 from the timeline's sides.
-const STAGE_SEEN: Vec2 = Vec2::new(1.05, 0.5);
-const STAGE_PIXELS: UVec2 = UVec2::new(1050, 500);
+/// The stage's size as seen on the chat's plane: as tall as the timeline and wide enough for
+/// one camera at 16:9 to fill it, so the call's pictures get most of the window.
+const STAGE_SEEN: Vec2 = Vec2::new(1.6, 1.1);
+/// A thousand pixels a unit, as the other panels have, so the avatar cards' text keeps its
+/// size.
+const STAGE_PIXELS: UVec2 = UVec2::new(1600, 1100);
 
-/// Where the call's video tiles go, over the top of the timeline while in a call, 0.03 below
-/// its top edge. Only the position and `world` size are used: the tiles are quads, not a
-/// panel.
-pub const STAGE: PanelSpec = seen_as(STAGE_PIXELS, 0.65, 0.27, STAGE_SEEN);
+/// Where the call's video tiles go: over the room list, which a call hides.
+///
+/// It reaches out to the room list's left, 0.05 clear of the timeline, and level with it. The
+/// tiles are quads, and the avatar cards one panel the stage's size.
+pub const STAGE: PanelSpec = seen_as(STAGE_PIXELS, -0.75, 0.0, STAGE_SEEN);
 
-/// The participant card's size as seen on the chat's plane: inset 0.03 from the room list's
-/// sides, so its edge never lies on top of the room list's.
+/// The participant card's size as seen on the chat's plane: well inside the timeline's sides,
+/// so its edge never lies on top of the timeline's.
 const PARTICIPANTS_SEEN: Vec2 = Vec2::new(0.84, 0.3);
 const PARTICIPANTS_PIXELS: UVec2 = UVec2::new(672, 240);
 
-/// Who is in the call, over the foot of the room list while in a call, 0.03 above its bottom
-/// edge.
-pub const PARTICIPANTS: PanelSpec = seen_as(PARTICIPANTS_PIXELS, -0.55, -0.42, PARTICIPANTS_SEEN);
+/// Who is in the call, over the top of the timeline while in a call, 0.03 below its top edge.
+pub const PARTICIPANTS: PanelSpec = seen_as(PARTICIPANTS_PIXELS, 0.65, 0.37, PARTICIPANTS_SEEN);
 
 /// A panel on the [`STAGE_Z`] plane that the camera sees with centre (`x`, `y`) and size
 /// `seen` on the chat's plane, so it lines up with the chat panel under it instead of

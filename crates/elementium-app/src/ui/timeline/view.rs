@@ -93,7 +93,7 @@ impl Plugin for TimelineViewPlugin {
                     show_send_notice,
                     show_diagnostics_status,
                     show_only_with_a_room,
-                    clear_the_call_stage,
+                    clear_the_call_card,
                     show_header_call_button,
                     join_from_the_header,
                     show_composer_placeholder,
@@ -405,15 +405,15 @@ fn spawn_day_divider(rows: &mut ChildSpawnerCommands, day: &str) {
     });
 }
 
-/// While a call is held its video tiles sit over the top of the timeline, so the contents
-/// start below them.
+/// While a call is held its participants card sits over the top of the timeline, so the
+/// contents start below it.
 // Bevy systems take their parameters by value.
 #[allow(
     clippy::needless_pass_by_value,
     clippy::arithmetic_side_effects,
     reason = "f32 layout has no overflow to guard"
 )]
-fn clear_the_call_stage(
+fn clear_the_call_card(
     call: Res<CallStatus>,
     controls: Res<ControlsStatus>,
     placed: Option<Res<PlacedChat>>,
@@ -422,7 +422,7 @@ fn clear_the_call_stage(
     let hidden = if view_model(&call, &controls).is_some() {
         let chat = placed.map_or_else(layout::ChatLayout::design, |placed| placed.0);
         // Both specs are at full size; scaling them alike leaves the share covered unchanged.
-        layout::covered_from_top(&chat.timeline, &chat.stage)
+        layout::covered_from_top(&chat.timeline, &chat.participants)
             * f32::from(u16::try_from(PANEL.pixels.y).unwrap_or(u16::MAX))
     } else {
         0.0
