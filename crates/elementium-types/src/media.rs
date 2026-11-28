@@ -325,7 +325,7 @@ impl I420Frame {
 }
 
 /// A media device (microphone, camera, speaker).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaDevice {
     pub id: String,
     pub label: String,
