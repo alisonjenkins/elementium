@@ -12,6 +12,7 @@ use elementium_app::call::CallStatus;
 use elementium_app::call::controls::ControlsStatus;
 use elementium_app::call::members::{CallMembers, Speaking};
 use elementium_app::call::state::CallState;
+use elementium_app::call::tiles::{TileRoster, TileTrack};
 use elementium_app::client_bridge::{
     AuthState, ClientHandle, OpenRoomRequested, RoomsState, SignInRequested,
 };
@@ -23,7 +24,8 @@ use elementium_client::{
     Decryption, EventItem, EventRef, ItemBody, ItemContent, Membership, RoomSummary, SendState,
     Sender, TimelineItem, UnreadCounts,
 };
-use elementium_platform::call_media::ParticipantId;
+use elementium_platform::call_media::{FrameSlot, ParticipantId, TrackId, TrackKind};
+use elementium_types::VideoFrame;
 
 const USER: &str = "@preview:example.org";
 const PASSWORD: &str = "preview";
@@ -142,6 +144,7 @@ fn fake_call(
     mut controls: ResMut<ControlsStatus>,
     mut members: ResMut<CallMembers>,
     mut speaking: ResMut<Speaking>,
+    mut roster: ResMut<TileRoster>,
 ) {
     let Some(room_id) = selection.room_id.clone() else {
         return;
@@ -167,7 +170,57 @@ fn fake_call(
         ],
     };
     *speaking = Speaking::new(vec![participant("@alex:example.org")]);
+    let slot = FrameSlot::default();
+    slot.put(camera_frame());
+    roster.set(vec![TileTrack {
+        track_id: TrackId("preview-camera".to_owned()),
+        kind: TrackKind::Camera,
+        participant: Some(participant("@alex:example.org")),
+        slot,
+    }]);
     *shown = true;
+}
+
+/// A still that reads as a camera picture: a lit figure against a dim room.
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    clippy::as_conversions,
+    clippy::many_single_char_names,
+    reason = "a fixed small picture, every value in range"
+)]
+fn camera_frame() -> VideoFrame {
+    const WIDTH: u32 = 640;
+    const HEIGHT: u32 = 360;
+    let mut data = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let (u, v) = (x as f32 / WIDTH as f32, y as f32 / HEIGHT as f32);
+            let head = ((u - 0.5) * 1.78).hypot(v - 0.40) < 0.17;
+            let shoulders = ((u - 0.5) * 1.78 / 2.2).hypot(v - 1.05) < 0.20;
+            let [r, g, b] = if head {
+                [0.80, 0.62, 0.52]
+            } else if shoulders {
+                [0.22, 0.36, 0.55]
+            } else {
+                [
+                    0.18f32.mul_add(u, 0.16),
+                    0.10f32.mul_add(v, 0.15),
+                    0.12f32.mul_add(1.0 - u, 0.20),
+                ]
+            };
+            data.extend([r, g, b].map(|c| (c * 255.0) as u8));
+            data.push(255);
+        }
+    }
+    VideoFrame {
+        width: WIDTH,
+        height: HEIGHT,
+        data,
+        timestamp_us: 0,
+    }
 }
 
 fn main() -> AppExit {
