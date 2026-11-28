@@ -299,7 +299,7 @@ fn handle_keys(
     };
     match action {
         VerificationAction::Start => {
-            start.write(StartVerificationRequested);
+            start.write(StartVerificationRequested::default());
         }
         VerificationAction::Close => {
             panels.verification = false;

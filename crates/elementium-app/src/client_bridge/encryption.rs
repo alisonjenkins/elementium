@@ -14,9 +14,12 @@ use super::{AuthState, BridgeSet, ClientHandle};
 use crate::client_port::{ClientPortError, VerificationCommand, VerificationUpdate};
 use crate::runtime::AsyncBridge;
 
-/// Ask this account's other sessions to verify this one.
-#[derive(Message, Debug, Clone, Copy, Default)]
-pub struct StartVerificationRequested;
+/// Start a verification. The default asks this account's other sessions to verify this one.
+#[derive(Message, Debug, Clone, Default)]
+pub struct StartVerificationRequested {
+    /// Verify the other person in this direct message instead.
+    pub direct_room: Option<String>,
+}
 
 /// Take a step in the running verification.
 #[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +55,8 @@ pub struct VerificationFlow {
     pub session: Option<VerificationSession>,
     /// The request went out and no flow has begun yet.
     pub starting: bool,
+    /// The direct message whose person was asked, while [`Self::starting`].
+    pub starting_room: Option<String>,
     /// A step is in flight; further steps wait for it.
     pub busy: bool,
     pub error: Option<ClientPortError>,
@@ -139,7 +144,10 @@ fn handle_start_verification(
     client: Res<ClientHandle>,
     bridge: Res<AsyncBridge>,
 ) {
-    if requests.read().count() == 0 || flow.starting {
+    let Some(request) = requests.read().last().cloned() else {
+        return;
+    };
+    if flow.starting {
         return;
     }
     // A running flow keeps going; only a finished one is replaced.
@@ -153,17 +161,20 @@ fn handle_start_verification(
     flow.starting = true;
     flow.error = None;
     flow.session = None;
-    bridge.spawn(
-        client.0.start_verification(),
-        |result, world: &mut World| {
-            if let Err(error) = result {
-                tracing::warn!(%error, cause = ?std::error::Error::source(&error), "verification not started");
-                let mut flow = world.resource_mut::<VerificationFlow>();
-                flow.starting = false;
-                flow.error = Some(error);
-            }
-        },
+    let started = request.direct_room.as_ref().map_or_else(
+        || client.0.start_verification(),
+        |room_id| client.0.start_user_verification(room_id.clone()),
     );
+    flow.starting_room = request.direct_room;
+    bridge.spawn(started, |result, world: &mut World| {
+        if let Err(error) = result {
+            tracing::warn!(%error, cause = ?std::error::Error::source(&error), "verification not started");
+            let mut flow = world.resource_mut::<VerificationFlow>();
+            flow.starting = false;
+            flow.starting_room = None;
+            flow.error = Some(error);
+        }
+    });
 }
 
 // Bevy systems take their parameters by value.
@@ -222,6 +233,7 @@ fn poll_verification(
                 is_self,
             } => {
                 flow.starting = false;
+                flow.starting_room = None;
                 flow.error = None;
                 flow.session = Some(VerificationSession {
                     other_user_id,
