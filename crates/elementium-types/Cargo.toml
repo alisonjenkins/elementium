@@ -7,7 +7,6 @@ description = "Shared types for Elementium (no heavy deps)"
 
 [dependencies]
 serde = { workspace = true }
-thiserror = { workspace = true }
 uuid = { workspace = true }
 
 # A standalone wasm32 build needs a browser randomness source for `Uuid::new_v4`;
