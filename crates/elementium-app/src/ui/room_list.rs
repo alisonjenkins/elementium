@@ -5,8 +5,12 @@
 //! is dropped when the room goes away. The logic ([`RoomListPlugin`]) has no rendering; the
 //! view ([`RoomListViewPlugin`]) draws rows on a texture-backed panel.
 //!
+//! The spaces rail ([`rail`]) picks which rooms the list shows: People (direct messages),
+//! Home, or one space. Up and Down walk that slice; Ctrl+Up and Ctrl+Down walk the rail.
+//!
 //! Keys apply while the focus model ([`UiFocus`]) is on the room list.
 
+pub mod rail;
 mod view;
 
 use bevy::prelude::*;
@@ -14,6 +18,7 @@ use elementium_client::RoomSummary;
 
 use crate::client_bridge::{AuthState, OpenRoomRequested, RoomsState};
 use crate::ui::focus::{FocusSet, FocusStop, UiFocus};
+use rail::{RailSelection, rail_entries, rail_moved, visible_rooms};
 
 pub use view::RoomListViewPlugin;
 
@@ -26,6 +31,10 @@ pub enum RoomNav {
     Last,
     /// Open the selected room.
     Activate,
+    /// Show the rail entry above the current one.
+    RailUp,
+    /// Show the rail entry below the current one.
+    RailDown,
 }
 
 /// The room the user has highlighted.
@@ -48,23 +57,23 @@ pub fn row_label(room: &RoomSummary) -> String {
 }
 
 /// The room `nav` moves the selection to, or `None` when the list is empty or `nav` is
-/// [`RoomNav::Activate`]. Moving past either end stops there.
+/// [`RoomNav::Activate`] or a rail move. Moving past either end stops there.
 #[must_use]
-pub fn moved_to<'a>(
-    rooms: &'a [RoomSummary],
+pub fn moved_to<'a, R: std::borrow::Borrow<RoomSummary>>(
+    rooms: &'a [R],
     selected: Option<&str>,
     nav: RoomNav,
 ) -> Option<&'a RoomSummary> {
-    let current = selected.and_then(|id| rooms.iter().position(|room| room.room_id == id));
+    let current = selected.and_then(|id| rooms.iter().position(|room| room.borrow().room_id == id));
     let last = rooms.len().checked_sub(1)?;
     let index = match (nav, current) {
-        (RoomNav::Activate, _) => return None,
+        (RoomNav::Activate | RoomNav::RailUp | RoomNav::RailDown, _) => return None,
         (RoomNav::First, _) | (RoomNav::Down, None) => 0,
         (RoomNav::Last, _) | (RoomNav::Up, None) => last,
         (RoomNav::Down, Some(index)) => index.saturating_add(1).min(last),
         (RoomNav::Up, Some(index)) => index.saturating_sub(1),
     };
-    rooms.get(index)
+    rooms.get(index).map(std::borrow::Borrow::borrow)
 }
 
 /// The room list logic: key mapping and navigation. No rendering.
@@ -75,6 +84,7 @@ impl Plugin for RoomListPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<RoomNav>()
             .init_resource::<RoomSelection>()
+            .init_resource::<RailSelection>()
             .add_systems(
                 Update,
                 (
@@ -98,9 +108,15 @@ fn keys_to_nav(
     if !matches!(*auth, AuthState::SignedIn(_)) || focus.stop != FocusStop::RoomList {
         return;
     }
+    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let (up, down) = if ctrl {
+        (RoomNav::RailUp, RoomNav::RailDown)
+    } else {
+        (RoomNav::Up, RoomNav::Down)
+    };
     for (key, action) in [
-        (KeyCode::ArrowUp, RoomNav::Up),
-        (KeyCode::ArrowDown, RoomNav::Down),
+        (KeyCode::ArrowUp, up),
+        (KeyCode::ArrowDown, down),
         (KeyCode::Home, RoomNav::First),
         (KeyCode::End, RoomNav::Last),
         (KeyCode::Enter, RoomNav::Activate),
@@ -116,22 +132,49 @@ fn keys_to_nav(
 fn navigate(
     mut nav: MessageReader<RoomNav>,
     rooms: Res<RoomsState>,
+    mut rail: ResMut<RailSelection>,
     mut selection: ResMut<RoomSelection>,
     mut open: MessageWriter<OpenRoomRequested>,
 ) {
-    // A room that left the list cannot stay selected.
+    for action in nav.read() {
+        match action {
+            RoomNav::RailUp | RoomNav::RailDown => {
+                let down = *action == RoomNav::RailDown;
+                let next = rail_moved(&rail_entries(&rooms.rooms), &rail.entry, down);
+                rail.set_if_neq(RailSelection { entry: next });
+            }
+            RoomNav::Activate => {
+                if let Some(id) = selection.room_id.clone() {
+                    open.write(OpenRoomRequested { room_id: id });
+                }
+            }
+            RoomNav::Up | RoomNav::Down | RoomNav::First | RoomNav::Last => {
+                keep_in_view(&rooms, &mut rail, &mut selection);
+                let visible = visible_rooms(&rooms.rooms, &rail.entry);
+                if let Some(room) = moved_to(&visible, selection.room_id.as_deref(), *action) {
+                    selection.room_id = Some(room.room_id.clone());
+                }
+            }
+        }
+    }
+    keep_in_view(&rooms, &mut rail, &mut selection);
+}
+
+/// A space that left the rail falls back to Home, and a room the shown entry no longer holds
+/// cannot stay selected. Writes only on a change, so change detection stays quiet.
+fn keep_in_view(
+    rooms: &RoomsState,
+    rail: &mut ResMut<RailSelection>,
+    selection: &mut ResMut<RoomSelection>,
+) {
+    if !rail_entries(&rooms.rooms).contains(&rail.entry) {
+        rail.entry = rail::RailEntry::Home;
+    }
     if let Some(id) = &selection.room_id
-        && !rooms.rooms.iter().any(|room| room.room_id == *id)
+        && !visible_rooms(&rooms.rooms, &rail.entry)
+            .iter()
+            .any(|room| room.room_id == *id)
     {
         selection.room_id = None;
-    }
-    for action in nav.read() {
-        if *action == RoomNav::Activate {
-            if let Some(id) = selection.room_id.clone() {
-                open.write(OpenRoomRequested { room_id: id });
-            }
-        } else if let Some(room) = moved_to(&rooms.rooms, selection.room_id.as_deref(), *action) {
-            selection.room_id = Some(room.room_id.clone());
-        }
     }
 }

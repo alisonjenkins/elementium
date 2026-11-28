@@ -343,7 +343,7 @@ fn navigation_stops_at_the_ends_and_follows_the_room_not_the_row() {
     assert_eq!(id(RoomNav::First, Some("!c")), Some("!a"));
     assert_eq!(id(RoomNav::Last, Some("!a")), Some("!c"));
     assert_eq!(id(RoomNav::Activate, Some("!a")), None);
-    assert_eq!(moved_to(&[], None, RoomNav::Down), None);
+    assert_eq!(moved_to::<RoomSummary>(&[], None, RoomNav::Down), None);
     // A selection that is no longer in the list starts over.
     assert_eq!(id(RoomNav::Down, Some("!gone")), Some("!a"));
 }
