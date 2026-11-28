@@ -9,13 +9,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use futures_util::{FutureExt, StreamExt};
 
 use elementium_client::{
-    CreateRoomError, EncryptionStatus, IncomingRequests, InviteError, ListDiff, NewRoom,
-    OAuthSignInError, OAuthSignInRequest, PasswordCredentials, PasswordSignInError, RecoveryKey,
-    RecoveryRestoreError, RecoverySetupError, RoomListUpdates, RoomSummary, SessionMeta,
-    SessionRestoreError, SessionWatch, SignedIn, StartDmError, StateStream, StoreLocation,
-    SyncHandle, SyncStatus, TimelineError, TimelineHandle, TimelineSender, VerificationHandle,
-    accept_invite, create_room, decline_invite, recovery, sign_in_with_oauth,
-    sign_in_with_password, sign_out, start_dm, verification,
+    CreateRoomError, EncryptionStatus, IncomingRequests, InviteError, ListDiff, Media, MediaSize,
+    NewRoom, OAuthSignInError, OAuthSignInRequest, PasswordCredentials, PasswordSignInError,
+    RecoveryKey, RecoveryRestoreError, RecoverySetupError, RoomListUpdates, RoomSummary,
+    SessionMeta, SessionRestoreError, SessionWatch, SignedIn, StartDmError, StateStream,
+    StoreLocation, SyncHandle, SyncStatus, TimelineError, TimelineHandle, TimelineSender,
+    VerificationHandle, accept_invite, create_room, decline_invite, fetch_media, recovery,
+    sign_in_with_oauth, sign_in_with_password, sign_out, start_dm, verification,
 };
 use elementium_platform::{BoxFuture, SecretStore};
 
@@ -651,6 +651,23 @@ impl ClientPort for RealPort {
                 .edit(&event_id, &body)
                 .await
                 .map_err(|error| map_timeline("Editing a message", &room_id, &error))
+        })
+    }
+
+    fn fetch_media(
+        &self,
+        media: Media,
+        size: MediaSize,
+    ) -> BoxFuture<'static, Result<Vec<u8>, ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let signed_in = inner.signed_in()?;
+            fetch_media(&signed_in, &media, size)
+                .await
+                .map_err(|error| ClientPortError::Failed {
+                    operation: "Fetching media",
+                    source: cause(&error),
+                })
         })
     }
 

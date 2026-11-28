@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use elementium_client::fake::{FakeClient, FakeError, FakeSession};
 use elementium_client::{
-    EncryptionStatus, EventRef, ItemBody, ListDiff, NewRoom, RecoveryKey, RoomSummary, SyncStatus,
-    TimelineItem, VerificationState,
+    EncryptionStatus, EventRef, ItemBody, ListDiff, Media, MediaSize, NewRoom, RecoveryKey,
+    RoomSummary, SyncStatus, TimelineItem, VerificationState,
 };
 use elementium_platform::BoxFuture;
 
@@ -115,7 +115,8 @@ fn map_error(operation: &'static str, error: FakeError) -> ClientPortError {
         FakeError::NotDirect { room_id } => ClientPortError::NotDirect { room_id },
         other @ (FakeError::Scripted { .. }
         | FakeError::UnknownEvent { .. }
-        | FakeError::NotEditable { .. }) => ClientPortError::Failed {
+        | FakeError::NotEditable { .. }
+        | FakeError::UnknownMedia { .. }) => ClientPortError::Failed {
             operation,
             source: Box::new(other),
         },
@@ -342,6 +343,20 @@ impl ClientPort for FakePort {
                 .map_err(|error| map_error(OPERATION, error))?;
             push_changed_event(&timeline, &room_id, items, &event_id);
             Ok(())
+        })
+    }
+
+    fn fetch_media(
+        &self,
+        media: Media,
+        size: MediaSize,
+    ) -> BoxFuture<'static, Result<Vec<u8>, ClientPortError>> {
+        let client = self.client.clone();
+        Box::pin(async move {
+            client
+                .fetch_media(&media, size)
+                .await
+                .map_err(|error| map_error("Fetching media", error))
         })
     }
 

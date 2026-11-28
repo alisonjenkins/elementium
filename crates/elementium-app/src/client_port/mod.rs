@@ -14,8 +14,8 @@ use std::fmt;
 #[cfg(not(target_arch = "wasm32"))]
 use elementium_client::CallAccount;
 use elementium_client::{
-    CorrelationId, EncryptionStatus, ListDiff, NewRoom, RecoveryKey, RoomSummary, SyncStatus,
-    TimelineItem, VerificationState,
+    CorrelationId, EncryptionStatus, ListDiff, Media, MediaSize, NewRoom, RecoveryKey, RoomSummary,
+    SyncStatus, TimelineItem, VerificationState,
 };
 use elementium_platform::{BoxError, BoxFuture, MaybeSend, MaybeSync};
 use zeroize::Zeroizing;
@@ -324,6 +324,21 @@ pub trait ClientPort: MaybeSend + MaybeSync {
         Box::pin(async {
             Err(ClientPortError::Unsupported {
                 operation: "Editing a message",
+            })
+        })
+    }
+
+    /// The bytes of `media` at `size`, decrypted. The client caches them, so asking again is
+    /// cheap.
+    fn fetch_media(
+        &self,
+        media: Media,
+        size: MediaSize,
+    ) -> BoxFuture<'static, Result<Vec<u8>, ClientPortError>> {
+        let _ = (media, size);
+        Box::pin(async {
+            Err(ClientPortError::Unsupported {
+                operation: "Fetching media",
             })
         })
     }

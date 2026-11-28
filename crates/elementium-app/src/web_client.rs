@@ -15,7 +15,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use elementium_client::{EncryptionStatus, ListDiff, RecoveryKey, RoomSummary};
+use elementium_client::{EncryptionStatus, ListDiff, Media, MediaSize, RecoveryKey, RoomSummary};
 use elementium_platform::BoxFuture;
 use elementium_platform::local_actor::{LocalActor, LocalFuture};
 
@@ -198,6 +198,14 @@ impl ClientPort for WebClientPort {
         self.forward("Editing a message", move |port| {
             port.edit_message(room_id, event_id, body)
         })
+    }
+
+    fn fetch_media(
+        &self,
+        media: Media,
+        size: MediaSize,
+    ) -> BoxFuture<'static, Result<Vec<u8>, ClientPortError>> {
+        self.forward("Fetching media", move |port| port.fetch_media(media, size))
     }
 
     fn paginate_back(&self, room_id: String) -> BoxFuture<'static, Result<bool, ClientPortError>> {
