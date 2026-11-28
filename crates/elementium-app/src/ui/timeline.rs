@@ -5,6 +5,7 @@
 //! [`TimelineView`] resource current; [`TimelineViewPlugin`] draws it on a texture-backed
 //! panel.
 
+mod history;
 mod view;
 
 use bevy::prelude::*;

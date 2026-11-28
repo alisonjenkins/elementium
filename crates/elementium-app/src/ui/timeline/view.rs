@@ -4,14 +4,16 @@
 use bevy::picking::events::PointerClick;
 use bevy::prelude::*;
 use bevy::text::EditableText;
-use bevy::ui::UiTargetCamera;
+use bevy::ui::{UiSystems, UiTargetCamera};
 
+use super::history::{kept_from_bottom, near_top, prepended};
 use super::{ThreadLink, TimelineRow, TimelineView, heading, starts_group};
 use crate::call::controls::ControlsStatus;
 use crate::call::presence::CallPresence;
 use crate::call::{CallJoinRequested, CallStatus};
 use crate::client_bridge::{
-    AuthState, CloseThreadRequested, OpenThreadRequested, OutgoingState, RoomOpenState,
+    AuthState, CloseThreadRequested, HistoryState, LoadOlderRequested, OpenThreadRequested,
+    OutgoingState, RoomOpenState, TimelineState,
 };
 use crate::ui::call_bar::{join_label, join_request, view_model};
 use crate::ui::composer::{
@@ -42,6 +44,20 @@ const AVATAR_GAP: f32 = 14.0;
 
 #[derive(Component)]
 struct TimelineRows;
+
+/// Older rows went in above the reader: once layout has the new rows, scroll back to this far
+/// above the end, so what the reader was looking at stays put.
+#[derive(Component)]
+struct KeepFromBottom {
+    from_bottom: f32,
+    /// The rows' height before the older ones went in; a different height means layout ran.
+    content_height: f32,
+    /// Frames left to wait for layout; the anchor is dropped after, so paging never stalls on it.
+    frames_left: u8,
+}
+
+/// Layout normally has new rows the frame after they are spawned; this is generous.
+const KEEP_FRAMES: u8 = 4;
 
 #[derive(Component)]
 struct TitleText;
@@ -94,7 +110,7 @@ impl Plugin for TimelineViewPlugin {
                 Update,
                 (
                     scroll_rows_with_wheel,
-                    rebuild_rows,
+                    (ask_for_older, rebuild_rows).chain(),
                     show_title_and_notice,
                     show_room_avatar,
                     collapse_empty_notes,
@@ -108,7 +124,8 @@ impl Plugin for TimelineViewPlugin {
                     show_thread_back,
                     close_thread_from_the_header,
                 ),
-            );
+            )
+            .add_systems(PostUpdate, keep_from_bottom.after(UiSystems::Layout));
     }
 }
 
@@ -546,11 +563,85 @@ fn scroll_rows_with_wheel(mut commands: Commands, added: Query<Entity, Added<Tim
 
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
+fn keep_from_bottom(
+    mut commands: Commands,
+    container: Single<
+        (
+            Entity,
+            &mut ScrollPosition,
+            &ComputedNode,
+            &mut KeepFromBottom,
+        ),
+        With<TimelineRows>,
+    >,
+) {
+    let (container, mut position, node, mut keep) = container.into_inner();
+    if (node.content_size.y - keep.content_height).abs() < 0.5 {
+        keep.frames_left = keep.frames_left.saturating_sub(1);
+        if keep.frames_left == 0 {
+            commands.entity(container).remove::<KeepFromBottom>();
+        }
+        return;
+    }
+    position.0.y = kept_from_bottom(keep.from_bottom, max_scroll(node));
+    commands.entity(container).remove::<KeepFromBottom>();
+}
+
+/// The rows' scroll offset, size, and whether they are waiting to be put back in place.
+type RowsScroll = (
+    Ref<'static, ScrollPosition>,
+    &'static ComputedNode,
+    Has<KeepFromBottom>,
+);
+
+/// Asks for the open room's older history while the reader is near the top of it.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn ask_for_older(
+    view: Res<TimelineView>,
+    timeline: Res<TimelineState>,
+    history: Res<HistoryState>,
+    container: Single<RowsScroll, With<TimelineRows>>,
+    mut asked: Local<Option<(String, usize)>>,
+    mut requests: MessageWriter<LoadOlderRequested>,
+) {
+    let (position, node, settling) = container.into_inner();
+    // The rows are rebuilt this frame or waiting to be put back in place: the offset and
+    // height are not the ones the reader sees yet.
+    if view.in_thread || view.is_changed() || settling {
+        return;
+    }
+    let Some(room_id) = history.room_id.as_ref() else {
+        return;
+    };
+    if history.loading || history.reached_start {
+        return;
+    }
+    // After a failure, or a page that showed nothing new, ask again only once the reader
+    // scrolls, so a broken homeserver is not asked every frame.
+    let scrolled = position.is_changed();
+    let same_as_last = asked
+        .as_ref()
+        .is_some_and(|(room, items)| room == room_id && *items == timeline.items.len());
+    if (history.error.is_some() || same_as_last) && !scrolled {
+        return;
+    }
+    if !near_top(position.0.y, max_scroll(node)) {
+        return;
+    }
+    *asked = Some((room_id.clone(), timeline.items.len()));
+    requests.write(LoadOlderRequested {
+        room_id: room_id.clone(),
+    });
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
 fn rebuild_rows(
     mut commands: Commands,
     view: Res<TimelineView>,
     container: Single<(Entity, &mut ScrollPosition, &ComputedNode), With<TimelineRows>>,
-    mut shown: Local<(String, bool)>,
+    mut shown: Local<(String, bool, Option<String>)>,
 ) {
     if !view.is_changed() {
         return;
@@ -560,13 +651,23 @@ fn rebuild_rows(
     // after the rows below have been laid out.
     // Opening or leaving a thread is a new list too: it starts at its newest message.
     let new_room = shown.0 != view.title || shown.1 != view.in_thread;
-    if new_room || position.0.y >= max_scroll(node) - 1.0 {
+    let max = max_scroll(node);
+    if new_room || position.0.y >= max - 1.0 {
         position.0.y = f32::MAX;
+    } else if prepended(shown.2.as_deref(), &view.rows) {
+        commands.entity(container).insert(KeepFromBottom {
+            from_bottom: max - position.0.y.min(max),
+            content_height: node.content_size.y,
+            frames_left: KEEP_FRAMES,
+        });
     }
     if new_room {
+        // An anchor taken in the room or list being left would scroll the new one.
+        commands.entity(container).remove::<KeepFromBottom>();
         shown.0.clone_from(&view.title);
         shown.1 = view.in_thread;
     }
+    shown.2 = view.rows.first().map(|row| row.id.clone());
     let container = &container;
     // Rebuilt whole: a timeline holds the loaded window, a few hundred rows at most.
     commands.entity(*container).despawn_children();
