@@ -277,6 +277,37 @@ fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool
     });
 }
 
+/// A day's name between two faint rules, above its first message.
+fn spawn_day_divider(rows: &mut ChildSpawnerCommands, day: &str) {
+    let rule = || {
+        (
+            Node {
+                flex_grow: 1.0,
+                height: px(1),
+                ..default()
+            },
+            BackgroundColor(EDGE_COLOR.with_alpha(0.25)),
+        )
+    };
+    rows.spawn(Node {
+        align_items: AlignItems::Center,
+        column_gap: px(16),
+        flex_shrink: 0.0,
+        margin: UiRect::vertical(px(14)),
+        ..default()
+    })
+    .with_children(|divider| {
+        divider.spawn(rule());
+        divider.spawn((
+            Text::new(day.to_owned()),
+            font(NOTE_FONT),
+            TextColor(MUTED_TEXT),
+            TextLayout::no_wrap(),
+        ));
+        divider.spawn(rule());
+    });
+}
+
 /// While a call is held its video tiles sit over the top of the timeline, so the contents
 /// start below them.
 // Bevy systems take their parameters by value.
@@ -343,6 +374,9 @@ fn rebuild_rows(
         });
         let mut previous = None;
         for row in &view.rows {
+            if let Some(day) = &row.day {
+                spawn_day_divider(rows, day);
+            }
             spawn_message(rows, row, starts_group(previous, row));
             previous = Some(row);
         }
