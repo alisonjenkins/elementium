@@ -53,6 +53,18 @@ pub struct HttpMembership<P> {
 
 impl<P: HttpPort> MembershipPort for HttpMembership<P> {
     async fn send_join(&self) -> Result<(), SendError> {
+        if let Err(error) = membership_send::leave_leftover(
+            &self.port,
+            &self.homeserver,
+            &self.room_id,
+            &self.user_id,
+            &self.device_id,
+        )
+        .await
+        {
+            // Joining still works; only peers' keys may not come until we rejoin.
+            tracing::warn!(%error, "could not clear a membership an earlier run left live");
+        }
         let params = JoinParams {
             user_id: &self.user_id,
             device_id: &self.device_id,
