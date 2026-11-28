@@ -8,8 +8,11 @@ use bevy::ui::UiTargetCamera;
 use elementium_client::RoomSummary;
 
 use super::RoomSelection;
+use crate::call::CallStatus;
+use crate::call::controls::ControlsStatus;
 use crate::client_bridge::{AuthState, OpenRoomRequested, RoomsState};
-use crate::ui::fit::FitChat;
+use crate::ui::call_bar::view_model;
+use crate::ui::fit::{FitChat, PlacedChat};
 use crate::ui::focus::{FocusStop, UiFocus};
 use crate::ui::layout::{self, ChatPanel};
 use crate::ui::panel::{
@@ -26,6 +29,10 @@ const TITLE_FONT: f32 = 38.0;
 const ROW_FONT: f32 = 28.0;
 const BADGE_FONT: f32 = 22.0;
 const AVATAR_SIZE: f32 = 52.0;
+const PADDING: f32 = 24.0;
+
+#[derive(Component)]
+struct RoomListRoot;
 
 #[derive(Component)]
 struct RoomRows;
@@ -40,7 +47,10 @@ pub struct RoomListViewPlugin;
 impl Plugin for RoomListViewPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
-            .add_systems(Update, (rebuild_rows, show_only_when_signed_in));
+            .add_systems(
+                Update,
+                (rebuild_rows, show_only_when_signed_in, clear_the_call_card),
+            );
     }
 }
 
@@ -70,11 +80,12 @@ fn spawn_view(
                 width: percent(100),
                 height: percent(100),
                 flex_direction: FlexDirection::Column,
-                padding: px(24).all(),
+                padding: px(PADDING).all(),
                 row_gap: px(14),
                 ..default()
             }),
             UiTargetCamera(ui_camera),
+            RoomListRoot,
         ))
         .with_children(|root| {
             root.spawn((
@@ -252,5 +263,33 @@ fn show_only_when_signed_in(
         if *visibility != wanted {
             *visibility = wanted;
         }
+    }
+}
+
+/// While a call is held its participants card sits over the foot of the room list, so the
+/// rows end above it.
+// Bevy systems take their parameters by value.
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::arithmetic_side_effects,
+    reason = "f32 layout has no overflow to guard"
+)]
+fn clear_the_call_card(
+    call: Res<CallStatus>,
+    controls: Res<ControlsStatus>,
+    placed: Option<Res<PlacedChat>>,
+    mut root: Single<&mut Node, With<RoomListRoot>>,
+) {
+    let hidden = if view_model(&call, &controls).is_some() {
+        let chat = placed.map_or_else(layout::ChatLayout::design, |placed| placed.0);
+        // Both specs are at full size; scaling them alike leaves the share covered unchanged.
+        layout::covered_from_bottom(&chat.room_list, &chat.participants)
+            * f32::from(u16::try_from(PANEL.pixels.y).unwrap_or(u16::MAX))
+    } else {
+        0.0
+    };
+    let wanted = px(PADDING + hidden);
+    if root.padding.bottom != wanted {
+        root.padding.bottom = wanted;
     }
 }
