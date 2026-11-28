@@ -34,8 +34,8 @@ use elementium_app::ui::timeline::TimelineView;
 use elementium_app::{assembly, platform};
 use elementium_client::fake::FakeClient;
 use elementium_client::{
-    Decryption, EventItem, EventRef, ItemBody, ItemContent, Membership, QuotedEvent, ReplyQuote,
-    RoomSummary, SendState, Sender, TimelineItem, UnreadCounts,
+    Decryption, EventItem, EventRef, ItemBody, ItemContent, Membership, QuotedEvent, Reaction,
+    ReplyQuote, RoomSummary, SendState, Sender, TimelineItem, UnreadCounts,
 };
 use elementium_platform::AudioScope;
 use elementium_platform::call_media::{FrameSlot, ParticipantId, TrackId, TrackKind};
@@ -105,6 +105,20 @@ const THREAD_REPLIES: [(&str, &str); 2] = [
 const REPLY: u64 = 7;
 const REPLIED_TO: u64 = 4;
 
+/// The message that carries reactions, one of them this account's.
+const REACTED: u64 = 4;
+
+fn reactions() -> Vec<Reaction> {
+    [("🎉", 3, true), ("👍", 2, false), ("😂", 1, false)]
+        .into_iter()
+        .map(|(key, count, mine)| Reaction {
+            key: key.to_owned(),
+            count,
+            mine,
+        })
+        .collect()
+}
+
 fn quote_of(index: u64) -> ReplyQuote {
     let quoted = conversation_line(index);
     ReplyQuote {
@@ -167,6 +181,9 @@ fn conversation() -> Vec<TimelineItem> {
             }
             if index == REPLY {
                 event.in_reply_to = Some(quote_of(REPLIED_TO));
+            }
+            if index == REACTED {
+                event.reactions = reactions();
             }
         }
         item
