@@ -74,6 +74,11 @@ bevy = { version = "=0.20.1", features = ["system_font_discovery"] }
 # The only platform back-ends that exist today. `platform.rs` builds them; other targets get
 # none until their back-end is written. Only this table names the back-end crates.
 [target.'cfg(target_os = "linux")'.dependencies]
+# The desktop portal's file chooser for attaching a file (ui/attach.rs). The same ashpd 0.13
+# that elementium-screen already uses for the screencast portal.
+ashpd = { version = "0.13", features = ["tokio", "file_chooser"] }
+# Turns the portal's file:// URIs into paths.
+url = { workspace = true }
 elementium-codec = { workspace = true }
 elementium-keyring = { workspace = true }
 elementium-media = { workspace = true }
