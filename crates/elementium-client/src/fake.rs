@@ -31,6 +31,8 @@ pub enum Operation {
     PaginateBack,
     SendMessage,
     CreateRoom,
+    AcceptInvite,
+    DeclineInvite,
     EncryptionStatus,
     VerificationState,
     Recover,
@@ -519,6 +521,47 @@ impl FakeClient {
         state.timelines.insert(summary.room_id.clone(), Vec::new());
         state.rooms.push(summary.clone());
         Ok(summary)
+    }
+
+    /// Join the room `room_id` the account is invited to, and return its row.
+    ///
+    /// # Errors
+    /// [`FakeError::UnknownRoom`] for a room that was not added.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn accept_invite(&self, room_id: &str) -> Result<RoomSummary, FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::AcceptInvite)?;
+        Self::signed_in(&state, Operation::AcceptInvite)?;
+        let room = state
+            .rooms
+            .iter_mut()
+            .find(|room| room.room_id == room_id)
+            .ok_or_else(|| FakeError::UnknownRoom {
+                room_id: room_id.to_owned(),
+            })?;
+        room.membership = Membership::Joined;
+        Ok(room.clone())
+    }
+
+    /// Turn down the invite to `room_id`: the room leaves the list, as a left room does.
+    ///
+    /// # Errors
+    /// [`FakeError::UnknownRoom`] for a room that was not added.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn decline_invite(&self, room_id: &str) -> Result<(), FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::DeclineInvite)?;
+        Self::signed_in(&state, Operation::DeclineInvite)?;
+        let before = state.rooms.len();
+        state.rooms.retain(|room| room.room_id != room_id);
+        if state.rooms.len() == before {
+            return Err(FakeError::UnknownRoom {
+                room_id: room_id.to_owned(),
+            });
+        }
+        state.timelines.remove(room_id);
+        state.history.remove(room_id);
+        Ok(())
     }
 
     /// # Errors

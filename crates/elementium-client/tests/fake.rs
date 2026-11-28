@@ -362,3 +362,72 @@ fn debug_names_the_type() {
     let shown = format!("{:?}", client());
     assert!(shown.contains("FakeClient"), "{shown}");
 }
+
+const INVITE: &str = "!invite:example.org";
+
+fn invite() -> RoomSummary {
+    RoomSummary {
+        room_id: INVITE.into(),
+        display_name: "Book club".into(),
+        membership: Membership::Invited,
+        ..room()
+    }
+}
+
+#[tokio::test]
+async fn accepting_an_invite_joins_the_room() {
+    let fake = client().with_room(invite(), Vec::new());
+    fake.sign_in_with_oauth().await.expect("sign in");
+
+    let joined = fake.accept_invite(INVITE).await.expect("accepted");
+
+    assert_eq!(joined.membership, Membership::Joined);
+    let rooms = fake.room_list().await.expect("rooms");
+    assert_eq!(
+        rooms.iter().find(|room| room.room_id == INVITE),
+        Some(&joined)
+    );
+}
+
+#[tokio::test]
+async fn declining_an_invite_drops_the_room() {
+    let fake = client().with_room(invite(), Vec::new());
+    fake.sign_in_with_oauth().await.expect("sign in");
+
+    fake.decline_invite(INVITE).await.expect("declined");
+
+    let rooms = fake.room_list().await.expect("rooms");
+    assert!(rooms.iter().all(|room| room.room_id != INVITE), "{rooms:?}");
+    assert_eq!(
+        fake.open_timeline(INVITE).await,
+        Err(FakeError::UnknownRoom {
+            room_id: INVITE.into()
+        })
+    );
+}
+
+#[tokio::test]
+async fn answering_an_invite_needs_one_and_can_be_scripted_to_fail() {
+    let fake = client().with_room(invite(), Vec::new());
+    assert_eq!(
+        fake.accept_invite(INVITE).await,
+        Err(FakeError::SignedOut {
+            operation: Operation::AcceptInvite
+        })
+    );
+    fake.sign_in_with_oauth().await.expect("sign in");
+    assert_eq!(
+        fake.decline_invite("!nowhere:example.org").await,
+        Err(FakeError::UnknownRoom {
+            room_id: "!nowhere:example.org".into()
+        })
+    );
+    fake.fail_next(Operation::DeclineInvite, "server said no");
+
+    assert!(matches!(
+        fake.decline_invite(INVITE).await,
+        Err(FakeError::Scripted { .. })
+    ));
+    let rooms = fake.room_list().await.expect("rooms");
+    assert!(rooms.iter().any(|room| room.room_id == INVITE));
+}
