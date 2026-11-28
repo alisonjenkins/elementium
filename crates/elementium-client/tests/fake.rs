@@ -9,9 +9,9 @@ mod common;
 use elementium_client::fake::{FakeClient, FakeError, Operation};
 use elementium_client::{
     AuthKind, BackupStatus, Decryption, EncryptionStatus, EventItem, EventRef, ItemBody,
-    ItemContent, Membership, NewRoom, OlderHistory, QuotedEvent, RecoveryStatus, ReplyQuote,
-    RoomKind, RoomPrivacy, RoomSummary, SendState, Sender, SyncStatus, TimelineItem, UnreadCounts,
-    VerificationState,
+    ItemContent, Membership, NewRoom, OlderHistory, QuotedEvent, Reaction, RecoveryStatus,
+    ReplyQuote, RoomKind, RoomPrivacy, RoomSummary, SendState, Sender, SyncStatus, TimelineItem,
+    UnreadCounts, VerificationState,
 };
 
 const ROOM: &str = "!room:example.org";
@@ -280,6 +280,71 @@ async fn a_reply_quotes_the_message_it_answers_and_stays_in_the_room() {
                 quoted: None,
             }),
         ]
+    );
+}
+
+#[tokio::test]
+async fn toggling_a_reaction_adds_it_then_takes_it_back() {
+    let mut asked = common::text_item("1", "lunch?");
+    if let ItemBody::Event(event) = &mut asked.body {
+        event.reactions = vec![Reaction {
+            key: "👍".into(),
+            count: 1,
+            mine: false,
+        }];
+    }
+    let fake = FakeClient::new()
+        .with_account("@alice:example.org", "hunter2")
+        .with_room(room(), vec![asked]);
+    fake.sign_in_with_oauth().await.expect("sign in");
+    let reactions = |items: &[TimelineItem]| common::event(&items[0]).reactions.clone();
+
+    fake.toggle_reaction(ROOM, "$1", "👍")
+        .await
+        .expect("join 👍");
+    fake.toggle_reaction(ROOM, "$1", "🎉")
+        .await
+        .expect("add 🎉");
+    let items = fake.open_timeline(ROOM).await.expect("timeline");
+    assert_eq!(
+        reactions(&items),
+        vec![
+            Reaction {
+                key: "👍".into(),
+                count: 2,
+                mine: true
+            },
+            Reaction {
+                key: "🎉".into(),
+                count: 1,
+                mine: true
+            },
+        ]
+    );
+
+    fake.toggle_reaction(ROOM, "$1", "👍")
+        .await
+        .expect("leave 👍");
+    fake.toggle_reaction(ROOM, "$1", "🎉")
+        .await
+        .expect("drop 🎉");
+    let items = fake.open_timeline(ROOM).await.expect("timeline");
+    assert_eq!(
+        reactions(&items),
+        vec![Reaction {
+            key: "👍".into(),
+            count: 1,
+            mine: false
+        }]
+    );
+    assert_eq!(
+        fake.toggle_reaction(ROOM, "$gone", "👍")
+            .await
+            .expect_err("unknown event"),
+        FakeError::UnknownEvent {
+            room_id: ROOM.into(),
+            event_id: "$gone".into()
+        }
     );
 }
 

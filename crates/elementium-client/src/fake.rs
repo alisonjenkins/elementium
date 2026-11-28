@@ -17,9 +17,9 @@ use matrix_sdk::ruma::UserId;
 
 use crate::{
     AuthKind, BackupStatus, CorrelationId, Decryption, EncryptionStatus, EventItem, EventRef,
-    ItemBody, ItemContent, Membership, NewRoom, OlderHistory, QuotedEvent, RecoveryStatus,
-    ReplyQuote, RoomKind, RoomPrivacy, RoomSummary, SendState, Sender, StartDmError, SyncStatus,
-    TimelineItem, UnreadCounts, VerificationState, dm_target,
+    ItemBody, ItemContent, Membership, NewRoom, OlderHistory, QuotedEvent, Reaction,
+    RecoveryStatus, ReplyQuote, RoomKind, RoomPrivacy, RoomSummary, SendState, Sender,
+    StartDmError, SyncStatus, TimelineItem, UnreadCounts, VerificationState, dm_target,
 };
 
 /// An operation of [`FakeClient`] that can be scripted to fail.
@@ -33,6 +33,7 @@ pub enum Operation {
     OpenTimeline,
     PaginateBack,
     SendMessage,
+    React,
     CreateRoom,
     AcceptInvite,
     DeclineInvite,
@@ -73,6 +74,8 @@ pub enum FakeError {
     OwnUserId,
     #[error("{room_id} is not a direct message")]
     NotDirect { room_id: String },
+    #[error("there is no event {event_id} in {room_id}")]
+    UnknownEvent { room_id: String, event_id: String },
 }
 
 /// The signed-in account, as the UI sees it.
@@ -476,6 +479,42 @@ impl FakeClient {
         body: &str,
     ) -> Result<(), FakeError> {
         self.append_own_text(room_id, body, None, Some(in_reply_to))
+    }
+
+    /// Add the signed-in user's `key` reaction to the event `event_id`, or take it back
+    /// when it is already there. A key nobody uses any more goes away.
+    ///
+    /// # Errors
+    /// [`FakeError::UnknownRoom`] for a room that was not added;
+    /// [`FakeError::UnknownEvent`] for an event not in its timeline.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn toggle_reaction(
+        &self,
+        room_id: &str,
+        event_id: &str,
+        key: &str,
+    ) -> Result<(), FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::React)?;
+        Self::signed_in(&state, Operation::React)?;
+        let items = state
+            .timelines
+            .get_mut(room_id)
+            .ok_or_else(|| FakeError::UnknownRoom {
+                room_id: room_id.to_owned(),
+            })?;
+        let event = items
+            .iter_mut()
+            .find_map(|item| match &mut item.body {
+                ItemBody::Event(event) if remote_id(event) == Some(event_id) => Some(event),
+                _ => None,
+            })
+            .ok_or_else(|| FakeError::UnknownEvent {
+                room_id: room_id.to_owned(),
+                event_id: event_id.to_owned(),
+            })?;
+        toggle_own_reaction(&mut event.reactions, key);
+        Ok(())
     }
 
     fn append_own_text(
@@ -921,6 +960,25 @@ impl FakeClient {
         };
         Ok(key)
     }
+}
+
+fn toggle_own_reaction(reactions: &mut Vec<Reaction>, key: &str) {
+    let Some(reaction) = reactions.iter_mut().find(|reaction| reaction.key == key) else {
+        reactions.push(Reaction {
+            key: key.to_owned(),
+            count: 1,
+            mine: true,
+        });
+        return;
+    };
+    if reaction.mine {
+        reaction.count = reaction.count.saturating_sub(1);
+        reaction.mine = false;
+    } else {
+        reaction.count = reaction.count.saturating_add(1);
+        reaction.mine = true;
+    }
+    reactions.retain(|reaction| reaction.count > 0);
 }
 
 fn remote_id(event: &EventItem) -> Option<&str> {
