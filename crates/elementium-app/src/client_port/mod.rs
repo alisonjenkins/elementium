@@ -279,6 +279,22 @@ pub trait ClientPort: MaybeSend + MaybeSync {
         body: String,
     ) -> BoxFuture<'static, Result<(), ClientPortError>>;
 
+    /// Send a plain-text reply to the event `in_reply_to` in the open room `room_id`. It
+    /// shows up as a local echo like [`Self::send_text`]; this resolves once it is queued.
+    fn send_reply(
+        &self,
+        room_id: String,
+        in_reply_to: String,
+        body: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let _ = (room_id, in_reply_to, body);
+        Box::pin(async {
+            Err(ClientPortError::Unsupported {
+                operation: "Replying to a message",
+            })
+        })
+    }
+
     /// Load older history into the open room `room_id`'s timeline. The items arrive through
     /// [`Self::poll_timeline`]; this resolves `true` once the start of the room is reached.
     fn paginate_back(&self, room_id: String) -> BoxFuture<'static, Result<bool, ClientPortError>> {

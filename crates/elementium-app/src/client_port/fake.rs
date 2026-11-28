@@ -70,6 +70,17 @@ fn account(session: FakeSession) -> AccountInfo {
     }
 }
 
+/// Report the echo the fake appended for an own message as the next diff of `room_id`, when
+/// that room is still the open one.
+fn push_own_echo(timeline: &Mutex<OpenTimeline>, room_id: &str, echo: Option<TimelineItem>) {
+    let mut open = timeline.lock().unwrap_or_else(PoisonError::into_inner);
+    if open.room_id.as_deref() == Some(room_id)
+        && let Some(value) = echo
+    {
+        open.diffs.push_back(vec![ListDiff::PushBack { value }]);
+    }
+}
+
 fn map_error(operation: &'static str, error: FakeError) -> ClientPortError {
     match error {
         FakeError::Rejected => ClientPortError::BadCredentials,
@@ -238,14 +249,30 @@ impl ClientPort for FakePort {
                 .open_timeline(&room_id)
                 .await
                 .map_err(|error| map_error("Sending the message", error))?;
-            {
-                let mut open = timeline.lock().unwrap_or_else(PoisonError::into_inner);
-                if open.room_id.as_deref() == Some(room_id.as_str())
-                    && let Some(value) = items.last().cloned()
-                {
-                    open.diffs.push_back(vec![ListDiff::PushBack { value }]);
-                }
-            }
+            push_own_echo(&timeline, &room_id, items.last().cloned());
+            Ok(())
+        })
+    }
+
+    fn send_reply(
+        &self,
+        room_id: String,
+        in_reply_to: String,
+        body: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        const OPERATION: &str = "Replying to a message";
+        let client = self.client.clone();
+        let timeline = Arc::clone(&self.timeline);
+        Box::pin(async move {
+            client
+                .send_reply(&room_id, &in_reply_to, &body)
+                .await
+                .map_err(|error| map_error(OPERATION, error))?;
+            let items = client
+                .open_timeline(&room_id)
+                .await
+                .map_err(|error| map_error(OPERATION, error))?;
+            push_own_echo(&timeline, &room_id, items.last().cloned());
             Ok(())
         })
     }
