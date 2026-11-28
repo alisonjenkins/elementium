@@ -25,6 +25,9 @@ futures-channel = "0.3"
 # Decodes pictures in messages (ui/media.rs). Bevy's own copy, with the formats chat sends.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 serde = { workspace = true }
+# Every emoji, with names and shortcodes, for the reaction picker (ui/emoji_picker.rs).
+# Already in the lock through matrix-sdk-ui.
+emojis = "0.9.1"
 
 # The examples that decode video use the codec crate, which links C libraries that do not
 # exist for wasm; the wasm build of spike_timeline must not pull them in.

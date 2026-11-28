@@ -14,6 +14,7 @@ use bevy::prelude::*;
 use crate::client_bridge::{AuthState, BridgeSet, RoomOpenState};
 use crate::ui::composer::ComposerInput;
 use crate::ui::create_room::CreateRoomField;
+use crate::ui::emoji_picker::EmojiSearchField;
 use crate::ui::passphrase::PassphraseField;
 use crate::ui::recovery::RecoveryInput;
 use crate::ui::save_diagnostics::SaveDiagnostics;
@@ -72,6 +73,9 @@ pub enum FocusStop {
     SignOut,
     /// The delete card, while it is open: Enter deletes the message and Escape keeps it.
     DeleteConfirm,
+    /// The emoji picker's search field, while the picker is open: typing searches, the arrows
+    /// move the highlight and Enter reacts with it.
+    EmojiPicker,
     /// The call bar's "Follow tab" button, while the bar shows it.
     FollowTab,
 }
@@ -163,6 +167,7 @@ impl FocusStop {
             | Self::DevicePicker
             | Self::SignOut
             | Self::DeleteConfirm
+            | Self::EmojiPicker
             | Self::FollowTab => None,
         }
     }
@@ -240,6 +245,8 @@ pub struct OpenPanels {
     /// The card asking before a message is deleted. While it is open it is the only thing
     /// that takes keys.
     pub delete_confirm: bool,
+    /// The emoji picker. While it is open it is the only thing that takes keys.
+    pub emoji_picker: bool,
     /// A call has taken the room list's side of the screen, so Tab and Escape pass it by.
     pub room_list_hidden: bool,
     /// The call bar shows its "Follow tab" button.
@@ -315,6 +322,9 @@ pub fn stops_with(signed_in: bool, room_open: bool, panels: OpenPanels) -> Vec<F
     }
     if signed_in && panels.delete_confirm {
         return vec![FocusStop::DeleteConfirm];
+    }
+    if signed_in && panels.emoji_picker {
+        return vec![FocusStop::EmojiPicker];
     }
     let mut all = stops(signed_in, room_open).to_vec();
     if panels.room_list_hidden {
@@ -438,6 +448,7 @@ fn update_focus(
     passphrase_inputs: Query<(Entity, &PassphraseField)>,
     create_room_fields: Query<(Entity, &CreateRoomField)>,
     start_dm_fields: Query<Entity, With<StartDmField>>,
+    emoji_fields: Query<Entity, With<EmojiSearchField>>,
 ) {
     let signed_in = matches!(*auth, AuthState::SignedIn(_));
     let room_open = matches!(*open, RoomOpenState::Open(_));
@@ -470,6 +481,11 @@ fn update_focus(
                     start_dm_fields
                         .contains(entity)
                         .then_some(FocusStop::StartDmUserId)
+                })
+                .or_else(|| {
+                    emoji_fields
+                        .contains(entity)
+                        .then_some(FocusStop::EmojiPicker)
                 })
                 .or_else(|| composers.contains(entity).then_some(FocusStop::Composer))
                 .or_else(|| {
@@ -510,6 +526,7 @@ fn update_focus(
         FocusStop::Composer => composers.iter().next(),
         FocusStop::Recovery => recovery_inputs.iter().next(),
         FocusStop::StartDmUserId => start_dm_fields.iter().next(),
+        FocusStop::EmojiPicker => emoji_fields.iter().next(),
         FocusStop::Passphrase | FocusStop::PassphraseConfirm => {
             passphrase_inputs.iter().find_map(|(entity, field)| {
                 (FocusStop::of_passphrase_field(*field) == stop).then_some(entity)

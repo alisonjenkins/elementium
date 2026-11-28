@@ -9,6 +9,7 @@ pub mod create_room;
 pub mod delete;
 pub mod device_picker;
 pub mod edit;
+pub mod emoji_picker;
 pub mod fit;
 pub mod focus;
 pub mod focus_ring;
@@ -47,6 +48,7 @@ use create_room::{CreateRoomPlugin, CreateRoomViewPlugin};
 use delete::{DeletePlugin, DeleteViewPlugin};
 use device_picker::{DevicePickerPlugin, DevicePickerViewPlugin};
 use edit::EditPlugin;
+use emoji_picker::{EmojiPickerPlugin, EmojiPickerViewPlugin};
 use fit::FitPlugin;
 use focus::FocusPlugin;
 use focus_ring::FocusRingViewPlugin;
@@ -104,6 +106,7 @@ impl Plugin for ChatLogicPlugin {
                 EditPlugin,
                 MediaPlugin,
                 DeletePlugin,
+                EmojiPickerPlugin,
             ),
         ));
     }
@@ -133,6 +136,7 @@ impl Plugin for ChatViewPlugin {
                 SignOutViewPlugin,
                 SyncBannerViewPlugin,
                 DeleteViewPlugin,
+                EmojiPickerViewPlugin,
             ),
             CallBarViewPlugin,
             ParticipantsViewPlugin,

@@ -4534,6 +4534,7 @@ dependencies = [
  "elementium-types",
  "elementium-web",
  "elementium-webrtc",
+ "emojis",
  "futures-channel",
  "futures-util",
  "image 0.25.10",
