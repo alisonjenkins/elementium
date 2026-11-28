@@ -306,6 +306,20 @@ impl<B: MediaSession> MediaSession for Traced<B> {
     fn active_speakers(&self) -> Vec<crate::call_media::ParticipantId> {
         self.inner.active_speakers()
     }
+
+    fn screen_sharers(&self) -> Vec<crate::call_media::ParticipantId> {
+        self.inner.screen_sharers()
+    }
+
+    fn set_volume(&self, user_id: &str, gain: f32) {
+        tracing::debug!(user_id, gain, "call.set_volume");
+        self.inner.set_volume(user_id, gain);
+    }
+
+    fn set_share_audio_heard(&self, user_id: &str, heard: bool) {
+        tracing::debug!(user_id, heard, "call.set_share_audio_heard");
+        self.inner.set_share_audio_heard(user_id, heard);
+    }
 }
 
 impl<B: CallMediaBackend> CallMediaBackend for Traced<B> {

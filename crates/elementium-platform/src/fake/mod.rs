@@ -507,6 +507,17 @@ pub struct FakeCallMedia {
     sizes: Arc<Mutex<HashMap<TrackKind, (u32, u32)>>>,
     /// Who every session says is speaking, from [`FakeCallMedia::set_speakers`].
     speakers: Arc<Mutex<Vec<ParticipantId>>>,
+    /// Who every session says is sharing, from [`FakeCallMedia::set_sharers`].
+    sharers: Arc<Mutex<Vec<ParticipantId>>>,
+    /// Every volume and share-audio change any session was asked for, in order.
+    playback: Arc<Mutex<Vec<PlaybackChange>>>,
+}
+
+/// A change to how remote audio plays, as a session was asked for it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlaybackChange {
+    Volume { user_id: String, gain: f32 },
+    ShareAudioHeard { user_id: String, heard: bool },
 }
 
 /// Records what is written, as (track, byte count).
@@ -565,6 +576,17 @@ impl FakeCallMedia {
         *lock(&self.speakers) = speakers;
     }
 
+    /// Play the SFU reporting `sharers` as the devices sharing a screen now, on every session.
+    pub fn set_sharers(&self, sharers: Vec<ParticipantId>) {
+        *lock(&self.sharers) = sharers;
+    }
+
+    /// Every volume and share-audio change any session was asked for so far, in order.
+    #[must_use]
+    pub fn playback_changes(&self) -> Vec<PlaybackChange> {
+        lock(&self.playback).clone()
+    }
+
     /// Deliver `frame` as the newest decoded frame of `track_id`, replacing one nobody took.
     /// Returns `false` when no session handed out that track id.
     pub fn push_frame(&self, track_id: &TrackId, frame: VideoFrame) -> bool {
@@ -595,6 +617,8 @@ impl CallMediaBackend for FakeCallMedia {
         let keyframes = Arc::clone(&self.keyframes);
         let sizes = Arc::clone(&self.sizes);
         let speakers = Arc::clone(&self.speakers);
+        let sharers = Arc::clone(&self.sharers);
+        let playback = Arc::clone(&self.playback);
         Box::pin(async move {
             if let Some(error) = refusal {
                 return Err(error);
@@ -612,6 +636,8 @@ impl CallMediaBackend for FakeCallMedia {
                 keys: Mutex::new(Vec::new()),
                 next_id: AtomicU64::new(1),
                 speakers,
+                sharers,
+                playback,
             });
             Ok(session)
         })
@@ -628,6 +654,8 @@ struct FakeMediaSession {
     keys: Mutex<Vec<(ParticipantId, u8)>>,
     next_id: AtomicU64,
     speakers: Arc<Mutex<Vec<ParticipantId>>>,
+    sharers: Arc<Mutex<Vec<ParticipantId>>>,
+    playback: Arc<Mutex<Vec<PlaybackChange>>>,
 }
 
 impl FakeMediaSession {
@@ -704,6 +732,24 @@ impl MediaSession for FakeMediaSession {
 
     fn active_speakers(&self) -> Vec<ParticipantId> {
         lock(&self.speakers).clone()
+    }
+
+    fn screen_sharers(&self) -> Vec<ParticipantId> {
+        lock(&self.sharers).clone()
+    }
+
+    fn set_volume(&self, user_id: &str, gain: f32) {
+        lock(&self.playback).push(PlaybackChange::Volume {
+            user_id: user_id.to_owned(),
+            gain,
+        });
+    }
+
+    fn set_share_audio_heard(&self, user_id: &str, heard: bool) {
+        lock(&self.playback).push(PlaybackChange::ShareAudioHeard {
+            user_id: user_id.to_owned(),
+            heard,
+        });
     }
 
     fn media_writer(&self) -> Option<Arc<dyn MediaWriter>> {

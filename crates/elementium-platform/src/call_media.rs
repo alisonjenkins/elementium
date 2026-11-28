@@ -406,6 +406,20 @@ pub trait MediaSession: MaybeSend + MaybeSync {
     fn active_speakers(&self) -> Vec<ParticipantId> {
         Vec::new()
     }
+
+    /// The other devices publishing a screen share now, in no set order. Empty when the
+    /// transport does not report shares.
+    fn screen_sharers(&self) -> Vec<ParticipantId> {
+        Vec::new()
+    }
+
+    /// Play `user_id`'s audio, every device and track of theirs, at `gain` times its level:
+    /// 0 is silent, 1 as sent. Until set, a user plays at 1.
+    fn set_volume(&self, _user_id: &str, _gain: f32) {}
+
+    /// Whether `user_id`'s screen-share audio is heard. Off until turned on, so a share is
+    /// heard only once the user chooses to watch it.
+    fn set_share_audio_heard(&self, _user_id: &str, _heard: bool) {}
 }
 
 impl<T: MediaSession + ?Sized> MediaSession for Box<T> {
@@ -452,6 +466,18 @@ impl<T: MediaSession + ?Sized> MediaSession for Box<T> {
 
     fn active_speakers(&self) -> Vec<ParticipantId> {
         (**self).active_speakers()
+    }
+
+    fn screen_sharers(&self) -> Vec<ParticipantId> {
+        (**self).screen_sharers()
+    }
+
+    fn set_volume(&self, user_id: &str, gain: f32) {
+        (**self).set_volume(user_id, gain);
+    }
+
+    fn set_share_audio_heard(&self, user_id: &str, heard: bool) {
+        (**self).set_share_audio_heard(user_id, heard);
     }
 }
 
