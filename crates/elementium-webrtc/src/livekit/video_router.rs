@@ -22,7 +22,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use elementium_platform::FrameSlot;
 use elementium_types::{TrackSource, VideoFrame};
-use livekit_protocol::ParticipantInfo;
+use livekit_protocol::{ParticipantInfo, UpdateSubscription};
 
 /// Routes decoded remote frames into one [`FrameSlot`] per (identity, camera or screen).
 #[derive(Debug, Default)]
@@ -49,6 +49,9 @@ struct Inner {
     share_audio_heard: HashSet<String>,
     /// Matrix user id -> screen-share audio gain, for users set to other than 1.
     share_volumes: HashMap<String, f32>,
+    /// Screen-share track sid -> whether the SFU was last told to send it. The room joins
+    /// with `auto_subscribe`, so a track missing here is being sent.
+    share_subscribed: HashMap<String, bool>,
 }
 
 /// One remote track, as the latest participant update describes it.
@@ -293,11 +296,68 @@ impl RemoteVideoRouter {
             .collect()
     }
 
+    /// The subscription changes that make the SFU send a screen share, video and audio, only
+    /// while its user's share is watched ([`Self::set_share_audio_heard`]). Each change is
+    /// returned once: the caller sends it, and the next call reports only what moved since.
+    /// At most two updates, unsubscribe first, each with its track sids sorted.
+    pub fn share_subscription_changes(&self) -> Vec<UpdateSubscription> {
+        let (drop_sids, add_sids) = share_changes(&mut self.lock());
+        [(false, drop_sids), (true, add_sids)]
+            .into_iter()
+            .filter(|(_, sids)| !sids.is_empty())
+            .map(|(subscribe, mut track_sids)| {
+                track_sids.sort();
+                UpdateSubscription {
+                    track_sids,
+                    subscribe,
+                    participant_tracks: Vec::new(),
+                }
+            })
+            .collect()
+    }
+
     /// How many frames were dropped for want of a known owner.
     #[must_use]
     pub fn unrouted_frames(&self) -> u64 {
         self.lock().unrouted
     }
+}
+
+/// The share track sids whose SFU subscription must change, `(unsubscribe, subscribe)`,
+/// recorded in `inner` as told.
+fn share_changes(inner: &mut Inner) -> (Vec<String>, Vec<String>) {
+    let shares: HashMap<&str, bool> = inner
+        .tracks
+        .iter()
+        .filter(|(_, known)| {
+            matches!(
+                known.source,
+                TrackSource::ScreenShare | TrackSource::ScreenShareAudio
+            )
+        })
+        .filter_map(|(sid, known)| {
+            let identity = inner.identities.get(&known.participant)?;
+            let watched = inner.share_audio_heard.contains(user_of(identity));
+            Some((sid.as_str(), watched))
+        })
+        .collect();
+    inner
+        .share_subscribed
+        .retain(|sid, _| shares.contains_key(sid.as_str()));
+    let mut drop_sids = Vec::new();
+    let mut add_sids = Vec::new();
+    for (sid, watched) in shares {
+        let told = inner.share_subscribed.get(sid).copied().unwrap_or(true);
+        if told != watched {
+            inner.share_subscribed.insert(sid.to_owned(), watched);
+            if watched {
+                add_sids.push(sid.to_owned());
+            } else {
+                drop_sids.push(sid.to_owned());
+            }
+        }
+    }
+    (drop_sids, add_sids)
 }
 
 /// Store `gain` for `user_id`, dropping the entry at 1. A gain that is not a number resets
@@ -592,5 +652,77 @@ mod tests {
         router.note_mid("0", Some("PA_a|TR_a"));
 
         assert!(!router.route("0", frame(1)));
+    }
+
+    fn changes(router: &RemoteVideoRouter) -> Vec<(bool, Vec<String>)> {
+        router
+            .share_subscription_changes()
+            .into_iter()
+            .map(|update| (update.subscribe, update.track_sids))
+            .collect()
+    }
+
+    fn sids(sids: &[&str]) -> Vec<String> {
+        sids.iter().map(|sid| (*sid).to_owned()).collect()
+    }
+
+    #[test]
+    fn an_unwatched_share_is_unsubscribed_once_and_voice_stays() {
+        let router = RemoteVideoRouter::default();
+        router.note_participant(&participant(
+            "PA_a",
+            "@a:x:A",
+            &[
+                ("TR_c", camera()),
+                ("TR_m", mic()),
+                ("TR_s", screen()),
+                ("TR_sa", share_audio()),
+            ],
+        ));
+
+        assert_eq!(changes(&router), vec![(false, sids(&["TR_s", "TR_sa"]))]);
+        assert!(changes(&router).is_empty());
+    }
+
+    #[test]
+    fn watching_a_share_subscribes_to_it_and_unwatching_drops_it_again() {
+        let router = RemoteVideoRouter::default();
+        router.note_participant(&participant(
+            "PA_a",
+            "@a:x:A",
+            &[("TR_s", screen()), ("TR_sa", share_audio())],
+        ));
+        let _ = changes(&router);
+
+        router.set_share_audio_heard("@a:x", true);
+        assert_eq!(changes(&router), vec![(true, sids(&["TR_s", "TR_sa"]))]);
+        assert!(changes(&router).is_empty());
+
+        router.set_share_audio_heard("@a:x", false);
+        assert_eq!(changes(&router), vec![(false, sids(&["TR_s", "TR_sa"]))]);
+    }
+
+    #[test]
+    fn a_share_watched_before_it_starts_is_never_unsubscribed() {
+        let router = RemoteVideoRouter::default();
+        router.set_share_audio_heard("@a:x", true);
+        router.note_participant(&participant("PA_a", "@a:x:A", &[("TR_s", screen())]));
+
+        assert!(changes(&router).is_empty());
+    }
+
+    #[test]
+    fn each_new_share_track_is_unsubscribed_and_ended_ones_are_forgotten() {
+        let router = RemoteVideoRouter::default();
+        router.note_participant(&participant("PA_a", "@a:x:A", &[("TR_s1", screen())]));
+        router.note_participant(&participant("PA_b", "@b:x:B", &[("TR_b", screen())]));
+        assert_eq!(changes(&router), vec![(false, sids(&["TR_b", "TR_s1"]))]);
+
+        router.note_participant(&participant("PA_a", "@a:x:A", &[]));
+        router.forget_participant(&participant("PA_b", "@b:x:B", &[]));
+        assert!(changes(&router).is_empty());
+
+        router.note_participant(&participant("PA_a", "@a:x:A", &[("TR_s2", screen())]));
+        assert_eq!(changes(&router), vec![(false, sids(&["TR_s2"]))]);
     }
 }
