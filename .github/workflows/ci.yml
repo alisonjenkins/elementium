@@ -15,22 +15,28 @@ concurrency:
 jobs:
   # The one required check. It runs `just ci`, the same command as locally.
   ci:
-    runs-on: ubuntu-24.04
+    # Self-hosted home nix builder (ARC scale set in alisonjenkins/home-cluster,
+    # host nix-daemon + warm store). Photon is public, so fork-PR code must
+    # never reach it: the repo's fork-PR approval gate is the primary control
+    # and this `if:` is the backstop. A fork PR's change lands through a
+    # same-repo branch instead.
+    runs-on: photon-nix-builder-amd64
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     timeout-minutes: 120
     steps:
-      - name: Free disk space
-        # The dev shell and a workspace build need more than the runner's free disk.
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo docker image prune --all --force >/dev/null
-          df -h /
-
       - uses: actions/checkout@v4
 
-      - uses: cachix/install-nix-action@v31
+      # Builds through the host's nix-daemon (mounted socket + RO store), so the
+      # dev shell comes from the warm host store instead of a fresh install.
+      - uses: alisonjenkins/setup-host-nix@v1.0.1
         with:
-          extra_nix_config: |
-            experimental-features = nix-command flakes
+          max-jobs: 2
+          cores: 16
+
+      # The host daemon's auto-GC deletes store paths nothing roots. Root the
+      # dev shell in the host's gcroots drop box so the next run reuses it.
+      - name: Pin the dev shell against auto-GC
+        run: nix build .#devShells.x86_64-linux.default --out-link /nix/var/nix/gcroots/gha/photon-devshell || echo "::warning::could not pin the dev shell"
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -43,5 +49,7 @@ jobs:
         run: mkdir -p element-web-dist
       - name: just ci
         env:
-          CARGO_BUILD_JOBS: "4"
+          # cargo runs inside the runner pod (not the host daemon), under the
+          # scale set's 16Gi memory limit. Bevy rustc processes take 1-2 GiB.
+          CARGO_BUILD_JOBS: "8"
         run: nix develop --command just ci
