@@ -87,6 +87,9 @@ otlp = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", 
 # Dev loop only (R12): links Bevy as a dylib so a rebuild does not relink it. Never in
 # release, wasm or aarch64 builds; `just check-release-static` enforces that.
 dev = ["bevy/dynamic_linking"]
+# Dev loop only: lets `dx serve --hot-patch` (`just dev-hot`) patch edited systems into the
+# running app. Never in release, wasm or aarch64 builds.
+hot = ["bevy/hotpatching"]
 # The in-memory client stand-in (`elementium-client`'s `fake`) and the app-side port over it,
 # for headless UI tests. Never on by default, so none of it ships in a release.
 fake = ["elementium-client/fake", "elementium-platform/fake"]
