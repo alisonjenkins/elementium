@@ -4,14 +4,6 @@
 
 # Node
 node_modules/
-frontend/dist/
-frontend/.vite/
-
-# Element Web bundle (built or downloaded)
-frontend/element-web/
-element-web-dist/
-frontend/dist-shims/
-.element-web-src/
 
 # IDE
 .idea/

@@ -58,50 +58,6 @@ test-native-keyframe-rate:
     cd frontend && ELEMENTIUM_NATIVE_CALL=1 ELEMENTIUM_SKIP_PUBLISHER_BUILD=1 ELEMENTIUM_SKIP_ROOM_CLEANUP=1 pnpm exec playwright test \
         tests/matrixrtc/native-app-keyframe-rate.spec.ts --reporter=list --workers=1 --retries=0
 
-# Move to an Element Web release, and find out whether we still work on it.
-#
-# Fetches the version, rebuilds and re-injects the shims, and runs the shim contract checks
-# in a real browser. Writes the pin only if all of that passes -- a half-applied upgrade is
-# worse than none, because the next person cannot tell which version they are debugging.
-#
-# It answers "do the shims install", not "do calls work". The second needs media, and the
-# media check is `just call-peers` plus `just app-join`; see
-# specs/007-element-web-upgrade/quickstart.md.
-element-web-sync version:
-    ./scripts/element-web-sync.sh {{version}}
-
-# Move the patch branch onto a new upstream tag, and say what happened to each commit.
-#
-# Three outcomes per commit, not two: applied, conflicted, and **dropped**. Dropped means
-# upstream has the change now -- `git rebase` discards a commit whose patch-id upstream
-# already has -- which is how a contribution landing is discovered. It has to be stated,
-# because silently vanishing reads as a patch that went missing.
-element-web-rebase version:
-    ./scripts/element-web-rebase.sh {{version}}
-
-# Turn a carried commit into a branch that can be opened as a pull request.
-#
-# Branches from the upstream tag the patches are rebased onto and cherry-picks the one
-# commit. Never pushes -- the remote is someone's account, and Element Web requires a CLA
-# signed personally before a pull request can merge.
-element-web-pr commit:
-    ./scripts/element-web-pr.sh {{commit}}
-
-# Regenerate `element-web-patches.md` from the patch branch.
-#
-# Generated, never hand-written: a hand-written list is true the day it is written and
-# quietly stops being true the first time upstream takes one of the patches.
-element-web-patches:
-    ./scripts/element-web-patches.sh
-
-# Run the whole carry-and-contribute cycle against a synthetic upstream.
-#
-# Carries a change, offers it, has a stand-in upstream take it, and checks it *disappears*
-# on the next rebase with nobody editing anything. That drop is the claim the arrangement
-# rests on, and it is the one thing reading the scripts cannot verify.
-element-web-patch-selftest:
-    ./scripts/element-web-patch-selftest.sh
-
 # Leave and forget every room the test participants are in.
 #
 # Each provision creates a room and each call test creates another, so they pile up. The
