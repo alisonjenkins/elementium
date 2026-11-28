@@ -4,7 +4,8 @@
 //! `cargo run -p elementium-app --example preview_chat --features fake`
 //!
 //! With `PREVIEW_CALL=1` it also shows a held call with peers, one sharing a screen not yet
-//! watched and one whose watched share plays quieter, for the call view's look.
+//! watched and one whose watched share plays quieter, for the call view's look. With
+//! `PREVIEW_CREATE_ROOM=1` it opens the create-room dialog with a name typed in.
 
 use std::sync::Arc;
 
@@ -19,6 +20,8 @@ use elementium_app::client_bridge::{
     AuthState, ClientHandle, OpenRoomRequested, RoomsState, SignInRequested,
 };
 use elementium_app::client_port::{FakePort, Password, PasswordSignIn};
+use elementium_app::ui::create_room::{CreateRoomField, OpenCreateRoomRequested};
+use elementium_app::ui::focus::OpenPanels;
 use elementium_app::ui::room_list::RoomSelection;
 use elementium_app::{assembly, platform};
 use elementium_client::fake::FakeClient;
@@ -134,6 +137,36 @@ fn open_first_room(
         room_id: first.room_id.clone(),
     });
     *opened = true;
+}
+
+/// Opens the create-room dialog once a room is open, with a name typed in.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn open_create_room(
+    rooms: Res<RoomsState>,
+    panels: Res<OpenPanels>,
+    mut asked: Local<bool>,
+    mut done: Local<bool>,
+    mut open: MessageWriter<OpenCreateRoomRequested>,
+    mut fields: Query<(&CreateRoomField, &mut bevy::text::EditableText)>,
+) {
+    if *done || rooms.rooms.is_empty() {
+        return;
+    }
+    if !*asked {
+        open.write(OpenCreateRoomRequested);
+        *asked = true;
+        return;
+    }
+    if !panels.create_room {
+        return;
+    }
+    for (field, mut text) in &mut fields {
+        if *field == CreateRoomField::Name {
+            *text = bevy::text::EditableText::new("Weekend plans");
+        }
+    }
+    *done = true;
 }
 
 /// Shows a held call in the open room, without a media backend, once it is open.
@@ -252,6 +285,9 @@ fn main() -> AppExit {
         .add_systems(Update, open_first_room);
     if std::env::var_os("PREVIEW_CALL").is_some() {
         app.add_systems(Update, fake_call.after(open_first_room));
+    }
+    if std::env::var_os("PREVIEW_CREATE_ROOM").is_some() {
+        app.add_systems(Update, open_create_room.after(open_first_room));
     }
     let exit = app.run();
     drop(logging);
