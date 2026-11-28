@@ -18,7 +18,7 @@ use crate::ui::call_bar::{held_call_room, open_room_id};
 use crate::ui::focus::{FocusSet, FocusStop, GateStops, OpenPanels, UiFocus};
 use crate::ui::room_list::{RoomNav, moved_to, row_label};
 
-pub use view::RoomSwitcherViewPlugin;
+pub use view::{RoomSwitcherViewPlugin, window_start};
 
 /// The letter after Ctrl+Shift that opens and closes the switcher.
 pub const SWITCHER_KEY: KeyCode = KeyCode::KeyR;
