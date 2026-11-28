@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use bevy::text::{EditableText, TextCursorStyle, TextEdit};
 use bevy::ui_widgets::TextInput;
 
-use crate::client_bridge::{OutgoingState, RoomOpenState, SendMessageRequested};
+use crate::client_bridge::{OutgoingState, RoomOpenState, SendMessageRequested, ThreadState};
 use crate::ui::focus::{FocusSet, FocusStop, UiFocus};
 use crate::ui::style::{FIELD_BACKGROUND, MUTED_TEXT, rounded};
 
@@ -68,6 +68,16 @@ pub fn composer_notice(outgoing: &OutgoingState) -> String {
 pub fn placeholder(title: &str, typed: &str) -> String {
     if typed.is_empty() && !title.is_empty() {
         format!("Message {title}")
+    } else {
+        String::new()
+    }
+}
+
+/// The faint text in an empty field while a thread is open. Empty once anything is typed.
+#[must_use]
+pub fn thread_placeholder(typed: &str) -> String {
+    if typed.is_empty() {
+        "Reply in thread".to_owned()
     } else {
         String::new()
     }
@@ -168,6 +178,7 @@ fn submit_composer(
     mut submits: MessageReader<SubmitComposer>,
     inputs: Query<&EditableText, With<ComposerInput>>,
     open: Res<RoomOpenState>,
+    thread: Res<ThreadState>,
     outgoing: Res<OutgoingState>,
     mut sent: ResMut<SentText>,
     mut requests: MessageWriter<SendMessageRequested>,
@@ -186,10 +197,15 @@ fn submit_composer(
         return;
     };
     sent.0 = Some(text);
+    let thread_root = thread
+        .open
+        .as_ref()
+        .filter(|open| open.room_id == room.room_id)
+        .map(|open| open.root.clone());
     requests.write(SendMessageRequested {
         room_id: room.room_id.clone(),
         body,
-        thread_root: None,
+        thread_root,
     });
 }
 
