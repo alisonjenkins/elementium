@@ -125,6 +125,10 @@ impl<B: ShareAudioBackend> ShareAudioBackend for Traced<B> {
         op_span!(self, "share_audio.scope_for").in_scope(|| self.inner.scope_for(source))
     }
 
+    fn choices(&self, source: &ShareSource) -> Vec<AudioScope> {
+        op_span!(self, "share_audio.choices").in_scope(|| self.inner.choices(source))
+    }
+
     fn start(
         &self,
         scope: AudioScope,
@@ -391,5 +395,54 @@ impl<B: XrRuntime> XrRuntime for Traced<B> {
     fn subscribe(&self, sink: XrEventSink) -> Result<(), XrError> {
         let span = op_span!(self, "xr.subscribe");
         traced_call(&span, || self.inner.subscribe(sink))
+    }
+}
+
+#[cfg(test)]
+mod share_audio_tests {
+    use super::*;
+
+    struct Listed;
+
+    fn stream(key: &str) -> AudioScope {
+        AudioScope::Application {
+            name: format!("App {key}"),
+            stream: Some(key.to_owned()),
+        }
+    }
+
+    impl ShareAudioBackend for Listed {
+        fn capabilities(&self) -> ShareAudioCaps {
+            ShareAudioCaps::default()
+        }
+
+        fn scope_for(&self, _source: &ShareSource) -> AudioScope {
+            stream("1")
+        }
+
+        fn choices(&self, _source: &ShareSource) -> Vec<AudioScope> {
+            vec![stream("1"), stream("2")]
+        }
+
+        fn start(
+            &self,
+            scope: AudioScope,
+            _sink: AudioFrameSink,
+        ) -> BoxFuture<'_, Result<CaptureHandle, ShareAudioError>> {
+            Box::pin(async move { Err(ShareAudioError::ScopeUnavailable { scope }) })
+        }
+    }
+
+    fn window() -> ShareSource {
+        ShareSource::Window {
+            id: "w".into(),
+            title: "App".into(),
+        }
+    }
+
+    #[test]
+    fn the_wrapper_passes_the_choices_through() {
+        let traced = Traced::new(Listed, CorrelationId::new());
+        assert_eq!(traced.choices(&window()), [stream("1"), stream("2")]);
     }
 }
