@@ -163,7 +163,7 @@ fn open_create_room(
     }
     for (field, mut text) in &mut fields {
         if *field == CreateRoomField::Name {
-            *text = bevy::text::EditableText::new("Weekend plans");
+            text.queue_edit(bevy::text::TextEdit::Insert("Weekend plans".into()));
         }
     }
     *done = true;
