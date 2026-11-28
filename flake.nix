@@ -1,5 +1,5 @@
 {
-  description = "Elementium — Tauri-based Element Desktop replacement with native WebRTC";
+  description = "Elementium — a 3D Matrix client in Rust with native calls and screen sharing";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -32,15 +32,12 @@
         nativeBuildInputsFor = toolchain: with pkgs; [
           toolchain
           pkg-config
-          gobject-introspection
-          wrapGAppsHook3
           nodejs_22
           pnpm
           # Browser-driving tests: a real Chromium is the only way to exercise the
           # libwebrtc receive path (NetEq concealment, livekit's E2EE worker) that the
           # native Rust client cannot stand in for.
           playwright-driver.browsers
-          cargo-tauri
           just
           llvmPackages.clang
           llvmPackages.libclang
@@ -52,23 +49,10 @@
 
         # Libraries needed for linking
         buildInputs = with pkgs; [
-          # Tauri / GTK / WebKit
-          at-spi2-atk
-          atkmm
-          cairo
           dbus
-          gdk-pixbuf
-          glib
-          gtk3
-          harfbuzz
-          librsvg
-          libsoup_3
           openssl
-          pango
-          webkitgtk_4_1
-
-          # System tray
-          libayatana-appindicator
+          # System font discovery (named fonts, CJK fallback): yeslogic-fontconfig-sys.
+          fontconfig
 
           # Audio
           alsa-lib
@@ -93,26 +77,10 @@
           # by tests as a command.
           ffmpeg
 
-          # GStreamer (needed by WebKitGTK for media playback)
-          #
-          # `bad` and `libav` are here for H.264, and their absence was measured rather than
-          # assumed. WebKitGTK decodes through GStreamer, so this list decides what the page
-          # can decode: with only `base` and `good`, a probe in the running webview reported
-          # `VP8=yes VP9=yes H.264=no` from both `VideoDecoder.isConfigSupported` and
-          # `MediaSource.isTypeSupported`. VP8 and VP9 come from libvpx in `good`; neither
-          # carries an H.264 decoder, so the application had none.
-          #
-          # Invisible until an SFU negotiates H.264 -- which this codebase supports encoding,
-          # and went to some trouble to get right -- and then the far end's video simply
-          # never appears, with nothing saying why.
-          gst_all_1.gstreamer
-          gst_all_1.gst-plugins-base
-          gst_all_1.gst-plugins-good
-          gst_all_1.gst-plugins-bad
-          gst_all_1.gst-libav
-
           # Screen capture
-          libx11
+          # elementium-screen's X11 capture links it.
+          # elementium-screen links it; gtk3 used to bring it in.
+          libxcb
           libxrandr
           libxinerama
           libxcursor
@@ -128,26 +96,13 @@
 
         # Libraries needed on LD_LIBRARY_PATH at runtime during dev
         runtimeLibs = with pkgs; [
-          webkitgtk_4_1
-          gtk3
-          libayatana-appindicator
-          cairo
-          gdk-pixbuf
-          glib
           dbus
           openssl
-          librsvg
-          libsoup_3
           alsa-lib
           pipewire
           libvpx
           libopus
           libjpeg
-          gst_all_1.gstreamer
-          gst_all_1.gst-plugins-base
-          gst_all_1.gst-plugins-good
-          gst_all_1.gst-plugins-bad
-          gst_all_1.gst-libav
           # Run-time libraries for crates/elementium-app and the codec it links in its
           # examples. winit and wgpu open several of these with dlopen.
           wayland
@@ -255,23 +210,12 @@
             # needs the toolchain's own std dylib. `cargo run` sets this up; a binary
             # started directly does not.
             export LD_LIBRARY_PATH="$(rustc --print target-libdir):$LD_LIBRARY_PATH"
-            export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:$XDG_DATA_DIRS"
-            export GIO_EXTRA_MODULES="${pkgs.glib-networking}/lib/gio/modules"
             export LIBCLANG_PATH="${pkgs.llvmPackages.libclang.lib}/lib"
             # Use the nix-provided browsers; playwright must not download its own.
             export PLAYWRIGHT_BROWSERS_PATH="${pkgs.playwright-driver.browsers}"
             export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
             # The fonts `just web-build` ships with the browser build.
             export ELEMENTIUM_WEB_FONTS="${webFonts}"
-            # Every plugin set the webview may need, not the two it happened to be given.
-            # A missing decoder does not fail loudly here: the codec is simply reported
-            # unsupported, and a participant's video never appears.
-            export GST_PLUGIN_PATH="${pkgs.lib.makeSearchPath "lib/gstreamer-1.0" [
-              pkgs.gst_all_1.gst-plugins-base
-              pkgs.gst_all_1.gst-plugins-good
-              pkgs.gst_all_1.gst-plugins-bad
-              pkgs.gst_all_1.gst-libav
-            ]}''${GST_PLUGIN_PATH:+:$GST_PLUGIN_PATH}"
           '' + extraHook;
         };
 
@@ -295,12 +239,7 @@
 
         # Run a snapshot of Elementium: `nix run`
         #
-        # Why a snapshot runner rather than a hermetic package. Tauri embeds the frontend
-        # into the binary at build time, and this project's frontend is `element-web-dist`
-        # -- 134MB, gitignored, produced by `scripts/prepare-build.sh`, which downloads an
-        # Element Web release and builds the shims with pnpm. A `nix build` that produced it
-        # would need that download pinned as a fixed-output derivation with a hash that
-        # changes on every Element Web bump, which is real work and a separate change.
+        # A snapshot is a release build copied out of the tree, not a hermetic package.
         #
         # What this gives instead is the thing the snapshot is *for*: a build frozen at a
         # moment, runnable while the working tree keeps moving. Snapshots live outside the
@@ -320,28 +259,8 @@
                 exit 1
               fi
               echo "Running snapshot: $(readlink -f "$latest")" >&2
-              # The snapshot is a bare, unwrapped binary, so it finds none of its dynamic
-              # libraries on its own -- it worked at all only from inside the dev shell,
-              # which is the one environment a frozen snapshot should not need. Without
-              # this it dies loading libayatana-appindicator before the window exists.
+              # The snapshot is a bare, unwrapped binary: winit and wgpu open these with dlopen.
               export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath runtimeLibs}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-              export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
-              # TLS for the WebKit network stack: without it every https request fails.
-              export GIO_EXTRA_MODULES="${pkgs.glib-networking}/lib/gio/modules"
-              # The decoders the webview can offer the page.
-              #
-              # Set here as well as in the dev shell, because this is the environment the
-              # application is actually run in and the two had drifted: the shell listed the
-              # plugins and this did not. Being on `LD_LIBRARY_PATH` is not enough --
-              # GStreamer finds plugins by this path, and a set it cannot find is a codec the
-              # page is told is unsupported, which surfaces only as a participant whose video
-              # never appears.
-              export GST_PLUGIN_PATH="${pkgs.lib.makeSearchPath "lib/gstreamer-1.0" [
-                pkgs.gst_all_1.gst-plugins-base
-                pkgs.gst_all_1.gst-plugins-good
-                pkgs.gst_all_1.gst-plugins-bad
-                pkgs.gst_all_1.gst-libav
-              ]}''${GST_PLUGIN_PATH:+:$GST_PLUGIN_PATH}"
               exec "$latest/elementium" "$@"
             '';
           }}/bin/elementium-snapshot";
@@ -360,7 +279,7 @@
             runtimeInputs = [ pkgs.coreutils pkgs.nix pkgs.git ];
             text = ''
               repo="''${ELEMENTIUM_REPO:-$PWD}"
-              if [ ! -f "$repo/src-tauri/tauri.conf.json" ]; then
+              if [ ! -f "$repo/crates/elementium-app/Cargo.toml" ]; then
                 echo "Run this from the Elementium checkout, or set ELEMENTIUM_REPO." >&2
                 exit 1
               fi
@@ -370,12 +289,9 @@
               dest="$root/$stamp-$rev"
 
               echo "Building a release snapshot from $repo ($rev)..." >&2
-              # `--no-bundle`: a snapshot wants the binary, and bundling additionally builds
-              # an AppImage, which fails on NixOS because linuxdeploy expects
-              # /usr/bin/xdg-open. The binary is what gets run here either way.
-              ( cd "$repo" && nix develop -c cargo tauri build --no-bundle )
+              ( cd "$repo" && nix develop -c cargo build --release -p elementium-app )
 
-              binary="$repo/target/release/elementium"
+              binary="$repo/target/release/elementium-app"
               if [ ! -x "$binary" ]; then
                 echo "The build did not produce $binary." >&2
                 exit 1
@@ -398,9 +314,10 @@
 
           inherit nativeBuildInputs buildInputs;
 
-          # Will be filled in when we have a real build
+          cargoBuildFlags = [ "-p" "elementium-app" ];
+
           meta = with pkgs.lib; {
-            description = "Tauri-based Element Desktop replacement with native WebRTC";
+            description = "A 3D Matrix client in Rust with native calls and screen sharing";
             license = licenses.agpl3Plus;
             platforms = platforms.linux;
           };
