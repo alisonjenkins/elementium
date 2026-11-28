@@ -11,8 +11,8 @@
 //! The same builder on both targets; only where the store lives differs: a `SQLite` file
 //! natively, an `IndexedDB` database in the browser.
 
-use matrix_sdk::Client;
 use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
+use matrix_sdk::{Client, ThreadingSupport};
 
 pub mod auth;
 mod create_room;
@@ -87,6 +87,18 @@ pub async fn build_client(
     build_client_with_passphrase(homeserver_url, store, None).await
 }
 
+/// Threads every client is built with.
+///
+/// Without threading support the SDK's event cache keeps no per-thread store, so a timeline
+/// focused on one thread stays empty and the room's timeline cannot leave thread replies out.
+/// Thread subscriptions (MSC4306) are off: few homeservers serve them.
+#[must_use]
+pub(crate) const fn threading_support() -> ThreadingSupport {
+    ThreadingSupport::Enabled {
+        with_subscriptions: false,
+    }
+}
+
 /// Encryption settings every client is built with.
 ///
 /// The SDK default (`Manual`) never downloads room keys from the server backup, so a new session that
@@ -124,7 +136,8 @@ pub(crate) async fn build_client_with_passphrase(
         // Access tokens from an OIDC homeserver expire within minutes; without this the
         // stored refresh token is never used and a restored session ends in `M_UNKNOWN_TOKEN`.
         .handle_refresh_tokens()
-        .with_encryption_settings(encryption_settings());
+        .with_encryption_settings(encryption_settings())
+        .with_threading_support(threading_support());
     #[cfg(not(target_arch = "wasm32"))]
     let builder = builder.sqlite_store(store, passphrase);
     #[cfg(target_arch = "wasm32")]
@@ -145,6 +158,16 @@ mod tests {
     #[test]
     fn clients_bootstrap_cross_signing_so_recovery_can_complete() {
         assert!(encryption_settings().auto_enable_cross_signing);
+    }
+
+    #[test]
+    fn clients_keep_threads_apart_without_needing_thread_subscriptions() {
+        assert!(matches!(
+            threading_support(),
+            ThreadingSupport::Enabled {
+                with_subscriptions: false
+            }
+        ));
     }
 
     #[test]
