@@ -311,3 +311,42 @@ async fn a_room_with_an_avatar_carries_it() {
     );
     assert_eq!(RoomSummary::from_room(&plain_room).await.avatar, None);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_message_without_a_picture_shows_the_other_persons() {
+    use elementium_client::Media;
+    use matrix_sdk::ruma::{mxc_uri, user_id};
+    use matrix_sdk_test::JoinedRoomBuilder;
+    use matrix_sdk_test::event_factory::EventFactory;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let dm = room_id!("!dm:example.org");
+    let friend = user_id!("@friend:example.org");
+    let factory = EventFactory::new().room(dm).sender(friend);
+    let dm_room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(dm).add_state_event(
+                factory
+                    .member(friend)
+                    .avatar_url(mxc_uri!("mxc://example.org/friend")),
+            ),
+        )
+        .await;
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_global_account_data(
+                EventFactory::new()
+                    .direct()
+                    .add_user(friend.to_owned().into(), dm),
+            );
+        })
+        .await;
+
+    assert_eq!(
+        RoomSummary::from_room(&dm_room).await.avatar,
+        Some(Media::plain("mxc://example.org/friend"))
+    );
+}

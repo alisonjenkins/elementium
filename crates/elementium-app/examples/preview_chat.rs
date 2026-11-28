@@ -127,6 +127,8 @@ fn message(index: u64, from: &str, body: &str) -> TimelineItem {
                 event_id: format!("$preview{index}"),
             },
             sender: Sender {
+                // Grace has a picture; the others keep their initials.
+                avatar: (from == "Grace").then(|| elementium_client::Media::plain(AVATARS[2].0)),
                 user_id: format!("@{}:example.org", from.to_lowercase()),
                 display_name: Some(from.to_owned()),
             },
@@ -185,6 +187,7 @@ fn quote_of(index: u64) -> ReplyQuote {
         event_id: format!("$preview{index}"),
         quoted: quoted.map(|(from, body)| QuotedEvent {
             sender: Sender {
+                avatar: None,
                 user_id: format!("@{}:example.org", from.to_lowercase()),
                 display_name: Some(from.to_owned()),
             },

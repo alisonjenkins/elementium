@@ -7,8 +7,8 @@
 
 use std::sync::Arc;
 
-use matrix_sdk::ruma::RoomId;
 use matrix_sdk::ruma::events::room::MediaSource;
+use matrix_sdk::ruma::{OwnedMxcUri, RoomId};
 use matrix_sdk::{Client, Room, RoomState};
 use matrix_sdk_ui::sync_service::{State, SyncService};
 use tokio::sync::{mpsc, watch};
@@ -137,15 +137,34 @@ impl RoomSummary {
             },
             room.state(),
         );
-        let avatar = room
-            .avatar_url()
-            .map(|url| Media::new(MediaSource::Plain(url), None));
+        let avatar = match room.avatar_url() {
+            Some(url) => Some(url),
+            None if kind == RoomKind::Direct => partner_avatar(room).await,
+            None => None,
+        }
+        .map(|url| Media::new(MediaSource::Plain(url), None));
         Self {
             kind,
             avatar,
             ..summary
         }
     }
+}
+
+/// The picture of the first person a direct message is with, for a DM with none of its own.
+/// A store failure gives none and a debug line.
+async fn partner_avatar(room: &Room) -> Option<OwnedMxcUri> {
+    for target in room.direct_targets() {
+        let Some(user_id) = target.as_user_id() else {
+            continue;
+        };
+        match room.get_member_no_sync(user_id).await {
+            Ok(Some(member)) => return member.avatar_url().map(ToOwned::to_owned),
+            Ok(None) => {}
+            Err(error) => tracing::debug!(%error, "cannot read a direct message partner"),
+        }
+    }
+    None
 }
 
 /// The room ids of `space`'s current children. A child event with an empty `via` has been

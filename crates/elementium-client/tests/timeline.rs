@@ -217,6 +217,53 @@ async fn a_known_sender_profile_gives_the_display_name() {
     assert_eq!(names, vec![Some("Alice Example".to_owned())]);
 }
 
+#[tokio::test]
+async fn a_known_sender_profile_gives_the_avatar() {
+    use matrix_sdk::ruma::mxc_uri;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    client.event_cache().subscribe().expect("event cache");
+    let room_id = room_id!("!room:example.org");
+    let alice = user_id!("@alice:example.org");
+    let f = EventFactory::new().room(room_id).sender(alice);
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_state_event(
+                    f.member(alice)
+                        .display_name("Alice Example")
+                        .avatar_url(mxc_uri!("mxc://example.org/alice")),
+                )
+                .add_timeline_event(f.text_msg("hello").event_id(event_id!("$1"))),
+        )
+        .await;
+    let mut handle = TimelineHandle::open(&room, &elementium_client::CorrelationId::new())
+        .await
+        .expect("opens");
+    let mut items: Vec<TimelineItem> = Vec::new();
+    let mut avatars = Vec::new();
+    while avatars.is_empty() {
+        apply_diffs(&mut items, next_batch(&mut handle.updates).await).expect("fits");
+        avatars = items
+            .iter()
+            .filter_map(|i| match &i.body {
+                ItemBody::Event(e) if e.sender.display_name.is_some() => {
+                    Some(e.sender.avatar.clone())
+                }
+                _ => None,
+            })
+            .collect();
+    }
+    assert_eq!(
+        avatars,
+        vec![Some(elementium_client::Media::plain(
+            "mxc://example.org/alice"
+        ))]
+    );
+}
+
 /// Open a timeline on a room whose history continues before the synced events, so paginating
 /// back must ask the homeserver; `page` is what it answers.
 async fn paginate_with(page: RoomMessagesResponseTemplate) -> bool {

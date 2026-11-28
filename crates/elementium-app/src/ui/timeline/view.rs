@@ -658,11 +658,14 @@ fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool
         message.spawn((
             circle(SENDER_AVATAR),
             BackgroundColor(colour),
-            children![(
-                Text::new(initial(&row.sender)),
-                bold(size::BODY - 0.5),
-                TextColor(Color::WHITE),
-            )],
+            children![
+                (
+                    Text::new(initial(&row.sender)),
+                    bold(size::BODY - 0.5),
+                    TextColor(Color::WHITE),
+                ),
+                picture_layer(row.avatar.as_ref(), BorderRadius::all(percent(50))),
+            ],
         ));
         message
             .spawn(Node {

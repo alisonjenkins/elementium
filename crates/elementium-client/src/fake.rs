@@ -675,6 +675,7 @@ impl FakeClient {
                     transaction_id: local,
                 },
                 sender: Sender {
+                    avatar: None,
                     user_id,
                     display_name: None,
                 },

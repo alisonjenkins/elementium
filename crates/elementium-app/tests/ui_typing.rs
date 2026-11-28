@@ -61,6 +61,7 @@ fn client() -> FakeClient {
                 event_id: "$1".to_owned(),
             },
             sender: Sender {
+                avatar: None,
                 user_id: "@alice:example.org".to_owned(),
                 display_name: Some("alice".to_owned()),
             },

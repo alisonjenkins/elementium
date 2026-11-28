@@ -439,6 +439,7 @@ fn message(id: &str, from: &str, body: &str) -> TimelineItem {
                 event_id: format!("${id}"),
             },
             sender: Sender {
+                avatar: None,
                 user_id: format!("@{from}:example.org"),
                 display_name: Some(from.to_owned()),
             },
@@ -1093,6 +1094,25 @@ fn rows_read_sender_time_and_body_and_skip_markers() {
 }
 
 #[test]
+fn rows_carry_the_senders_picture() {
+    let mut pictured = message("1", "alice", "hi");
+    if let ItemBody::Event(event) = &mut pictured.body {
+        event.sender.avatar = Some(Media::plain("mxc://example.org/alice"));
+    }
+    let plain = message("2", "bob", "yo");
+
+    let avatars: Vec<_> = timeline::rows(&[pictured, plain])
+        .into_iter()
+        .map(|row| row.avatar)
+        .collect();
+
+    assert_eq!(
+        avatars,
+        [Some(Media::plain("mxc://example.org/alice")), None]
+    );
+}
+
+#[test]
 fn rows_leave_out_call_membership_changes() {
     let mut joined = message("1", "alice", "x");
     let mut legacy = message("2", "bob", "x");
@@ -1187,6 +1207,7 @@ fn times_are_hours_and_minutes_in_utc() {
 #[test]
 fn messages_in_a_row_from_one_sender_share_one_header() {
     let said = |sender: &str| timeline::TimelineRow {
+        avatar: None,
         id: String::new(),
         sender: sender.to_owned(),
         time: "12:00".to_owned(),

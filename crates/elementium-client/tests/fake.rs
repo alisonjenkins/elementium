@@ -172,6 +172,7 @@ fn text(body: &str) -> TimelineItem {
                 event_id: format!("${body}"),
             },
             sender: Sender {
+                avatar: None,
                 user_id: "@bob:example.org".to_owned(),
                 display_name: None,
             },

@@ -23,6 +23,7 @@ pub fn event_item(id: &str, content: ItemContent, decryption: Decryption) -> Tim
                 event_id: format!("${id}"),
             },
             sender: elementium_client::Sender {
+                avatar: None,
                 user_id: "@alice:example.org".into(),
                 display_name: Some("Alice".into()),
             },

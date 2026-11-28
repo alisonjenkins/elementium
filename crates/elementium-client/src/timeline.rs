@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use matrix_sdk::Room;
 use matrix_sdk::room::edit::EditedContent;
+use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::events::room::message::{
     MessageType, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
 };
@@ -98,6 +99,8 @@ pub enum EventRef {
 pub struct Sender {
     pub user_id: String,
     pub display_name: Option<String>,
+    /// Their picture in this room, once their profile is known.
+    pub avatar: Option<Media>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -362,9 +365,15 @@ fn map_event_item(item: &EventTimelineItem, own_user_id: &UserId) -> EventItem {
             transaction_id: transaction_id.to_string(),
         },
     };
-    let display_name = match item.sender_profile() {
-        TimelineDetails::Ready(profile) => profile.display_name.clone(),
-        _ => None,
+    let (display_name, avatar) = match item.sender_profile() {
+        TimelineDetails::Ready(profile) => (
+            profile.display_name.clone(),
+            profile
+                .avatar_url
+                .clone()
+                .map(|url| Media::new(MediaSource::Plain(url), None)),
+        ),
+        _ => (None, None),
     };
     let trust = item
         .encryption_info()
@@ -409,6 +418,7 @@ fn map_event_item(item: &EventTimelineItem, own_user_id: &UserId) -> EventItem {
         sender: Sender {
             user_id: item.sender().to_string(),
             display_name,
+            avatar,
         },
         timestamp_ms: u64::from(item.timestamp().0),
         content,
@@ -426,6 +436,7 @@ fn map_reply(details: &InReplyToDetails) -> ReplyQuote {
     let quoted = match &details.event {
         TimelineDetails::Ready(event) => Some(QuotedEvent {
             sender: Sender {
+                avatar: None,
                 user_id: event.sender.to_string(),
                 display_name: match &event.sender_profile {
                     TimelineDetails::Ready(profile) => profile.display_name.clone(),

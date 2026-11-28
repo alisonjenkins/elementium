@@ -35,6 +35,7 @@ mod tests {
 
     fn row(id: &str) -> TimelineRow {
         TimelineRow {
+            avatar: None,
             id: id.to_owned(),
             sender: String::new(),
             time: String::new(),

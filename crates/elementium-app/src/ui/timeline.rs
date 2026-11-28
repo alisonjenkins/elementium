@@ -19,11 +19,13 @@ use crate::client_bridge::{BridgeSet, RoomOpenState, RoomsState, ThreadState, Ti
 pub use view::{ReplyQuoteText, TimelineViewPlugin};
 
 /// One line of the conversation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TimelineRow {
     /// The client's item id; stable while the item goes from local echo to sent.
     pub id: String,
     pub sender: String,
+    /// The sender's picture in this room, once their profile is known.
+    pub avatar: Option<Media>,
     /// `HH:MM`, UTC.
     pub time: String,
     pub body: String,
@@ -424,6 +426,7 @@ pub fn rows(items: &[TimelineItem]) -> Vec<TimelineRow> {
                     editable: is_editable(event),
                     deletable: is_deletable(event),
                     attachment: attachment(event),
+                    avatar: event.sender.avatar.clone(),
                     sender,
                     day: day.take(),
                 })
