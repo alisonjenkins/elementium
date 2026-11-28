@@ -19,6 +19,12 @@
 //! the indicator, the video track, then the share audio when the source carries any. A failed
 //! audio start leaves the share running without audio; a failed or cancelled start leaves the call
 //! untouched and is reported in [`ControlsStatus::screen_error`].
+//!
+//! Decided, review: "Follow active tab" ([`CallControlRequest::SetFollowActiveTab`]) is off by
+//! default and lives as long as the controls do, so it outlasts a share but not the app. While it
+//! is on, [`CallControls::follow_share_audio`] (run on the call's 1 s tick) moves a share of one
+//! application stream to whichever stream of that application is playing, by swapping the capture
+//! under the published track; see [`crate::share::follow`] for when it moves.
 
 use bevy::prelude::*;
 use elementium_matrixrtc::sfu_grant::SfuGrantProvider;
@@ -33,6 +39,7 @@ use thiserror::Error;
 
 use super::session::{CallSession, CallSessionError, LeaveReport, MembershipPort};
 use crate::share::audio;
+use crate::share::follow::{Follower, key_of};
 use crate::share::indicator::{ShareIndicator, ShareIndicatorState};
 use crate::share::picker::{PickOutcome, SharePickError, pick_source};
 use crate::share::publish::{ScreenShare, ShareEnd, ShareStartError};
@@ -56,6 +63,9 @@ pub enum CallControlRequest {
     /// Switch what the live share's audio carries to one of
     /// [`ControlsStatus::screen_audio_choices`].
     SetShareAudio(AudioScope),
+    /// Turn "Follow active tab" on or off: while on, a share of one application stream moves
+    /// to whichever stream of that application is playing.
+    SetFollowActiveTab(bool),
     /// Play every device of `user_id` at `percent` of its level; 100 is as sent.
     SetVolume {
         user_id: String,
@@ -76,6 +86,7 @@ pub enum CallControlRequest {
 
 /// What the controls show right now.
 #[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct ControlsStatus {
     /// Microphone is capturing and published.
     pub microphone_live: bool,
@@ -89,6 +100,8 @@ pub struct ControlsStatus {
     /// What the live share's audio may be switched to, [`AudioScope::NoAudio`] first; empty
     /// while nothing is shared.
     pub screen_audio_choices: Vec<AudioScope>,
+    /// "Follow active tab" is on. Kept across shares.
+    pub follow_active_tab: bool,
     pub microphone_device: Option<String>,
     pub camera_device: Option<String>,
     /// The microphones found by the last [`CallControlRequest::ListDevices`].
@@ -203,6 +216,8 @@ pub struct CallControls<A, C> {
     share_audio_choices: Vec<AudioScope>,
     microphones: Vec<MediaDevice>,
     cameras: Vec<MediaDevice>,
+    follow_active_tab: bool,
+    follower: Follower,
 }
 
 impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
@@ -230,6 +245,8 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             share_audio_choices: Vec::new(),
             microphones: Vec::new(),
             cameras: Vec::new(),
+            follow_active_tab: false,
+            follower: Follower::default(),
         }
     }
 
@@ -328,6 +345,7 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
     {
         self.indicator.clear();
         self.share_audio_choices.clear();
+        self.follower.reset();
         if let Some(share) = self.share.take()
             && let Err(error) = share.stop(session, reason).await
         {
@@ -399,6 +417,7 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             }
         }
         self.share = Some(share);
+        self.follower.reset();
         Ok(())
     }
 
@@ -435,6 +454,7 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
         if scope != AudioScope::NoAudio && !self.share_audio_choices.contains(&scope) {
             return Err(ControlsError::ShareAudioNotOffered { scope });
         }
+        self.follower.reset();
         if let Err(error) = share.stop_audio(session).await {
             tracing::warn!(%error, "the old share audio did not stop cleanly");
         }
@@ -451,6 +471,71 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             }
         }
         Ok(())
+    }
+
+    /// One poll of "Follow active tab": while it is on and the share carries one stream of an
+    /// application, moves the share's audio to the stream of that application that is playing,
+    /// under the same published track. A stream that will not capture leaves the old one
+    /// playing. Run on the call's 1 s tick; returns whether the share moved.
+    pub async fn follow_share_audio(&mut self, now: Duration) -> bool {
+        if !self.follow_active_tab {
+            return false;
+        }
+        let (Some(backends), Some((_, sink))) = (self.screen_backends.clone(), self.screen_sinks())
+        else {
+            return false;
+        };
+        let (Some(share), Some(shown)) = (self.share.as_mut(), self.indicator.current().cloned())
+        else {
+            return false;
+        };
+        let Some(current) = audio::scope_shown(&shown).filter(|scope| key_of(scope).is_some())
+        else {
+            self.follower.reset();
+            return false;
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let activity = playing_streams(&backends.audio, share.source()).await;
+        #[cfg(target_arch = "wasm32")]
+        let activity = backends.audio.stream_activity(share.source());
+        let Some(switch) = self.follower.observe(&current, &activity, now) else {
+            return false;
+        };
+        let Some(share_audio) = share.audio_mut() else {
+            return false;
+        };
+        for stream in &activity {
+            if !self.share_audio_choices.contains(&stream.scope) {
+                self.share_audio_choices.push(stream.scope.clone());
+            }
+        }
+        // Shown before the new stream is captured, so the user is told before it goes out.
+        self.indicator
+            .show(shown.clone().with_audio(switch.to.clone()));
+        match share_audio
+            .switch_capture(&*backends.audio, switch.to.clone(), sink)
+            .await
+        {
+            Ok(()) => {
+                tracing::info!(
+                    from = key_of(&current),
+                    to = key_of(&switch.to),
+                    reason = ?switch.reason,
+                    "share audio followed the playing stream"
+                );
+                true
+            }
+            Err(error) => {
+                self.indicator.show(shown);
+                self.follower.reset();
+                tracing::warn!(
+                    to = key_of(&switch.to),
+                    error = failure_label(&error),
+                    "share audio could not follow the playing stream"
+                );
+                false
+            }
+        }
     }
 
     /// Ends the share the user started. Nothing to do when none is live.
@@ -491,6 +576,7 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             screen_live: self.share.is_some(),
             screen_indicator: self.indicator.current().cloned(),
             screen_error: self.screen_error.clone(),
+            follow_active_tab: self.follow_active_tab,
             screen_audio_choices: if self.share.is_some() {
                 std::iter::once(AudioScope::NoAudio)
                     .chain(self.share_audio_choices.iter().cloned())
@@ -715,6 +801,11 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
                 self.screen_error = switched.as_ref().err().map(error_chain);
                 switched
             }
+            CallControlRequest::SetFollowActiveTab(on) => {
+                self.follow_active_tab = on;
+                self.follower.reset();
+                Ok(())
+            }
             CallControlRequest::StopScreenShare => {
                 self.screen_error = None;
                 self.stop_screen_share(session).await;
@@ -849,6 +940,38 @@ fn error_chain(error: &ControlsError) -> String {
         cause = std::error::Error::source(inner);
     }
     text
+}
+
+/// Which streams of `source` play, asked off the call loop: listing them waits on the sound
+/// server.
+#[cfg(not(target_arch = "wasm32"))]
+async fn playing_streams(
+    backend: &Arc<dyn ShareAudioBackend>,
+    source: &elementium_platform::ShareSource,
+) -> Vec<elementium_platform::StreamActivity> {
+    let (backend, source) = (Arc::clone(backend), source.clone());
+    tokio::task::spawn_blocking(move || backend.stream_activity(&source))
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "listing the playing streams did not finish");
+            Vec::new()
+        })
+}
+
+/// Why following failed, without the scope: its name holds the tab's title.
+const fn failure_label(error: &audio::ShareAudioStartError) -> &'static str {
+    use elementium_platform::ShareAudioError;
+    match error {
+        audio::ShareAudioStartError::IndicatorNotShown => "indicator_not_shown",
+        audio::ShareAudioStartError::ScopeNotOffered { .. } => "scope_not_offered",
+        audio::ShareAudioStartError::Publish(_) => "publish",
+        audio::ShareAudioStartError::Capture { source, .. } => match source {
+            ShareAudioError::Cancelled => "cancelled",
+            ShareAudioError::PermissionDenied => "permission_denied",
+            ShareAudioError::ScopeUnavailable { .. } => "stream_unavailable",
+            ShareAudioError::Backend { .. } => "backend",
+        },
+    }
 }
 
 async fn publish<M, G, S>(
