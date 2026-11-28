@@ -17,6 +17,7 @@ use matrix_sdk::{Client, ThreadingSupport};
 pub mod auth;
 mod create_room;
 mod diff;
+mod dm;
 mod error;
 #[cfg(feature = "fake")]
 pub mod fake;
@@ -37,6 +38,7 @@ pub use auth::{
 };
 pub use create_room::{CreateRoomError, NewRoom, RoomPrivacy, create_room};
 pub use diff::{ListDiff, ListMirror, ListUpdates, apply_diffs};
+pub use dm::{StartDmError, dm_target, start_dm};
 pub use elementium_types::CorrelationId;
 pub use error::{
     ClientError, ListDiffError, OAuthSignInError, OpenBrowserError, PasswordSignInError,
