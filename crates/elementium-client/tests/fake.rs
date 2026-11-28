@@ -382,6 +382,42 @@ async fn editing_an_own_message_replaces_its_text_and_marks_it_edited() {
 }
 
 #[tokio::test]
+async fn deleting_an_own_message_leaves_a_redacted_placeholder() {
+    let mut own = common::text_item("1", "oops");
+    if let ItemBody::Event(event) = &mut own.body {
+        event.send_state = Some(SendState::Sent);
+    }
+    let fake = FakeClient::new()
+        .with_account("@alice:example.org", "hunter2")
+        .with_room(room(), vec![own, common::text_item("2", "sure")]);
+    fake.sign_in_with_oauth().await.expect("sign in");
+
+    fake.redact(ROOM, "$1").await.expect("redact");
+    let items = fake.open_timeline(ROOM).await.expect("timeline");
+    assert_eq!(
+        common::event(&items[0]).content,
+        ItemContent::Unsupported {
+            event_type: "redacted".into()
+        }
+    );
+
+    assert_eq!(
+        fake.redact(ROOM, "$2").await.expect_err("not ours"),
+        FakeError::NotDeletable {
+            room_id: ROOM.into(),
+            event_id: "$2".into()
+        }
+    );
+    assert_eq!(
+        fake.redact(ROOM, "$9").await.expect_err("missing"),
+        FakeError::UnknownEvent {
+            room_id: ROOM.into(),
+            event_id: "$9".into()
+        }
+    );
+}
+
+#[tokio::test]
 async fn a_created_room_joins_the_list_with_an_empty_timeline() {
     let fake = client();
     let room = NewRoom {

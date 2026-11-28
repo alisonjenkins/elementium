@@ -116,6 +116,7 @@ fn map_error(operation: &'static str, error: FakeError) -> ClientPortError {
         other @ (FakeError::Scripted { .. }
         | FakeError::UnknownEvent { .. }
         | FakeError::NotEditable { .. }
+        | FakeError::NotDeletable { .. }
         | FakeError::UnknownMedia { .. }) => ClientPortError::Failed {
             operation,
             source: Box::new(other),

@@ -35,6 +35,7 @@ pub enum Operation {
     SendMessage,
     React,
     Edit,
+    Redact,
     FetchMedia,
     CreateRoom,
     AcceptInvite,
@@ -80,6 +81,8 @@ pub enum FakeError {
     UnknownEvent { room_id: String, event_id: String },
     #[error("{event_id} in {room_id} is not this account's text message")]
     NotEditable { room_id: String, event_id: String },
+    #[error("{event_id} in {room_id} is not this account's message")]
+    NotDeletable { room_id: String, event_id: String },
     #[error("there is no media {key}")]
     UnknownMedia { key: String },
 }
@@ -589,6 +592,48 @@ impl FakeClient {
             body: body.to_owned(),
         };
         event.edited = true;
+        Ok(())
+    }
+
+    /// Delete the event `event_id`, which this account sent: it stays in the timeline as a
+    /// redacted placeholder, the way the server shows it.
+    ///
+    /// # Errors
+    /// [`FakeError::UnknownRoom`] for a room that was not added;
+    /// [`FakeError::UnknownEvent`] for an event not in its timeline;
+    /// [`FakeError::NotDeletable`] for someone else's event.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn redact(&self, room_id: &str, event_id: &str) -> Result<(), FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::Redact)?;
+        Self::signed_in(&state, Operation::Redact)?;
+        let items = state
+            .timelines
+            .get_mut(room_id)
+            .ok_or_else(|| FakeError::UnknownRoom {
+                room_id: room_id.to_owned(),
+            })?;
+        let event = items
+            .iter_mut()
+            .find_map(|item| match &mut item.body {
+                ItemBody::Event(event) if remote_id(event) == Some(event_id) => Some(event),
+                _ => None,
+            })
+            .ok_or_else(|| FakeError::UnknownEvent {
+                room_id: room_id.to_owned(),
+                event_id: event_id.to_owned(),
+            })?;
+        if event.send_state.is_none() {
+            return Err(FakeError::NotDeletable {
+                room_id: room_id.to_owned(),
+                event_id: event_id.to_owned(),
+            });
+        }
+        event.content = ItemContent::Unsupported {
+            event_type: "redacted".to_owned(),
+        };
+        event.reactions.clear();
+        event.edited = false;
         Ok(())
     }
 
