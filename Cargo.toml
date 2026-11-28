@@ -1,7 +1,6 @@
 [workspace]
 resolver = "2"
 members = [
-    "src-tauri",
     "crates/elementium-types",
     "crates/elementium-platform",
     "crates/elementium-codec",
@@ -114,19 +113,6 @@ url = "2"
 # LiveKit access token minting (test-only, for the local-server integration test)
 jsonwebtoken = "9"
 
-# Tauri
-tauri = { version = "2", features = [] }
-tauri-build = "2"
-tauri-plugin-notification = "2"
-tauri-plugin-store = "2"
-tauri-plugin-deep-link = "2"
-tauri-plugin-updater = "2"
-tauri-plugin-opener = "2"
-# Serves the embedded frontend over http://localhost instead of Tauri's `tauri://` custom
-# protocol. Required for login: WebKitGTK refuses to follow an HTTP redirect whose target
-# has a non-HTTP(S) scheme, so SSO could never come back to a `tauri://localhost` origin.
-tiny_http = "0.12"
-
 # The browser build (`just web-build`). Size matters on the wire: the T013 spike measured the
 # default release wasm at 122 MB and this set at 81 MB before wasm-opt (R1 criterion 3).
 [profile.web]
@@ -144,8 +130,8 @@ codegen-units = 1
 # capture fault. Debugging a media application in a build where the media does not run is
 # not debugging it.
 #
-# Only the crates that touch pixels and samples are optimised, so app logic, the Tauri
-# command layer, and everything worth stepping through keep full debug behaviour.
+# Only the crates that touch pixels and samples are optimised, so app logic, the UI
+# layer, and everything worth stepping through keep full debug behaviour.
 [profile.dev.package.elementium-codec]
 opt-level = 3
 
