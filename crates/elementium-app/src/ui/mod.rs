@@ -63,7 +63,6 @@ use focus_ring::FocusRingViewPlugin;
 use invite::InvitePlugin;
 use media::MediaPlugin;
 use panel_pointer::PanelPointerPlugin;
-use participants::ParticipantsViewPlugin;
 use passphrase::{PassphrasePlugin, PassphraseViewPlugin};
 use recovery::{RecoveryPlugin, RecoveryViewPlugin};
 use reply::ReplyPlugin;
@@ -150,7 +149,6 @@ impl Plugin for ChatViewPlugin {
                 EmojiPickerViewPlugin,
             ),
             CallBarViewPlugin,
-            ParticipantsViewPlugin,
             (StageAvatarsViewPlugin, StageChromeViewPlugin),
             PanelPointerPlugin,
         ));

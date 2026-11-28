@@ -26,9 +26,9 @@ use crate::client_bridge::RoomsState;
 use crate::ui::call_bar::view_model;
 use crate::ui::fit::PlacedChat;
 use crate::ui::layout;
-use crate::ui::panel::{
-    Panel, PanelLook, PanelQuad, PanelSurface, ensure_scene_camera, spawn_panel_with,
-};
+use crate::ui::fit::{FitChat, FitInFront};
+use crate::ui::layout::ChatPanel;
+use crate::ui::panel::{Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with};
 use crate::ui::participants::{ChipAction, chip_request};
 use crate::ui::stage_avatars::{AVATAR_CARD_RADIUS, TILE_ASPECT};
 use crate::ui::style::{ACCENT, LINE_2, LIVE, TEXT, TEXT_3, text_font};
@@ -42,21 +42,20 @@ use crate::ui::tile_menu::{
 const BEFORE_VIDEO: f32 = 0.001;
 /// A video quad has square corners, so its edge does too, near enough.
 const VIDEO_RADIUS: f32 = 4.0;
-// The stage image is drawn at about half its pixel size in the current call layout, so these
-// are about twice what they look.
-const PILL_HEIGHT: f32 = 46.0;
-const PILL_INSET: f32 = 18.0;
-const PILL_FONT: f32 = 24.0;
-const PILL_DOT: f32 = 11.0;
-const SPEAKING_EDGE: f32 = 4.0;
-const MENU_WIDTH: f32 = 470.0;
-const MENU_ROW: f32 = 56.0;
-const MENU_PADDING: f32 = 10.0;
-const MENU_RADIUS: f32 = 16.0;
-const MENU_FONT: f32 = 24.0;
+// The stage image has a pixel for each window pixel it covers.
+const PILL_HEIGHT: f32 = 28.0;
+const PILL_INSET: f32 = 10.0;
+const PILL_FONT: f32 = 13.5;
+const PILL_DOT: f32 = 7.0;
+const SPEAKING_EDGE: f32 = 3.0;
+const MENU_WIDTH: f32 = 290.0;
+const MENU_ROW: f32 = 36.0;
+const MENU_PADDING: f32 = 6.0;
+const MENU_RADIUS: f32 = 10.0;
+const MENU_FONT: f32 = 13.5;
 /// The glow round a speaker's tile: rings outside the edge, each wider and fainter. A box
 /// shadow would also fill under the tile and tint the picture.
-const GLOW_RINGS: [(f32, f32); 3] = [(5.0, 0.40), (10.0, 0.18), (16.0, 0.07)];
+const GLOW_RINGS: [(f32, f32); 3] = [(3.0, 0.40), (6.0, 0.18), (10.0, 0.07)];
 
 /// What one tile shows: whose it is, the pill's words, and where it is on the stage image.
 #[derive(Debug, Clone, PartialEq)]
@@ -94,11 +93,11 @@ pub fn display_name<S: BuildHasher>(user: &str, names: &HashMap<String, String, 
 /// [`TILE_ASPECT`], as the stage and the avatar cards place them.
 #[must_use]
 pub fn tile_chrome<S: BuildHasher>(
+    stage: &PanelSpec,
     slots: &StageSlots,
     videos: &[ShownVideo],
     names: &HashMap<String, String, S>,
 ) -> Vec<TileChrome> {
-    let stage = layout::STAGE;
     let grid = cells(slots.0.len(), stage.world);
     slots
         .0
@@ -150,11 +149,6 @@ pub fn call_names(rooms: &RoomsState) -> HashMap<String, String> {
 #[derive(Component)]
 struct ChromeQuad;
 
-type ChromeQuadPlace = (
-    &'static mut Transform,
-    &'static mut Visibility,
-    &'static mut PanelSurface,
-);
 
 /// The node the chrome is rebuilt into.
 #[derive(Component)]
@@ -192,7 +186,7 @@ impl Plugin for StageChromeViewPlugin {
                     light_speakers.after(rebuild_chrome),
                     show_menu,
                     close_menu_out_of_a_call,
-                    place_and_show,
+                    show_in_a_call,
                 ),
             );
     }
@@ -215,7 +209,12 @@ fn spawn_view(
     );
     commands
         .entity(quad)
-        .insert((ChromeQuad, Visibility::Hidden));
+        .insert((
+            ChromeQuad,
+            FitChat(ChatPanel::Stage),
+            FitInFront(BEFORE_VIDEO),
+            Visibility::Hidden,
+        ));
     commands
         .spawn((
             Node {
@@ -322,8 +321,8 @@ fn spawn_tile(root: &mut ChildSpawnerCommands, chrome: &TileChrome) {
                 bottom: px(PILL_INSET),
                 height: px(PILL_HEIGHT),
                 max_width: px(2.0f32.mul_add(-PILL_INSET, size.x).max(0.0)),
-                padding: UiRect::horizontal(px(16)),
-                column_gap: px(11),
+                padding: UiRect::horizontal(px(10)),
+                column_gap: px(7),
                 align_items: AlignItems::Center,
                 border_radius: BorderRadius::all(px(PILL_HEIGHT / 2.0)),
                 overflow: Overflow::clip(),
@@ -361,7 +360,7 @@ fn rebuild_chrome(
     slots: Res<StageSlots>,
     members: Res<CallMembers>,
     rooms: Res<RoomsState>,
-    (images, tiles): (Res<Assets<Image>>, Query<&VideoTile>),
+    (images, tiles, placed): (Res<Assets<Image>>, Query<&VideoTile>, Res<PlacedChat>),
     root: Single<Entity, With<ChromeRoot>>,
     mut shown: Local<Vec<TileChrome>>,
 ) {
@@ -387,7 +386,7 @@ fn rebuild_chrome(
             })
         })
         .collect();
-    let wanted = tile_chrome(&slots, &videos, &call_names(&rooms));
+    let wanted = tile_chrome(&placed.0.stage, &slots, &videos, &call_names(&rooms));
     if *shown == wanted {
         return;
     }
@@ -465,6 +464,7 @@ fn show_menu(
     remote: Res<RemoteMedia>,
     muted: Res<MutedForMe>,
     rooms: Res<RoomsState>,
+    placed: Res<PlacedChat>,
     root: Single<Entity, With<MenuRoot>>,
 ) {
     if !menu.is_changed() && !remote.is_changed() && !muted.is_changed() {
@@ -488,7 +488,7 @@ fn show_menu(
     .map(|_| MENU_ROW)
     .sum::<f32>();
     let size = Vec2::new(MENU_WIDTH, MENU_PADDING.mul_add(2.0, rows));
-    let at = clamp_menu(open.at, size, layout::STAGE.pixels.as_vec2());
+    let at = clamp_menu(open.at, size, placed.0.stage.pixels.as_vec2());
     let user = open.user.clone();
     commands.entity(*root).with_children(|root| {
         root.spawn((
@@ -508,9 +508,9 @@ fn show_menu(
             BoxShadow::new(
                 Color::srgba(0.0, 0.0, 0.0, 0.5),
                 px(0),
-                px(12),
+                px(8),
                 px(0),
-                px(40),
+                px(24),
             ),
         ))
         .observe(|mut click: On<PointerClick>| click.propagate(false))
@@ -519,12 +519,12 @@ fn show_menu(
                 Node {
                     height: px(MENU_ROW),
                     align_items: AlignItems::Center,
-                    padding: UiRect::horizontal(px(12)),
+                    padding: UiRect::horizontal(px(8)),
                     ..default()
                 },
                 children![(
                     Text::new(name),
-                    text_font(MENU_FONT - 2.0, FontWeight::SEMIBOLD),
+                    text_font(MENU_FONT - 1.5, FontWeight::SEMIBOLD),
                     TextColor(TEXT_3),
                     TextLayout::no_wrap(),
                 )],
@@ -558,9 +558,9 @@ fn menu_row<'a>(
         Node {
             height: px(MENU_ROW),
             align_items: AlignItems::Center,
-            column_gap: px(16),
-            padding: UiRect::horizontal(px(12)),
-            border_radius: BorderRadius::all(px(10)),
+            column_gap: px(10),
+            padding: UiRect::horizontal(px(8)),
+            border_radius: BorderRadius::all(px(6)),
             ..default()
         },
         BackgroundColor(Color::NONE),
@@ -585,22 +585,22 @@ fn menu_row<'a>(
 fn toggle(on: bool) -> impl Bundle {
     (
         Node {
-            width: px(52),
-            height: px(30),
-            padding: UiRect::all(px(4)),
+            width: px(34),
+            height: px(20),
+            padding: UiRect::all(px(3)),
             justify_content: if on {
                 JustifyContent::FlexEnd
             } else {
                 JustifyContent::FlexStart
             },
-            border_radius: BorderRadius::all(px(15)),
+            border_radius: BorderRadius::all(px(10)),
             ..default()
         },
         BackgroundColor(if on { ACCENT } else { LINE_2 }),
         children![(
             Node {
-                width: px(22),
-                height: px(22),
+                width: px(14),
+                height: px(14),
                 border_radius: BorderRadius::all(percent(50)),
                 ..default()
             },
@@ -621,7 +621,7 @@ enum VolumeOf {
 fn volume_bar(row: &mut ChildSpawnerCommands, percent: u16, user: &str, of: VolumeOf) {
     let lit = lit_steps(percent);
     row.spawn(Node {
-        column_gap: px(3),
+        column_gap: px(2),
         align_items: AlignItems::Center,
         ..default()
     })
@@ -630,16 +630,16 @@ fn volume_bar(row: &mut ChildSpawnerCommands, percent: u16, user: &str, of: Volu
             let user = user.to_owned();
             bar.spawn((
                 Node {
-                    width: px(18),
-                    height: px(26),
-                    padding: UiRect::vertical(px(8)),
+                    width: px(11),
+                    height: px(18),
+                    padding: UiRect::vertical(px(5)),
                     ..default()
                 },
                 children![(
                     Node {
                         width: percent_of_parent(),
                         height: percent_of_parent(),
-                        border_radius: BorderRadius::all(px(3)),
+                        border_radius: BorderRadius::all(px(2)),
                         ..default()
                     },
                     BackgroundColor(if step < lit { ACCENT } else { LINE_2 }),
@@ -664,10 +664,10 @@ fn volume_bar(row: &mut ChildSpawnerCommands, percent: u16, user: &str, of: Volu
     });
     row.spawn((
         Text::new(format!("{percent}%")),
-        text_font(MENU_FONT - 4.0, FontWeight::NORMAL),
+        text_font(MENU_FONT - 1.5, FontWeight::NORMAL),
         TextColor(TEXT_3),
         Node {
-            width: px(64),
+            width: px(40),
             ..default()
         },
     ));
@@ -694,39 +694,22 @@ fn watch_clicked(
     }
 }
 
-/// Keeps the quad on the stage as the chat is fitted, and shows it only in a call.
+/// Shows the quad only in a call. [`FitChat`] keeps it on the stage.
 // Bevy systems take their parameters by value.
-#[allow(
-    clippy::needless_pass_by_value,
-    clippy::arithmetic_side_effects,
-    reason = "f32 geometry has no overflow to guard"
-)]
-fn place_and_show(
+#[allow(clippy::needless_pass_by_value)]
+fn show_in_a_call(
     call: Res<CallStatus>,
     controls: Res<ControlsStatus>,
     slots: Res<StageSlots>,
-    placed: Res<PlacedChat>,
-    mut quads: Query<ChromeQuadPlace, (With<ChromeQuad>, With<PanelQuad>)>,
+    mut quads: Query<&mut Visibility, (With<ChromeQuad>, With<PanelQuad>)>,
 ) {
-    let chat = placed.0;
-    let mut wanted = layout::fitted(&chat.stage, chat.scale);
-    wanted.translation.z += BEFORE_VIDEO;
     let shown = if view_model(&call, &controls).is_some() && !slots.0.is_empty() {
         Visibility::Inherited
     } else {
         Visibility::Hidden
     };
-    for (mut transform, mut visibility, mut surface) in &mut quads {
-        if *transform != wanted {
-            *transform = wanted;
-        }
-        // The pointer finds the quad by its surface, so the surface moves with it.
-        if surface.spec.transform != wanted {
-            surface.spec.transform = wanted;
-        }
-        if *visibility != shown {
-            *visibility = shown;
-        }
+    for mut visibility in &mut quads {
+        visibility.set_if_neq(shown);
     }
 }
 
@@ -764,7 +747,7 @@ mod tests {
             video("cam", "@a:x", TrackKind::Camera, 16.0 / 9.0),
             video("screen", "@a:x", TrackKind::Screen, 4.0 / 3.0),
         ];
-        let chrome = tile_chrome(&slots, &videos, &HashMap::new());
+        let chrome = tile_chrome(&layout::STAGE, &slots, &videos, &HashMap::new());
         let labels: Vec<&str> = chrome.iter().map(|c| c.label.as_str()).collect();
         assert_eq!(labels, ["a", "a \u{b7} screen", "b"]);
         assert_eq!(
@@ -784,7 +767,7 @@ mod tests {
     #[test]
     fn a_video_with_no_tile_yet_gets_no_chrome() {
         let slots = StageSlots(vec![StageSlot::Video(TrackId("cam".to_owned()))]);
-        assert!(tile_chrome(&slots, &[], &HashMap::new()).is_empty());
+        assert!(tile_chrome(&layout::STAGE, &slots, &[], &HashMap::new()).is_empty());
     }
 
     #[test]

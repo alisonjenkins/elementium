@@ -20,7 +20,11 @@ use crate::ui::avatars::picture_layer;
 use crate::ui::call_bar::view_model;
 use crate::ui::fit::PlacedChat;
 use crate::ui::layout;
-use crate::ui::panel::{Panel, PanelLook, PanelQuad, ensure_scene_camera, spawn_panel_with};
+use crate::ui::fit::{FitChat, FitInFront};
+use crate::ui::layout::ChatPanel;
+use crate::ui::panel::{
+    Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
+};
 use crate::ui::stage_chrome::display_name;
 use crate::ui::style::{CARD_BACKGROUND, avatar_color, initial, rounded};
 
@@ -30,7 +34,7 @@ pub const TILE_ASPECT: f32 = 16.0 / 9.0;
 /// test, too little to see.
 const BEHIND_VIDEO: f32 = 0.001;
 /// The cards' corner radius; the tile chrome's edge follows it.
-pub const AVATAR_CARD_RADIUS: f32 = 14.0;
+pub const AVATAR_CARD_RADIUS: f32 = 10.0;
 /// The avatar circle's diameter as a share of the card's shorter side.
 const AVATAR_SHARE: f32 = 0.42;
 
@@ -44,8 +48,7 @@ pub struct AvatarCard {
 
 /// The avatar cards for these stage cells, each the size of a video tile in its cell.
 #[must_use]
-pub fn avatar_cards(slots: &StageSlots) -> Vec<AvatarCard> {
-    let stage = layout::STAGE;
+pub fn avatar_cards(stage: &PanelSpec, slots: &StageSlots) -> Vec<AvatarCard> {
     let grid = cells(slots.0.len(), stage.world);
     slots
         .avatars()
@@ -63,7 +66,6 @@ pub fn avatar_cards(slots: &StageSlots) -> Vec<AvatarCard> {
 #[derive(Component)]
 struct AvatarQuad;
 
-type AvatarQuadPlace = (&'static mut Transform, &'static mut Visibility);
 
 /// The node the cards are rebuilt into.
 #[derive(Component)]
@@ -79,7 +81,7 @@ impl Plugin for StageAvatarsViewPlugin {
             .init_resource::<RoomsState>()
             .init_resource::<PlacedChat>()
             .add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
-            .add_systems(Update, (show_cards, place_and_show));
+            .add_systems(Update, (show_cards, show_in_a_call));
     }
 }
 
@@ -108,7 +110,12 @@ fn spawn_view(
     );
     commands
         .entity(quad)
-        .insert((AvatarQuad, Visibility::Hidden));
+        .insert((
+            AvatarQuad,
+            FitChat(ChatPanel::Stage),
+            FitInFront(-BEHIND_VIDEO),
+            Visibility::Hidden,
+        ));
     commands.spawn((
         Node {
             width: percent(100),
@@ -172,9 +179,10 @@ fn show_cards(
     mut commands: Commands,
     slots: Res<StageSlots>,
     rooms: Res<RoomsState>,
+    placed: Res<PlacedChat>,
     root: Single<Entity, With<AvatarCards>>,
 ) {
-    if !slots.is_changed() && !rooms.is_changed() {
+    if !slots.is_changed() && !rooms.is_changed() && !placed.is_changed() {
         return;
     }
     let pictures: HashMap<&str, &Media> = rooms
@@ -183,7 +191,7 @@ fn show_cards(
         .flat_map(|room| &room.call)
         .filter_map(|member| Some((member.user_id.as_str(), member.avatar.as_ref()?)))
         .collect();
-    let cards = avatar_cards(&slots);
+    let cards = avatar_cards(&placed.0.stage, &slots);
     tracing::debug!(count = cards.len(), "avatar tiles rebuilt");
     commands.entity(*root).despawn_children();
     commands.entity(*root).with_children(|root| {
@@ -193,36 +201,23 @@ fn show_cards(
     });
 }
 
-/// Keeps the quad on the stage as the chat is fitted, and shows it only in a call that has
-/// someone without a camera.
+/// Shows the quad only in a call that has someone without a camera. [`FitChat`] keeps it on
+/// the stage.
 // Bevy systems take their parameters by value.
-#[allow(
-    clippy::needless_pass_by_value,
-    clippy::arithmetic_side_effects,
-    reason = "f32 geometry has no overflow to guard"
-)]
-fn place_and_show(
+#[allow(clippy::needless_pass_by_value)]
+fn show_in_a_call(
     call: Res<CallStatus>,
     controls: Res<ControlsStatus>,
     slots: Res<StageSlots>,
-    placed: Res<PlacedChat>,
-    mut quads: Query<AvatarQuadPlace, (With<AvatarQuad>, With<PanelQuad>)>,
+    mut quads: Query<&mut Visibility, (With<AvatarQuad>, With<PanelQuad>)>,
 ) {
-    let chat = placed.0;
-    let mut wanted = layout::fitted(&chat.stage, chat.scale);
-    wanted.translation.z -= BEHIND_VIDEO;
     let shown = if view_model(&call, &controls).is_some() && slots.avatars().next().is_some() {
         Visibility::Inherited
     } else {
         Visibility::Hidden
     };
-    for (mut transform, mut visibility) in &mut quads {
-        if *transform != wanted {
-            *transform = wanted;
-        }
-        if *visibility != shown {
-            *visibility = shown;
-        }
+    for mut visibility in &mut quads {
+        visibility.set_if_neq(shown);
     }
 }
 
@@ -241,12 +236,12 @@ mod tests {
     #[test]
     fn no_avatars_no_cards() {
         let slots = StageSlots(vec![StageSlot::Video(TrackId("cam".to_owned()))]);
-        assert!(avatar_cards(&slots).is_empty());
+        assert!(avatar_cards(&layout::STAGE, &slots).is_empty());
     }
 
     #[test]
     fn a_lone_avatar_fills_the_stage_at_video_shape() {
-        let cards = avatar_cards(&StageSlots(vec![avatar("@a:x")]));
+        let cards = avatar_cards(&layout::STAGE, &StageSlots(vec![avatar("@a:x")]));
         assert_eq!(cards.len(), 1);
         let size = cards[0].rect.size();
         assert!((size.x / size.y - TILE_ASPECT).abs() < 1e-3, "{size:?}");
@@ -263,7 +258,7 @@ mod tests {
             avatar("@a:x"),
             avatar("@b:x"),
         ]);
-        let cards = avatar_cards(&slots);
+        let cards = avatar_cards(&layout::STAGE, &slots);
         assert_eq!(
             cards.iter().map(|c| c.user.as_str()).collect::<Vec<_>>(),
             ["@a:x", "@b:x"]

@@ -3,10 +3,10 @@
 //! Each quad marked [`FitToView`] is scaled about the view centre by
 //! [`layout::fit_scale`] for the window's aspect, so the logo and the panel under it shrink
 //! together in a narrow window and stay at full size in a wide one. Each quad marked
-//! [`FitChat`] goes where [`layout::chat_layout`] puts it: side by side in a wide window,
-//! stacked in a tall one, with the call's panels following them. While a call is held the
-//! call's panels join the group being fitted. [`PlacedChat`] says where the panels went, for
-//! what is placed by hand, such as the video tiles. A headset has no primary window, so there
+//! [`FitChat`] floats where [`layout::islands`] puts it, filling the window, or while a call is
+//! held where [`layout::call_islands`] does. Its image is resized to the pixels it covers.
+//! [`PlacedChat`] says where the panels went, for what is placed by hand, such as the video
+//! tiles. A headset has no primary window, so there
 //! the quads keep their place in the world.
 //!
 //! The pointer finds a panel by its [`PanelSurface`], so that moves with the quad.
@@ -29,6 +29,13 @@ pub struct FitToView(pub PanelSpec);
 /// Place this quad as the given chat panel, for the window's shape.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct FitChat(pub ChatPanel);
+
+/// Place this [`FitChat`] quad this far nearer the camera than its panel, in world units.
+///
+/// A hair is enough for overlays on the stage to win the depth test against the video tiles
+/// without looking any larger. Negative puts it behind.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct FitInFront(pub f32);
 
 /// Where the chat and call panels were last placed; at design size until a window says
 /// otherwise.
@@ -182,6 +189,14 @@ fn refresh_resized_materials(
     }
 }
 
+type FittedQuad = (
+    Entity,
+    &'static FitChat,
+    Option<&'static FitInFront>,
+    &'static mut Transform,
+    Option<&'static mut PanelSurface>,
+);
+
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 fn fit_chat_to_window(
@@ -191,28 +206,28 @@ fn fit_chat_to_window(
     controls: Option<Res<ControlsStatus>>,
     mut placed: ResMut<PlacedChat>,
     mut images: Option<ResMut<Assets<Image>>>,
-    mut quads: Query<(Entity, &FitChat, &mut Transform, Option<&mut PanelSurface>)>,
+    mut quads: Query<FittedQuad>,
 ) {
     let Some(size) = window_size(window) else {
         return;
     };
-    let aspect = size.x / size.y;
     let in_call = call
         .zip(controls)
         .is_some_and(|(call, controls)| view_model(&call, &controls).is_some());
-    // The call keeps its own layout, sized to the design; out of a call the chat floats to fill
-    // the window.
     let chat = if in_call {
-        layout::chat_layout_in_call(aspect, true)
+        layout::call_islands(size)
     } else {
         layout::islands(size)
     };
     if placed.0 != chat {
         placed.0 = chat;
     }
-    for (entity, fit, transform, surface) in &mut quads {
+    for (entity, fit, in_front, transform, surface) in &mut quads {
         let spec = chat.spec(fit.0);
-        let wanted = stretched(fit.0, &spec, chat.scale);
+        let mut wanted = stretched(fit.0, &spec, chat.scale);
+        if let Some(FitInFront(nearer)) = in_front {
+            wanted.translation.z += nearer;
+        }
         let mut surface = surface;
         if let Some(surface) = surface.as_mut()
             && surface.spec.pixels != spec.pixels
@@ -225,7 +240,7 @@ fn fit_chat_to_window(
             commands.entity(entity).insert(RefreshMaterial(2));
         }
         if place(transform, surface, wanted) {
-            debug!(scale = chat.scale, aspect, panel = ?fit.0, "fitting chat quad");
+            debug!(scale = chat.scale, ?size, panel = ?fit.0, "fitting chat quad");
         }
     }
 }

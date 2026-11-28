@@ -1,5 +1,5 @@
-//! The view: draws the call bar on a texture-backed quad, as a glass pill of rounded buttons
-//! over the scene. Needs the render plugins.
+//! The view: draws the stage card on a texture-backed quad, a glass island the call's tiles are
+//! drawn over, with the call's controls in a pill at its foot. Needs the render plugins.
 
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, UiGlobalTransform, UiTargetCamera};
@@ -27,13 +27,14 @@ use crate::ui::style::{MUTED_TEXT, SECONDARY_BUTTON, card, rounded};
 
 const PANEL: PanelSpec = layout::CALL_BAR;
 
-// 20 px labels with 14 px shortcuts let six buttons fit the 1280 px bar.
-const BUTTON_FONT: f32 = 20.0;
-const SHORTCUT_FONT: f32 = 14.0;
-const LINE_FONT: f32 = 18.0;
-/// Half the bar's height, so its ends are round.
-const BAR_RADIUS: f32 = 56.0;
-const BUTTON_RADIUS: f32 = 22.0;
+const BUTTON_FONT: f32 = 14.0;
+const SHORTCUT_FONT: f32 = 10.5;
+const LINE_FONT: f32 = 12.0;
+/// The pill's ends are round.
+const BAR_RADIUS: f32 = 26.0;
+const BUTTON_RADIUS: f32 = 16.0;
+/// The pill's distance from the card's foot.
+const BAR_FOOT: f32 = 12.0;
 const OFF: Color = SECONDARY_BUTTON;
 /// A lit control: a green frost, so on and off read apart at a glance.
 const ON: Color = Color::srgba(0.2, 0.78, 0.55, 0.38);
@@ -114,26 +115,26 @@ fn spawn_view(
     commands
         .entity(quad)
         .insert((CallBarQuad, FitChat(ChatPanel::CallBar), Visibility::Hidden));
-    // The pill hugs its buttons, centred in a clear image, so a narrow window's column is not
-    // outgrown by an empty stretch of bar.
+    // The card fills the image; the stage's tiles are drawn over its top, and the pill hugs
+    // its buttons at its foot.
+    let (frame, frame_fill, frame_edge) = card(Node {
+        width: percent(100),
+        height: percent(100),
+        flex_direction: FlexDirection::Column,
+        justify_content: JustifyContent::FlexEnd,
+        align_items: AlignItems::Center,
+        padding: UiRect::bottom(px(BAR_FOOT)),
+        ..default()
+    });
     let frame = commands
-        .spawn((
-            Node {
-                width: percent(100),
-                height: percent(100),
-                justify_content: JustifyContent::Center,
-                ..default()
-            },
-            UiTargetCamera(ui_camera),
-        ))
+        .spawn((frame, frame_fill, frame_edge, UiTargetCamera(ui_camera)))
         .id();
     let (bar, fill, edge) = card(Node {
         max_width: percent(100),
-        height: percent(100),
         flex_direction: FlexDirection::Column,
         justify_content: JustifyContent::Center,
         align_items: AlignItems::Center,
-        padding: UiRect::axes(px(24), px(8)),
+        padding: UiRect::axes(px(10), px(8)),
         row_gap: px(4),
         ..default()
     });
@@ -151,7 +152,7 @@ fn spawn_view(
     let buttons = commands
         .spawn((
             Node {
-                column_gap: px(10),
+                column_gap: px(8),
                 align_items: AlignItems::Center,
                 ..default()
             },
@@ -162,8 +163,8 @@ fn spawn_view(
         let mut button = commands.spawn((
             rounded(
                 Node {
-                    padding: UiRect::axes(px(16), px(7)),
-                    column_gap: px(8),
+                    padding: UiRect::axes(px(12), px(6)),
+                    column_gap: px(6),
                     align_items: AlignItems::Baseline,
                     display: Display::None,
                     ..default()

@@ -215,10 +215,6 @@ name = "call_stage"
 required-features = ["fake"]
 
 [[test]]
-name = "ui_participants"
-required-features = ["fake"]
-
-[[test]]
 name = "ui_sync_banner"
 required-features = ["fake"]
 

@@ -14,7 +14,6 @@ use super::{
     Attachment, ThreadLink, TimelineRow, TimelineView, format_size, heading, image_box, note,
     starts_group,
 };
-use crate::call::controls::ControlsStatus;
 use crate::call::presence::CallPresence;
 use crate::call::{CallJoinRequested, CallStatus};
 use crate::client_bridge::{
@@ -24,7 +23,7 @@ use crate::client_bridge::{
 };
 use crate::ui::attach::OpenAttachRequested;
 use crate::ui::avatars::{AvatarImage, picture_layer};
-use crate::ui::call_bar::{back_to_call_request, join_label, join_request, view_model};
+use crate::ui::call_bar::{back_to_call_request, join_label, join_request};
 use crate::ui::composer::{
     self, ComposerInput, ComposerPlaceholder, composer_notice, placeholder, thread_placeholder,
 };
@@ -32,7 +31,7 @@ use crate::ui::delete::DeleteRequested;
 use crate::ui::edit::{CancelEdit, EditDraft, EditRequested};
 use crate::ui::emoji_picker::OpenEmojiPickerRequested;
 use crate::ui::files::{FileNotice, SaveFileRequested};
-use crate::ui::fit::{FitChat, PlacedChat};
+use crate::ui::fit::FitChat;
 use crate::ui::focus::{FocusStop, UiFocus};
 use crate::ui::focus_ring::{focus_on, ring};
 use crate::ui::layout::{self, ChatPanel};
@@ -161,7 +160,6 @@ impl Plugin for TimelineViewPlugin {
                     show_send_notice,
                     show_diagnostics_status,
                     show_only_with_a_room,
-                    clear_the_call_card,
                     show_header_call_button,
                     join_from_the_header,
                     show_composer_placeholder,
@@ -1266,35 +1264,6 @@ fn spawn_day_divider(rows: &mut ChildSpawnerCommands, day: &str) {
         ));
         divider.spawn(rule());
     });
-}
-
-/// While a call is held its participants card sits over the top of the timeline, so the
-/// contents start below it.
-// Bevy systems take their parameters by value.
-#[allow(
-    clippy::needless_pass_by_value,
-    clippy::arithmetic_side_effects,
-    reason = "f32 layout has no overflow to guard"
-)]
-fn clear_the_call_card(
-    call: Res<CallStatus>,
-    controls: Res<ControlsStatus>,
-    placed: Option<Res<PlacedChat>>,
-    mut root: Single<&mut Node, With<TimelineRoot>>,
-) {
-    let hidden = if view_model(&call, &controls).is_some() {
-        let chat = placed.map_or_else(layout::ChatLayout::design, |placed| placed.0);
-        // Both specs are at full size; scaling them alike leaves the share covered unchanged.
-        layout::covered_from_top(&chat.timeline, &chat.participants)
-            * f32::from(u16::try_from(PANEL.pixels.y).unwrap_or(u16::MAX))
-    } else {
-        0.0
-    };
-    // The header sits flush with the card's top out of a call.
-    let wanted = px(hidden);
-    if root.padding.top != wanted {
-        root.padding.top = wanted;
-    }
 }
 
 /// The rows node is spawned inside `children!`, where it cannot be given an observer.
