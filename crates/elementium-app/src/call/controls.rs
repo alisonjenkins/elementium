@@ -26,6 +26,7 @@ use elementium_platform::call_media::{CallMediaBackend, MediaWriter, TrackKind, 
 use elementium_platform::capture::{AudioFrameSink, CaptureHandle, VideoFrameSink};
 use elementium_platform::devices::{AudioDeviceError, AudioDevices, CameraBackend, CameraError};
 use elementium_platform::{AudioScope, ScreenCaptureBackend, ShareAudioBackend};
+use elementium_types::MediaDevice;
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
@@ -46,6 +47,9 @@ pub enum CallControlRequest {
     ChangeMicrophone(Option<String>),
     /// `None` is the system default camera.
     ChangeCamera(Option<String>),
+    /// Look up the microphones and cameras to pick from, into [`ControlsStatus::microphones`]
+    /// and [`ControlsStatus::cameras`].
+    ListDevices,
     /// Ask the platform for a monitor or window and share it, with its audio when it has any.
     StartScreenShare,
     StopScreenShare,
@@ -87,6 +91,10 @@ pub struct ControlsStatus {
     pub screen_audio_choices: Vec<AudioScope>,
     pub microphone_device: Option<String>,
     pub camera_device: Option<String>,
+    /// The microphones found by the last [`CallControlRequest::ListDevices`].
+    pub microphones: Vec<MediaDevice>,
+    /// The cameras found by the last [`CallControlRequest::ListDevices`].
+    pub cameras: Vec<MediaDevice>,
 }
 
 /// Registers the request message and the status resource. The system that applies requests
@@ -193,6 +201,8 @@ pub struct CallControls<A, C> {
     indicator: ShareIndicatorState,
     screen_error: Option<String>,
     share_audio_choices: Vec<AudioScope>,
+    microphones: Vec<MediaDevice>,
+    cameras: Vec<MediaDevice>,
 }
 
 impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
@@ -218,6 +228,8 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             indicator: ShareIndicatorState::default(),
             screen_error: None,
             share_audio_choices: Vec::new(),
+            microphones: Vec::new(),
+            cameras: Vec::new(),
         }
     }
 
@@ -488,7 +500,27 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             },
             microphone_device: self.microphone.device.clone(),
             camera_device: self.camera_source.device.clone(),
+            microphones: self.microphones.clone(),
+            cameras: self.cameras.clone(),
         }
+    }
+
+    /// Looks up the microphones and cameras. A kind the platform will not list is left empty
+    /// and logged; nothing that is capturing changes.
+    pub async fn list_devices(&mut self) {
+        self.microphones = self.audio.list_inputs().await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "listing microphones failed");
+            Vec::new()
+        });
+        self.cameras = self.camera.list().await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "listing cameras failed");
+            Vec::new()
+        });
+        tracing::info!(
+            microphones = self.microphones.len(),
+            cameras = self.cameras.len(),
+            "devices listed"
+        );
     }
 
     /// Starts capture for every local track the session published on join, so what is sent
@@ -669,6 +701,10 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
                 self.change_microphone(session, device).await
             }
             CallControlRequest::ChangeCamera(device) => self.change_camera(session, device).await,
+            CallControlRequest::ListDevices => {
+                self.list_devices().await;
+                Ok(())
+            }
             CallControlRequest::StartScreenShare => {
                 let started = self.start_screen_share(session).await;
                 self.screen_error = started.as_ref().err().map(error_chain);

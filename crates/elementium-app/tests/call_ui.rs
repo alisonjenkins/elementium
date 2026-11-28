@@ -553,3 +553,35 @@ fn leaving_twice_reports_the_second_as_an_error_and_keeps_devices_released() {
     ));
     assert_eq!((rig.log.mic_live(), rig.log.camera_live()), (0, 0));
 }
+
+fn ids(devices: &[MediaDevice]) -> Vec<&str> {
+    devices.iter().map(|device| device.id.as_str()).collect()
+}
+
+#[test]
+fn listing_devices_shows_the_microphones_and_cameras_to_pick_from() {
+    let (mut app, _rig) = joined_call();
+    assert!(
+        status(&app).microphones.is_empty(),
+        "not listed until asked"
+    );
+
+    send(&mut app, CallControlRequest::ListDevices);
+
+    assert_eq!(ids(&status(&app).microphones), ["fake-mic"]);
+    assert_eq!(ids(&status(&app).cameras), ["fake-cam"]);
+    assert!(harness(&app).errors.is_empty());
+}
+
+#[test]
+fn a_list_that_is_refused_leaves_only_that_kind_empty_and_the_call_up() {
+    let (mut app, rig) = joined_call();
+    rig.audio.list.set(AudioDeviceError::PermissionDenied);
+
+    send(&mut app, CallControlRequest::ListDevices);
+
+    assert!(status(&app).microphones.is_empty());
+    assert_eq!(ids(&status(&app).cameras), ["fake-cam"]);
+    assert!(status(&app).microphone_live, "the running capture is kept");
+    assert_eq!(harness(&app).session.state(), &CallState::Connected);
+}
