@@ -258,6 +258,9 @@ pub struct PipewireAudioSource {
     /// `pipewire.sec.pid` of the client that owns the node. `None` for `pipewire-pulse`
     /// clients: there the client is the pulse daemon, not the application.
     pub client_pid: Option<u32>,
+    /// A virtual node (`node.virtual`) or one half of a filter (`node.link-group`), such as an
+    /// effect chain's output stream. It carries other nodes' audio, our own playback included.
+    pub virtual_output: bool,
 }
 
 /// Which relationship a `PipeWire` audio node has to the graph.
@@ -521,6 +524,7 @@ fn audio_source_from_props(
         application_name: owned("application.name"),
         application_pid: get("application.process.id").and_then(|p| p.parse().ok()),
         client_pid: if via_pulse { None } else { client_sec_pid },
+        virtual_output: get("node.virtual") == Some("true") || get("node.link-group").is_some(),
     })
 }
 
@@ -649,6 +653,22 @@ mod audio_props_tests {
         g.insert("object.serial".to_owned(), "nope".to_owned());
         let s = audio_source_from_props(9, &g, None, None).unwrap();
         assert_eq!(s.serial, 0);
+    }
+
+    #[test]
+    fn an_application_stream_is_not_a_virtual_output() {
+        let s = audio_source_from_props(9, &stream_global(), None, None).unwrap();
+        assert!(!s.virtual_output);
+    }
+
+    #[test]
+    fn a_virtual_node_or_a_filter_half_is_a_virtual_output() {
+        let mut g = stream_global();
+        g.insert("node.virtual".to_owned(), "true".to_owned());
+        assert!(audio_source_from_props(9, &g, None, None).unwrap().virtual_output);
+        let mut g = stream_global();
+        g.insert("node.link-group".to_owned(), "filter-chain-1-2".to_owned());
+        assert!(audio_source_from_props(9, &g, None, None).unwrap().virtual_output);
     }
 
     #[test]
