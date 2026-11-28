@@ -3,8 +3,8 @@
 use bevy::prelude::*;
 use bevy::ui::UiTargetCamera;
 
-use super::{VerificationSelection, view_model};
-use crate::client_bridge::{AuthState, VerificationFlow};
+use super::{VerificationSelection, direct_person, view_model_with};
+use crate::client_bridge::{AuthState, RoomOpenState, RoomsState, VerificationFlow};
 use crate::ui::focus::OpenPanels;
 use crate::ui::layout;
 use crate::ui::panel::{Panel, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel};
@@ -89,13 +89,15 @@ fn spawn_view(
 fn show_text(
     flow: Res<VerificationFlow>,
     selection: Res<VerificationSelection>,
+    open: Res<RoomOpenState>,
+    rooms: Res<RoomsState>,
     mut body: Single<&mut Text, (With<BodyText>, Without<ActionsText>)>,
     mut actions: Single<&mut Text, (With<ActionsText>, Without<BodyText>)>,
 ) {
-    if !(flow.is_changed() || selection.is_changed()) {
+    if !(flow.is_changed() || selection.is_changed() || open.is_changed() || rooms.is_changed()) {
         return;
     }
-    let view = view_model(&flow);
+    let view = view_model_with(&flow, direct_person(&open, &rooms).as_ref());
     body.0 = view.lines.join("\n");
     actions.0 = view
         .actions

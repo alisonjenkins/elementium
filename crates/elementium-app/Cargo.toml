@@ -198,6 +198,10 @@ name = "ui_sync_banner"
 required-features = ["fake"]
 
 [[test]]
+name = "ui_verify_user"
+required-features = ["fake"]
+
+[[test]]
 name = "call_reconnect"
 required-features = ["fake"]
 
