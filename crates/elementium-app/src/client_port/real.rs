@@ -32,6 +32,10 @@ const SSO_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(5);
 #[cfg(not(target_arch = "wasm32"))]
 const ROOM_SYNC_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Events asked for per scroll to the top: about a screen and a half of short messages, so one
+/// request usually fills the view without a long wait.
+const HISTORY_PAGE: u16 = 30;
+
 /// Shown to the user on the homeserver's consent page.
 const CLIENT_URI: &str = "https://github.com/alisonjenkins/elementium";
 
@@ -451,6 +455,27 @@ impl ClientPort for RealPort {
                 .send_text(&body)
                 .await
                 .map_err(|error| map_timeline("Sending the message", &room_id, &error))
+        })
+    }
+
+    fn paginate_back(&self, room_id: String) -> BoxFuture<'static, Result<bool, ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let pager = inner
+                .live()
+                .as_ref()
+                .ok_or(ClientPortError::NotSignedIn)?
+                .timeline
+                .as_ref()
+                .filter(|open| open.room_id == room_id)
+                .map(|open| open.handle.pager());
+            let pager = pager.ok_or_else(|| ClientPortError::UnknownRoom {
+                room_id: room_id.clone(),
+            })?;
+            pager
+                .paginate_back(HISTORY_PAGE)
+                .await
+                .map_err(|error| map_timeline("Loading older messages", &room_id, &error))
         })
     }
 

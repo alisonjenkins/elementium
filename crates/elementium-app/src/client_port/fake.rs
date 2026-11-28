@@ -15,6 +15,10 @@ use super::{
     TimelineUpdate, VerificationCommand, VerificationUpdate,
 };
 
+/// How many older items one [`ClientPort::paginate_back`] reveals; small, so a test can page
+/// more than once without much history.
+const PAGE: u16 = 2;
+
 /// A [`ClientPort`] that drives a [`FakeClient`]. Cheap to clone; clones share state, so a
 /// test keeps one to script failures while the app holds another.
 #[derive(Clone, Debug)]
@@ -200,6 +204,29 @@ impl ClientPort for FakePort {
                 }
             }
             Ok(())
+        })
+    }
+
+    fn paginate_back(&self, room_id: String) -> BoxFuture<'static, Result<bool, ClientPortError>> {
+        let client = self.client.clone();
+        let timeline = Arc::clone(&self.timeline);
+        Box::pin(async move {
+            let page = client
+                .paginate_back(&room_id, PAGE)
+                .await
+                .map_err(|error| map_error("Loading older messages", error))?;
+            let mut open = timeline.lock().unwrap_or_else(PoisonError::into_inner);
+            if open.room_id.as_deref() == Some(room_id.as_str()) && !page.items.is_empty() {
+                let diffs = page
+                    .items
+                    .into_iter()
+                    .rev()
+                    .map(|value| ListDiff::PushFront { value })
+                    .collect();
+                open.diffs.push_back(diffs);
+            }
+            drop(open);
+            Ok(page.reached_start)
         })
     }
 

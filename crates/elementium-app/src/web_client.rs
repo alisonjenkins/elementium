@@ -167,6 +167,12 @@ impl ClientPort for WebClientPort {
         })
     }
 
+    fn paginate_back(&self, room_id: String) -> BoxFuture<'static, Result<bool, ClientPortError>> {
+        self.forward("Loading older messages", move |port| {
+            port.paginate_back(room_id)
+        })
+    }
+
     fn open_thread(
         &self,
         room_id: String,
