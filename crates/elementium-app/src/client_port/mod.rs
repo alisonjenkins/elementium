@@ -330,6 +330,17 @@ pub trait ClientPort: MaybeSend + MaybeSync {
         })
     }
 
+    /// Send a read receipt for the latest event in the open room `room_id`. Its unread counts
+    /// clear through [`Self::poll_room_list`] once the homeserver has it.
+    fn mark_read(&self, room_id: String) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        drop(room_id);
+        Box::pin(async {
+            Err(ClientPortError::Unsupported {
+                operation: "Marking a room read",
+            })
+        })
+    }
+
     /// Delete the message `event_id` in the open room `room_id`. The deleted placeholder
     /// arrives through [`Self::poll_timeline`].
     fn delete_message(
