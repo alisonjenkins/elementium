@@ -70,6 +70,8 @@ pub enum FocusStop {
     DevicePicker,
     /// The sign-out card, while it is open: Enter signs out and Escape keeps the session.
     SignOut,
+    /// The call bar's "Follow tab" button, while the bar shows it.
+    FollowTab,
 }
 
 impl FocusStop {
@@ -157,7 +159,8 @@ impl FocusStop {
             | Self::StartDmCancel
             | Self::RoomSwitcher
             | Self::DevicePicker
-            | Self::SignOut => None,
+            | Self::SignOut
+            | Self::FollowTab => None,
         }
     }
 
@@ -233,6 +236,8 @@ pub struct OpenPanels {
     pub sign_out: bool,
     /// A call has taken the room list's side of the screen, so Tab and Escape pass it by.
     pub room_list_hidden: bool,
+    /// The call bar shows its "Follow tab" button.
+    pub follow_tab: bool,
     pub gate: GateStops,
 }
 
@@ -315,6 +320,9 @@ pub fn stops_with(signed_in: bool, room_open: bool, panels: OpenPanels) -> Vec<F
         }
         if panels.recovery {
             all.push(FocusStop::Recovery);
+        }
+        if panels.follow_tab {
+            all.push(FocusStop::FollowTab);
         }
     }
     all
