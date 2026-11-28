@@ -10,8 +10,8 @@ use elementium_app::call::controls::{CallControlRequest, ControlsStatus};
 use elementium_app::call::presence::CallPresence;
 use elementium_app::call::state::{CallState, JoiningProgress, LeavingProgress};
 use elementium_app::call::{CallJoinRequested, CallStatus};
-use elementium_app::client_bridge::RoomOpenState;
-use elementium_app::client_port::OpenedRoom;
+use elementium_app::client_bridge::{AuthState, RoomOpenState};
+use elementium_app::client_port::{AccountInfo, OpenedRoom};
 use elementium_app::share::indicator::{
     AudioIndicator, ShareIndicator, ShareIndicatorState, VideoIndicator,
 };
@@ -20,7 +20,9 @@ use elementium_app::ui::call_bar::{
     JOIN_KEY, NOTICE_FOR, back_to_call_request, call_elsewhere, hit_test, join_hint, join_label,
     view_model,
 };
+use elementium_app::ui::focus::{FocusPlugin, FocusStop, UiFocus};
 use elementium_platform::AudioScope;
+use elementium_types::CorrelationId;
 
 #[derive(Resource, Default)]
 struct Sent(Vec<CallControlRequest>);
@@ -421,11 +423,11 @@ fn a_presence_reading_for_another_room_is_not_shown() {
     assert_eq!(hint(&app).as_deref(), Some("Ctrl+Shift+J to start a call"));
 }
 
-/// Five buttons 100 px wide with 10 px gaps, then the join hint on a row below.
+/// Six buttons 100 px wide with 10 px gaps, then the join hint on a row below.
 fn areas() -> CallBarHitAreas {
     let mut found: Vec<_> = CallBarAction::ALL
         .into_iter()
-        .zip([0.0, 110.0, 220.0, 330.0, 440.0])
+        .zip([0.0, 110.0, 220.0, 330.0, 440.0, 550.0])
         .map(|(action, x)| {
             (
                 CallBarTarget::Button(action),
@@ -466,6 +468,10 @@ fn the_hit_test_maps_a_point_to_its_button_and_a_gap_to_nothing() {
     );
     assert_eq!(
         at(490.0, 25.0),
+        Some(CallBarTarget::Button(CallBarAction::FollowTab))
+    );
+    assert_eq!(
+        at(600.0, 25.0),
         Some(CallBarTarget::Button(CallBarAction::Leave))
     );
     assert_eq!(at(105.0, 25.0), None, "the gap between two buttons");
@@ -509,6 +515,8 @@ fn a_click_outside_every_button_or_on_a_button_not_offered_does_nothing() {
     click(&mut app, 380.0, 25.0);
     assert_eq!(sent(&mut app), vec![], "the audio button is not offered");
     click(&mut app, 490.0, 25.0);
+    assert_eq!(sent(&mut app), vec![], "the follow button is not offered");
+    click(&mut app, 600.0, 25.0);
     assert_eq!(sent(&mut app), vec![CallControlRequest::Leave]);
 }
 
@@ -592,6 +600,7 @@ fn the_audio_button_shows_only_while_a_share_has_audio_to_choose() {
             CallBarAction::Camera,
             CallBarAction::Share,
             CallBarAction::ShareAudio,
+            CallBarAction::FollowTab,
             CallBarAction::Leave,
         ]
     );
@@ -694,4 +703,159 @@ fn ctrl_shift_j_from_another_room_opens_the_calls_room_and_joins_nothing() {
         Some("!call:example.test".to_owned())
     );
     assert_eq!(join_keys(&mut app), vec![]);
+}
+
+#[test]
+fn the_follow_button_shows_only_while_the_share_carries_one_applications_audio() {
+    let mut controls = ControlsStatus::default();
+    assert!(
+        !actions(&controls).contains(&CallBarAction::FollowTab),
+        "no share"
+    );
+
+    sharing_two_streams(&mut controls, AudioIndicator::None);
+    assert!(
+        !actions(&controls).contains(&CallBarAction::FollowTab),
+        "no audio"
+    );
+
+    sharing_two_streams(&mut controls, AudioIndicator::SystemMix);
+    assert!(
+        !actions(&controls).contains(&CallBarAction::FollowTab),
+        "the whole desktop has no tab to follow"
+    );
+
+    sharing_two_streams(&mut controls, tab_shown("Tab two", "12"));
+    assert!(actions(&controls).contains(&CallBarAction::FollowTab));
+}
+
+#[test]
+fn the_follow_button_says_whether_it_follows() {
+    let mut controls = ControlsStatus::default();
+    sharing_two_streams(&mut controls, tab_shown("Tab two", "12"));
+    assert_eq!(CallBarAction::FollowTab.label(&controls), "Follow tab");
+    assert!(!CallBarAction::FollowTab.active(&controls));
+
+    controls.follow_active_tab = true;
+    assert_eq!(CallBarAction::FollowTab.label(&controls), "Following tab");
+    assert!(CallBarAction::FollowTab.active(&controls));
+}
+
+#[test]
+fn ctrl_shift_f_turns_follow_on_then_off_as_the_controls_report() {
+    let mut app = connected();
+    set_controls(&mut app, |status| {
+        sharing_two_streams(status, tab_shown("Tab two", "12"));
+    });
+    press(&mut app, CallBarAction::FollowTab);
+    set_controls(&mut app, |status| status.follow_active_tab = true);
+    press(&mut app, CallBarAction::FollowTab);
+    assert_eq!(
+        sent(&mut app),
+        vec![
+            CallControlRequest::SetFollowActiveTab(true),
+            CallControlRequest::SetFollowActiveTab(false),
+        ]
+    );
+}
+
+#[test]
+fn ctrl_shift_f_does_nothing_while_the_button_is_not_offered() {
+    let mut app = connected();
+    press(&mut app, CallBarAction::FollowTab);
+    set_controls(&mut app, |status| {
+        sharing_two_streams(status, AudioIndicator::SystemMix);
+    });
+    press(&mut app, CallBarAction::FollowTab);
+    assert_eq!(sent(&mut app), vec![]);
+}
+
+#[test]
+fn a_click_on_the_follow_button_asks_for_what_ctrl_shift_f_asks_for() {
+    let mut app = connected();
+    *app.world_mut().resource_mut::<CallBarHitAreas>() = areas();
+    set_controls(&mut app, |status| {
+        sharing_two_streams(status, tab_shown("Tab two", "12"));
+    });
+    click(&mut app, 490.0, 25.0);
+    assert_eq!(
+        sent(&mut app),
+        vec![CallControlRequest::SetFollowActiveTab(true)]
+    );
+}
+
+/// Signed in with no room open, so the stops are the room list plus whatever the bar adds.
+fn focusable() -> App {
+    let mut app = connected();
+    app.add_plugins(FocusPlugin)
+        .init_resource::<RoomOpenState>()
+        .insert_resource(AuthState::SignedIn(AccountInfo {
+            user_id: "@me:example.test".to_owned(),
+            session_id: CorrelationId::new(),
+        }));
+    app.update();
+    app
+}
+
+fn focused(app: &App) -> FocusStop {
+    app.world().resource::<UiFocus>().stop
+}
+
+/// Tab until `stop` has focus, at most once round every stop there could be.
+fn tab_to(app: &mut App, stop: FocusStop) -> bool {
+    for _ in 0..4 {
+        if focused(app) == stop {
+            return true;
+        }
+        tap(app, &[KeyCode::Tab]);
+    }
+    focused(app) == stop
+}
+
+#[test]
+fn tab_reaches_the_follow_button_only_while_it_shows() {
+    let mut app = focusable();
+    assert!(!tab_to(&mut app, FocusStop::FollowTab), "no share yet");
+
+    set_controls(&mut app, |status| {
+        sharing_two_streams(status, tab_shown("Tab two", "12"));
+    });
+    assert!(tab_to(&mut app, FocusStop::FollowTab));
+
+    set_controls(&mut app, |status| {
+        status.screen_live = false;
+        status.screen_indicator = None;
+    });
+    assert!(!tab_to(&mut app, FocusStop::FollowTab), "the share ended");
+}
+
+#[test]
+fn enter_or_space_on_the_focused_follow_button_toggles_it() {
+    let mut app = focusable();
+    set_controls(&mut app, |status| {
+        sharing_two_streams(status, tab_shown("Tab two", "12"));
+    });
+    assert!(tab_to(&mut app, FocusStop::FollowTab));
+    tap(&mut app, &[KeyCode::Enter]);
+    set_controls(&mut app, |status| status.follow_active_tab = true);
+    tap(&mut app, &[KeyCode::Space]);
+    assert_eq!(
+        sent(&mut app),
+        vec![
+            CallControlRequest::SetFollowActiveTab(true),
+            CallControlRequest::SetFollowActiveTab(false),
+        ]
+    );
+}
+
+#[test]
+fn enter_elsewhere_does_not_toggle_follow() {
+    let mut app = focusable();
+    set_controls(&mut app, |status| {
+        sharing_two_streams(status, tab_shown("Tab two", "12"));
+    });
+    assert!(tab_to(&mut app, FocusStop::RoomList));
+    tap(&mut app, &[KeyCode::Enter]);
+    tap(&mut app, &[KeyCode::Space]);
+    assert_eq!(sent(&mut app), vec![]);
 }

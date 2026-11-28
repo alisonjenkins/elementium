@@ -1,4 +1,5 @@
-//! The in-call control bar: mic, camera, screen share, the share's audio and leave.
+//! The in-call control bar: mic, camera, screen share, the share's audio, following the playing
+//! tab and leave.
 //!
 //! [`view_model`] turns [`CallStatus`] and [`ControlsStatus`] into the buttons the bar shows,
 //! with no Bevy rendering in it, so tests read what the user would read. Every button's state
@@ -14,6 +15,11 @@
 //! offer more than "no audio". Each press moves the share to the next entry of
 //! `screen_audio_choices`, wrapping, so "no audio" is always one step away. The button says only
 //! on or off; the indicator line names what is captured.
+//!
+//! Decided, review: the "Follow tab" button shows only while the share carries one
+//! application's audio, as following only moves between that application's streams.
+//! Ctrl+Shift+F toggles it, and while it shows it is a Tab stop that Enter or Space toggles.
+//! It is off until turned on and stays as set until the app closes.
 //!
 //! Decided overnight, review: with a room open and no call, the bar slot shows a join hint and
 //! Ctrl+Shift+J sends [`CallJoinRequested`] for that room. It is offered only while the call is
@@ -42,6 +48,7 @@ use crate::call::{CallJoinRequested, CallStatus};
 use crate::client_bridge::{OpenRoomRequested, RoomOpenState};
 use crate::share::audio::scope_shown;
 use crate::share::indicator::{AudioIndicator, ShareIndicatorState};
+use crate::ui::focus::{FocusSet, FocusStop, OpenPanels, UiFocus};
 use elementium_platform::AudioScope;
 
 pub use view::CallBarViewPlugin;
@@ -57,15 +64,18 @@ pub enum CallBarAction {
     Camera,
     Share,
     ShareAudio,
+    /// "Follow active tab": the share's audio moves to the stream that is playing.
+    FollowTab,
     Leave,
 }
 
 impl CallBarAction {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Microphone,
         Self::Camera,
         Self::Share,
         Self::ShareAudio,
+        Self::FollowTab,
         Self::Leave,
     ];
 
@@ -77,6 +87,7 @@ impl CallBarAction {
             Self::Camera => KeyCode::KeyC,
             Self::Share => KeyCode::KeyS,
             Self::ShareAudio => KeyCode::KeyA,
+            Self::FollowTab => KeyCode::KeyF,
             Self::Leave => KeyCode::KeyL,
         }
     }
@@ -88,6 +99,7 @@ impl CallBarAction {
             Self::Camera => "Ctrl+Shift+C",
             Self::Share => "Ctrl+Shift+S",
             Self::ShareAudio => "Ctrl+Shift+A",
+            Self::FollowTab => "Ctrl+Shift+F",
             Self::Leave => "Ctrl+Shift+L",
         }
     }
@@ -104,6 +116,8 @@ impl CallBarAction {
             Self::Share => "Share screen",
             Self::ShareAudio if share_audio_on(controls) => "Audio on",
             Self::ShareAudio => "Audio off",
+            Self::FollowTab if controls.follow_active_tab => "Following tab",
+            Self::FollowTab => "Follow tab",
             Self::Leave => "Leave",
         }
     }
@@ -116,6 +130,7 @@ impl CallBarAction {
             Self::Camera => controls.camera_live,
             Self::Share => controls.screen_live,
             Self::ShareAudio => share_audio_on(controls),
+            Self::FollowTab => controls.follow_active_tab,
             Self::Leave => false,
         }
     }
@@ -130,6 +145,7 @@ impl CallBarAction {
             Self::Share if controls.screen_live => CallControlRequest::StopScreenShare,
             Self::Share => CallControlRequest::StartScreenShare,
             Self::ShareAudio => CallControlRequest::SetShareAudio(next_share_audio(controls)),
+            Self::FollowTab => CallControlRequest::SetFollowActiveTab(!controls.follow_active_tab),
             Self::Leave => CallControlRequest::Leave,
         }
     }
@@ -167,6 +183,24 @@ const fn offers_share_audio(controls: &ControlsStatus) -> bool {
     controls.screen_live && controls.screen_audio_choices.len() > 1
 }
 
+/// Whether the bar offers the "Follow tab" button: the share carries one application's audio.
+const fn offers_follow_tab(controls: &ControlsStatus) -> bool {
+    controls.screen_live
+        && matches!(
+            &controls.screen_indicator,
+            Some(indicator) if matches!(indicator.audio, AudioIndicator::Application { .. })
+        )
+}
+
+/// Whether the bar offers `action` beside what the call allows.
+const fn offers(action: CallBarAction, controls: &ControlsStatus) -> bool {
+    match action {
+        CallBarAction::ShareAudio => offers_share_audio(controls),
+        CallBarAction::FollowTab => offers_follow_tab(controls),
+        _ => true,
+    }
+}
+
 /// A button as drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ButtonView {
@@ -184,7 +218,8 @@ pub struct CallBarView {
 /// The bar for the call as it stands, or `None` when there is no call to control.
 ///
 /// While the call is joining or has failed only Leave is offered: the other controls have nothing
-/// to act on. The audio button shows only while [`offers_share_audio`].
+/// to act on. The audio button shows only while [`offers_share_audio`], and "Follow tab" only
+/// while [`offers_follow_tab`].
 #[must_use]
 pub fn view_model(call: &CallStatus, controls: &ControlsStatus) -> Option<CallBarView> {
     let actions: &[CallBarAction] = match call.state {
@@ -195,7 +230,7 @@ pub fn view_model(call: &CallStatus, controls: &ControlsStatus) -> Option<CallBa
     Some(CallBarView {
         buttons: actions
             .iter()
-            .filter(|&&action| action != CallBarAction::ShareAudio || offers_share_audio(controls))
+            .filter(|&&action| offers(action, controls))
             .map(|&action| ButtonView {
                 action,
                 label: action.label(controls),
@@ -370,12 +405,18 @@ impl Plugin for CallBarPlugin {
             .init_resource::<ShareIndicatorState>()
             .init_resource::<CallBarNotice>()
             .init_resource::<CallBarHitAreas>()
+            .init_resource::<OpenPanels>()
+            .init_resource::<UiFocus>()
             .add_message::<CallBarClick>()
             .add_systems(
                 Update,
                 (
                     shortcuts.run_if(resource_exists::<ButtonInput<KeyCode>>),
                     join_shortcut.run_if(resource_exists::<ButtonInput<KeyCode>>),
+                    show_the_follow_stop.before(FocusSet),
+                    press_the_focused_button
+                        .after(FocusSet)
+                        .run_if(resource_exists::<ButtonInput<KeyCode>>),
                     clicks,
                     sync_indicator,
                     update_notice,
@@ -427,6 +468,40 @@ fn join_shortcut(
         joins.write(join);
     } else if let Some(back) = back_to_call_request(&call, &room) {
         opens.write(back);
+    }
+}
+
+/// "Follow tab" is a Tab stop while the bar offers it.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn show_the_follow_stop(
+    call: Res<CallStatus>,
+    controls: Res<ControlsStatus>,
+    mut panels: ResMut<OpenPanels>,
+) {
+    let offered = press_request(CallBarAction::FollowTab, &call, &controls).is_some();
+    if panels.follow_tab != offered {
+        panels.follow_tab = offered;
+    }
+}
+
+/// Enter or Space on the focused "Follow tab" button presses it.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn press_the_focused_button(
+    keys: Res<ButtonInput<KeyCode>>,
+    focus: Res<UiFocus>,
+    call: Res<CallStatus>,
+    controls: Res<ControlsStatus>,
+    mut requests: MessageWriter<CallControlRequest>,
+) {
+    if focus.stop != FocusStop::FollowTab
+        || !keys.any_just_pressed([KeyCode::Enter, KeyCode::Space])
+    {
+        return;
+    }
+    if let Some(request) = press_request(CallBarAction::FollowTab, &call, &controls) {
+        requests.write(request);
     }
 }
 

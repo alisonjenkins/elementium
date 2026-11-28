@@ -15,6 +15,8 @@ use crate::call::presence::CallPresence;
 use crate::client_bridge::RoomOpenState;
 use crate::share::indicator::{ShareIndicator, ShareIndicatorState};
 use crate::ui::fit::FitChat;
+use crate::ui::focus::FocusStop;
+use crate::ui::focus_ring::ring;
 use crate::ui::layout;
 use crate::ui::layout::ChatPanel;
 use crate::ui::panel::{
@@ -25,7 +27,7 @@ use crate::ui::style::{MUTED_TEXT, SECONDARY_BUTTON, card, rounded};
 
 const PANEL: PanelSpec = layout::CALL_BAR;
 
-// 20 px labels with 14 px shortcuts let five buttons fit the 1280 px bar.
+// 20 px labels with 14 px shortcuts let six buttons fit the 1280 px bar.
 const BUTTON_FONT: f32 = 20.0;
 const SHORTCUT_FONT: f32 = 14.0;
 const LINE_FONT: f32 = 18.0;
@@ -157,7 +159,7 @@ fn spawn_view(
         ))
         .id();
     for action in CallBarAction::ALL {
-        commands.spawn((
+        let mut button = commands.spawn((
             rounded(
                 Node {
                     padding: UiRect::axes(px(16), px(7)),
@@ -181,6 +183,9 @@ fn spawn_view(
                 ),
             ],
         ));
+        if action == CallBarAction::FollowTab {
+            button.insert(ring(FocusStop::FollowTab));
+        }
     }
     spawn_lines(&mut commands, root);
 }
