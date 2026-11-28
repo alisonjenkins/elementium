@@ -25,6 +25,7 @@ use elementium_app::client_port::{FakePort, Password, PasswordSignIn};
 use elementium_app::ui::create_room::{CreateRoomField, OpenCreateRoomRequested};
 use elementium_app::ui::focus::OpenPanels;
 use elementium_app::ui::room_list::RoomSelection;
+use elementium_app::ui::room_list::rail::{RailEntry, RailSelection};
 use elementium_app::{assembly, platform};
 use elementium_client::fake::FakeClient;
 use elementium_client::{
@@ -54,6 +55,13 @@ fn room(id: &str, name: &str, unread: u64) -> RoomSummary {
         kind: elementium_client::RoomKind::Room,
     }
 }
+
+fn with_kind(summary: RoomSummary, kind: elementium_client::RoomKind) -> RoomSummary {
+    RoomSummary { kind, ..summary }
+}
+
+/// The space the preview opens on: it holds the first three rooms.
+const SPACE: &str = "!photon:example.org";
 
 fn message(index: u64, from: &str, body: &str) -> TimelineItem {
     TimelineItem {
@@ -138,6 +146,33 @@ fn client() -> FakeClient {
         .with_room(room("!releases:example.org", "Releases", 0), vec![])
         .with_room(room("!random:example.org", "Random", 12), vec![])
         .with_room(room("!calls:example.org", "Call testing", 0), vec![])
+        .with_room(
+            with_kind(
+                room(SPACE, "Photon", 0),
+                elementium_client::RoomKind::Space {
+                    children: vec![
+                        "!general:example.org".to_owned(),
+                        "!design:example.org".to_owned(),
+                        "!releases:example.org".to_owned(),
+                    ],
+                },
+            ),
+            vec![],
+        )
+        .with_room(
+            with_kind(
+                room("!sam:example.org", "Sam", 2),
+                elementium_client::RoomKind::Direct,
+            ),
+            vec![],
+        )
+        .with_room(
+            with_kind(
+                room("!robin:example.org", "Robin", 0),
+                elementium_client::RoomKind::Direct,
+            ),
+            vec![],
+        )
 }
 
 fn sign_in(mut requests: MessageWriter<SignInRequested>) {
@@ -148,7 +183,7 @@ fn sign_in(mut requests: MessageWriter<SignInRequested>) {
     }));
 }
 
-/// Select and open the first room once the list arrives.
+/// Show the space, then select and open its first room once the list arrives.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 fn open_first_room(
@@ -156,6 +191,7 @@ fn open_first_room(
     rooms: Res<RoomsState>,
     mut opened: Local<bool>,
     mut selection: ResMut<RoomSelection>,
+    mut rail: ResMut<RailSelection>,
     mut requests: MessageWriter<OpenRoomRequested>,
 ) {
     if *opened || !matches!(*auth, AuthState::SignedIn(_)) {
@@ -164,6 +200,7 @@ fn open_first_room(
     let Some(first) = rooms.rooms.first() else {
         return;
     };
+    rail.entry = RailEntry::Space(SPACE.to_owned());
     selection.room_id = Some(first.room_id.clone());
     requests.write(OpenRoomRequested {
         room_id: first.room_id.clone(),
