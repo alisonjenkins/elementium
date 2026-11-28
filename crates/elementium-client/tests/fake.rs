@@ -8,9 +8,9 @@ mod common;
 
 use elementium_client::fake::{FakeClient, FakeError, Operation};
 use elementium_client::{
-    AuthKind, BackupStatus, EncryptionStatus, ItemBody, ItemContent, Membership, NewRoom,
-    OlderHistory, RecoveryStatus, RoomKind, RoomPrivacy, RoomSummary, SendState, TimelineItem,
-    UnreadCounts, VerificationState,
+    AuthKind, BackupStatus, Decryption, EncryptionStatus, EventItem, EventRef, ItemBody,
+    ItemContent, Membership, NewRoom, OlderHistory, RecoveryStatus, RoomKind, RoomPrivacy,
+    RoomSummary, SendState, Sender, TimelineItem, UnreadCounts, VerificationState,
 };
 
 const ROOM: &str = "!room:example.org";
@@ -115,6 +115,74 @@ async fn rooms_timeline_and_send() {
             room_id: "!nope:example.org".into()
         }
     );
+}
+
+#[tokio::test]
+async fn older_history_comes_back_a_page_at_a_time_until_the_start() {
+    let fake = client();
+    fake.sign_in_with_oauth().await.expect("sign in");
+    fake.send_message(ROOM, "newest").await.expect("send");
+    let fake = fake.with_history(ROOM, vec![text("one"), text("two"), text("three")]);
+
+    let page = fake.paginate_back(ROOM, 2).await.expect("first page");
+    assert_eq!(bodies(&page.items), ["two", "three"]);
+    assert!(!page.reached_start);
+    let items = fake.open_timeline(ROOM).await.expect("timeline");
+    assert_eq!(bodies(&items), ["two", "three", "newest"]);
+
+    let page = fake.paginate_back(ROOM, 2).await.expect("last page");
+    assert_eq!(bodies(&page.items), ["one"]);
+    assert!(page.reached_start);
+
+    let page = fake.paginate_back(ROOM, 2).await.expect("past the start");
+    assert!(page.items.is_empty());
+    assert!(page.reached_start);
+}
+
+#[tokio::test]
+async fn paging_back_can_be_scripted_to_fail() {
+    let fake = client();
+    fake.sign_in_with_oauth().await.expect("sign in");
+    fake.fail_next(Operation::PaginateBack, "boom");
+
+    assert!(matches!(
+        fake.paginate_back(ROOM, 10).await,
+        Err(FakeError::Scripted {
+            operation: Operation::PaginateBack,
+            ..
+        })
+    ));
+    assert_eq!(
+        fake.paginate_back("!nope:example.org", 10)
+            .await
+            .expect_err("unknown room"),
+        FakeError::UnknownRoom {
+            room_id: "!nope:example.org".into()
+        }
+    );
+}
+
+fn text(body: &str) -> TimelineItem {
+    TimelineItem {
+        id: body.to_owned(),
+        body: ItemBody::Event(Box::new(EventItem {
+            event_ref: EventRef::Remote {
+                event_id: format!("${body}"),
+            },
+            sender: Sender {
+                user_id: "@bob:example.org".to_owned(),
+                display_name: None,
+            },
+            timestamp_ms: 0,
+            content: ItemContent::Text {
+                body: body.to_owned(),
+            },
+            decryption: Decryption::Plain,
+            send_state: Some(SendState::Sent),
+            thread_root: None,
+            thread_replies: 0,
+        })),
+    }
 }
 
 fn replies(items: &[TimelineItem]) -> Vec<(Option<String>, u32)> {
