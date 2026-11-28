@@ -19,8 +19,8 @@ use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
 };
 use crate::ui::style::{
-    BADGE, MENTION_BADGE, MUTED_TEXT, SELECTED_ROW, avatar_color, badge_text, card, initial,
-    rounded,
+    BADGE, MENTION_BADGE, MUTED_TEXT, SELECTED_GLOW, SELECTED_ROW, avatar_color, badge_text, card,
+    initial, rounded,
 };
 use crate::ui::wheel_scroll::scroll_with_wheel;
 const PANEL: PanelSpec = layout::ROOM_LIST;
@@ -167,7 +167,12 @@ fn spawn_room_row(rows: &mut ChildSpawnerCommands, room: &RoomSummary, selected:
         ),
         BackgroundColor(if selected { SELECTED_ROW } else { Color::NONE }),
     ));
-    if !selected {
+    if selected {
+        row.insert((
+            BorderColor::all(SELECTED_GLOW),
+            BoxShadow::new(SELECTED_GLOW.with_alpha(0.18), px(0), px(0), px(0), px(10)),
+        ));
+    } else {
         row.insert(BorderColor::all(Color::NONE));
     }
     row.with_children(|row| {

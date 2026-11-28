@@ -13,6 +13,8 @@ pub const PRIMARY_BUTTON: Color = Color::srgb(0.16, 0.42, 0.95);
 pub const SECONDARY_BUTTON: Color = Color::srgba(0.75, 0.85, 1.0, 0.12);
 /// A selected row: a brighter frost, tinted like the primary button.
 pub const SELECTED_ROW: Color = Color::srgba(0.3, 0.55, 1.0, 0.24);
+/// A selected row's edge and halo: the cyan edge, lit up.
+pub const SELECTED_GLOW: Color = Color::srgba(0.45, 0.85, 1.0, 0.55);
 /// Quieter text: labels, times, notices.
 pub const MUTED_TEXT: Color = Color::srgb(0.68, 0.74, 0.88);
 /// An unread count's pill.
