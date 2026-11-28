@@ -46,7 +46,9 @@ pub use secret::{
     SecretDeleteError, SecretGetError, SecretSetError, SecretStore, SecretStoreCaps,
     SecretStoreKind, SecretValue,
 };
-pub use share_audio::{AudioScope, ShareAudioBackend, ShareAudioCaps, ShareAudioError};
+pub use share_audio::{
+    AudioScope, ShareAudioBackend, ShareAudioCaps, ShareAudioError, StreamActivity,
+};
 pub use traced::Traced;
 pub use window_owner::{NoWindowOwner, WindowOwner, WindowOwnerResolver};
 pub use xr::{XrCaps, XrError, XrEvent, XrEventSink, XrRuntime};

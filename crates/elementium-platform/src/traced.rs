@@ -33,7 +33,9 @@ use crate::secret::{
     SecretDeleteError, SecretGetError, SecretSetError, SecretStore, SecretStoreCaps,
     SecretStoreKind, SecretValue,
 };
-use crate::share_audio::{AudioScope, ShareAudioBackend, ShareAudioCaps, ShareAudioError};
+use crate::share_audio::{
+    AudioScope, ShareAudioBackend, ShareAudioCaps, ShareAudioError, StreamActivity,
+};
 use crate::xr::{XrCaps, XrError, XrEventSink, XrRuntime};
 
 /// A backend wrapped so each call is traced.
@@ -127,6 +129,10 @@ impl<B: ShareAudioBackend> ShareAudioBackend for Traced<B> {
 
     fn choices(&self, source: &ShareSource) -> Vec<AudioScope> {
         op_span!(self, "share_audio.choices").in_scope(|| self.inner.choices(source))
+    }
+
+    fn stream_activity(&self, source: &ShareSource) -> Vec<StreamActivity> {
+        op_span!(self, "share_audio.stream_activity").in_scope(|| self.inner.stream_activity(source))
     }
 
     fn start(
@@ -424,6 +430,14 @@ mod share_audio_tests {
             vec![stream("1"), stream("2")]
         }
 
+        fn stream_activity(&self, _source: &ShareSource) -> Vec<StreamActivity> {
+            vec![StreamActivity {
+                scope: stream("2"),
+                application: "app".into(),
+                playing: true,
+            }]
+        }
+
         fn start(
             &self,
             scope: AudioScope,
@@ -444,5 +458,12 @@ mod share_audio_tests {
     fn the_wrapper_passes_the_choices_through() {
         let traced = Traced::new(Listed, CorrelationId::new());
         assert_eq!(traced.choices(&window()), [stream("1"), stream("2")]);
+    }
+
+    #[test]
+    fn the_wrapper_passes_the_stream_activity_through() {
+        let traced = Traced::new(Listed, CorrelationId::new());
+        let activity = traced.stream_activity(&window());
+        assert_eq!(activity.iter().map(|a| &a.scope).collect::<Vec<_>>(), [&stream("2")]);
     }
 }

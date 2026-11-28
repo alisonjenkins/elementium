@@ -30,6 +30,18 @@ pub enum AudioScope {
     NoAudio,
 }
 
+/// One stream a running share could carry, and whether it is producing sound now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamActivity {
+    /// The scope that carries this stream, as [`ShareAudioBackend::choices`] lists it.
+    pub scope: AudioScope,
+    /// Which application the stream belongs to, in the backend's own terms. Streams of one
+    /// application share it.
+    pub application: String,
+    /// The stream is playing, not paused or corked. A playing stream may still be silent.
+    pub playing: bool,
+}
+
 /// Share audio did not start.
 #[derive(Debug, thiserror::Error)]
 pub enum ShareAudioError {
@@ -58,6 +70,13 @@ pub trait ShareAudioBackend: MaybeSend + MaybeSync {
     /// [`AudioScope::NoAudio`], which is always offered. Each must pass the caps check, and
     /// none may carry Elementium's own playback. Empty when there is nothing to choose.
     fn choices(&self, _source: &ShareSource) -> Vec<AudioScope> {
+        Vec::new()
+    }
+
+    /// Each of [`Self::choices`] for `source` with whether it is playing now, so a share can
+    /// follow the stream that makes sound. Empty when the backend cannot tell. May block while
+    /// it asks the sound server, so call it off the async workers.
+    fn stream_activity(&self, _source: &ShareSource) -> Vec<StreamActivity> {
         Vec::new()
     }
 
