@@ -253,6 +253,17 @@ pub trait ClientPort: MaybeSend + MaybeSync {
         body: String,
     ) -> BoxFuture<'static, Result<(), ClientPortError>>;
 
+    /// Load older history into the open room `room_id`'s timeline. The items arrive through
+    /// [`Self::poll_timeline`]; this resolves `true` once the start of the room is reached.
+    fn paginate_back(&self, room_id: String) -> BoxFuture<'static, Result<bool, ClientPortError>> {
+        drop(room_id);
+        Box::pin(async {
+            Err(ClientPortError::Unsupported {
+                operation: "Loading older messages",
+            })
+        })
+    }
+
     /// Create `room` with the signed-in account and return its id. The room reaches the room
     /// list through [`Self::poll_room_list`] once the homeserver reports it.
     fn create_room(&self, room: NewRoom) -> BoxFuture<'static, Result<String, ClientPortError>> {
