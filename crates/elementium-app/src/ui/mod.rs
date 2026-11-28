@@ -18,6 +18,7 @@ pub mod panel_pointer;
 pub mod participants;
 pub mod passphrase;
 pub mod recovery;
+pub mod reply;
 pub mod room_list;
 pub mod room_switcher;
 pub mod save_diagnostics;
@@ -49,6 +50,7 @@ use panel_pointer::PanelPointerPlugin;
 use participants::ParticipantsViewPlugin;
 use passphrase::{PassphrasePlugin, PassphraseViewPlugin};
 use recovery::{RecoveryPlugin, RecoveryViewPlugin};
+use reply::ReplyPlugin;
 use room_list::{RoomListPlugin, RoomListViewPlugin};
 use room_switcher::{RoomSwitcherPlugin, RoomSwitcherViewPlugin};
 use sign_in::{SignInPlugin, SignInViewPlugin};
@@ -92,6 +94,7 @@ impl Plugin for ChatLogicPlugin {
                 DevicePickerPlugin,
                 SignOutPlugin,
                 SyncBannerPlugin,
+                ReplyPlugin,
             ),
         ));
     }

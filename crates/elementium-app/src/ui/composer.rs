@@ -14,6 +14,7 @@ use bevy::ui_widgets::TextInput;
 
 use crate::client_bridge::{OutgoingState, RoomOpenState, SendMessageRequested, ThreadState};
 use crate::ui::focus::{FocusSet, FocusStop, UiFocus};
+use crate::ui::reply::ReplyDraft;
 use crate::ui::style::{FIELD_BACKGROUND, MUTED_TEXT, rounded};
 
 /// Half the field's height, so its ends are round.
@@ -35,10 +36,13 @@ const FIELD_PADDING_Y: f32 = 14.0;
 #[derive(Message, Debug, Clone, Copy, Default)]
 pub struct SubmitComposer;
 
-/// The text of the message in flight, so the field is cleared only if the user has not
-/// changed it since.
+/// The message in flight: its text, so the field is cleared only if the user has not
+/// changed it since, and the event it replies to, so that draft is dropped once it is sent.
 #[derive(Resource, Debug, Default)]
-struct SentText(Option<String>);
+struct SentText {
+    text: Option<String>,
+    reply: Option<String>,
+}
 
 /// The message to send for what the user typed: surrounding blank space removed, `None` when
 /// nothing is left.
@@ -172,7 +176,7 @@ fn enter_submits(
 }
 
 // Bevy systems take their parameters by value.
-#[allow(clippy::needless_pass_by_value)]
+#[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)]
 #[tracing::instrument(name = "composer.submit", skip_all)]
 fn submit_composer(
     mut submits: MessageReader<SubmitComposer>,
@@ -180,6 +184,7 @@ fn submit_composer(
     open: Res<RoomOpenState>,
     thread: Res<ThreadState>,
     outgoing: Res<OutgoingState>,
+    draft: Res<ReplyDraft>,
     mut sent: ResMut<SentText>,
     mut requests: MessageWriter<SendMessageRequested>,
 ) {
@@ -196,17 +201,25 @@ fn submit_composer(
     let Some(body) = compose(&text) else {
         return;
     };
-    sent.0 = Some(text);
     let thread_root = thread
         .open
         .as_ref()
         .filter(|open| open.room_id == room.room_id)
         .map(|open| open.root.clone());
+    let in_reply_to = draft
+        .0
+        .as_ref()
+        .filter(|reply| thread_root.is_none() && reply.room_id == room.room_id)
+        .map(|reply| reply.event_id.clone());
+    *sent = SentText {
+        text: Some(text),
+        reply: in_reply_to.clone(),
+    };
     requests.write(SendMessageRequested {
         room_id: room.room_id.clone(),
         body,
         thread_root,
-        in_reply_to: None,
+        in_reply_to,
     });
 }
 
@@ -215,6 +228,7 @@ fn submit_composer(
 fn clear_when_sent(
     outgoing: Res<OutgoingState>,
     mut sent: ResMut<SentText>,
+    mut draft: ResMut<ReplyDraft>,
     mut seen: Local<u64>,
     mut inputs: Query<&mut EditableText, With<ComposerInput>>,
 ) {
@@ -222,7 +236,11 @@ fn clear_when_sent(
         return;
     }
     *seen = outgoing.sent;
-    let Some(text) = sent.0.take() else {
+    let replied = sent.reply.take();
+    if replied.is_some() && draft.0.as_ref().map(|reply| &reply.event_id) == replied.as_ref() {
+        draft.0 = None;
+    }
+    let Some(text) = sent.text.take() else {
         return;
     };
     for mut input in &mut inputs {

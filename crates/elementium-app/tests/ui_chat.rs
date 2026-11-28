@@ -27,6 +27,7 @@ use elementium_app::ui::ChatLogicPlugin;
 use elementium_app::ui::composer::{ComposerInput, compose, composer_notice, placeholder};
 use elementium_app::ui::focus::{FocusStop, UiFocus};
 use elementium_app::ui::focus_ring::{FocusRingViewPlugin, ring};
+use elementium_app::ui::reply::{CancelReply, Reply, ReplyDraft, ReplyRequested};
 use elementium_app::ui::room_list::{RoomNav, RoomSelection, moved_to, row_label};
 use elementium_app::ui::save_diagnostics::SaveDiagnostics;
 use elementium_app::ui::sign_in::{
@@ -1741,4 +1742,111 @@ fn the_empty_composer_names_the_room_until_something_is_typed() {
     assert_eq!(placeholder("General", " "), "");
     assert_eq!(placeholder("General", "hi"), "");
     assert_eq!(placeholder("", ""), "");
+}
+
+fn ask_to_reply(app: &mut App, event_id: &str) {
+    app.world_mut().write_message(ReplyRequested {
+        event_id: event_id.to_owned(),
+    });
+    app.update();
+}
+
+fn draft(app: &App) -> Option<Reply> {
+    app.world().resource::<ReplyDraft>().0.clone()
+}
+
+#[test]
+fn replying_names_the_message_moves_to_the_composer_and_sends_a_reply() {
+    let mut app = signed_in_app(&chatty());
+    open(&mut app, "!a:example.org");
+    let composer = spawn_composer(&mut app, "");
+    app.update();
+
+    ask_to_reply(&mut app, "$1");
+
+    assert_eq!(
+        draft(&app),
+        Some(Reply {
+            room_id: "!a:example.org".to_owned(),
+            event_id: "$1".to_owned(),
+            label: "Replying to alice: hello".to_owned(),
+        })
+    );
+    assert_eq!(
+        (stop(&app), focused(&app)),
+        (FocusStop::Composer, Some(composer))
+    );
+
+    app.world_mut()
+        .entity_mut(composer)
+        .insert(EditableText::new("hey"));
+    tap(&mut app, &[KeyCode::Enter]);
+    assert!(run_until(&mut app, |w| w.resource::<OutgoingState>().sent == 1));
+    app.update();
+
+    assert_eq!(draft(&app), None);
+    assert_eq!(composer_text(&mut app), "");
+    let view = app.world().resource::<TimelineView>();
+    assert_eq!(
+        view.rows.last().and_then(|row| row.quote.as_deref()),
+        Some("alice: hello")
+    );
+}
+
+#[test]
+fn escape_in_the_composer_drops_the_reply_and_keeps_the_focus() {
+    let (mut app, composer) = app_with_composer_focused(&chatty(), "");
+    ask_to_reply(&mut app, "$2");
+    assert!(draft(&app).is_some());
+
+    tap(&mut app, &[KeyCode::Escape]);
+
+    assert_eq!(draft(&app), None);
+    assert_eq!(
+        (stop(&app), focused(&app)),
+        (FocusStop::Composer, Some(composer))
+    );
+    tap(&mut app, &[KeyCode::Escape]);
+    assert_eq!(stop(&app), FocusStop::RoomList);
+}
+
+#[test]
+fn the_close_button_drops_the_reply_and_a_plain_message_follows() {
+    let (mut app, composer) = app_with_composer_focused(&chatty(), "");
+    ask_to_reply(&mut app, "$1");
+    app.world_mut().write_message(CancelReply);
+    app.update();
+    assert_eq!(draft(&app), None);
+
+    app.world_mut()
+        .entity_mut(composer)
+        .insert(EditableText::new("plain"));
+    tap(&mut app, &[KeyCode::Enter]);
+    assert!(run_until(&mut app, |w| w.resource::<OutgoingState>().sent == 1));
+    app.update();
+
+    let view = app.world().resource::<TimelineView>();
+    assert_eq!(view.rows.last().map(|row| row.quote.clone()), Some(None));
+}
+
+#[test]
+fn moving_to_another_room_drops_the_reply() {
+    let mut app = signed_in_app(&chatty());
+    open(&mut app, "!a:example.org");
+    ask_to_reply(&mut app, "$1");
+    assert!(draft(&app).is_some());
+
+    open(&mut app, "!b:example.org");
+
+    assert_eq!(draft(&app), None);
+}
+
+#[test]
+fn a_reply_to_a_message_not_shown_is_ignored() {
+    let mut app = signed_in_app(&chatty());
+    open(&mut app, "!a:example.org");
+
+    ask_to_reply(&mut app, "$missing");
+
+    assert_eq!(draft(&app), None);
 }
