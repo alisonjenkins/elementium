@@ -9,8 +9,9 @@ mod common;
 use elementium_client::fake::{FakeClient, FakeError, Operation};
 use elementium_client::{
     AuthKind, BackupStatus, Decryption, EncryptionStatus, EventItem, EventRef, ItemBody,
-    ItemContent, Membership, NewRoom, OlderHistory, RecoveryStatus, RoomKind, RoomPrivacy,
-    RoomSummary, SendState, Sender, SyncStatus, TimelineItem, UnreadCounts, VerificationState,
+    ItemContent, Membership, NewRoom, OlderHistory, QuotedEvent, RecoveryStatus, ReplyQuote,
+    RoomKind, RoomPrivacy, RoomSummary, SendState, Sender, SyncStatus, TimelineItem, UnreadCounts,
+    VerificationState,
 };
 
 const ROOM: &str = "!room:example.org";
@@ -237,6 +238,47 @@ async fn a_thread_is_its_root_then_its_replies_and_each_reply_counts_on_the_root
         FakeError::UnknownRoom {
             room_id: "!nope:example.org".into()
         }
+    );
+}
+
+#[tokio::test]
+async fn a_reply_quotes_the_message_it_answers_and_stays_in_the_room() {
+    let fake = FakeClient::new()
+        .with_account("@alice:example.org", "hunter2")
+        .with_room(room(), vec![common::text_item("1", "lunch?")]);
+    fake.sign_in_with_oauth().await.expect("sign in");
+
+    fake.send_reply(ROOM, "$1", "yes").await.expect("reply");
+    fake.send_reply(ROOM, "$gone", "and this")
+        .await
+        .expect("reply to an unloaded event");
+
+    let items = fake.open_timeline(ROOM).await.expect("timeline");
+    assert_eq!(bodies(&items), vec!["lunch?", "yes", "and this"]);
+    let quotes: Vec<Option<ReplyQuote>> = items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ItemBody::Event(event) => Some(event.in_reply_to.clone()),
+            _ => None,
+        })
+        .collect();
+    let asked = common::event(&items[0]);
+    assert_eq!(
+        quotes,
+        vec![
+            None,
+            Some(ReplyQuote {
+                event_id: "$1".into(),
+                quoted: Some(QuotedEvent {
+                    sender: asked.sender.clone(),
+                    content: asked.content.clone(),
+                }),
+            }),
+            Some(ReplyQuote {
+                event_id: "$gone".into(),
+                quoted: None,
+            }),
+        ]
     );
 }
 

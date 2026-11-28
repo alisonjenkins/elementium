@@ -17,9 +17,9 @@ use matrix_sdk::ruma::UserId;
 
 use crate::{
     AuthKind, BackupStatus, CorrelationId, Decryption, EncryptionStatus, EventItem, EventRef,
-    ItemBody, ItemContent, Membership, NewRoom, OlderHistory, RecoveryStatus, RoomKind,
-    RoomPrivacy, RoomSummary, SendState, Sender, StartDmError, SyncStatus, TimelineItem,
-    UnreadCounts, VerificationState, dm_target,
+    ItemBody, ItemContent, Membership, NewRoom, OlderHistory, QuotedEvent, RecoveryStatus,
+    ReplyQuote, RoomKind, RoomPrivacy, RoomSummary, SendState, Sender, StartDmError, SyncStatus,
+    TimelineItem, UnreadCounts, VerificationState, dm_target,
 };
 
 /// An operation of [`FakeClient`] that can be scripted to fail.
@@ -412,7 +412,7 @@ impl FakeClient {
     /// [`FakeError::UnknownRoom`] for a room that was not added.
     #[allow(clippy::unused_async, reason = "same shape as the real async API")]
     pub async fn send_message(&self, room_id: &str, body: &str) -> Result<(), FakeError> {
-        self.append_own_text(room_id, body, None)
+        self.append_own_text(room_id, body, None, None)
     }
 
     /// The thread of `room_id` that starts at the event `root`: the root, then its replies,
@@ -459,7 +459,23 @@ impl FakeClient {
         root: &str,
         body: &str,
     ) -> Result<(), FakeError> {
-        self.append_own_text(room_id, body, Some(root))
+        self.append_own_text(room_id, body, Some(root), None)
+    }
+
+    /// Append a text reply from the signed-in user to the event `in_reply_to`, already
+    /// `Sent`. The quote names the replied-to event as loaded when it is in the room's
+    /// timeline, and as not loaded otherwise.
+    ///
+    /// # Errors
+    /// [`FakeError::UnknownRoom`] for a room that was not added.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn send_reply(
+        &self,
+        room_id: &str,
+        in_reply_to: &str,
+        body: &str,
+    ) -> Result<(), FakeError> {
+        self.append_own_text(room_id, body, None, Some(in_reply_to))
     }
 
     fn append_own_text(
@@ -467,6 +483,7 @@ impl FakeClient {
         room_id: &str,
         body: &str,
         thread_root: Option<&str>,
+        in_reply_to: Option<&str>,
     ) -> Result<(), FakeError> {
         let mut state = self.state();
         Self::check(&mut state, Operation::SendMessage)?;
@@ -475,6 +492,23 @@ impl FakeClient {
             .clone();
         state.next_local = state.next_local.saturating_add(1);
         let local = format!("local-{}", state.next_local);
+        let in_reply_to = in_reply_to.map(|event_id| ReplyQuote {
+            event_id: event_id.to_owned(),
+            quoted: state
+                .timelines
+                .get(room_id)
+                .into_iter()
+                .flatten()
+                .find_map(|item| match &item.body {
+                    ItemBody::Event(event) if remote_id(event) == Some(event_id) => {
+                        Some(QuotedEvent {
+                            sender: event.sender.clone(),
+                            content: event.content.clone(),
+                        })
+                    }
+                    _ => None,
+                }),
+        });
         let item = TimelineItem {
             id: local.clone(),
             body: ItemBody::Event(Box::new(EventItem {
@@ -493,7 +527,7 @@ impl FakeClient {
                 send_state: Some(SendState::Sent),
                 thread_root: thread_root.map(ToOwned::to_owned),
                 thread_replies: 0,
-                in_reply_to: None,
+                in_reply_to,
             })),
         };
         let items = state
