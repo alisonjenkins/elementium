@@ -66,10 +66,10 @@ pub enum ShareError {
     Capture { reason: String },
 }
 
-/// Marker the frontend matches to tell a declined share from a broken one.
+/// Prefix of [`ShareError::Cancelled`]'s message, telling a declined share from a broken one.
 ///
 /// An agreed sentinel rather than prose, so the distinction survives somebody rewording the
-/// message. Kept in step with `PICKER_CANCELLED` in `frontend/src/shim/media-devices.ts`.
+/// message.
 pub const PICKER_CANCELLED: &str = "picker_cancelled";
 
 /// Which mechanism a share is using to capture.
