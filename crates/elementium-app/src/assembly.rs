@@ -15,6 +15,7 @@ use crate::client_bridge::{AutoRestoreRequested, ClientHandle};
 use crate::client_port::{RealPort, RealPortConfig};
 use crate::diagnostics_buffer::DiagnosticsBuffer;
 use crate::diagnostics_export::CallDiagnosticsLines;
+use crate::notifications::NotificationPlugin;
 use crate::runtime::RuntimePlugin;
 use crate::session_meta::SessionMetaFile;
 use crate::ui::panel::ensure_scene_camera;
@@ -79,7 +80,7 @@ pub fn add_call_plugins(app: &mut App) {
 
 /// Everything that needs no window or GPU.
 pub fn build_logic(app: &mut App, handle: ClientHandle) {
-    app.add_plugins((RuntimePlugin, ChatLogicPlugin))
+    app.add_plugins((RuntimePlugin, ChatLogicPlugin, NotificationPlugin))
         .insert_resource(handle)
         .add_systems(Startup, restore_saved_session);
 }
@@ -111,6 +112,8 @@ pub fn build(
     app.add_plugins(ChatViewPlugin)
         .add_plugins(ui::plugin)
         .add_systems(Startup, (ensure_scene_camera, spawn_light));
+    #[cfg(not(target_arch = "wasm32"))]
+    app.add_plugins(crate::notifications::DesktopNotificationsPlugin);
     if let Some(buffer) = diagnostics {
         app.add_plugins(SaveDiagnosticsPlugin::new(buffer).with_call_lines(call_lines));
     }
