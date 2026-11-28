@@ -130,3 +130,34 @@ async fn verification_and_setup_can_be_scripted_to_fail() {
         })
     ));
 }
+
+#[tokio::test]
+async fn verifying_the_person_in_a_direct_message_names_them() {
+    let fake = signed_in().await;
+    let room_id = fake.start_dm("@bob:example.org").await.expect("dm");
+
+    assert_eq!(
+        fake.start_user_verification(&room_id).await,
+        Ok(("@bob:example.org".to_owned(), VerificationState::Requested))
+    );
+    assert!(matches!(
+        fake.accept_verification().await.expect("accept"),
+        VerificationState::Ready { sas: true, .. }
+    ));
+}
+
+#[tokio::test]
+async fn verifying_from_a_room_that_is_not_direct_is_refused() {
+    let fake = signed_in().await;
+
+    assert_eq!(
+        fake.start_user_verification("!group:example.org").await,
+        Err(FakeError::NotDirect {
+            room_id: "!group:example.org".to_owned()
+        })
+    );
+    assert_eq!(
+        fake.accept_verification().await,
+        Err(FakeError::NoVerification)
+    );
+}

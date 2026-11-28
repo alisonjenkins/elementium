@@ -71,6 +71,8 @@ pub enum FakeError {
     InvalidUserId { user_id: String },
     #[error("a direct message needs someone other than yourself")]
     OwnUserId,
+    #[error("{room_id} is not a direct message")]
+    NotDirect { room_id: String },
 }
 
 /// The signed-in account, as the UI sees it.
@@ -689,6 +691,32 @@ impl FakeClient {
         state.flow_active = true;
         state.verification = VerificationState::Requested;
         Ok(VerificationState::Requested)
+    }
+
+    /// Start verifying the other person in the direct message `room_id`, one started with
+    /// [`Self::start_dm`]. Returns their user id; the flow reads `Requested`.
+    ///
+    /// # Errors
+    /// [`FakeError::NotDirect`] unless `room_id` is such a direct message.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn start_user_verification(
+        &self,
+        room_id: &str,
+    ) -> Result<(String, VerificationState), FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::Verify)?;
+        Self::signed_in(&state, Operation::Verify)?;
+        let target = state
+            .dms
+            .iter()
+            .find(|(_, room)| room.as_str() == room_id)
+            .map(|(user, _)| user.clone())
+            .ok_or_else(|| FakeError::NotDirect {
+                room_id: room_id.to_owned(),
+            })?;
+        state.flow_active = true;
+        state.verification = VerificationState::Requested;
+        Ok((target, VerificationState::Requested))
     }
 
     /// Test helper: another user asks us to verify. Read it with [`Self::take_incoming_verification`].
