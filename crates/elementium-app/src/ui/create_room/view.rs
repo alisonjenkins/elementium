@@ -33,6 +33,8 @@ const TITLE_FONT: f32 = 40.0;
 const FIELD_FONT: f32 = 30.0;
 const LABEL_FONT: f32 = 24.0;
 const ERROR_COLOR: Color = Color::srgb(1.0, 0.55, 0.5);
+/// Solid: the dialog sits over the busy chat, which would otherwise read through it.
+const DIALOG_BACKGROUND: Color = Color::srgb(0.03, 0.05, 0.14);
 
 #[derive(Component)]
 struct CreateRoomQuad;
@@ -168,6 +170,7 @@ fn spawn_view(
             }),
             UiTargetCamera(ui_camera),
         ))
+        .insert(BackgroundColor(DIALOG_BACKGROUND))
         .id();
     commands.entity(root).with_children(|root| {
         root.spawn((Text::new("Create a room"), font(TITLE_FONT)));
