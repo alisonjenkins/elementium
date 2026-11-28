@@ -52,7 +52,12 @@ struct KeepFromBottom {
     from_bottom: f32,
     /// The rows' height before the older ones went in; a different height means layout ran.
     content_height: f32,
+    /// Frames left to wait for layout; the anchor is dropped after, so paging never stalls on it.
+    frames_left: u8,
 }
+
+/// Layout normally has new rows the frame after they are spawned; this is generous.
+const KEEP_FRAMES: u8 = 4;
 
 #[derive(Component)]
 struct TitleText;
@@ -561,12 +566,21 @@ fn scroll_rows_with_wheel(mut commands: Commands, added: Query<Entity, Added<Tim
 fn keep_from_bottom(
     mut commands: Commands,
     container: Single<
-        (Entity, &mut ScrollPosition, &ComputedNode, &KeepFromBottom),
+        (
+            Entity,
+            &mut ScrollPosition,
+            &ComputedNode,
+            &mut KeepFromBottom,
+        ),
         With<TimelineRows>,
     >,
 ) {
-    let (container, mut position, node, keep) = container.into_inner();
+    let (container, mut position, node, mut keep) = container.into_inner();
     if (node.content_size.y - keep.content_height).abs() < 0.5 {
+        keep.frames_left = keep.frames_left.saturating_sub(1);
+        if keep.frames_left == 0 {
+            commands.entity(container).remove::<KeepFromBottom>();
+        }
         return;
     }
     position.0.y = kept_from_bottom(keep.from_bottom, max_scroll(node));
@@ -644,9 +658,12 @@ fn rebuild_rows(
         commands.entity(container).insert(KeepFromBottom {
             from_bottom: max - position.0.y.min(max),
             content_height: node.content_size.y,
+            frames_left: KEEP_FRAMES,
         });
     }
     if new_room {
+        // An anchor taken in the room or list being left would scroll the new one.
+        commands.entity(container).remove::<KeepFromBottom>();
         shown.0.clone_from(&view.title);
         shown.1 = view.in_thread;
     }
