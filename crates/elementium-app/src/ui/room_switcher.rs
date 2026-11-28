@@ -156,6 +156,7 @@ fn open_switcher(
         || panels.gate != GateStops::Open
         || panels.create_room
         || panels.start_dm
+        || panels.device_picker
     {
         return;
     }

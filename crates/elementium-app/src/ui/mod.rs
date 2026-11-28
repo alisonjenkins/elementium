@@ -6,6 +6,7 @@ pub mod backdrop;
 pub mod call_bar;
 pub mod composer;
 pub mod create_room;
+pub mod device_picker;
 pub mod fit;
 pub mod focus;
 pub mod focus_ring;
@@ -37,6 +38,7 @@ use backdrop::BackdropViewPlugin;
 use call_bar::{CallBarPlugin, CallBarViewPlugin};
 use composer::ComposerPlugin;
 use create_room::{CreateRoomPlugin, CreateRoomViewPlugin};
+use device_picker::DevicePickerPlugin;
 use fit::FitPlugin;
 use focus::FocusPlugin;
 use focus_ring::FocusRingViewPlugin;
@@ -83,6 +85,7 @@ impl Plugin for ChatLogicPlugin {
                 StartDmBridgePlugin,
                 StartDmPlugin,
                 RoomSwitcherPlugin,
+                DevicePickerPlugin,
             ),
         ));
     }

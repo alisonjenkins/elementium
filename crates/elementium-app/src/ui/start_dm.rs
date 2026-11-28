@@ -141,7 +141,8 @@ fn open_dialog(
     mut flow: ResMut<StartDmFlow>,
     mut fields: Query<(Entity, &mut EditableText), With<StartDmField>>,
 ) {
-    if requests.read().count() == 0 || panels.start_dm || panels.create_room {
+    if requests.read().count() == 0 || panels.start_dm || panels.create_room || panels.device_picker
+    {
         return;
     }
     if !matches!(*auth, AuthState::SignedIn(_)) || panels.gate != GateStops::Open {
