@@ -360,3 +360,22 @@ On branch `009-share-stereo-audio` (d74d8b1, 15026c3). Not merged yet: see 6.4.
      diagnostics line should read ~30.
   3. Share a window playing stereo audio (after 6.3 merges, a 5.1 or 7.1 one too). Left
      and right should stay apart.
+
+### 6.5 Share audio: Follow active tab
+
+- Branch `009-share-audio-follow-tab`. When sharing one application's audio, the call bar
+  offers a "Follow tab" button (Ctrl+Shift+F, a click, or Tab to it and Enter or Space).
+  While on, the share moves to whichever of that application's streams is playing, in the
+  same published track.
+- Decided, review: Follow is off until turned on. It stays as set until the app closes and
+  is not saved.
+- Decided, review: a stream that is running but silent counts as playing. PipeWire reports
+  running, not loudness, so a paused video that keeps its stream open still holds the share
+  for ~2 s after another tab starts.
+- Decided, review: during a swap both captures feed the sink for a moment. The new one
+  starts before the old one stops, so the share never goes quiet, at the cost of a brief
+  overlap.
+- Echo safety: virtual and effect outputs are never followed, and our own process is still
+  excluded.
+- A swap logs at info and a failed swap at warn. Both name stream keys only, never media
+  or application names.
