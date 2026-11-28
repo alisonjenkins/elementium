@@ -723,6 +723,115 @@ fn a_thread_the_client_refuses_to_open_is_shown_as_text() {
     );
 }
 
+#[test]
+fn a_thread_root_offers_its_replies_and_the_replies_stay_in_the_thread() {
+    let mut app = signed_in_app(&threaded());
+    open(&mut app, "!a:example.org");
+    app.update();
+
+    let view = app.world().resource::<TimelineView>();
+    let shown: Vec<_> = view.rows.iter().map(|row| row.body.as_str()).collect();
+    assert_eq!(shown, ["plans?", "lunch"]);
+    assert_eq!(
+        view.rows[0].thread,
+        Some(timeline::ThreadLink {
+            root: "$1".to_owned(),
+            label: "1 reply".to_owned(),
+        })
+    );
+    assert_eq!(view.rows[1].thread, None);
+    assert!(!view.in_thread);
+}
+
+#[test]
+fn reply_counts_read_as_words() {
+    assert_eq!(timeline::replies_label(1), "1 reply");
+    assert_eq!(timeline::replies_label(2), "2 replies");
+}
+
+#[test]
+fn an_open_thread_fills_the_panel_until_it_is_closed() {
+    let mut app = signed_in_app(&threaded());
+    open(&mut app, "!a:example.org");
+    open_thread(&mut app, "!a:example.org", "$1");
+    app.update();
+
+    let view = app.world().resource::<TimelineView>();
+    assert!(view.in_thread);
+    assert_eq!(timeline::heading(view), "Thread");
+    assert_eq!(view.title, "General", "the room stays named for its avatar");
+    let shown: Vec<_> = view.rows.iter().map(|row| row.body.as_str()).collect();
+    assert_eq!(shown, ["plans?", "friday"]);
+    assert!(
+        view.rows.iter().all(|row| row.thread.is_none()),
+        "inside the thread the root offers nothing more"
+    );
+
+    app.world_mut().write_message(CloseThreadRequested);
+    app.update();
+    app.update();
+
+    let view = app.world().resource::<TimelineView>();
+    assert!(!view.in_thread);
+    assert_eq!(timeline::heading(view), "General");
+}
+
+#[test]
+fn a_thread_that_failed_to_open_says_so_in_the_panel() {
+    let client = threaded();
+    let mut app = signed_in_app(&client);
+    open(&mut app, "!a:example.org");
+    client.fail_next(Operation::OpenTimeline, "secret-internal-detail");
+    app.world_mut().write_message(OpenThreadRequested {
+        room_id: "!a:example.org".to_owned(),
+        root: "$1".to_owned(),
+    });
+    assert!(run_until(&mut app, |w| w
+        .resource::<ThreadState>()
+        .error
+        .is_some()));
+    app.update();
+
+    let view = app.world().resource::<TimelineView>();
+    assert!(view.in_thread);
+    assert!(view.rows.is_empty());
+    assert_eq!(
+        view.notice.as_deref(),
+        Some("Opening the thread failed. The log has details.")
+    );
+}
+
+#[test]
+fn enter_in_the_composer_replies_in_the_open_thread() {
+    let client = threaded();
+    let mut app = signed_in_app(&client);
+    open(&mut app, "!a:example.org");
+    open_thread(&mut app, "!a:example.org", "$1");
+    spawn_composer(&mut app, "count me in");
+    tap(&mut app, &[KeyCode::Tab]);
+    tap(&mut app, &[KeyCode::Tab]);
+    assert_eq!(stop(&app), FocusStop::Composer);
+
+    tap(&mut app, &[KeyCode::Enter]);
+
+    assert!(run_until(&mut app, |w| w.resource::<OutgoingState>().sent == 1));
+    assert_eq!(thread_bodies(&app), ["plans?", "friday", "count me in"]);
+    assert_eq!(
+        bodies(&app),
+        ["plans?", "lunch"],
+        "the reply stays out of the room"
+    );
+}
+
+#[test]
+fn the_empty_composer_in_a_thread_offers_a_reply() {
+    assert_eq!(
+        elementium_app::ui::composer::thread_placeholder(""),
+        "Reply in thread"
+    );
+    assert_eq!(elementium_app::ui::composer::thread_placeholder("hi"), "");
+}
+
 // ---- the timeline panel's rows ----------------------------------------------------------
 
 #[test]
@@ -864,6 +973,7 @@ fn messages_in_a_row_from_one_sender_share_one_header() {
         body: "hello".to_owned(),
         status: None,
         day: None,
+        thread: None,
     };
     let (ada, ada_again, grace) = (said("Ada"), said("Ada"), said("Grace"));
     assert!(timeline::starts_group(None, &ada));
@@ -927,7 +1037,12 @@ fn the_view_says_what_is_going_on_when_there_are_no_rows() {
     let rooms = RoomsState::default();
     let timeline_state = TimelineState::default();
 
-    let idle = timeline::view_model(&RoomOpenState::Idle, &timeline_state, &rooms);
+    let idle = timeline::view_model(
+        &RoomOpenState::Idle,
+        &timeline_state,
+        &rooms,
+        &ThreadState::default(),
+    );
     assert_eq!(idle.notice.as_deref(), Some("Choose a room to read it."));
 
     let opening = timeline::view_model(
@@ -936,6 +1051,7 @@ fn the_view_says_what_is_going_on_when_there_are_no_rows() {
         },
         &timeline_state,
         &rooms,
+        &ThreadState::default(),
     );
     assert_eq!(opening.notice.as_deref(), Some("Loading messages..."));
     assert_eq!(opening.title, "!a:example.org");
@@ -946,6 +1062,7 @@ fn the_view_says_what_is_going_on_when_there_are_no_rows() {
         }),
         &timeline_state,
         &rooms,
+        &ThreadState::default(),
     );
     assert_eq!(empty.notice.as_deref(), Some("No messages yet."));
 }

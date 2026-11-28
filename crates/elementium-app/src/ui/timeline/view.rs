@@ -6,13 +6,17 @@ use bevy::prelude::*;
 use bevy::text::EditableText;
 use bevy::ui::UiTargetCamera;
 
-use super::{TimelineRow, TimelineView, starts_group};
+use super::{ThreadLink, TimelineRow, TimelineView, heading, starts_group};
 use crate::call::controls::ControlsStatus;
 use crate::call::presence::CallPresence;
 use crate::call::{CallJoinRequested, CallStatus};
-use crate::client_bridge::{AuthState, OutgoingState, RoomOpenState};
+use crate::client_bridge::{
+    AuthState, CloseThreadRequested, OpenThreadRequested, OutgoingState, RoomOpenState,
+};
 use crate::ui::call_bar::{join_label, join_request, view_model};
-use crate::ui::composer::{self, ComposerInput, ComposerPlaceholder, composer_notice, placeholder};
+use crate::ui::composer::{
+    self, ComposerInput, ComposerPlaceholder, composer_notice, placeholder, thread_placeholder,
+};
 use crate::ui::fit::{FitChat, PlacedChat};
 use crate::ui::layout::{self, ChatPanel};
 use crate::ui::panel::{
@@ -20,7 +24,7 @@ use crate::ui::panel::{
 };
 use crate::ui::save_diagnostics::{SaveDiagnosticsStatus, diagnostics_text};
 use crate::ui::style::{
-    EDGE_COLOR, MUTED_TEXT, PRIMARY_BUTTON, avatar_color, card, initial, rounded,
+    EDGE_COLOR, MUTED_TEXT, PRIMARY_BUTTON, SECONDARY_BUTTON, avatar_color, card, initial, rounded,
 };
 use crate::ui::wheel_scroll::{max_scroll, scroll_with_wheel};
 
@@ -72,6 +76,10 @@ struct HeaderCallButton;
 #[derive(Component)]
 struct HeaderCallLabel;
 
+/// The header's Back pill, shown while a thread is open.
+#[derive(Component)]
+struct ThreadBackButton;
+
 /// Space around the timeline's contents, in panel pixels.
 const PADDING: f32 = 24.0;
 
@@ -97,6 +105,8 @@ impl Plugin for TimelineViewPlugin {
                     show_header_call_button,
                     join_from_the_header,
                     show_composer_placeholder,
+                    show_thread_back,
+                    close_thread_from_the_header,
                 ),
             );
     }
@@ -195,6 +205,20 @@ fn title_bar() -> impl Bundle {
         BorderColor::all(EDGE_COLOR),
         children![
             (
+                rounded(
+                    Node {
+                        display: Display::None,
+                        flex_shrink: 0.0,
+                        padding: UiRect::axes(px(22), px(10)),
+                        ..default()
+                    },
+                    999.0,
+                ),
+                BackgroundColor(SECONDARY_BUTTON),
+                ThreadBackButton,
+                children![(Text::new("Back"), font(NOTE_FONT))],
+            ),
+            (
                 circle(ROOM_AVATAR),
                 BackgroundColor(Color::NONE),
                 RoomAvatar,
@@ -268,11 +292,47 @@ fn show_composer_placeholder(
         .next()
         .map(|input| input.value().to_string())
         .unwrap_or_default();
-    let wanted = placeholder(&view.title, &typed);
+    let wanted = if view.in_thread {
+        thread_placeholder(&typed)
+    } else {
+        placeholder(&view.title, &typed)
+    };
     for mut text in &mut shown {
         if text.0 != wanted {
             text.0.clone_from(&wanted);
         }
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn show_thread_back(
+    view: Res<TimelineView>,
+    mut buttons: Query<&mut Node, With<ThreadBackButton>>,
+) {
+    let display = if view.in_thread {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    for mut node in &mut buttons {
+        if node.display != display {
+            node.display = display;
+        }
+    }
+}
+
+/// The button is spawned inside `children!`, where it cannot be given an observer.
+fn close_thread_from_the_header(
+    mut commands: Commands,
+    added: Query<Entity, Added<ThreadBackButton>>,
+) {
+    for button in &added {
+        commands.entity(button).observe(
+            |_: On<PointerClick>, mut closes: MessageWriter<CloseThreadRequested>| {
+                closes.write(CloseThreadRequested);
+            },
+        );
     }
 }
 
@@ -321,10 +381,15 @@ fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool
             padding: UiRect::left(px(SENDER_AVATAR + AVATAR_GAP)),
             ..default()
         });
-        line.with_child((Text::new(row.body.clone()), font(BODY_FONT)));
-        if let Some(status) = status {
-            line.with_child(status);
-        }
+        line.with_children(|line| {
+            line.spawn((Text::new(row.body.clone()), font(BODY_FONT)));
+            if let Some(status) = status {
+                line.spawn(status);
+            }
+            if let Some(link) = &row.thread {
+                spawn_thread_link(line, link);
+            }
+        });
         return;
     }
     let colour = avatar_color(&row.sender);
@@ -370,8 +435,47 @@ fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool
                         }
                     });
                 column.spawn((Text::new(row.body.clone()), font(BODY_FONT)));
+                if let Some(link) = &row.thread {
+                    spawn_thread_link(column, link);
+                }
             });
     });
+}
+
+/// "N replies" under a thread's root; a click opens the thread.
+fn spawn_thread_link(parent: &mut ChildSpawnerCommands, link: &ThreadLink) {
+    let root = link.root.clone();
+    parent
+        .spawn((
+            rounded(
+                Node {
+                    align_self: AlignSelf::FlexStart,
+                    margin: UiRect::top(px(6)),
+                    padding: UiRect::axes(px(16), px(6)),
+                    ..default()
+                },
+                999.0,
+            ),
+            BackgroundColor(SECONDARY_BUTTON),
+            children![(
+                Text::new(link.label.clone()),
+                font(NOTE_FONT),
+                TextColor(EDGE_COLOR.with_alpha(1.0)),
+                Pickable::IGNORE,
+            )],
+        ))
+        .observe(
+            move |_: On<PointerClick>,
+                  room: Res<RoomOpenState>,
+                  mut opens: MessageWriter<OpenThreadRequested>| {
+                if let RoomOpenState::Open(room) = &*room {
+                    opens.write(OpenThreadRequested {
+                        room_id: room.room_id.clone(),
+                        root: root.clone(),
+                    });
+                }
+            },
+        );
 }
 
 /// A day's name between two faint rules, above its first message.
@@ -446,7 +550,7 @@ fn rebuild_rows(
     mut commands: Commands,
     view: Res<TimelineView>,
     container: Single<(Entity, &mut ScrollPosition, &ComputedNode), With<TimelineRows>>,
-    mut shown_room: Local<String>,
+    mut shown: Local<(String, bool)>,
 ) {
     if !view.is_changed() {
         return;
@@ -454,12 +558,14 @@ fn rebuild_rows(
     let (container, mut position, node) = container.into_inner();
     // Layout clamps an offset past the end to the end, so `MAX` keeps the newest row in view
     // after the rows below have been laid out.
-    let new_room = *shown_room != view.title;
+    // Opening or leaving a thread is a new list too: it starts at its newest message.
+    let new_room = shown.0 != view.title || shown.1 != view.in_thread;
     if new_room || position.0.y >= max_scroll(node) - 1.0 {
         position.0.y = f32::MAX;
     }
     if new_room {
-        shown_room.clone_from(&view.title);
+        shown.0.clone_from(&view.title);
+        shown.1 = view.in_thread;
     }
     let container = &container;
     // Rebuilt whole: a timeline holds the loaded window, a few hundred rows at most.
@@ -490,7 +596,7 @@ fn show_title_and_notice(
     if !view.is_changed() {
         return;
     }
-    title.0.clone_from(&view.title);
+    heading(&view).clone_into(&mut title.0);
     notice.0 = view.notice.clone().unwrap_or_default();
 }
 

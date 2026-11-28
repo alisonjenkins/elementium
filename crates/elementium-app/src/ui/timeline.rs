@@ -8,9 +8,11 @@
 mod view;
 
 use bevy::prelude::*;
-use elementium_client::{Decryption, EventItem, ItemBody, ItemContent, SendState, TimelineItem};
+use elementium_client::{
+    Decryption, EventItem, EventRef, ItemBody, ItemContent, SendState, TimelineItem,
+};
 
-use crate::client_bridge::{BridgeSet, RoomOpenState, RoomsState, TimelineState};
+use crate::client_bridge::{BridgeSet, RoomOpenState, RoomsState, ThreadState, TimelineState};
 
 pub use view::TimelineViewPlugin;
 
@@ -28,6 +30,27 @@ pub struct TimelineRow {
     /// The day this message opens, such as "Tuesday 14 November 2023" in UTC, when it is the
     /// first message after a date divider; `None` otherwise.
     pub day: Option<String>,
+    /// The thread this message starts, when it has replies; `None` otherwise and inside a
+    /// thread.
+    pub thread: Option<ThreadLink>,
+}
+
+/// The way into a thread from its root: the root's event id and how many replies wait.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadLink {
+    pub root: String,
+    /// Such as "2 replies".
+    pub label: String,
+}
+
+/// How many replies a thread has, in words.
+#[must_use]
+pub fn replies_label(count: u32) -> String {
+    if count == 1 {
+        "1 reply".to_owned()
+    } else {
+        format!("{count} replies")
+    }
 }
 
 /// What the timeline panel shows.
@@ -39,6 +62,18 @@ pub struct TimelineView {
     pub rows: Vec<TimelineRow>,
     /// Shown in place of the rows when there is something to say: loading, empty, failed.
     pub notice: Option<String>,
+    /// The rows are one thread of the room, not the room's own timeline.
+    pub in_thread: bool,
+}
+
+/// The panel's heading: the room's name, or "Thread" while a thread is open.
+#[must_use]
+pub fn heading(view: &TimelineView) -> &str {
+    if view.in_thread {
+        "Thread"
+    } else {
+        &view.title
+    }
 }
 
 /// Whether `row` opens a new run of messages, drawn with its sender's avatar and name.
@@ -136,6 +171,16 @@ fn body_text(event: &EventItem, sender: &str) -> String {
     }
 }
 
+fn thread_link(event: &EventItem) -> Option<ThreadLink> {
+    let EventRef::Remote { event_id } = &event.event_ref else {
+        return None;
+    };
+    (event.thread_replies > 0).then(|| ThreadLink {
+        root: event_id.clone(),
+        label: replies_label(event.thread_replies),
+    })
+}
+
 const fn status(event: &EventItem) -> Option<&'static str> {
     match event.send_state {
         Some(SendState::Sending) => Some("sending"),
@@ -170,6 +215,7 @@ pub fn rows(items: &[TimelineItem]) -> Vec<TimelineRow> {
                     body: body_text(event, &sender),
                     time: format_time(event.timestamp_ms),
                     status: status(event),
+                    thread: thread_link(event),
                     sender,
                     day: day.take(),
                 })
@@ -183,12 +229,13 @@ pub fn rows(items: &[TimelineItem]) -> Vec<TimelineRow> {
         .collect()
 }
 
-/// What to show for the room the user is opening or has open.
+/// What to show for the room the user is opening or has open, or for its open thread.
 #[must_use]
 pub fn view_model(
     open: &RoomOpenState,
     timeline: &TimelineState,
     rooms: &RoomsState,
+    thread: &ThreadState,
 ) -> TimelineView {
     let room_id = match open {
         RoomOpenState::Idle => {
@@ -211,7 +258,15 @@ pub fn view_model(
             title,
             rows: Vec::new(),
             notice: Some(error.to_string()),
+            in_thread: false,
         };
+    }
+    if thread
+        .open
+        .as_ref()
+        .is_some_and(|open| open.room_id == *room_id)
+    {
+        return thread_view(title, thread);
     }
     let rows = rows(&timeline.items);
     let notice = timeline.error.as_ref().map_or_else(
@@ -230,6 +285,26 @@ pub fn view_model(
         title,
         rows,
         notice,
+        in_thread: false,
+    }
+}
+
+fn thread_view(title: String, thread: &ThreadState) -> TimelineView {
+    let mut rows = rows(&thread.items);
+    for row in &mut rows {
+        row.thread = None;
+    }
+    // The error's detail goes to the log; the panel only says what happened.
+    let notice = if thread.error.is_some() {
+        Some("Opening the thread failed. The log has details.".to_owned())
+    } else {
+        rows.is_empty().then(|| "Loading the thread...".to_owned())
+    };
+    TimelineView {
+        title,
+        rows,
+        notice,
+        in_thread: true,
     }
 }
 
@@ -250,12 +325,13 @@ fn update_view(
     open: Res<RoomOpenState>,
     timeline: Res<TimelineState>,
     rooms: Res<RoomsState>,
+    thread: Res<ThreadState>,
     mut view: ResMut<TimelineView>,
 ) {
-    if !(open.is_changed() || timeline.is_changed() || rooms.is_changed()) {
+    if !(open.is_changed() || timeline.is_changed() || rooms.is_changed() || thread.is_changed()) {
         return;
     }
-    let wanted = view_model(&open, &timeline, &rooms);
+    let wanted = view_model(&open, &timeline, &rooms, &thread);
     if *view != wanted {
         *view = wanted;
     }
