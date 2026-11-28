@@ -266,6 +266,19 @@ impl ClientPort for FakePort {
         })
     }
 
+    fn start_dm(&self, user_id: String) -> BoxFuture<'static, Result<String, ClientPortError>> {
+        let client = self.client.clone();
+        let diffs = Arc::clone(&self.diffs);
+        Box::pin(async move {
+            let room_id = client
+                .start_dm(&user_id)
+                .await
+                .map_err(|error| map_error("Starting the direct message", error))?;
+            report_room_list(&client, &diffs, "Starting the direct message").await?;
+            Ok(room_id)
+        })
+    }
+
     fn accept_invite(&self, room_id: String) -> BoxFuture<'static, Result<(), ClientPortError>> {
         let client = self.client.clone();
         let diffs = Arc::clone(&self.diffs);

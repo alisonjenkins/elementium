@@ -173,6 +173,12 @@ impl ClientPort for WebClientPort {
         })
     }
 
+    fn start_dm(&self, user_id: String) -> BoxFuture<'static, Result<String, ClientPortError>> {
+        self.forward("Starting the direct message", move |port| {
+            port.start_dm(user_id)
+        })
+    }
+
     fn accept_invite(&self, room_id: String) -> BoxFuture<'static, Result<(), ClientPortError>> {
         self.forward("Accepting the invite", move |port| {
             port.accept_invite(room_id)

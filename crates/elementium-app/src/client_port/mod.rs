@@ -277,6 +277,17 @@ pub trait ClientPort: MaybeSend + MaybeSync {
         })
     }
 
+    /// Open a direct message with `user_id` and return its room id: the room the account
+    /// already has with them, or a new encrypted one that invites them.
+    fn start_dm(&self, user_id: String) -> BoxFuture<'static, Result<String, ClientPortError>> {
+        drop(user_id);
+        Box::pin(async {
+            Err(ClientPortError::Unsupported {
+                operation: "Starting a direct message",
+            })
+        })
+    }
+
     /// Join the room `room_id` the account is invited to. The room list reports the new
     /// membership through [`Self::poll_room_list`].
     fn accept_invite(&self, room_id: String) -> BoxFuture<'static, Result<(), ClientPortError>> {

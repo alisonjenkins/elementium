@@ -12,9 +12,10 @@ use elementium_client::{
     CreateRoomError, EncryptionStatus, IncomingRequests, InviteError, ListDiff, NewRoom,
     OAuthSignInError, OAuthSignInRequest, PasswordCredentials, PasswordSignInError, RecoveryKey,
     RecoveryRestoreError, RecoverySetupError, RoomListUpdates, RoomSummary, SessionMeta,
-    SessionRestoreError, SessionWatch, SignedIn, StateStream, StoreLocation, SyncHandle,
-    TimelineError, TimelineHandle, TimelineSender, VerificationHandle, accept_invite, create_room,
-    decline_invite, recovery, sign_in_with_oauth, sign_in_with_password, sign_out, verification,
+    SessionRestoreError, SessionWatch, SignedIn, StartDmError, StateStream, StoreLocation,
+    SyncHandle, TimelineError, TimelineHandle, TimelineSender, VerificationHandle, accept_invite,
+    create_room, decline_invite, recovery, sign_in_with_oauth, sign_in_with_password, sign_out,
+    start_dm, verification,
 };
 use elementium_platform::{BoxFuture, SecretStore};
 
@@ -491,6 +492,25 @@ impl ClientPort for RealPort {
                     }
                     CreateRoomError::Request { .. } => ClientPortError::Failed {
                         operation: "Creating the room",
+                        source: cause(&error),
+                    },
+                })
+        })
+    }
+
+    fn start_dm(&self, user_id: String) -> BoxFuture<'static, Result<String, ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let signed_in = inner.signed_in()?;
+            start_dm(&signed_in, &user_id)
+                .await
+                .map_err(|error| match error {
+                    StartDmError::InvalidUserId { user_id, .. } => {
+                        ClientPortError::InvalidUserId { user_id }
+                    }
+                    StartDmError::OwnUserId => ClientPortError::OwnUserId,
+                    StartDmError::Request { .. } => ClientPortError::Failed {
+                        operation: "Starting the direct message",
                         source: cause(&error),
                     },
                 })
