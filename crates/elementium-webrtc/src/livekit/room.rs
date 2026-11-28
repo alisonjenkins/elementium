@@ -33,7 +33,7 @@ pub struct SpeakerChange {
     pub active: bool,
 }
 
-/// Events emitted by the room to the Tauri layer.
+/// Events emitted by the room to the caller.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum RoomEvent {
@@ -1066,7 +1066,7 @@ fn spawn_media_forwarder(cmd_tx: mpsc::Sender<TransportCommand>) -> mpsc::Sender
     media_tx
 }
 
-/// Send a room event to the Tauri layer, logging a structured tracing event
+/// Send a room event to the caller, logging a structured tracing event
 /// first so every `RoomEvent` variant (including ones with no other log call
 /// site, such as `TrackUnsubscribed`) is observable in the session's log
 /// stream under its `correlation_id`.

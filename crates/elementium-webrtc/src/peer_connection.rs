@@ -124,8 +124,7 @@ impl<P> PcEvent<P> {
 /// encrypted. Cannot reach a decoder: decoders only accept [`PlaintextMedia`].
 pub type WirePcEvent = PcEvent<WireMedia>;
 
-/// One data-channel event, queued for the Tauri command layer to drain and forward to
-/// the page.
+/// One data-channel event, queued for the caller to drain and forward.
 ///
 /// Deliberately not folded into [`PcEvent`], even though both ultimately reach the
 /// frontend. `PcEvent<P>` exists to make the E2EE boundary visible in the type, and every
@@ -293,9 +292,9 @@ pub struct PeerConnectionInner {
     /// only a `ChannelId`, not the label, so this is what turns one back into the name the
     /// application (and the shim's `RTCDataChannel` objects) actually key on.
     data_channel_labels: HashMap<ChannelId, String>,
-    /// Data-channel events queued since the last drain, for the Tauri command layer to
-    /// forward to the page. See [`DataChannelEvent`] for why this is a separate queue
-    /// rather than more `PcEvent` variants.
+    /// Data-channel events queued since the last drain, for the caller to forward. See
+    /// [`DataChannelEvent`] for why this is a separate queue rather than more `PcEvent`
+    /// variants.
     pub data_channel_events: Vec<DataChannelEvent>,
     /// Events produced as a side effect of handling another one, drained by `poll_once`.
     ///
@@ -1310,8 +1309,8 @@ pub fn request_remote_keyframe(
     Ok(())
 }
 
-/// Take every data-channel event queued since the last call, for the Tauri command layer
-/// to forward to the page. See [`DataChannelEvent`].
+/// Take every data-channel event queued since the last call, for the caller to forward.
+/// See [`DataChannelEvent`].
 #[must_use]
 pub fn drain_data_channel_events(pc: &mut PeerConnectionInner) -> Vec<DataChannelEvent> {
     std::mem::take(&mut pc.data_channel_events)
@@ -2399,8 +2398,8 @@ fn egress_stats_event(pc_id: &str, stats: &str0m::stats::MediaEgressStats) -> Wi
 
 /// Transport stats for one of our outbound (sent) tracks.
 ///
-/// In plain types so callers outside this crate (the Tauri command layer, which does not
-/// depend on `str0m`) can serialize them without reaching for the `str0m` types directly.
+/// In plain types so callers outside this crate (which do not depend on `str0m`) can
+/// serialize them without reaching for the `str0m` types directly.
 ///
 /// `round_trip_time_ms`, `remote_packets_lost` and `remote_jitter_rtp_units` are all
 /// `None` rather than `0` when str0m has not reported them, per the rule this type exists
@@ -3145,8 +3144,8 @@ mod tests {
     }
 
     /// `drain_data_channel_events` must hand back everything queued and leave the queue
-    /// empty, so the Tauri forwarding loop's next poll does not re-deliver the same
-    /// message twice.
+    /// empty, so the forwarding loop's next poll does not re-deliver the same message
+    /// twice.
     #[test]
     fn drain_data_channel_events_takes_and_clears_the_queue() {
         let mut pc = create_peer_connection("dc-drain-test-pc".to_string());

@@ -3,11 +3,8 @@
 //! Replaces the `Result<_, String>` that used to be threaded through
 //! `peer_connection.rs`/`engine.rs`/`livekit/*.rs`: callers inside this crate can now
 //! match on a real error kind (lock poisoning, an unknown track kind, a closed channel,
-//! ...) instead of parsing formatted text. The Tauri command layer still needs a plain
-//! `String` for its IPC boundary (`Result<T, String>` is what `#[tauri::command]`
-//! serializes), so `From<WebRtcError> for String` makes `?` keep working unchanged at
-//! every existing call site there -- this is purely an internal type-safety upgrade,
-//! not a breaking change to the command surface.
+//! ...) instead of parsing formatted text. `From<WebRtcError> for String` keeps `?`
+//! working at `Result<T, String>` call boundaries.
 
 use thiserror::Error;
 
@@ -437,9 +434,7 @@ pub enum WebRtcError {
     Signaling(#[from] SignalingError),
 }
 
-/// Lets `?` keep working unchanged at every `Result<_, String>` Tauri command boundary
-/// that calls into this crate -- see the module doc for why this is intentional, not a
-/// leaky abstraction.
+/// Lets `?` keep working unchanged at `Result<_, String>` call boundaries.
 impl From<WebRtcError> for String {
     fn from(e: WebRtcError) -> Self {
         e.to_string()

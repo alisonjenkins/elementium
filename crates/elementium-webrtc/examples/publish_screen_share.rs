@@ -27,11 +27,10 @@
 //! audio enabled, a tone played by the shared source is present in the receiver's audio
 //! while the microphone remains independently audible and independently mutable." The XDG
 //! portal carries no audio in any backend, so this reads it the only way it can be read: a
-//! direct `PipeWire` connection to a desktop sink's monitor, exactly as
-//! `src-tauri/src/commands/media_devices.rs`'s `screen_share_audio_capture_loop` does for
-//! the real app. It picks the first `Audio/Sink` node `list_audio_sources()` reports rather
-//! than a named one, because this binary is a harness proving the path works at all, not a
-//! device picker -- that UI is what feeds the real `list_audio_sources()` call.
+//! direct `PipeWire` connection to a desktop sink's monitor, matching the real app. It picks
+//! the first `Audio/Sink` node `list_audio_sources()` reports rather than a named one,
+//! because this binary is a harness proving the path works at all, not a device picker --
+//! that UI is what feeds the real `list_audio_sources()` call.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -46,8 +45,7 @@ use serde::Serialize;
 const DEV_API_KEY: &str = "devkey";
 const DEV_API_SECRET: &str = "secret";
 
-/// Share audio is always encoded mono, matching the app's own capture pipeline (see
-/// `OUTBOUND_CHANNELS` in `src-tauri/src/commands/media_devices.rs`).
+/// Share audio is always encoded mono, matching the app's own capture pipeline.
 const AUDIO_CHANNELS: u16 = 1;
 
 /// How long to wait for the first captured frame before giving up.
@@ -419,11 +417,11 @@ async fn main() {
     // one has nothing to start decoding from.
     //
     // The app does this properly: an RTCP PLI arrives as `PcEvent::KeyframeRequested` and
-    // `src-tauri/src/commands/webrtc.rs` sets the pipeline's keyframe flag. `LiveKitRoom`
-    // does not surface that event to a direct caller like this one, so this stands in for
-    // it on a timer. Without it the SFU asks for a keyframe, never gets one, and forwards
-    // nothing at all -- measured here as 27 PLIs against a publisher happily sending 900
-    // packets the receiver could not use.
+    // the app sets the pipeline's keyframe flag. `LiveKitRoom` does not surface that event
+    // to a direct caller like this one, so this stands in for it on a timer. Without it
+    // the SFU asks for a keyframe, never gets one, and forwards nothing at all -- measured
+    // here as 27 PLIs against a publisher happily sending 900 packets the receiver could
+    // not use.
     let mut last_keyframe = std::time::Instant::now();
     let keyframe_interval = Duration::from_secs(2);
 

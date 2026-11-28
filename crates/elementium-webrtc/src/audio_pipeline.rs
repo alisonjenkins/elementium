@@ -1,10 +1,9 @@
 //! Audio playback pipeline: str0m → decode → speakers.
 //!
-//! The capture side (mic → Opus → peer connection) lives in
-//! `src-tauri/src/commands/media_devices.rs`, which is the actual code path wired up to
-//! `getUserMedia`; this module's own former `AudioPipeline::start_capture` was dead code
-//! (never constructed anywhere) and has been removed rather than left to drift out of sync
-//! with the real capture implementation.
+//! The capture side (mic → Opus → peer connection) is owned by the caller; this module's
+//! own former `AudioPipeline::start_capture` was dead code (never constructed anywhere) and
+//! has been removed rather than left to drift out of sync with the real capture
+//! implementation.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

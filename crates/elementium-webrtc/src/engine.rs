@@ -133,8 +133,8 @@ pub struct WebRtcEngine {
     /// Shared video frame buffer for all connections.
     pub video_frames: VideoFrameBuffer,
     /// Shared E2EE policy for frame encryption/decryption.
-    /// Uses `Arc<Mutex<>>` so it can be shared with Tauri's `E2eeState` and
-    /// populated after I/O loops are already running.
+    /// Uses `Arc<Mutex<>>` so it can be shared with the caller and populated
+    /// after I/O loops are already running.
     pub e2ee: Arc<Mutex<EncryptionPolicy>>,
 }
 
@@ -181,8 +181,8 @@ impl WebRtcEngine {
     ) -> Result<(), crate::error::WebRtcError> {
         // Captured here (rather than at `spawn_blocking` time) so it reflects whatever
         // span the caller was in when it asked for this connection to be created — in
-        // practice the `peer_connection` span entered by the Tauri command, carrying
-        // this connection's `correlation_id`.
+        // practice the `peer_connection` span entered by the caller, carrying this
+        // connection's `correlation_id`.
         let span = tracing::Span::current();
 
         let mut pc_inner = peer_connection::create_peer_connection(id.clone());
@@ -470,8 +470,7 @@ fn decide_audio_pace(
 /// call (see `AudioSendPacing`'s docs in `peer_connection.rs`) -- there is no offline repro to
 /// validate against, so the next real call needs an easy way to A/B this change.
 ///
-/// Read once via `OnceLock`, the same pattern as `max_encode_fps()` in
-/// `src-tauri/src/commands/media_devices.rs`.
+/// Read once via `OnceLock`.
 fn audio_pacing_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
