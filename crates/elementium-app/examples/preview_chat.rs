@@ -6,7 +6,8 @@
 //! With `PREVIEW_CALL=1` it also shows a held call with peers, one sharing a screen not yet
 //! watched and one whose watched share plays quieter, for the call view's look. With
 //! `PREVIEW_CREATE_ROOM=1` it opens the create-room dialog with a name typed in. With
-//! `PREVIEW_THREAD=1` it opens the room's thread.
+//! `PREVIEW_THREAD=1` it opens the room's thread. With `PREVIEW_CALL=1 PREVIEW_SHARE=1` the
+//! call also carries our own share of a tab's audio, followed.
 
 use std::sync::Arc;
 
@@ -22,6 +23,7 @@ use elementium_app::client_bridge::{
     SignInRequested,
 };
 use elementium_app::client_port::{FakePort, Password, PasswordSignIn};
+use elementium_app::share::indicator::{AudioIndicator, ShareIndicator, VideoIndicator};
 use elementium_app::ui::create_room::{CreateRoomField, OpenCreateRoomRequested};
 use elementium_app::ui::focus::OpenPanels;
 use elementium_app::ui::room_list::RoomSelection;
@@ -32,6 +34,7 @@ use elementium_client::{
     Decryption, EventItem, EventRef, ItemBody, ItemContent, Membership, RoomSummary, SendState,
     Sender, TimelineItem, UnreadCounts,
 };
+use elementium_platform::AudioScope;
 use elementium_platform::call_media::{FrameSlot, ParticipantId, TrackId, TrackKind};
 use elementium_types::VideoFrame;
 
@@ -288,6 +291,9 @@ fn fake_call(
         participants: 2,
     };
     controls.microphone_live = true;
+    if std::env::var_os("PREVIEW_SHARE").is_some() {
+        share_a_tab(&mut controls);
+    }
     *members = CallMembers {
         own: Some(participant(USER)),
         others: vec![
@@ -316,6 +322,30 @@ fn fake_call(
         slot,
     }]);
     *shown = true;
+}
+
+/// Our own share of a browser tab's audio, followed, so the bar shows every button it can.
+fn share_a_tab(controls: &mut ControlsStatus) {
+    let tab = |name: &str, stream: &str| AudioScope::Application {
+        name: name.to_owned(),
+        stream: Some(stream.to_owned()),
+    };
+    controls.screen_live = true;
+    controls.screen_indicator = Some(ShareIndicator {
+        video: VideoIndicator::Window {
+            title: "Browser".to_owned(),
+        },
+        audio: AudioIndicator::Application {
+            name: "Tab two".to_owned(),
+            stream: Some("12".to_owned()),
+        },
+    });
+    controls.screen_audio_choices = vec![
+        AudioScope::NoAudio,
+        tab("Tab one", "11"),
+        tab("Tab two", "12"),
+    ];
+    controls.follow_active_tab = true;
 }
 
 /// A still that reads as a camera picture: a lit figure against a dim room.
