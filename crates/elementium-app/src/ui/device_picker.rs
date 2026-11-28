@@ -218,6 +218,7 @@ fn open_picker(
         || panels.create_room
         || panels.start_dm
         || panels.room_switcher
+        || panels.sign_out
     {
         return;
     }

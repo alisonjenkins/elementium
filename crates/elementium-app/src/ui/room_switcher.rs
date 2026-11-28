@@ -157,6 +157,7 @@ fn open_switcher(
         || panels.create_room
         || panels.start_dm
         || panels.device_picker
+        || panels.sign_out
     {
         return;
     }

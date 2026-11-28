@@ -22,6 +22,7 @@ pub mod room_list;
 pub mod room_switcher;
 pub mod save_diagnostics;
 pub mod sign_in;
+pub mod sign_out;
 pub mod stage_avatars;
 pub mod start_dm;
 pub mod startup_error;
@@ -50,6 +51,7 @@ use recovery::{RecoveryPlugin, RecoveryViewPlugin};
 use room_list::{RoomListPlugin, RoomListViewPlugin};
 use room_switcher::{RoomSwitcherPlugin, RoomSwitcherViewPlugin};
 use sign_in::{SignInPlugin, SignInViewPlugin};
+use sign_out::SignOutPlugin;
 use stage_avatars::StageAvatarsViewPlugin;
 use start_dm::{StartDmPlugin, StartDmViewPlugin};
 use timeline::{TimelineLogicPlugin, TimelineViewPlugin};
@@ -86,6 +88,7 @@ impl Plugin for ChatLogicPlugin {
                 StartDmPlugin,
                 RoomSwitcherPlugin,
                 DevicePickerPlugin,
+                SignOutPlugin,
             ),
         ));
     }

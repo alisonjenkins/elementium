@@ -68,6 +68,8 @@ pub enum FocusStop {
     /// The device picker, while it is open: arrows pick a microphone or camera and Enter
     /// switches to it.
     DevicePicker,
+    /// The sign-out card, while it is open: Enter signs out and Escape keeps the session.
+    SignOut,
 }
 
 impl FocusStop {
@@ -154,7 +156,8 @@ impl FocusStop {
             | Self::StartDmSubmit
             | Self::StartDmCancel
             | Self::RoomSwitcher
-            | Self::DevicePicker => None,
+            | Self::DevicePicker
+            | Self::SignOut => None,
         }
     }
 
@@ -226,6 +229,8 @@ pub struct OpenPanels {
     pub room_switcher: bool,
     /// The call's device picker. While it is open it is the only thing that takes keys.
     pub device_picker: bool,
+    /// The sign-out card. While it is open it is the only thing that takes keys.
+    pub sign_out: bool,
     /// A call has taken the room list's side of the screen, so Tab and Escape pass it by.
     pub room_list_hidden: bool,
     pub gate: GateStops,
@@ -293,6 +298,9 @@ pub fn stops_with(signed_in: bool, room_open: bool, panels: OpenPanels) -> Vec<F
     }
     if signed_in && panels.device_picker {
         return vec![FocusStop::DevicePicker];
+    }
+    if signed_in && panels.sign_out {
+        return vec![FocusStop::SignOut];
     }
     let mut all = stops(signed_in, room_open).to_vec();
     if panels.room_list_hidden {

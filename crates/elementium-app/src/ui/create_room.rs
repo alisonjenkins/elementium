@@ -161,7 +161,11 @@ fn open_dialog(
     mut flow: ResMut<CreateRoomFlow>,
     mut fields: Query<(Entity, &CreateRoomField, &mut EditableText)>,
 ) {
-    if requests.read().count() == 0 || panels.create_room || panels.start_dm || panels.device_picker
+    if requests.read().count() == 0
+        || panels.create_room
+        || panels.start_dm
+        || panels.device_picker
+        || panels.sign_out
     {
         return;
     }
