@@ -2180,6 +2180,7 @@ fn rows_carry_pictures_and_files_but_not_what_cannot_be_read() {
         attachments,
         [
             Some(timeline::Attachment::Image {
+                name: "sunset.png".to_owned(),
                 media: Media::plain("mxc://example.org/picture"),
                 width: Some(800),
                 height: Some(600),
@@ -2187,6 +2188,7 @@ fn rows_carry_pictures_and_files_but_not_what_cannot_be_read() {
             Some(timeline::Attachment::File {
                 name: "notes.pdf".to_owned(),
                 size: Some(2_400_000),
+                media: Media::plain("mxc://example.org/file"),
             }),
             None,
         ]

@@ -57,12 +57,18 @@ pub struct TimelineRow {
 pub enum Attachment {
     /// A picture to show. The sizes are what the sender said, when they said.
     Image {
+        /// Its file name, or the sender's caption when there is one.
+        name: String,
         media: Media,
         width: Option<u32>,
         height: Option<u32>,
     },
     /// A file to name. Video and audio show as files until they can play.
-    File { name: String, size: Option<u64> },
+    File {
+        name: String,
+        size: Option<u64>,
+        media: Media,
+    },
 }
 
 /// The largest box a picture is drawn in, in panel pixels.
@@ -117,18 +123,20 @@ fn attachment(event: &EventItem) -> Option<Attachment> {
     }
     match &event.content {
         ItemContent::Image {
+            body,
             media,
             width,
             height,
-            ..
         } => Some(Attachment::Image {
+            name: body.clone(),
             media: media.clone(),
             width: *width,
             height: *height,
         }),
-        ItemContent::File { name, size, .. } => Some(Attachment::File {
+        ItemContent::File { name, size, media } => Some(Attachment::File {
             name: name.clone(),
             size: *size,
+            media: media.clone(),
         }),
         _ => None,
     }

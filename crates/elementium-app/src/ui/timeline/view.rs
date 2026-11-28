@@ -662,6 +662,7 @@ fn spawn_body(parent: &mut ChildSpawnerCommands, row: &TimelineRow) {
             media,
             width,
             height,
+            ..
         }) => {
             let size = image_box(*width, *height);
             parent.spawn((
@@ -684,7 +685,7 @@ fn spawn_body(parent: &mut ChildSpawnerCommands, row: &TimelineRow) {
                 },
             ));
         }
-        Some(Attachment::File { name, size }) => {
+        Some(Attachment::File { name, size, .. }) => {
             parent
                 .spawn((
                     rounded(
