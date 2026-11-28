@@ -15,6 +15,7 @@
 //! file to Downloads, so the composer shows the saved notice. With
 //! `PREVIEW_CALL=1 PREVIEW_SHARE=1` the call also carries our own share of a tab's audio,
 //! followed. With `PREVIEW_MANY_ROOMS=1` the space holds more rooms than its list can show.
+//! `PREVIEW_WINDOW=1920x1080` sizes the window, for screenshots.
 
 use std::sync::Arc;
 
@@ -337,6 +338,22 @@ fn client() -> FakeClient {
             ),
             vec![],
         )
+}
+
+/// Sizes the window from `PREVIEW_WINDOW` ("1920x1080"), for screenshots at a known size.
+fn size_window(mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>) {
+    let Some(size) = std::env::var("PREVIEW_WINDOW").ok() else {
+        return;
+    };
+    let Some((width, height)) = size
+        .split_once('x')
+        .and_then(|(w, h)| w.parse::<u32>().ok().zip(h.parse::<u32>().ok()))
+    else {
+        return;
+    };
+    for mut window in &mut windows {
+        window.resolution.set_physical_resolution(width, height);
+    }
 }
 
 fn sign_in(mut requests: MessageWriter<SignInRequested>) {
@@ -676,7 +693,7 @@ fn main() -> AppExit {
         logging.diagnostics(),
         logging.call_lines(),
     );
-    app.add_systems(Startup, sign_in)
+    app.add_systems(Startup, (sign_in, size_window))
         .add_systems(Update, open_first_room);
     if std::env::var_os("PREVIEW_CALL").is_some() {
         app.add_systems(Update, fake_call.after(open_first_room));

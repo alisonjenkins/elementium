@@ -1,26 +1,90 @@
-//! The glass look shared by every panel: a frosted card with thin cyan edges, over the
-//! backdrop.
+//! The look shared by every panel.
+//!
+//! Frosted glass cards with hairline edges over the backdrop, one accent, and a small type
+//! scale. The redesign's reference renders are in the
+//! project files under `redesign/` (direction B, "floating islands").
 
 use bevy::prelude::*;
+use bevy::text::FontWeight;
+
+/// Main text.
+pub const TEXT: Color = Color::srgb(0.906, 0.922, 0.953);
+/// Secondary text: room names that have nothing new, labels.
+pub const TEXT_2: Color = Color::srgb(0.604, 0.639, 0.710);
+/// Quietest text: section headings, times, hints.
+pub const TEXT_3: Color = Color::srgb(0.420, 0.451, 0.522);
+/// A hairline between areas of one card.
+pub const LINE: Color = Color::srgba(1.0, 1.0, 1.0, 0.07);
+/// A card's or a field's edge.
+pub const LINE_2: Color = Color::srgba(1.0, 1.0, 1.0, 0.12);
+/// The accent, a soft blue, and the violet its gradient runs to.
+pub const ACCENT: Color = Color::srgb(0.416, 0.659, 1.0);
+pub const ACCENT_2: Color = Color::srgb(0.541, 0.490, 1.0);
+/// Something live, such as a call going on.
+pub const LIVE: Color = Color::srgb(0.239, 0.863, 0.592);
+/// A row under the pointer.
+pub const HOVER: Color = Color::srgba(1.0, 1.0, 1.0, 0.05);
 
 /// A field's fill: a faint frost on the card.
-pub const FIELD_BACKGROUND: Color = Color::srgba(0.75, 0.85, 1.0, 0.08);
-/// The frosted card a form sits on; the backdrop shows through it.
-pub const CARD_BACKGROUND: Color = Color::srgba(0.03, 0.05, 0.14, 0.78);
-/// Thin cyan edges, after the light in the logo.
-pub const EDGE_COLOR: Color = Color::srgba(0.45, 0.85, 1.0, 0.35);
-pub const PRIMARY_BUTTON: Color = Color::srgb(0.16, 0.42, 0.95);
-pub const SECONDARY_BUTTON: Color = Color::srgba(0.75, 0.85, 1.0, 0.12);
-/// A selected row: a brighter frost, tinted like the primary button.
-pub const SELECTED_ROW: Color = Color::srgba(0.3, 0.55, 1.0, 0.24);
-/// A selected row's edge and halo: the cyan edge, lit up.
-pub const SELECTED_GLOW: Color = Color::srgba(0.45, 0.85, 1.0, 0.55);
+pub const FIELD_BACKGROUND: Color = Color::srgba(1.0, 1.0, 1.0, 0.045);
+/// The frosted card; the backdrop shows through it.
+pub const CARD_BACKGROUND: Color = Color::srgba(0.063, 0.078, 0.125, 0.78);
+/// A card's edge.
+pub const EDGE_COLOR: Color = LINE_2;
+/// A primary button: deep enough for white text on it.
+pub const PRIMARY_BUTTON: Color = Color::srgb(0.25, 0.47, 0.95);
+pub const SECONDARY_BUTTON: Color = Color::srgba(1.0, 1.0, 1.0, 0.06);
+/// A selected row: the accent, faint.
+pub const SELECTED_ROW: Color = Color::srgba(0.416, 0.659, 1.0, 0.14);
+/// A selected row's edge: the accent, a little stronger.
+pub const SELECTED_GLOW: Color = Color::srgba(0.416, 0.659, 1.0, 0.22);
 /// Quieter text: labels, times, notices.
-pub const MUTED_TEXT: Color = Color::srgb(0.68, 0.74, 0.88);
+pub const MUTED_TEXT: Color = TEXT_2;
 /// An unread count's pill.
-pub const BADGE: Color = Color::srgb(0.2, 0.62, 0.95);
+pub const BADGE: Color = Color::srgba(1.0, 1.0, 1.0, 0.14);
 /// An unread count that mentions the user.
-pub const MENTION_BADGE: Color = Color::srgb(0.93, 0.36, 0.55);
+pub const MENTION_BADGE: Color = Color::srgb(1.0, 0.361, 0.541);
+
+/// The type scale, in pixels, with each panel drawn a pixel for a window pixel.
+pub mod size {
+    /// Section headings, badges.
+    pub const CAPTION: f32 = 10.5;
+    /// Times, hints, secondary lines.
+    pub const SMALL: f32 = 12.0;
+    /// Rows and controls.
+    pub const BODY: f32 = 13.5;
+    /// Message text, a touch larger to read at length.
+    pub const MESSAGE: f32 = 14.0;
+    /// A panel's heading.
+    pub const TITLE: f32 = 15.0;
+}
+
+/// Corner radii, in pixels.
+pub mod radius {
+    pub const CARD: f32 = 12.0;
+    pub const CONTROL: f32 = 8.0;
+    pub const ROW: f32 = 6.0;
+}
+
+/// The UI's sans-serif face at `size` pixels and `weight`.
+#[must_use]
+pub fn text_font(size: f32, weight: FontWeight) -> TextFont {
+    TextFont {
+        font: FontSource::sans_serif(),
+        font_size: FontSize::Px(size),
+        weight,
+        ..default()
+    }
+}
+
+/// The accent gradient, for the one or two things on screen that should draw the eye.
+#[must_use]
+pub fn accent_gradient() -> BackgroundGradient {
+    BackgroundGradient::from(LinearGradient::to_bottom_right(vec![
+        ColorStop::auto(ACCENT),
+        ColorStop::auto(ACCENT_2),
+    ]))
+}
 
 /// Avatar fills, picked by a stable hash so a room or person keeps its colour.
 const AVATAR_COLORS: [Color; 6] = [
@@ -37,15 +101,16 @@ const BADGE_MAX: u64 = 99;
 
 /// Round a card's corners and edge it, for a root node filling a glass panel.
 ///
-/// The card may be shorter than what it holds. A root node is otherwise at least as tall as
+/// The card may be smaller than what it holds. A root node is otherwise at least as large as
 /// its content, so a long list grows the card past the foot of its panel's texture, where it
-/// is cut off, instead of scrolling inside it.
+/// is cut off, instead of scrolling inside it; a narrow panel likewise cuts off its right side.
 #[must_use]
 pub fn card(node: Node) -> (Node, BackgroundColor, BorderColor) {
     (
         Node {
-            border: px(2).all(),
-            border_radius: BorderRadius::all(px(36)),
+            border: px(1).all(),
+            border_radius: BorderRadius::all(px(radius::CARD)),
+            min_width: px(0),
             min_height: px(0),
             ..node
         },
@@ -141,20 +206,21 @@ mod tests {
             width: Val::Px(10.0),
             ..default()
         });
-        assert_eq!(node.border, UiRect::all(px(2)));
-        assert_eq!(node.border_radius, BorderRadius::all(px(36)));
+        assert_eq!(node.border, UiRect::all(px(1)));
+        assert_eq!(node.border_radius, BorderRadius::all(px(radius::CARD)));
         assert_eq!(node.width, Val::Px(10.0));
         assert_eq!(background, BackgroundColor(CARD_BACKGROUND));
         assert_eq!(border, BorderColor::all(EDGE_COLOR));
     }
 
     #[test]
-    fn a_card_may_be_shorter_than_what_it_holds() {
+    fn a_card_may_be_smaller_than_what_it_holds() {
         let (node, _, _) = card(Node {
             height: percent(100),
             ..default()
         });
         assert_eq!(node.min_height, px(0));
+        assert_eq!(node.min_width, px(0));
         assert_eq!(node.height, percent(100));
     }
 

@@ -20,8 +20,8 @@ use crate::ui::focus::{FocusSet, FocusStop, UiFocus};
 use crate::ui::reply::ReplyDraft;
 use crate::ui::style::{FIELD_BACKGROUND, MUTED_TEXT, rounded};
 
-/// Half the field's height, so its ends are round.
-const FIELD_RADIUS: f32 = 26.0;
+/// The field's corners: softly rounded, as the redesign's cards are.
+const FIELD_RADIUS: f32 = 12.0;
 
 /// Marks the composer's `EditableText`.
 #[derive(Component, Debug, Clone, Copy, Default)]
@@ -32,8 +32,8 @@ pub struct ComposerInput;
 pub struct ComposerPlaceholder;
 
 /// The field's inner space, so the placeholder sits exactly where typed text starts.
-const FIELD_PADDING_X: f32 = 20.0;
-const FIELD_PADDING_Y: f32 = 14.0;
+const FIELD_PADDING_X: f32 = 14.0;
+const FIELD_PADDING_Y: f32 = 13.0;
 
 /// Ask for the composer's text to be sent: Enter in the field.
 #[derive(Message, Debug, Clone, Copy, Default)]

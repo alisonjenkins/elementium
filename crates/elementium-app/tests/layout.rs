@@ -397,3 +397,80 @@ fn a_wide_call_keeps_the_stage_as_large_as_a_square_timeline_left_it() {
         timeline.height()
     );
 }
+
+mod islands {
+    use bevy::math::{Rect, Vec2};
+    use elementium_app::ui::layout::{
+        ISLAND_GAP, ISLAND_MARGIN, ROOM_COLUMN, island_rects, islands, overlaps, seen_rect,
+        world_per_pixel,
+    };
+
+    const WIDE: Vec2 = Vec2::new(1920.0, 1080.0);
+    const TALL: Vec2 = Vec2::new(700.0, 1000.0);
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.5
+    }
+
+    #[test]
+    fn a_wide_window_puts_the_rooms_in_a_column_and_the_chat_in_the_rest() {
+        let [rooms, chat] = island_rects(WIDE);
+        assert_eq!(rooms.min, Vec2::splat(ISLAND_MARGIN));
+        assert!(close(rooms.width(), ROOM_COLUMN));
+        assert!(close(chat.min.x, rooms.max.x + ISLAND_GAP));
+        assert!(close(chat.max.x, WIDE.x - ISLAND_MARGIN), "{chat:?}");
+        for rect in [rooms, chat] {
+            assert!(close(rect.min.y, ISLAND_MARGIN));
+            assert!(close(rect.max.y, WIDE.y - ISLAND_MARGIN));
+        }
+    }
+
+    #[test]
+    fn a_tall_window_stacks_the_rooms_above_the_chat() {
+        let [rooms, chat] = island_rects(TALL);
+        for rect in [rooms, chat] {
+            assert!(close(rect.min.x, ISLAND_MARGIN));
+            assert!(close(rect.max.x, TALL.x - ISLAND_MARGIN));
+        }
+        assert!(close(chat.min.y, rooms.max.y + ISLAND_GAP));
+        assert!(close(chat.max.y, TALL.y - ISLAND_MARGIN));
+        assert!(chat.height() > rooms.height());
+    }
+
+    #[test]
+    fn each_panel_has_a_pixel_for_each_pixel_it_covers_on_screen() {
+        for window in [WIDE, TALL, Vec2::new(2560.0, 1440.0)] {
+            let layout = islands(window);
+            for (rect, spec) in island_rects(window)
+                .into_iter()
+                .zip([layout.room_list, layout.timeline])
+            {
+                assert_eq!(spec.pixels.as_vec2(), rect.size().round(), "{window}");
+            }
+        }
+    }
+
+    /// The panel's rectangle in window pixels, top left origin, from where the camera sees it.
+    fn on_screen(seen: Rect, window: Vec2) -> Rect {
+        let per = world_per_pixel(window.y);
+        let to_px = |p: Vec2| Vec2::new(p.x / per + window.x / 2.0, window.y / 2.0 - p.y / per);
+        Rect::from_corners(to_px(seen.min), to_px(seen.max))
+    }
+
+    #[test]
+    fn the_camera_sees_each_panel_exactly_where_its_rectangle_is() {
+        for window in [WIDE, TALL] {
+            let layout = islands(window);
+            for (rect, spec) in island_rects(window)
+                .into_iter()
+                .zip([layout.room_list, layout.timeline])
+            {
+                let seen = on_screen(seen_rect(&spec), window);
+                assert!(close(seen.min.x, rect.min.x) && close(seen.max.x, rect.max.x));
+                assert!(close(seen.min.y, rect.min.y) && close(seen.max.y, rect.max.y));
+            }
+            assert!(!overlaps(&layout.room_list, &layout.timeline));
+            assert!((layout.scale - 1.0).abs() < f32::EPSILON);
+        }
+    }
+}

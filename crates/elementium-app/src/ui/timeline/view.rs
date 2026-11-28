@@ -41,21 +41,25 @@ use crate::ui::panel::{
 use crate::ui::reply::{CancelReply, ReplyDraft, ReplyRequested};
 use crate::ui::save_diagnostics::{SaveDiagnosticsStatus, diagnostics_text};
 use crate::ui::style::{
-    EDGE_COLOR, MUTED_TEXT, PRIMARY_BUTTON, SECONDARY_BUTTON, avatar_color, card, initial, rounded,
+    EDGE_COLOR, LINE, MUTED_TEXT, PRIMARY_BUTTON, SECONDARY_BUTTON, TEXT, TEXT_3, avatar_color,
+    card, initial, radius, rounded, size, text_font,
 };
+use bevy::text::FontWeight;
 use crate::ui::wheel_scroll::{max_scroll, scroll_with_wheel};
 
 const PANEL: PanelSpec = layout::TIMELINE;
 
-const TITLE_FONT: f32 = 38.0;
-const SENDER_FONT: f32 = 24.0;
-const NOTE_FONT: f32 = 22.0;
-const BODY_FONT: f32 = 28.0;
+const TITLE_FONT: f32 = size::TITLE;
+const SENDER_FONT: f32 = size::BODY;
+const NOTE_FONT: f32 = size::SMALL;
+const BODY_FONT: f32 = size::MESSAGE;
+/// Message text: a shade softer than headings, for reading at length.
+const MESSAGE_TEXT: Color = Color::srgb(0.835, 0.855, 0.902);
 const ERROR_COLOR: Color = Color::srgb(1.0, 0.55, 0.5);
-const ROOM_AVATAR: f32 = 52.0;
-const SENDER_AVATAR: f32 = 44.0;
+const ROOM_AVATAR: f32 = 24.0;
+const SENDER_AVATAR: f32 = 32.0;
 /// Between a sender's avatar and their messages.
-const AVATAR_GAP: f32 = 14.0;
+const AVATAR_GAP: f32 = 12.0;
 
 #[derive(Component)]
 struct TimelineRows;
@@ -130,7 +134,7 @@ struct InviteDeclineButton;
 struct InviteStatusText;
 
 /// Space around the timeline's contents, in panel pixels.
-const PADDING: f32 = 24.0;
+const PADDING: f32 = 16.0;
 
 /// The conversation's view. Needs the render plugins.
 #[derive(Debug, Default, Clone, Copy)]
@@ -168,12 +172,12 @@ impl Plugin for TimelineViewPlugin {
     }
 }
 
-fn font(size: f32) -> TextFont {
-    TextFont {
-        font: FontSource::sans_serif(),
-        font_size: FontSize::Px(size),
-        ..default()
-    }
+fn font(px: f32) -> TextFont {
+    text_font(px, FontWeight::NORMAL)
+}
+
+fn bold(px: f32) -> TextFont {
+    text_font(px, FontWeight::SEMIBOLD)
 }
 
 /// Wrap at spaces, and inside a word too long for the line, such as a long link.
@@ -209,8 +213,8 @@ fn spawn_view(
             // message widens the whole card past the panel and its right side is cut.
             min_width: px(0),
             flex_direction: FlexDirection::Column,
-            padding: px(PADDING).all(),
-            row_gap: px(12),
+            padding: UiRect::bottom(px(14)),
+            row_gap: px(8),
             ..default()
         }),
         UiTargetCamera(ui_camera),
@@ -218,40 +222,55 @@ fn spawn_view(
         children![
             title_bar(),
             (
-                // Newest at the bottom. A spacer row pushes a short conversation down; a
-                // long one scrolls, and stays pinned to the newest message while the
-                // reader is at the bottom.
+                // Everything under the header, inset from the card's edge.
                 Node {
                     flex_grow: 1.0,
-                    flex_basis: px(0),
+                    min_height: px(0),
+                    min_width: px(0),
                     flex_direction: FlexDirection::Column,
-                    row_gap: px(4),
-                    overflow: Overflow::scroll_y(),
+                    row_gap: px(8),
+                    padding: UiRect::horizontal(px(PADDING)),
                     ..default()
                 },
-                ScrollPosition::default(),
-                TimelineRows,
-            ),
-            (
-                Text::new(""),
-                font(NOTE_FONT),
-                TextColor(MUTED_TEXT),
-                NoticeText
-            ),
-            invite_card(),
-            reply_pill(),
-            (composer::input_bundle(font(BODY_FONT)), ComposerBox),
-            (
-                Text::new(""),
-                font(NOTE_FONT),
-                TextColor(ERROR_COLOR),
-                SendNoticeText
-            ),
-            (
-                Text::new(""),
-                font(NOTE_FONT),
-                TextColor(MUTED_TEXT),
-                DiagnosticsText
+                children![
+                    (
+                        // Newest at the bottom. A spacer row pushes a short conversation down; a
+                        // long one scrolls, and stays pinned to the newest message while the
+                        // reader is at the bottom.
+                        Node {
+                            flex_grow: 1.0,
+                            flex_basis: px(0),
+                            flex_direction: FlexDirection::Column,
+                            row_gap: px(2),
+                            padding: UiRect::horizontal(px(2)),
+                            overflow: Overflow::scroll_y(),
+                            ..default()
+                        },
+                        ScrollPosition::default(),
+                        TimelineRows,
+                    ),
+                    (
+                        Text::new(""),
+                        font(NOTE_FONT),
+                        TextColor(MUTED_TEXT),
+                        NoticeText
+                    ),
+                    invite_card(),
+                    reply_pill(),
+                    (composer::input_bundle(font(BODY_FONT)), ComposerBox),
+                    (
+                        Text::new(""),
+                        font(NOTE_FONT),
+                        TextColor(ERROR_COLOR),
+                        SendNoticeText
+                    ),
+                    (
+                        Text::new(""),
+                        font(NOTE_FONT),
+                        TextColor(MUTED_TEXT),
+                        DiagnosticsText
+                    ),
+                ],
             ),
         ],
     ));
@@ -261,24 +280,25 @@ fn spawn_view(
 fn title_bar() -> impl Bundle {
     (
         Node {
+            height: px(48),
             align_items: AlignItems::Center,
-            column_gap: px(16),
-            padding: UiRect::new(px(8), px(8), px(0), px(14)),
+            column_gap: px(10),
+            padding: UiRect::new(px(18), px(12), px(0), px(0)),
             border: UiRect::bottom(px(1)),
             flex_shrink: 0.0,
             ..default()
         },
-        BorderColor::all(EDGE_COLOR),
+        BorderColor::all(LINE),
         children![
             (
                 rounded(
                     Node {
                         display: Display::None,
                         flex_shrink: 0.0,
-                        padding: UiRect::axes(px(22), px(10)),
+                        padding: UiRect::axes(px(10), px(5)),
                         ..default()
                     },
-                    999.0,
+                    radius::CONTROL,
                 ),
                 BackgroundColor(SECONDARY_BUTTON),
                 ThreadBackButton,
@@ -288,7 +308,12 @@ fn title_bar() -> impl Bundle {
                 circle(ROOM_AVATAR),
                 BackgroundColor(Color::NONE),
                 RoomAvatar,
-                children![(Text::new(""), font(26.0), RoomInitial)],
+                children![(
+                    Text::new(""),
+                    bold(size::CAPTION + 0.5),
+                    TextColor(Color::WHITE),
+                    RoomInitial
+                )],
             ),
             (
                 Node {
@@ -296,7 +321,8 @@ fn title_bar() -> impl Bundle {
                     ..default()
                 },
                 Text::new(""),
-                font(TITLE_FONT),
+                bold(TITLE_FONT),
+                TextColor(TEXT),
                 TextLayout::no_wrap(),
                 TitleText
             ),
@@ -305,14 +331,19 @@ fn title_bar() -> impl Bundle {
                     Node {
                         display: Display::None,
                         flex_shrink: 0.0,
-                        padding: UiRect::axes(px(22), px(10)),
+                        padding: UiRect::axes(px(12), px(6)),
                         ..default()
                     },
-                    999.0,
+                    radius::CONTROL,
                 ),
                 BackgroundColor(PRIMARY_BUTTON),
                 HeaderCallButton,
-                children![(Text::new(""), font(NOTE_FONT), HeaderCallLabel)],
+                children![(
+                    Text::new(""),
+                    bold(size::SMALL),
+                    TextColor(Color::WHITE),
+                    HeaderCallLabel
+                )],
             ),
         ],
     )
@@ -608,14 +639,18 @@ fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool
     let mut message = rows.spawn(Node {
         column_gap: px(AVATAR_GAP),
         flex_shrink: 0.0,
-        margin: UiRect::top(px(12)),
+        margin: UiRect::top(px(10)),
         ..default()
     });
     message.with_children(|message| {
         message.spawn((
             circle(SENDER_AVATAR),
             BackgroundColor(colour),
-            children![(Text::new(initial(&row.sender)), font(22.0))],
+            children![(
+                Text::new(initial(&row.sender)),
+                bold(size::BODY - 0.5),
+                TextColor(Color::WHITE),
+            )],
         ));
         message
             .spawn(Node {
@@ -628,19 +663,19 @@ fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool
                 column
                     .spawn(Node {
                         align_items: AlignItems::Baseline,
-                        column_gap: px(12),
+                        column_gap: px(8),
                         ..default()
                     })
                     .with_children(|header| {
                         header.spawn((
                             Text::new(row.sender.clone()),
-                            font(SENDER_FONT),
+                            bold(SENDER_FONT),
                             TextColor(colour.lighter(0.15)),
                         ));
                         header.spawn((
                             Text::new(row.time.clone()),
-                            font(NOTE_FONT),
-                            TextColor(MUTED_TEXT),
+                            font(size::SMALL - 0.5),
+                            TextColor(TEXT_3),
                         ));
                         if let Some(status) = status {
                             header.spawn(status);
@@ -717,6 +752,7 @@ fn spawn_body(parent: &mut ChildSpawnerCommands, row: &TimelineRow) {
             parent.spawn((
                 Text::new(row.body.clone()),
                 font(BODY_FONT),
+                TextColor(MESSAGE_TEXT),
                 wrap_anywhere(),
             ));
         }
@@ -1202,7 +1238,8 @@ fn clear_the_call_card(
     } else {
         0.0
     };
-    let wanted = px(PADDING + hidden);
+    // The header sits flush with the card's top out of a call.
+    let wanted = px(hidden);
     if root.padding.top != wanted {
         root.padding.top = wanted;
     }

@@ -24,20 +24,21 @@ use crate::ui::panel::{
 use crate::ui::sign_out::OpenSignOutRequested;
 use crate::ui::start_dm::OpenStartDmRequested;
 use crate::ui::style::{
-    BADGE, EDGE_COLOR, MENTION_BADGE, MUTED_TEXT, SECONDARY_BUTTON, SELECTED_GLOW, SELECTED_ROW,
-    avatar_color, badge_text, card, initial, rounded,
+    BADGE, CARD_BACKGROUND, LINE, LINE_2, MENTION_BADGE, SECONDARY_BUTTON, SELECTED_GLOW,
+    SELECTED_ROW, TEXT, TEXT_2, TEXT_3, accent_gradient, avatar_color, badge_text, initial,
+    radius, size, text_font,
 };
+use bevy::text::FontWeight;
 use crate::ui::wheel_scroll::scroll_with_wheel;
 const PANEL: PanelSpec = layout::ROOM_LIST;
 
-const TITLE_FONT: f32 = 38.0;
-const ROW_FONT: f32 = 28.0;
-const BADGE_FONT: f32 = 22.0;
-const AVATAR_SIZE: f32 = 52.0;
-const PADDING: f32 = 24.0;
-const RAIL_ICON: f32 = 64.0;
-const RAIL_FONT: f32 = 28.0;
-const RAIL_BADGE_FONT: f32 = 16.0;
+/// The rail's width, the gap after it, and its icons.
+const RAIL_WIDTH: f32 = 60.0;
+const RAIL_GAP: f32 = 10.0;
+const RAIL_ICON: f32 = 38.0;
+const ROW_HEIGHT: f32 = 30.0;
+const AVATAR_SIZE: f32 = 20.0;
+const HEADER_HEIGHT: f32 = 48.0;
 
 #[derive(Component)]
 struct RoomListRoot;
@@ -93,69 +94,85 @@ fn spawn_view(
         FitChat(ChatPanel::RoomList),
         Visibility::Hidden,
     ));
+    // The rail floats on its own; the rooms sit on a glass card beside it.
     commands
         .spawn((
-            card(Node {
+            Node {
                 width: percent(100),
                 height: percent(100),
+                min_width: px(0),
+                min_height: px(0),
                 flex_direction: FlexDirection::Row,
-                padding: px(PADDING).all(),
-                column_gap: px(18),
+                column_gap: px(RAIL_GAP),
                 ..default()
-            }),
+            },
             UiTargetCamera(ui_camera),
             RoomListRoot,
         ))
         .with_children(|root| {
             root.spawn((
                 Node {
-                    width: px(RAIL_ICON + 16.0),
+                    width: px(RAIL_WIDTH),
                     flex_shrink: 0.0,
+                    min_height: px(0),
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center,
-                    row_gap: px(14),
-                    padding: UiRect {
-                        top: px(4),
-                        right: px(12),
-                        ..default()
-                    },
-                    border: UiRect::right(px(1)),
+                    row_gap: px(8),
+                    padding: UiRect::vertical(px(12)),
                     overflow: Overflow::scroll_y(),
                     ..default()
                 },
-                BorderColor::all(EDGE_COLOR.with_alpha(0.2)),
                 ScrollPosition::default(),
                 RailIcons,
             ))
             .observe(scroll_with_wheel);
-            root.spawn(Node {
-                flex_grow: 1.0,
-                min_width: px(0),
-                // Without this the column is at least as tall as all its rows, so a long list
-                // pushes the card past the foot of its panel instead of scrolling.
-                min_height: px(0),
-                flex_direction: FlexDirection::Column,
-                row_gap: px(14),
-                ..default()
-            })
+            root.spawn((
+                Node {
+                    flex_grow: 1.0,
+                    min_width: px(0),
+                    // Without this the column is at least as tall as all its rows, so a long
+                    // list pushes the card past the foot of its panel instead of scrolling.
+                    min_height: px(0),
+                    flex_direction: FlexDirection::Column,
+                    border: px(1).all(),
+                    border_radius: BorderRadius::all(px(radius::CARD)),
+                    ..default()
+                },
+                BackgroundColor(CARD_BACKGROUND),
+                BorderColor::all(LINE_2),
+            ))
             .with_children(|list| {
                 list.spawn((
-                    Text::new("Home"),
-                    font(TITLE_FONT),
-                    TextLayout::no_wrap(),
                     Node {
-                        margin: UiRect::left(px(8)),
-                        overflow: Overflow::clip(),
+                        height: px(HEADER_HEIGHT),
+                        flex_shrink: 0.0,
+                        align_items: AlignItems::Center,
+                        padding: UiRect::horizontal(px(14)),
+                        border: UiRect::bottom(px(1)),
                         ..default()
                     },
-                    ListTitle,
-                ));
+                    BorderColor::all(LINE),
+                ))
+                .with_children(|header| {
+                    header.spawn((
+                        Text::new("Home"),
+                        text_font(size::TITLE - 1.0, FontWeight::SEMIBOLD),
+                        TextColor(TEXT),
+                        TextLayout::no_wrap(),
+                        Node {
+                            overflow: Overflow::clip(),
+                            ..default()
+                        },
+                        ListTitle,
+                    ));
+                });
                 list.spawn((
                     Node {
                         flex_grow: 1.0,
                         min_height: px(0),
                         flex_direction: FlexDirection::Column,
-                        row_gap: px(6),
+                        row_gap: px(1),
+                        padding: UiRect::all(px(8)),
                         overflow: Overflow::scroll_y(),
                         ..default()
                     },
@@ -167,12 +184,8 @@ fn spawn_view(
         });
 }
 
-fn font(size: f32) -> TextFont {
-    TextFont {
-        font: FontSource::sans_serif(),
-        font_size: FontSize::Px(size),
-        ..default()
-    }
+fn font(px: f32) -> TextFont {
+    text_font(px, FontWeight::NORMAL)
 }
 
 /// A circle with the room's initial, in the room's colour.
@@ -188,7 +201,11 @@ fn avatar(room: &RoomSummary) -> impl Bundle {
             ..default()
         },
         BackgroundColor(avatar_color(&room.room_id)),
-        children![(Text::new(initial(&room.display_name)), font(26.0))],
+        children![(
+            Text::new(initial(&room.display_name)),
+            text_font(size::CAPTION, FontWeight::SEMIBOLD),
+            TextColor(Color::WHITE),
+        )],
     )
 }
 
@@ -196,48 +213,57 @@ fn avatar(room: &RoomSummary) -> impl Bundle {
 fn badge(count: String, mentioned: bool) -> impl Bundle {
     (
         Node {
-            min_width: px(36),
-            padding: UiRect::axes(px(12), px(3)),
+            min_width: px(18),
+            height: px(17),
+            padding: UiRect::horizontal(px(5)),
             justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
             flex_shrink: 0.0,
-            border_radius: BorderRadius::all(px(16)),
+            border_radius: BorderRadius::all(px(9)),
             ..default()
         },
         BackgroundColor(if mentioned { MENTION_BADGE } else { BADGE }),
-        children![(Text::new(count), font(BADGE_FONT))],
+        children![(
+            Text::new(count),
+            text_font(size::CAPTION, FontWeight::SEMIBOLD),
+            TextColor(Color::WHITE),
+        )],
     )
 }
 
 fn spawn_room_row(rows: &mut ChildSpawnerCommands, room: &RoomSummary, selected: bool) {
+    let unread = room.unread.notifications > 0;
     let mut row = rows.spawn((
-        rounded(
-            Node {
-                padding: UiRect::axes(px(12), px(10)),
-                align_items: AlignItems::Center,
-                column_gap: px(16),
-                flex_shrink: 0.0,
-                ..default()
-            },
-            18.0,
-        ),
+        Node {
+            height: px(ROW_HEIGHT),
+            flex_shrink: 0.0,
+            padding: UiRect::horizontal(px(8)),
+            align_items: AlignItems::Center,
+            column_gap: px(8),
+            border: px(1).all(),
+            border_radius: BorderRadius::all(px(radius::ROW)),
+            ..default()
+        },
         BackgroundColor(if selected { SELECTED_ROW } else { Color::NONE }),
+        BorderColor::all(if selected { SELECTED_GLOW } else { Color::NONE }),
     ));
-    if selected {
-        row.insert((
-            BorderColor::all(SELECTED_GLOW),
-            BoxShadow::new(SELECTED_GLOW.with_alpha(0.18), px(0), px(0), px(0), px(10)),
-        ));
-    } else {
-        row.insert(BorderColor::all(Color::NONE));
-    }
     row.with_children(|row| {
         row.spawn(avatar(room));
         row.spawn((
             Text::new(room.display_name.clone()),
-            font(ROW_FONT),
+            text_font(
+                size::BODY,
+                if unread || selected {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                },
+            ),
+            TextColor(if unread || selected { TEXT } else { TEXT_2 }),
             TextLayout::no_wrap(),
             Node {
                 flex_grow: 1.0,
+                min_width: px(0),
                 overflow: Overflow::clip(),
                 ..default()
             },
@@ -249,17 +275,18 @@ fn spawn_room_row(rows: &mut ChildSpawnerCommands, room: &RoomSummary, selected:
     row.observe(open_clicked_room(room.room_id.clone()));
 }
 
-/// What a rail icon shows: a symbol for People and Home, the space's initial otherwise.
+/// What a rail icon shows: a symbol for People and Home, the space's initial otherwise, on a
+/// quiet fill; the chosen one is lit with the accent instead.
 fn rail_glyph(rooms: &[RoomSummary], entry: &RailEntry) -> (String, Color) {
     match entry {
         RailEntry::People => ("@".to_owned(), SECONDARY_BUTTON),
         RailEntry::Home => ("#".to_owned(), SECONDARY_BUTTON),
-        RailEntry::Space(id) => (initial(&rail_title(rooms, entry)), avatar_color(id)),
+        RailEntry::Space(_) => (initial(&rail_title(rooms, entry)), SECONDARY_BUTTON),
     }
 }
 
-/// One rail icon: a rounded square, ringed and marked with a bar when chosen, with the
-/// entry's unread total in its corner.
+/// One rail icon: a rounded square, lit with the accent and marked with a bar when chosen,
+/// with the entry's unread total in its corner.
 fn spawn_rail_icon(
     rail: &mut ChildSpawnerCommands,
     rooms: &[RoomSummary],
@@ -275,54 +302,69 @@ fn spawn_rail_icon(
             flex_shrink: 0.0,
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
-            border: px(2).all(),
-            border_radius: BorderRadius::all(px(if selected { 20.0 } else { 26.0 })),
+            border: px(1).all(),
+            border_radius: BorderRadius::all(px(11)),
             ..default()
         },
         BackgroundColor(colour),
+        BorderColor::all(if selected {
+            Color::srgba(1.0, 1.0, 1.0, 0.15)
+        } else {
+            Color::NONE
+        }),
     ));
     if selected {
         icon.insert((
-            BorderColor::all(SELECTED_GLOW),
-            BoxShadow::new(SELECTED_GLOW.with_alpha(0.3), px(0), px(0), px(0), px(12)),
+            accent_gradient(),
+            BoxShadow::new(SELECTED_GLOW, px(0), px(6), px(-6), px(18)),
         ));
-    } else {
-        icon.insert(BorderColor::all(Color::NONE));
     }
     icon.with_children(|icon| {
-        icon.spawn((Text::new(glyph), font(RAIL_FONT)));
+        icon.spawn((
+            Text::new(glyph),
+            text_font(size::BODY + 0.5, FontWeight::SEMIBOLD),
+            TextColor(if selected { Color::WHITE } else { TEXT_2 }),
+        ));
         if selected {
             // The bar left of the chosen icon, as a server rail marks the open server.
             icon.spawn((
                 Node {
                     position_type: PositionType::Absolute,
-                    left: px(-12),
-                    width: px(5),
-                    height: px(36),
-                    border_radius: BorderRadius::all(px(3)),
+                    left: px(-11),
+                    width: px(3),
+                    height: px(20),
+                    border_radius: BorderRadius::right(px(3)),
                     ..default()
                 },
-                BackgroundColor(SELECTED_GLOW.with_alpha(1.0)),
+                BackgroundColor(Color::WHITE),
             ));
         }
         if let Some(count) = badge_text(unread.notifications) {
             icon.spawn((
                 Node {
                     position_type: PositionType::Absolute,
-                    right: px(-8),
-                    bottom: px(-6),
-                    min_width: px(24),
-                    padding: UiRect::axes(px(6), px(1)),
+                    right: px(-5),
+                    bottom: px(-4),
+                    min_width: px(16),
+                    height: px(15),
+                    padding: UiRect::horizontal(px(4)),
                     justify_content: JustifyContent::Center,
-                    border_radius: BorderRadius::all(px(12)),
+                    align_items: AlignItems::Center,
+                    border_radius: BorderRadius::all(px(8)),
+                    border: px(2).all(),
                     ..default()
                 },
                 BackgroundColor(if unread.highlights > 0 {
                     MENTION_BADGE
                 } else {
-                    BADGE
+                    Color::srgb(0.25, 0.47, 0.95)
                 }),
-                children![(Text::new(count), font(RAIL_BADGE_FONT))],
+                BorderColor::all(Color::srgb(0.02, 0.03, 0.05)),
+                children![(
+                    Text::new(count),
+                    text_font(9.5, FontWeight::BOLD),
+                    TextColor(Color::WHITE),
+                )],
             ));
         }
     });
@@ -370,18 +412,22 @@ fn rebuild_rail(
 fn spawn_account_icon(rail: &mut ChildSpawnerCommands, user_id: &str) {
     rail.spawn((
         Node {
-            width: px(RAIL_ICON),
-            height: px(RAIL_ICON),
+            width: px(30),
+            height: px(30),
+            // Pushed to the rail's foot.
+            margin: UiRect::top(Val::Auto),
             flex_shrink: 0.0,
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
-            border: px(2).all(),
-            border_radius: BorderRadius::all(px(RAIL_ICON / 2.0)),
+            border_radius: BorderRadius::all(percent(50)),
             ..default()
         },
         BackgroundColor(avatar_color(user_id)),
-        BorderColor::all(EDGE_COLOR.with_alpha(0.25)),
-        children![(Text::new(initial(user_id)), font(RAIL_FONT))],
+        children![(
+            Text::new(initial(user_id)),
+            text_font(size::SMALL, FontWeight::SEMIBOLD),
+            TextColor(Color::WHITE),
+        )],
     ))
     .observe(
         |_: On<PointerClick>, mut opens: MessageWriter<OpenSignOutRequested>| {
@@ -390,7 +436,7 @@ fn spawn_account_icon(rail: &mut ChildSpawnerCommands, user_id: &str) {
     );
 }
 
-/// The "+" at the foot of the rail opens the start-chat dialog under People, as Ctrl+Shift+P
+/// The "+" under the rail's icons opens the start-chat dialog under People, as Ctrl+Shift+P
 /// does, and the create-room dialog elsewhere, as Ctrl+Shift+N does.
 fn spawn_create_room_icon(rail: &mut ChildSpawnerCommands) {
     rail.spawn((
@@ -400,13 +446,16 @@ fn spawn_create_room_icon(rail: &mut ChildSpawnerCommands) {
             flex_shrink: 0.0,
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
-            border: px(2).all(),
-            border_radius: BorderRadius::all(px(26.0)),
+            border: px(1).all(),
+            border_radius: BorderRadius::all(px(11)),
             ..default()
         },
-        BackgroundColor(SECONDARY_BUTTON),
-        BorderColor::all(EDGE_COLOR.with_alpha(0.25)),
-        children![(Text::new("+"), font(RAIL_FONT))],
+        BorderColor::all(LINE_2),
+        children![(
+            Text::new("+"),
+            text_font(size::TITLE + 1.0, FontWeight::NORMAL),
+            TextColor(TEXT_3),
+        )],
     ))
     .observe(open_create_room);
 }
@@ -495,8 +544,8 @@ fn rebuild_rows(
             );
             rows.spawn((
                 Text::new(message),
-                font(ROW_FONT),
-                TextColor(MUTED_TEXT),
+                font(size::BODY),
+                TextColor(TEXT_3),
                 Node {
                     margin: UiRect::left(px(8)),
                     ..default()

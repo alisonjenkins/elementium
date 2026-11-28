@@ -240,6 +240,99 @@ pub fn chat_layout_in_call(aspect: f32, in_call: bool) -> ChatLayout {
     }
 }
 
+/// The window's edge left clear around the floating panels, in window pixels.
+pub const ISLAND_MARGIN: f32 = 12.0;
+/// The gap between two floating panels, in window pixels.
+pub const ISLAND_GAP: f32 = 10.0;
+/// The room list's width beside the chat in a wide window, spaces rail included.
+pub const ROOM_COLUMN: f32 = 318.0;
+/// Narrower than this, the room list goes above the chat instead of beside it.
+pub const STACK_BELOW: f32 = 760.0;
+/// The room list's share of a tall window's height when stacked.
+const STACKED_ROOM_SHARE: f32 = 0.38;
+
+/// World units a window pixel spans on the chat's plane, for a window this many pixels high.
+#[must_use]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+pub fn world_per_pixel(window_height: f32) -> f32 {
+    2.0 * CAMERA_Z * (PerspectiveProjection::default().fov / 2.0).tan() / window_height.max(1.0)
+}
+
+/// Where the room list and the timeline float in a window of this size, out of a call.
+///
+/// In window pixels with the origin top left: the rooms in a column on the left and the chat
+/// filling the rest, or in a narrow window the rooms above the chat.
+#[must_use]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+pub fn island_rects(window: Vec2) -> [Rect; 2] {
+    let inner = Rect::from_corners(Vec2::splat(ISLAND_MARGIN), window - ISLAND_MARGIN);
+    if window.x < STACK_BELOW {
+        let rooms_height = ((inner.height() - ISLAND_GAP) * STACKED_ROOM_SHARE).round();
+        let split = inner.min.y + rooms_height;
+        [
+            Rect::from_corners(inner.min, Vec2::new(inner.max.x, split)),
+            Rect::from_corners(Vec2::new(inner.min.x, split + ISLAND_GAP), inner.max),
+        ]
+    } else {
+        let split = inner.min.x + ROOM_COLUMN;
+        [
+            Rect::from_corners(inner.min, Vec2::new(split, inner.max.y)),
+            Rect::from_corners(Vec2::new(split + ISLAND_GAP, inner.min.y), inner.max),
+        ]
+    }
+}
+
+/// The panel on the chat's plane that the camera sees covering `rect` of the window, with a
+/// pixel for each window pixel it covers.
+#[must_use]
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::as_conversions,
+    reason = "f32 geometry; sizes are rounded, positive and far below u32::MAX"
+)]
+pub fn on_chat_plane(rect: Rect, window: Vec2) -> PanelSpec {
+    let per = world_per_pixel(window.y);
+    let centre = rect.center();
+    let size = rect.size().round().max(Vec2::ONE);
+    PanelSpec {
+        pixels: UVec2::new(size.x as u32, size.y as u32),
+        world: rect.size() * per,
+        transform: Transform::from_xyz(
+            (centre.x - window.x / 2.0) * per,
+            (window.y / 2.0 - centre.y) * per,
+            0.0,
+        ),
+    }
+}
+
+/// The chat as floating panels filling a window of this size, out of a call. The call's
+/// panels keep their design places: they show only in a call, which is laid out by
+/// [`chat_layout_in_call`].
+#[must_use]
+pub fn islands(window: Vec2) -> ChatLayout {
+    let [rooms, chat] = island_rects(window);
+    ChatLayout {
+        room_list: on_chat_plane(rooms, window),
+        timeline: on_chat_plane(chat, window),
+        ..ChatLayout::design()
+    }
+}
+
+/// The spec a chat panel's quad and image are made with, before any window moves or resizes
+/// it.
+#[must_use]
+pub const fn design_spec(panel: ChatPanel) -> PanelSpec {
+    ChatLayout::design().spec(panel)
+}
+
 pub const VERIFICATION: PanelSpec = PanelSpec {
     pixels: UVec2::new(800, 800),
     world: Vec2::new(0.9, 0.9),

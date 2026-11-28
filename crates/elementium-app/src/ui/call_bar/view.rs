@@ -313,17 +313,16 @@ fn fold_empty_lines(lines: Query<&Text, LineFilter>, mut row: Single<&mut Node, 
 #[allow(clippy::needless_pass_by_value)]
 fn show_when_in_call(
     call: Res<CallStatus>,
-    room: Res<RoomOpenState>,
-    presence: Res<CallPresence>,
     controls: Res<ControlsStatus>,
     mut quads: Query<&mut Visibility, (With<CallBarQuad>, With<PanelQuad>)>,
 ) {
-    let wanted =
-        if view_model(&call, &controls).is_some() || join_hint(&call, &room, &presence).is_some() {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
+    // Out of a call the chat panels fill the window, and the timeline's header carries the
+    // start and join buttons, so the bar shows only in a call.
+    let wanted = if view_model(&call, &controls).is_some() {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
     for mut visibility in &mut quads {
         if *visibility != wanted {
             *visibility = wanted;

@@ -16,6 +16,8 @@ use bevy::window::PrimaryWindow;
 
 use super::layout::{self, ChatLayout, ChatPanel, SIGNED_OUT};
 use super::panel::{PanelSpec, PanelSurface};
+use bevy::camera::NormalizedRenderTarget;
+use bevy::render::render_resource::Extent3d;
 use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
 use crate::ui::call_bar::view_model;
@@ -97,6 +99,47 @@ fn fit_to_window(
     }
 }
 
+/// The window's size in logical pixels, or `None` while it has no area (minimised).
+fn window_size(window: Option<Single<&Window, With<PrimaryWindow>>>) -> Option<Vec2> {
+    let window = window?;
+    let size = Vec2::new(window.width(), window.height());
+    (size.x > 0.0 && size.y > 0.0).then_some(size)
+}
+
+/// Where a chat panel's quad goes for `spec`: its mesh was made at its design size, so it is
+/// stretched to the size wanted.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+fn stretched(panel: ChatPanel, spec: &PanelSpec, scale: f32) -> Transform {
+    let mut transform = layout::fitted(spec, scale);
+    let stretch = spec.world / layout::design_spec(panel).world;
+    transform.scale *= stretch.extend(1.0);
+    transform
+}
+
+/// Resize the panel's image to `pixels` if it is another size, so its UI is laid out and drawn
+/// at a pixel for each pixel the panel covers on screen.
+fn resize_image(images: &mut Assets<Image>, surface: &PanelSurface, pixels: UVec2) {
+    let NormalizedRenderTarget::Image(target) = &surface.target else {
+        return;
+    };
+    let Some(image) = images.get(&target.handle) else {
+        return;
+    };
+    if image.size() == pixels {
+        return;
+    }
+    if let Some(mut image) = images.get_mut(&target.handle) {
+        image.resize(Extent3d {
+            width: pixels.x,
+            height: pixels.y,
+            depth_or_array_layers: 1,
+        });
+    }
+}
+
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 fn fit_chat_to_window(
@@ -104,20 +147,38 @@ fn fit_chat_to_window(
     call: Option<Res<CallStatus>>,
     controls: Option<Res<ControlsStatus>>,
     mut placed: ResMut<PlacedChat>,
+    mut images: Option<ResMut<Assets<Image>>>,
     mut quads: Query<(&FitChat, &mut Transform, Option<&mut PanelSurface>)>,
 ) {
-    let Some(aspect) = window_aspect(window) else {
+    let Some(size) = window_size(window) else {
         return;
     };
+    let aspect = size.x / size.y;
     let in_call = call
         .zip(controls)
         .is_some_and(|(call, controls)| view_model(&call, &controls).is_some());
-    let chat = layout::chat_layout_in_call(aspect, in_call);
+    // The call keeps its own layout, sized to the design; out of a call the chat floats to fill
+    // the window.
+    let chat = if in_call {
+        layout::chat_layout_in_call(aspect, true)
+    } else {
+        layout::islands(size)
+    };
     if placed.0 != chat {
         placed.0 = chat;
     }
     for (fit, transform, surface) in &mut quads {
-        let wanted = layout::fitted(&chat.spec(fit.0), chat.scale);
+        let spec = chat.spec(fit.0);
+        let wanted = stretched(fit.0, &spec, chat.scale);
+        let mut surface = surface;
+        if let Some(surface) = surface.as_mut()
+            && surface.spec.pixels != spec.pixels
+        {
+            surface.spec.pixels = spec.pixels;
+        }
+        if let (Some(images), Some(surface)) = (images.as_mut(), surface.as_ref()) {
+            resize_image(images, surface, spec.pixels);
+        }
         if place(transform, surface, wanted) {
             debug!(scale = chat.scale, aspect, panel = ?fit.0, "fitting chat quad");
         }
@@ -203,7 +264,7 @@ mod tests {
 
     #[test]
     fn a_portrait_window_stacks_the_chat_panels() {
-        let mut app = app_with_window(900, 1600);
+        let mut app = app_with_window(700, 1400);
         let room_list = app
             .world_mut()
             .spawn((FitChat(ChatPanel::RoomList), layout::ROOM_LIST.transform))
@@ -229,17 +290,56 @@ mod tests {
     }
 
     #[test]
-    fn a_wide_window_leaves_the_chat_side_by_side() {
+    fn a_wide_window_floats_the_chat_panels_to_fill_it() {
         let mut app = app_with_window(1920, 1080);
         let timeline = app
             .world_mut()
-            .spawn((FitChat(ChatPanel::Timeline), layout::TIMELINE.transform))
+            .spawn((
+                FitChat(ChatPanel::Timeline),
+                layout::TIMELINE.transform,
+                surface(layout::TIMELINE),
+            ))
             .id();
         app.update();
-        assert_eq!(
-            app.world().get::<Transform>(timeline).copied(),
-            Some(layout::TIMELINE.transform)
-        );
+        let wanted = layout::islands(Vec2::new(1920.0, 1080.0)).timeline;
+        let placed = app.world().get::<Transform>(timeline).copied();
+        assert_eq!(placed.map(|t| t.translation), Some(wanted.transform.translation));
+        // The quad keeps its mesh and is stretched to the size wanted.
+        let stretch = wanted.world / layout::TIMELINE.world;
+        assert_eq!(placed.map(|t| t.scale), Some(stretch.extend(1.0)));
+        let aimed = app.world().get::<PanelSurface>(timeline).map(|s| s.spec);
+        assert_eq!(aimed.map(|s| s.pixels), Some(wanted.pixels));
+        assert_eq!(aimed.map(|s| s.world), Some(layout::TIMELINE.world));
+    }
+
+    #[test]
+    fn a_floating_panel_draws_at_a_pixel_for_each_pixel_it_covers() {
+        let mut app = app_with_window(1920, 1080);
+        app.init_resource::<Assets<Image>>();
+        let image = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::new_target_texture(
+                layout::ROOM_LIST.pixels.x,
+                layout::ROOM_LIST.pixels.y,
+                bevy::render::render_resource::TextureFormat::Rgba8Unorm,
+                None,
+            ));
+        let mut aimed = surface(layout::ROOM_LIST);
+        aimed.target = bevy::camera::NormalizedRenderTarget::Image(image.clone().into());
+        app.world_mut().spawn((
+            FitChat(ChatPanel::RoomList),
+            layout::ROOM_LIST.transform,
+            aimed,
+        ));
+        app.update();
+        let wanted = layout::islands(Vec2::new(1920.0, 1080.0)).room_list.pixels;
+        let size = app
+            .world()
+            .resource::<Assets<Image>>()
+            .get(&image)
+            .map(Image::size);
+        assert_eq!(size, Some(wanted));
     }
 
     #[test]
