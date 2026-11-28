@@ -526,6 +526,26 @@ Still untested, each logged as a task: loss on Elementium's uplink (T174, needs 
 SFU's namespace) and a real camera (T175, only with Alison's OK to open it). `write_failures`
 (~240, flat after the first report) stays unexplained; it did not change any run's result.
 
+### T173 (2026-11-28): a stalled camera now answers keyframe requests
+
+Cause, read from the code: the rewrite's camera worker (`run_video` in
+`crates/elementium-app/src/call/media_pipeline.rs`) blocked until the next captured picture,
+and only then took the keyframe latch. A source that stops delivering left every request
+unanswered until it resumed. The screen worker never had this fault, because it repeats its
+last picture every frame interval.
+
+Fix: while it has a picture, the camera worker wakes once per frame interval. When a request is
+waiting and `MIN_KEYFRAME_GAP` allows, it encodes the last picture again as a keyframe.
+Unasked, a stalled camera still sends nothing.
+
+Evidence: `a_stalled_camera_still_answers_a_keyframe_request` failed on the tree before the fix
+("never answered" within 2 s) and passes after it, answering within 200 ms.
+`a_still_camera_sends_its_picture_once` still passes.
+
+Not shown: that this explains M2. It stays a hypothesis until a stalled real camera feed is
+seen (T175). The browser spec drives the carried-over Tauri app, whose send path has the same
+fault, so the end-to-end half is T185.
+
 ## R6. Browser call media: a separate `CallMediaBackend`
 
 **Decision**: in the browser, use `RTCPeerConnection` via `web-sys`, with LiveKit signalling
