@@ -673,18 +673,27 @@ fn init_tracing() -> Option<tracing_setup::Tracing> {
 pub fn default_plugins(logging: &Logging) -> PluginGroupBuilder {
     #[cfg(not(target_arch = "wasm32"))]
     if logging.tracing.is_some() {
-        return DefaultPlugins.build().disable::<bevy::log::LogPlugin>();
+        return DefaultPlugins
+            .build()
+            .disable::<bevy::log::LogPlugin>()
+            .add(emoji_font::EmojiFontPlugin);
     }
     #[cfg(target_arch = "wasm32")]
     {
         let _ = logging;
-        DefaultPlugins.build().add(web_fonts::WebFontsPlugin)
+        DefaultPlugins
+            .build()
+            .add(web_fonts::WebFontsPlugin)
+            .add(emoji_font::EmojiFontPlugin)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        DefaultPlugins.build()
+        DefaultPlugins.build().add(emoji_font::EmojiFontPlugin)
     }
 }
+
+#[path = "emoji_font.rs"]
+mod emoji_font;
 
 /// The browser has no system fonts, so the page ships its own and the app registers them as the
 /// sans-serif family that every `FontSource::sans_serif()` in the UI resolves to.
