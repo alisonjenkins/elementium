@@ -420,6 +420,10 @@ pub trait MediaSession: MaybeSend + MaybeSync {
     /// Whether `user_id`'s screen-share audio is heard. Off until turned on, so a share is
     /// heard only once the user chooses to watch it.
     fn set_share_audio_heard(&self, _user_id: &str, _heard: bool) {}
+
+    /// Play `user_id`'s screen-share audio at `gain` times its level, apart from their voice:
+    /// 0 is silent, 1 as sent. Until set, a share plays at 1 once heard.
+    fn set_share_volume(&self, _user_id: &str, _gain: f32) {}
 }
 
 impl<T: MediaSession + ?Sized> MediaSession for Box<T> {
@@ -478,6 +482,10 @@ impl<T: MediaSession + ?Sized> MediaSession for Box<T> {
 
     fn set_share_audio_heard(&self, user_id: &str, heard: bool) {
         (**self).set_share_audio_heard(user_id, heard);
+    }
+
+    fn set_share_volume(&self, user_id: &str, gain: f32) {
+        (**self).set_share_volume(user_id, gain);
     }
 }
 

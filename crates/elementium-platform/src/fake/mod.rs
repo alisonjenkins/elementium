@@ -518,6 +518,7 @@ pub struct FakeCallMedia {
 pub enum PlaybackChange {
     Volume { user_id: String, gain: f32 },
     ShareAudioHeard { user_id: String, heard: bool },
+    ShareVolume { user_id: String, gain: f32 },
 }
 
 /// Records what is written, as (track, byte count).
@@ -749,6 +750,13 @@ impl MediaSession for FakeMediaSession {
         lock(&self.playback).push(PlaybackChange::ShareAudioHeard {
             user_id: user_id.to_owned(),
             heard,
+        });
+    }
+
+    fn set_share_volume(&self, user_id: &str, gain: f32) {
+        lock(&self.playback).push(PlaybackChange::ShareVolume {
+            user_id: user_id.to_owned(),
+            gain,
         });
     }
 

@@ -320,6 +320,11 @@ impl<B: MediaSession> MediaSession for Traced<B> {
         tracing::debug!(user_id, heard, "call.set_share_audio_heard");
         self.inner.set_share_audio_heard(user_id, heard);
     }
+
+    fn set_share_volume(&self, user_id: &str, gain: f32) {
+        tracing::debug!(user_id, gain, "call.set_share_volume");
+        self.inner.set_share_volume(user_id, gain);
+    }
 }
 
 impl<B: CallMediaBackend> CallMediaBackend for Traced<B> {
