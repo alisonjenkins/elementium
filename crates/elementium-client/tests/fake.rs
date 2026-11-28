@@ -9,8 +9,8 @@ mod common;
 use elementium_client::fake::{FakeClient, FakeError, Operation};
 use elementium_client::{
     AuthKind, BackupStatus, EncryptionStatus, ItemBody, ItemContent, Membership, NewRoom,
-    OlderHistory, RecoveryStatus, RoomPrivacy, RoomSummary, SendState, TimelineItem, UnreadCounts,
-    VerificationState,
+    OlderHistory, RecoveryStatus, RoomKind, RoomPrivacy, RoomSummary, SendState, TimelineItem,
+    UnreadCounts, VerificationState,
 };
 
 const ROOM: &str = "!room:example.org";
@@ -22,6 +22,7 @@ fn room() -> RoomSummary {
         encrypted: true,
         unread: UnreadCounts::default(),
         membership: Membership::Joined,
+        kind: RoomKind::Room,
     }
 }
 

@@ -46,8 +46,8 @@ pub use error::{
 pub use http::{CallAccount, CallAccountError, ClientHttp};
 pub use recovery::{BackupStatus, EncryptionStatus, OlderHistory, RecoveryKey, RecoveryStatus};
 pub use rooms::{
-    Membership, RoomListUpdates, RoomSummary, SyncHandle, SyncStatus, UnreadCounts, map_membership,
-    map_sync_state,
+    Membership, RoomKind, RoomListUpdates, RoomSummary, SyncHandle, SyncStatus, UnreadCounts,
+    map_membership, map_sync_state,
 };
 pub use session::{AccountSession, AuthKind, SessionMeta, SessionSecrets, SignedIn};
 pub use session_watch::{SessionEnded, SessionWatch};

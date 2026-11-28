@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::{
     AuthKind, BackupStatus, CorrelationId, Decryption, EncryptionStatus, EventItem, EventRef,
-    ItemBody, ItemContent, Membership, NewRoom, OlderHistory, RecoveryStatus, RoomPrivacy,
-    RoomSummary, SendState, Sender, TimelineItem, UnreadCounts, VerificationState,
+    ItemBody, ItemContent, Membership, NewRoom, OlderHistory, RecoveryStatus, RoomKind,
+    RoomPrivacy, RoomSummary, SendState, Sender, TimelineItem, UnreadCounts, VerificationState,
 };
 
 /// An operation of [`FakeClient`] that can be scripted to fail.
@@ -466,6 +466,7 @@ impl FakeClient {
             encrypted: room.privacy == RoomPrivacy::Private,
             unread: UnreadCounts::default(),
             membership: Membership::Joined,
+            kind: RoomKind::Room,
         };
         state.timelines.insert(summary.room_id.clone(), Vec::new());
         state.rooms.push(summary.clone());

@@ -64,6 +64,18 @@ pub struct UnreadCounts {
     pub highlights: u64,
 }
 
+/// What a room is for: a conversation, a one-to-one chat, or a space grouping other rooms.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RoomKind {
+    #[default]
+    Room,
+    /// Listed in the user's `m.direct` account data.
+    Direct,
+    /// A space (`m.room.create` type `m.space`). `children` are the room ids of its current
+    /// `m.space.child` events, in state-key order; subspaces are among them.
+    Space { children: Vec<String> },
+}
+
 /// One row of the room list. The key is `room_id`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomSummary {
@@ -72,6 +84,7 @@ pub struct RoomSummary {
     pub encrypted: bool,
     pub unread: UnreadCounts,
     pub membership: Membership,
+    pub kind: RoomKind,
 }
 
 impl RoomSummary {
@@ -91,12 +104,23 @@ impl RoomSummary {
             encrypted,
             unread,
             membership: map_membership(state),
+            kind: RoomKind::Room,
         }
     }
 
-    pub(crate) fn from_room(room: &Room) -> Self {
+    /// Summarise `room` from the SDK's store. Only a space reads more state: its children.
+    pub async fn from_room(room: &Room) -> Self {
         let counts = room.unread_notification_counts();
-        Self::from_parts(
+        let kind = if room.is_space() {
+            RoomKind::Space {
+                children: space_children(room).await,
+            }
+        } else if room.direct_targets_length() > 0 {
+            RoomKind::Direct
+        } else {
+            RoomKind::Room
+        };
+        let summary = Self::from_parts(
             room.room_id().as_str(),
             room.cached_display_name().map(|name| name.to_string()),
             room.encryption_state().is_encrypted(),
@@ -105,8 +129,50 @@ impl RoomSummary {
                 highlights: counts.highlight_count,
             },
             room.state(),
-        )
+        );
+        Self { kind, ..summary }
     }
+}
+
+/// The room ids of `space`'s current children. A child event with an empty `via` has been
+/// removed (spec, `m.space.child`). A store failure gives no children and a warning.
+async fn space_children(space: &Room) -> Vec<String> {
+    use matrix_sdk::deserialized_responses::SyncOrStrippedState;
+    use matrix_sdk::ruma::events::SyncStateEvent;
+    use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
+
+    let events = match space
+        .get_state_events_static::<SpaceChildEventContent>()
+        .await
+    {
+        Ok(events) => events,
+        Err(error) => {
+            tracing::warn!(%error, "cannot read a space's children");
+            return Vec::new();
+        }
+    };
+    let mut children: Vec<String> = events
+        .into_iter()
+        .filter_map(|raw| match raw.deserialize().ok()? {
+            SyncOrStrippedState::Sync(SyncStateEvent::Original(event))
+                if !event.content.via.is_empty() =>
+            {
+                Some(event.state_key.to_string())
+            }
+            SyncOrStrippedState::Stripped(event)
+                if event
+                    .content
+                    .via
+                    .as_ref()
+                    .is_some_and(|via| !via.is_empty()) =>
+            {
+                Some(event.state_key.to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    children.sort();
+    children
 }
 
 /// The running sync service of one client.
@@ -255,13 +321,57 @@ async fn forward_room_list(
     controller.set_filter(Box::new(new_filter_non_left()));
     let mut stream = std::pin::pin!(stream);
     while let Some(batch) = stream.next().await {
-        let diffs = batch
-            .into_iter()
-            .map(|diff| ListDiff::from(diff.map(|item| RoomSummary::from_room(&item.into_inner()))))
-            .collect();
+        let mut diffs = Vec::with_capacity(batch.len());
+        for diff in batch {
+            diffs.push(
+                summarise(diff.map(matrix_sdk_ui::room_list_service::RoomListItem::into_inner))
+                    .await,
+            );
+        }
         if tx.send(diffs).is_err() {
             break;
         }
+    }
+}
+
+/// One SDK diff of rooms as a diff of summaries. Awaits per room, since a space reads its
+/// children from the store.
+async fn summarise(diff: matrix_sdk_ui::eyeball_im::VectorDiff<Room>) -> ListDiff<RoomSummary> {
+    use matrix_sdk_ui::eyeball_im::VectorDiff;
+
+    async fn all(rooms: impl IntoIterator<Item = Room>) -> Vec<RoomSummary> {
+        let mut out = Vec::new();
+        for room in rooms {
+            out.push(RoomSummary::from_room(&room).await);
+        }
+        out
+    }
+    match diff {
+        VectorDiff::Append { values } => ListDiff::Append {
+            values: all(values).await,
+        },
+        VectorDiff::Clear => ListDiff::Clear,
+        VectorDiff::PushFront { value } => ListDiff::PushFront {
+            value: RoomSummary::from_room(&value).await,
+        },
+        VectorDiff::PushBack { value } => ListDiff::PushBack {
+            value: RoomSummary::from_room(&value).await,
+        },
+        VectorDiff::PopFront => ListDiff::PopFront,
+        VectorDiff::PopBack => ListDiff::PopBack,
+        VectorDiff::Insert { index, value } => ListDiff::Insert {
+            index,
+            value: RoomSummary::from_room(&value).await,
+        },
+        VectorDiff::Set { index, value } => ListDiff::Set {
+            index,
+            value: RoomSummary::from_room(&value).await,
+        },
+        VectorDiff::Remove { index } => ListDiff::Remove { index },
+        VectorDiff::Truncate { length } => ListDiff::Truncate { length },
+        VectorDiff::Reset { values } => ListDiff::Reset {
+            values: all(values).await,
+        },
     }
 }
 

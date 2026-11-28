@@ -51,6 +51,7 @@ fn room(id: &str, name: &str, unread: u64) -> RoomSummary {
             highlights: 0,
         },
         membership: Membership::Joined,
+        kind: elementium_client::RoomKind::Room,
     }
 }
 

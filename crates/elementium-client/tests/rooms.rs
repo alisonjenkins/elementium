@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use elementium_client::{
-    CorrelationId, ListMirror, Membership, RoomSummary, SyncHandle, SyncStatus, UnreadCounts,
-    map_membership, map_sync_state,
+    CorrelationId, ListMirror, Membership, RoomKind, RoomSummary, SyncHandle, SyncStatus,
+    UnreadCounts, map_membership, map_sync_state,
 };
 use matrix_sdk::RoomState;
 use matrix_sdk::ruma::room_id;
@@ -49,6 +49,7 @@ fn summary_carries_every_field() {
                 highlights: 2
             },
             membership: Membership::Joined,
+            kind: RoomKind::Room,
         }
     );
 }
@@ -198,5 +199,82 @@ async fn subscribing_a_room_asks_the_server_for_its_timeline() {
     assert!(
         subscribed,
         "no sliding sync request subscribed to the open room"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_space_lists_its_children_and_skips_removed_ones() {
+    use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
+    use matrix_sdk::ruma::{RoomVersionId, owned_server_name, user_id};
+    use matrix_sdk_test::JoinedRoomBuilder;
+    use matrix_sdk_test::event_factory::EventFactory;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let space = room_id!("!space:example.org");
+    let factory = EventFactory::new()
+        .room(space)
+        .sender(user_id!("@owner:example.org"));
+    let child = |id: &str, via: Vec<_>| {
+        factory
+            .event(SpaceChildEventContent::new(via))
+            .state_key(id)
+    };
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(space)
+                .add_state_event(
+                    factory
+                        .create(user_id!("@owner:example.org"), RoomVersionId::V11)
+                        .with_space_type(),
+                )
+                .add_state_event(child(
+                    "!kept:example.org",
+                    vec![owned_server_name!("example.org")],
+                ))
+                // An empty `via` removes the child (spec, `m.space.child`).
+                .add_state_event(child("!removed:example.org", vec![])),
+        )
+        .await;
+
+    let summary = RoomSummary::from_room(&room).await;
+    assert_eq!(
+        summary.kind,
+        RoomKind::Space {
+            children: vec!["!kept:example.org".to_owned()]
+        }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_room_in_m_direct_is_a_direct_message() {
+    use matrix_sdk::ruma::user_id;
+    use matrix_sdk_test::event_factory::EventFactory;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let dm = room_id!("!dm:example.org");
+    let plain = room_id!("!plain:example.org");
+    let dm_room = server.sync_joined_room(&client, dm).await;
+    let plain_room = server.sync_joined_room(&client, plain).await;
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_global_account_data(
+                EventFactory::new()
+                    .direct()
+                    .add_user(user_id!("@friend:example.org").to_owned().into(), dm),
+            );
+        })
+        .await;
+
+    assert_eq!(
+        RoomSummary::from_room(&dm_room).await.kind,
+        RoomKind::Direct
+    );
+    assert_eq!(
+        RoomSummary::from_room(&plain_room).await.kind,
+        RoomKind::Room
     );
 }
