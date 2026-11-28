@@ -528,6 +528,7 @@ impl FakeClient {
                 thread_root: thread_root.map(ToOwned::to_owned),
                 thread_replies: 0,
                 in_reply_to,
+                reactions: Vec::new(),
             })),
         };
         let items = state

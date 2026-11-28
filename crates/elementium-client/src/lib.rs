@@ -56,9 +56,9 @@ pub use rooms::{
 pub use session::{AccountSession, AuthKind, SessionMeta, SessionSecrets, SignedIn};
 pub use session_watch::{SessionEnded, SessionWatch};
 pub use timeline::{
-    Decryption, EventItem, EventRef, ItemBody, ItemContent, QuotedEvent, ReplyQuote, SendState,
-    Sender, TimelineHandle, TimelineItem, TimelinePager, TimelineSender, Trust, UtdReason,
-    map_content, map_send_state, map_timeline_item, map_trust, map_utd_reason,
+    Decryption, EventItem, EventRef, ItemBody, ItemContent, QuotedEvent, Reaction, ReplyQuote,
+    SendState, Sender, TimelineHandle, TimelineItem, TimelinePager, TimelineSender, Trust,
+    UtdReason, map_content, map_send_state, map_timeline_item, map_trust, map_utd_reason,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use to_device::{CallKeyFeed, CallKeyInbox, ClientToDevice, FeedGuard};

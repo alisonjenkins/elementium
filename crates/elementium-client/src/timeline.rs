@@ -11,7 +11,7 @@ use matrix_sdk::Room;
 use matrix_sdk::ruma::events::room::message::{
     MessageType, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
 };
-use matrix_sdk::ruma::{EventId, RoomId};
+use matrix_sdk::ruma::{EventId, RoomId, UserId};
 use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk_ui::timeline::{
     EncryptedMessage, EventSendState, EventTimelineItem, InReplyToDetails, MsgLikeKind,
@@ -54,6 +54,18 @@ pub struct EventItem {
     pub thread_replies: u32,
     /// The message this event replies to; `None` when it is not a reply.
     pub in_reply_to: Option<ReplyQuote>,
+    /// The reactions on this event, in the order each key was first used.
+    pub reactions: Vec<Reaction>,
+}
+
+/// Everyone who reacted to an event with one key, such as "👍".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reaction {
+    pub key: String,
+    /// How many people reacted with this key; at least 1.
+    pub count: u32,
+    /// This account is one of them.
+    pub mine: bool,
 }
 
 /// The message a reply answers.
@@ -250,9 +262,14 @@ pub fn map_content(
 /// Map one SDK timeline item. The id is the SDK's unique id, which stays the same when a local
 /// echo becomes the remote event and when an undecryptable event is decrypted.
 #[must_use]
-pub fn map_timeline_item(item: &matrix_sdk_ui::timeline::TimelineItem) -> TimelineItem {
+pub fn map_timeline_item(
+    item: &matrix_sdk_ui::timeline::TimelineItem,
+    own_user_id: &UserId,
+) -> TimelineItem {
     let body = match item.kind() {
-        TimelineItemKind::Event(event) => ItemBody::Event(Box::new(map_event_item(event))),
+        TimelineItemKind::Event(event) => {
+            ItemBody::Event(Box::new(map_event_item(event, own_user_id)))
+        }
         TimelineItemKind::Virtual(VirtualTimelineItem::DateDivider(timestamp)) => {
             ItemBody::DateDivider {
                 timestamp_ms: u64::from(timestamp.0),
@@ -267,7 +284,7 @@ pub fn map_timeline_item(item: &matrix_sdk_ui::timeline::TimelineItem) -> Timeli
     }
 }
 
-fn map_event_item(item: &EventTimelineItem) -> EventItem {
+fn map_event_item(item: &EventTimelineItem, own_user_id: &UserId) -> EventItem {
     let event_ref = match item.identifier() {
         TimelineEventItemId::EventId(event_id) => EventRef::Remote {
             event_id: event_id.to_string(),
@@ -297,9 +314,19 @@ fn map_event_item(item: &EventTimelineItem) -> EventItem {
         ),
         _ => (None, 0),
     };
-    let in_reply_to = match item.content() {
-        TimelineItemContent::MsgLike(msg) => msg.in_reply_to.as_ref().map(map_reply),
-        _ => None,
+    let (in_reply_to, reactions) = match item.content() {
+        TimelineItemContent::MsgLike(msg) => (
+            msg.in_reply_to.as_ref().map(map_reply),
+            msg.reactions
+                .iter()
+                .map(|(key, senders)| Reaction {
+                    key: key.clone(),
+                    count: u32::try_from(senders.len()).unwrap_or(u32::MAX),
+                    mine: senders.contains_key(own_user_id),
+                })
+                .collect(),
+        ),
+        _ => (None, Vec::new()),
     };
     EventItem {
         event_ref,
@@ -314,6 +341,7 @@ fn map_event_item(item: &EventTimelineItem) -> EventItem {
         thread_root,
         thread_replies,
         in_reply_to,
+        reactions,
     }
 }
 
@@ -453,9 +481,10 @@ impl TimelineHandle {
             )
         )]
         let timeline = Arc::new(timeline);
+        let own_user_id = timeline.room().own_user_id().to_owned();
         let (items, stream) = timeline.subscribe().await;
         let (tx, rx) = mpsc::unbounded_channel();
-        let task = spawn_guarded(forward_timeline(items, stream, tx));
+        let task = spawn_guarded(forward_timeline(items, stream, own_user_id, tx));
         Self {
             timeline,
             room_id,
@@ -673,11 +702,15 @@ async fn forward_timeline(
             matrix_sdk_ui::eyeball_im::VectorDiff<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
         >,
     >,
+    own_user_id: matrix_sdk::ruma::OwnedUserId,
     tx: mpsc::UnboundedSender<Vec<ListDiff<TimelineItem>>>,
 ) {
     use futures_util::StreamExt as _;
     let initial = ListDiff::Reset {
-        values: items.iter().map(|item| map_timeline_item(item)).collect(),
+        values: items
+            .iter()
+            .map(|item| map_timeline_item(item, &own_user_id))
+            .collect(),
     };
     if tx.send(vec![initial]).is_err() {
         return;
@@ -686,7 +719,7 @@ async fn forward_timeline(
     while let Some(batch) = stream.next().await {
         let diffs = batch
             .into_iter()
-            .map(|diff| ListDiff::from(diff.map(|item| map_timeline_item(&item))))
+            .map(|diff| ListDiff::from(diff.map(|item| map_timeline_item(&item, &own_user_id))))
             .collect();
         if tx.send(diffs).is_err() {
             break;
