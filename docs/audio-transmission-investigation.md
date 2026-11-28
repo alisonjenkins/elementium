@@ -3,6 +3,9 @@
 Status as of 2026-08-07. Written down because the useful output of this work is
 mostly *negative* results, and they are expensive to re-derive.
 
+The Tauri app it describes has since been removed, so its `src-tauri/` paths are
+historical.
+
 ## The symptom
 
 Remote peers hear the local user as "robotic", "breaking up", and latterly
