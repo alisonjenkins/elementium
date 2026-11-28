@@ -998,12 +998,21 @@ fn reply_pill() -> impl Bundle {
         ReplyPill,
         children![
             (
-                Text::new(""),
-                font(NOTE_FONT),
-                TextColor(MUTED_TEXT),
-                TextLayout::no_wrap(),
+                // Shrink and cut a long quote so the close button stays inside the pill.
+                Node {
+                    min_width: px(0),
+                    overflow: Overflow::clip_x(),
+                    ..default()
+                },
                 Pickable::IGNORE,
-                ReplyPillText,
+                children![(
+                    Text::new(""),
+                    font(NOTE_FONT),
+                    TextColor(MUTED_TEXT),
+                    TextLayout::no_wrap(),
+                    Pickable::IGNORE,
+                    ReplyPillText,
+                )],
             ),
             (
                 Node {
