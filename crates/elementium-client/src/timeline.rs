@@ -492,15 +492,19 @@ impl TimelineHandle {
     ///
     /// # Errors
     /// Returns [`TimelineError::Paginate`] when the request fails.
-    #[tracing::instrument(name = "timeline.paginate_back", skip(self), fields(room_id = %self.room_id, session_id = %self.session_id))]
     pub async fn paginate_back(&self, events: u16) -> Result<bool, TimelineError> {
-        self.timeline
-            .paginate_backwards(events)
-            .await
-            .map_err(|source| TimelineError::Paginate {
-                room_id: self.room_id.clone(),
-                source,
-            })
+        self.pager().paginate_back(events).await
+    }
+
+    /// A cheap, clonable way to load older events that does not borrow the handle, for
+    /// callers that keep the handle behind a lock.
+    #[must_use]
+    pub fn pager(&self) -> TimelinePager {
+        TimelinePager {
+            timeline: Arc::clone(&self.timeline),
+            room_id: self.room_id.clone(),
+            session_id: self.session_id.clone(),
+        }
     }
 
     /// A cheap, clonable way to send to this room that does not borrow the handle, for
@@ -554,6 +558,40 @@ impl TimelineSender {
             .await
             .map(|_handle| ())
             .map_err(|source| TimelineError::Send {
+                room_id: self.room_id.clone(),
+                source,
+            })
+    }
+}
+
+/// Loads older events into one room's timeline. Independent of the [`TimelineHandle`] it came
+/// from, which can be dropped first.
+#[derive(Clone)]
+pub struct TimelinePager {
+    timeline: Arc<Timeline>,
+    room_id: String,
+    session_id: CorrelationId,
+}
+
+impl std::fmt::Debug for TimelinePager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TimelinePager")
+            .field("room_id", &self.room_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TimelinePager {
+    /// Load older events; see [`TimelineHandle::paginate_back`].
+    ///
+    /// # Errors
+    /// Returns [`TimelineError::Paginate`] when the request fails.
+    #[tracing::instrument(name = "timeline.paginate_back", skip(self), fields(room_id = %self.room_id, session_id = %self.session_id))]
+    pub async fn paginate_back(&self, events: u16) -> Result<bool, TimelineError> {
+        self.timeline
+            .paginate_backwards(events)
+            .await
+            .map_err(|source| TimelineError::Paginate {
                 room_id: self.room_id.clone(),
                 source,
             })
