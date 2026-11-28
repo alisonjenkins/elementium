@@ -209,6 +209,10 @@ impl ScreenShare {
         self.audio.as_ref()
     }
 
+    pub const fn audio_mut(&mut self) -> Option<&mut ShareAudio> {
+        self.audio.as_mut()
+    }
+
     #[must_use]
     pub const fn source(&self) -> &ShareSource {
         &self.source

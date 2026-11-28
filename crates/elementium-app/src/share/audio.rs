@@ -69,6 +69,33 @@ impl ShareAudio {
         &self.scope
     }
 
+    /// Capture `scope` instead, into the same published track, so nothing is negotiated again
+    /// and the far end hears at most a short gap. The new capture starts before the old one
+    /// stops: a stream that will not open leaves the old one running, and for that moment both
+    /// feed `sink`.
+    ///
+    /// # Errors
+    ///
+    /// [`ShareAudioStartError::ScopeNotOffered`] and [`ShareAudioStartError::Capture`] as
+    /// [`start`]; the old capture goes on.
+    pub async fn switch_capture<B>(
+        &mut self,
+        backend: &B,
+        scope: AudioScope,
+        sink: AudioFrameSink,
+    ) -> Result<(), ShareAudioStartError>
+    where
+        B: ShareAudioBackend + ?Sized,
+    {
+        let capture = capture(backend, scope.clone(), sink).await?;
+        let old = std::mem::replace(&mut self.capture, capture);
+        self.scope = scope;
+        if let Err(error) = old.stop() {
+            tracing::warn!(%error, "the old share audio capture did not stop cleanly");
+        }
+        Ok(())
+    }
+
     /// Unpublish the track and stop capturing. Both are attempted; the first failure is
     /// returned.
     ///
@@ -171,21 +198,7 @@ where
     B: ShareAudioBackend + ?Sized,
     T: ShareTransport,
 {
-    let caps = backend.capabilities();
-    let offered = match scope {
-        AudioScope::Application { .. } => caps.application,
-        AudioScope::SystemMix => caps.system_mix,
-        AudioScope::NoAudio => false,
-    };
-    if !offered {
-        return Err(ShareAudioStartError::ScopeNotOffered { scope });
-    }
-    let capture = backend.start(scope.clone(), sink).await.map_err(|source| {
-        ShareAudioStartError::Capture {
-            scope: scope.clone(),
-            source,
-        }
-    })?;
+    let capture = capture(backend, scope.clone(), sink).await?;
     // On a failed publish `capture` drops here, which stops it.
     let track_id = transport
         .publish(TrackKind::ScreenAudio)
@@ -199,6 +212,30 @@ where
         capture,
         call_id,
     })
+}
+
+/// Start capturing `scope` when the backend's caps offer it.
+async fn capture<B>(
+    backend: &B,
+    scope: AudioScope,
+    sink: AudioFrameSink,
+) -> Result<CaptureHandle, ShareAudioStartError>
+where
+    B: ShareAudioBackend + ?Sized,
+{
+    let caps = backend.capabilities();
+    let offered = match scope {
+        AudioScope::Application { .. } => caps.application,
+        AudioScope::SystemMix => caps.system_mix,
+        AudioScope::NoAudio => false,
+    };
+    if !offered {
+        return Err(ShareAudioStartError::ScopeNotOffered { scope });
+    }
+    backend
+        .start(scope.clone(), sink)
+        .await
+        .map_err(|source| ShareAudioStartError::Capture { scope, source })
 }
 
 /// Fill in the scope on the screen-audio entries of `stats`.
