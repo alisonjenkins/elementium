@@ -1191,6 +1191,8 @@ fn messages_in_a_row_from_one_sender_share_one_header() {
         event_id: None,
         quote: None,
         reactions: Vec::new(),
+        edited: false,
+        editable: false,
     };
     let (ada, ada_again, grace) = (said("Ada"), said("Ada"), said("Grace"));
     assert!(timeline::starts_group(None, &ada));

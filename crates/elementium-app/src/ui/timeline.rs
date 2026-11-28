@@ -41,6 +41,10 @@ pub struct TimelineRow {
     pub quote: Option<String>,
     /// The reactions under the message, such as "👍 2", in the order each was first used.
     pub reactions: Vec<ReactionChip>,
+    /// The sender changed the text after sending it.
+    pub edited: bool,
+    /// This account sent it as text and the server has it, so its text can be changed.
+    pub editable: bool,
 }
 
 /// One reaction key under a message, and how many people used it.
@@ -190,6 +194,26 @@ fn display_name(sender: &Sender) -> String {
         .unwrap_or_else(|| sender.user_id.clone())
 }
 
+/// The muted line under a message's text, such as "sending" or "(edited)"; `None` when it
+/// has neither.
+#[must_use]
+pub fn note(row: &TimelineRow) -> Option<String> {
+    match (row.status, row.edited) {
+        (Some(status), true) => Some(format!("{status} (edited)")),
+        (Some(status), false) => Some(status.to_owned()),
+        (None, true) => Some("(edited)".to_owned()),
+        (None, false) => None,
+    }
+}
+
+/// The real timeline sets a send state only on this account's own events.
+fn is_editable(event: &EventItem) -> bool {
+    event.send_state.is_some()
+        && remote_id(event).is_some()
+        && matches!(event.content, ItemContent::Text { .. })
+        && !matches!(event.decryption, Decryption::UnableToDecrypt { .. })
+}
+
 fn body_text(event: &EventItem, sender: &str) -> String {
     if matches!(event.decryption, Decryption::UnableToDecrypt { .. }) {
         return "Unable to decrypt this message.".to_owned();
@@ -292,6 +316,8 @@ pub fn rows(items: &[TimelineItem]) -> Vec<TimelineRow> {
                     event_id: remote_id(event),
                     quote: event.in_reply_to.as_ref().map(quote_text),
                     reactions: event.reactions.iter().map(ReactionChip::from).collect(),
+                    edited: event.edited,
+                    editable: is_editable(event),
                     sender,
                     day: day.take(),
                 })

@@ -45,6 +45,8 @@ mod tests {
             event_id: None,
             quote: None,
             reactions: Vec::new(),
+            edited: false,
+            editable: false,
         }
     }
 

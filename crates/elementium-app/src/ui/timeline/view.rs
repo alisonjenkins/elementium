@@ -9,7 +9,7 @@ use bevy::ui::{UiSystems, UiTargetCamera};
 use bevy::ui_widgets::{Activate, Button};
 
 use super::history::{kept_from_bottom, near_top, prepended};
-use super::{ThreadLink, TimelineRow, TimelineView, heading, starts_group};
+use super::{ThreadLink, TimelineRow, TimelineView, heading, note, starts_group};
 use crate::call::controls::ControlsStatus;
 use crate::call::presence::CallPresence;
 use crate::call::{CallJoinRequested, CallStatus};
@@ -564,9 +564,7 @@ fn circle(size: f32) -> Node {
     reason = "f32 layout has no overflow to guard"
 )]
 fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool, can_reply: bool) {
-    let status = row
-        .status
-        .map(|status| (Text::new(status), font(NOTE_FONT), TextColor(MUTED_TEXT)));
+    let status = note(row).map(|note| (Text::new(note), font(NOTE_FONT), TextColor(MUTED_TEXT)));
     if !first {
         let mut line = rows.spawn(Node {
             flex_direction: FlexDirection::Column,
