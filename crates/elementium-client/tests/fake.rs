@@ -421,6 +421,34 @@ async fn deleting_an_own_message_leaves_a_redacted_placeholder() {
 }
 
 #[tokio::test]
+async fn sending_a_file_appends_a_picture_or_a_file_card() {
+    let fake = FakeClient::new()
+        .with_account("@alice:example.org", "hunter2")
+        .with_room(room(), Vec::new());
+    fake.sign_in_with_oauth().await.expect("sign in");
+
+    fake.send_file(ROOM, "cat.png", b"png")
+        .await
+        .expect("picture");
+    fake.send_file(ROOM, "notes.pdf", b"pdf!")
+        .await
+        .expect("file");
+    let items = fake.open_timeline(ROOM).await.expect("timeline");
+    assert!(matches!(
+        &common::event(&items[0]).content,
+        ItemContent::Image { body, .. } if body == "cat.png"
+    ));
+    assert!(matches!(
+        &common::event(&items[1]).content,
+        ItemContent::File { name, size: Some(4), .. } if name == "notes.pdf"
+    ));
+    assert_eq!(common::event(&items[1]).send_state, Some(SendState::Sent));
+
+    fake.fail_next(Operation::SendFile, "upload refused");
+    assert!(fake.send_file(ROOM, "more.png", b"x").await.is_err());
+}
+
+#[tokio::test]
 async fn a_created_room_joins_the_list_with_an_empty_timeline() {
     let fake = client();
     let room = NewRoom {
