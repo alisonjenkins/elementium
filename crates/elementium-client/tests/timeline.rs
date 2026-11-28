@@ -352,6 +352,59 @@ async fn live_timeline_maps_text_and_keeps_order() {
 }
 
 #[tokio::test]
+async fn a_thread_root_counts_its_replies_and_a_reply_names_its_root() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    client.event_cache().subscribe().expect("event cache");
+    let room_id = room_id!("!room:example.org");
+    let root = event_id!("$root");
+    let f = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@alice:example.org"));
+    let latest = f
+        .text_msg("second")
+        .event_id(event_id!("$r2"))
+        .in_thread(root, event_id!("$r1"))
+        .into_raw();
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(
+                    f.text_msg("start")
+                        .event_id(root)
+                        .with_bundled_thread_summary(latest, 2, false),
+                )
+                .add_timeline_event(
+                    f.text_msg("first")
+                        .event_id(event_id!("$r1"))
+                        .in_thread(root, root),
+                ),
+        )
+        .await;
+    let mut handle = TimelineHandle::open(&room, &CorrelationId::new())
+        .await
+        .expect("opens");
+    let mut items: Vec<TimelineItem> = Vec::new();
+    let threads = |items: &[TimelineItem]| -> Vec<(Option<String>, u32)> {
+        items
+            .iter()
+            .filter_map(|i| match &i.body {
+                ItemBody::Event(e) => Some((e.thread_root.clone(), e.thread_replies)),
+                _ => None,
+            })
+            .collect()
+    };
+    while threads(&items).len() < 2 {
+        apply_diffs(&mut items, next_batch(&mut handle.updates).await).expect("fits");
+    }
+    assert_eq!(
+        threads(&items),
+        vec![(None, 2), (Some("$root".to_owned()), 0)]
+    );
+}
+
+#[tokio::test]
 async fn sent_message_is_a_local_echo_then_sent_under_one_item_id() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;

@@ -46,6 +46,10 @@ pub struct EventItem {
     pub decryption: Decryption,
     /// Only for events this account sent.
     pub send_state: Option<SendState>,
+    /// The root event id of the thread this event replies in; `None` outside a thread.
+    pub thread_root: Option<String>,
+    /// How many replies the thread this event starts has; 0 when it starts none.
+    pub thread_replies: u32,
 }
 
 /// The server's event id, or the local id of an echo the server has not accepted yet.
@@ -265,6 +269,15 @@ fn map_event_item(item: &EventTimelineItem) -> EventItem {
     let send_state = item
         .is_own()
         .then(|| item.send_state().map_or(SendState::Sent, map_send_state));
+    let (thread_root, thread_replies) = match item.content() {
+        TimelineItemContent::MsgLike(msg) => (
+            msg.thread_root.as_ref().map(ToString::to_string),
+            msg.thread_summary
+                .as_ref()
+                .map_or(0, |summary| summary.num_replies),
+        ),
+        _ => (None, 0),
+    };
     EventItem {
         event_ref,
         sender: Sender {
@@ -275,6 +288,8 @@ fn map_event_item(item: &EventTimelineItem) -> EventItem {
         content,
         decryption,
         send_state,
+        thread_root,
+        thread_replies,
     }
 }
 

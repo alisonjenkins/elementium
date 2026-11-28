@@ -438,6 +438,8 @@ fn message(id: &str, from: &str, body: &str) -> TimelineItem {
             },
             decryption: Decryption::Plain,
             send_state: Some(SendState::Sent),
+            thread_root: None,
+            thread_replies: 0,
         })),
     }
 }

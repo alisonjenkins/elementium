@@ -30,6 +30,8 @@ pub fn event_item(id: &str, content: ItemContent, decryption: Decryption) -> Tim
             content,
             decryption,
             send_state: None,
+            thread_root: None,
+            thread_replies: 0,
         })),
     }
 }
