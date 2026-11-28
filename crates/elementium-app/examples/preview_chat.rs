@@ -120,14 +120,19 @@ const EDITED: u64 = 6;
 const BEING_EDITED: u64 = 2;
 
 fn reactions() -> Vec<Reaction> {
-    [("🎉", 3, true), ("👍", 2, false), ("😂", 1, false)]
-        .into_iter()
-        .map(|(key, count, mine)| Reaction {
-            key: key.to_owned(),
-            count,
-            mine,
-        })
-        .collect()
+    [
+        ("🎉", 3, true),
+        ("👍", 2, false),
+        ("😂", 1, false),
+        ("❤️", 1, false),
+    ]
+    .into_iter()
+    .map(|(key, count, mine)| Reaction {
+        key: key.to_owned(),
+        count,
+        mine,
+    })
+    .collect()
 }
 
 fn quote_of(index: u64) -> ReplyQuote {
