@@ -683,11 +683,63 @@ fn messages_in_a_row_from_one_sender_share_one_header() {
         time: "12:00".to_owned(),
         body: "hello".to_owned(),
         status: None,
+        day: None,
     };
     let (ada, ada_again, grace) = (said("Ada"), said("Ada"), said("Grace"));
     assert!(timeline::starts_group(None, &ada));
     assert!(!timeline::starts_group(Some(&ada), &ada_again));
     assert!(timeline::starts_group(Some(&ada_again), &grace));
+    let ada_next_day = timeline::TimelineRow {
+        day: Some("Wednesday 15 November 2023".to_owned()),
+        ..said("Ada")
+    };
+    assert!(timeline::starts_group(Some(&ada), &ada_next_day));
+}
+
+#[test]
+fn days_read_as_weekday_date_month_and_year_in_utc() {
+    assert_eq!(timeline::format_day(0), "Thursday 1 January 1970");
+    assert_eq!(
+        timeline::format_day(1_700_000_000_000),
+        "Tuesday 14 November 2023"
+    );
+    assert_eq!(
+        timeline::format_day(951_782_400_000),
+        "Tuesday 29 February 2000"
+    );
+    assert_eq!(
+        timeline::format_day(951_868_799_999),
+        "Tuesday 29 February 2000"
+    );
+    assert_eq!(
+        timeline::format_day(951_868_800_000),
+        "Wednesday 1 March 2000"
+    );
+    assert_eq!(
+        timeline::format_day(1_704_067_199_999),
+        "Sunday 31 December 2023"
+    );
+}
+
+#[test]
+fn a_date_divider_names_the_day_on_the_next_message_only() {
+    let items = [
+        TimelineItem {
+            id: "d".to_owned(),
+            body: ItemBody::DateDivider {
+                timestamp_ms: 1_700_000_000_000,
+            },
+        },
+        message("1", "alice", "hello"),
+        message("2", "alice", "again"),
+    ];
+
+    let days: Vec<_> = timeline::rows(&items)
+        .into_iter()
+        .map(|row| row.day)
+        .collect();
+
+    assert_eq!(days, [Some("Tuesday 14 November 2023".to_owned()), None]);
 }
 
 #[test]

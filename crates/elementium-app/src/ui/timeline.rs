@@ -25,6 +25,9 @@ pub struct TimelineRow {
     pub body: String,
     /// "sending" or "not sent" for the user's own messages in flight; `None` otherwise.
     pub status: Option<&'static str>,
+    /// The day this message opens, such as "Tuesday 14 November 2023" in UTC, when it is the
+    /// first message after a date divider; `None` otherwise.
+    pub day: Option<String>,
 }
 
 /// What the timeline panel shows.
@@ -39,10 +42,10 @@ pub struct TimelineView {
 }
 
 /// Whether `row` opens a new run of messages, drawn with its sender's avatar and name.
-/// Messages in a row from the same sender share one header.
+/// Messages in a row from the same sender share one header, unless a new day falls between.
 #[must_use]
 pub fn starts_group(previous: Option<&TimelineRow>, row: &TimelineRow) -> bool {
-    previous.is_none_or(|previous| previous.sender != row.sender)
+    row.day.is_some() || previous.is_none_or(|previous| previous.sender != row.sender)
 }
 
 const SECONDS_PER_MINUTE: u64 = 60;
@@ -56,6 +59,58 @@ pub fn format_time(timestamp_ms: u64) -> String {
     let hours = seconds / SECONDS_PER_HOUR % HOURS_PER_DAY;
     let minutes = seconds / SECONDS_PER_MINUTE % SECONDS_PER_MINUTE;
     format!("{hours:02}:{minutes:02}")
+}
+
+const MS_PER_DAY: u64 = 86_400_000;
+const WEEKDAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// The day, such as "Tuesday 14 November 2023", in UTC for a timestamp in milliseconds since
+/// the Unix epoch.
+#[must_use]
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "unsigned civil-date arithmetic stays in range for any day after 1970; indices are taken modulo the array lengths"
+)]
+pub fn format_day(timestamp_ms: u64) -> String {
+    let days = timestamp_ms / MS_PER_DAY;
+    // 1970-01-01 was a Thursday.
+    let weekday = WEEKDAYS[usize::try_from((days + 4) % 7).unwrap_or(0)];
+    // Howard Hinnant's days-to-civil, on eras of 400 years from 0000-03-01.
+    let shifted = days + 719_468;
+    let era = shifted / 146_097;
+    let day_of_era = shifted - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let day_of_month = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    let month = (month_from_march + 2) % 12;
+    let year = year_of_era + era * 400 + u64::from(month < 2);
+    let month = MONTHS[usize::try_from(month).unwrap_or(0)];
+    format!("{weekday} {day_of_month} {month} {year}")
 }
 
 fn sender_name(event: &EventItem) -> String {
@@ -98,10 +153,12 @@ fn is_call_membership(event: &EventItem) -> bool {
         if CALL_MEMBER_TYPES.contains(&event_type.as_str()))
 }
 
-/// The message rows of `items`, in order. Date dividers, the read marker, the start-of-room
-/// marker and call membership changes are not messages and are left out.
+/// The message rows of `items`, in order. A date divider names the day on the message after
+/// it. The read marker, the start-of-room marker and call membership changes are not messages
+/// and are left out.
 #[must_use]
 pub fn rows(items: &[TimelineItem]) -> Vec<TimelineRow> {
+    let mut day = None;
     items
         .iter()
         .filter_map(|item| match &item.body {
@@ -114,9 +171,14 @@ pub fn rows(items: &[TimelineItem]) -> Vec<TimelineRow> {
                     time: format_time(event.timestamp_ms),
                     status: status(event),
                     sender,
+                    day: day.take(),
                 })
             }
-            ItemBody::DateDivider { .. } | ItemBody::ReadMarker | ItemBody::TimelineStart => None,
+            ItemBody::DateDivider { timestamp_ms } => {
+                day = Some(format_day(*timestamp_ms));
+                None
+            }
+            ItemBody::ReadMarker | ItemBody::TimelineStart => None,
         })
         .collect()
 }
