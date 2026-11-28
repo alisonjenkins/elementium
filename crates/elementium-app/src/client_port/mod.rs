@@ -92,6 +92,16 @@ pub struct TimelineUpdate {
     pub diffs: Vec<ListDiff<TimelineItem>>,
 }
 
+/// A batch of diffs for the open thread. The first batch after opening is a `Reset`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadUpdate {
+    /// The room and root event id the diffs belong to, so a batch that outlives closing the
+    /// thread is not misapplied.
+    pub room_id: String,
+    pub root: String,
+    pub diffs: Vec<ListDiff<TimelineItem>>,
+}
+
 /// A step the user takes in a verification flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerificationCommand {
@@ -250,6 +260,46 @@ pub trait ClientPort: MaybeSend + MaybeSync {
         Box::pin(async {
             Err(ClientPortError::Unsupported {
                 operation: "Creating a room",
+            })
+        })
+    }
+
+    /// Open the thread at the event `root` in the open room `room_id`, replacing the thread
+    /// opened before. After it succeeds, [`Self::poll_thread`] yields its root then its replies.
+    fn open_thread(
+        &self,
+        room_id: String,
+        root: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let _ = (room_id, root);
+        Box::pin(async {
+            Err(ClientPortError::Unsupported {
+                operation: "Opening a thread",
+            })
+        })
+    }
+
+    /// The next batch of diffs for the open thread, or `None` when nothing is waiting or no
+    /// thread is open. Never blocks.
+    fn poll_thread(&self) -> Option<ThreadUpdate> {
+        None
+    }
+
+    /// Stop following the open thread, if any.
+    fn close_thread(&self) {}
+
+    /// Send a plain-text reply into the thread at `root` in `room_id`, which must be the
+    /// open thread. Resolves once it is queued.
+    fn send_thread_text(
+        &self,
+        room_id: String,
+        root: String,
+        body: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let _ = (room_id, root, body);
+        Box::pin(async {
+            Err(ClientPortError::Unsupported {
+                operation: "Replying in a thread",
             })
         })
     }

@@ -19,7 +19,7 @@ use elementium_client::{
 use elementium_platform::{BoxFuture, SecretStore};
 
 use super::{
-    AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, SsoSignIn,
+    AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, SsoSignIn, ThreadUpdate,
     TimelineUpdate, VerificationCommand, VerificationUpdate, cause,
 };
 use crate::session_meta::SessionMetaFile;
@@ -55,12 +55,20 @@ struct OpenTimeline {
     sender: TimelineSender,
 }
 
+struct OpenThread {
+    room_id: String,
+    root: String,
+    handle: TimelineHandle,
+    sender: TimelineSender,
+}
+
 struct Live {
     signed_in: SignedIn,
     watch: SessionWatch,
     sync: Arc<SyncHandle>,
     rooms: Option<RoomListUpdates>,
     timeline: Option<OpenTimeline>,
+    thread: Option<OpenThread>,
     verification: Option<ActiveVerification>,
     incoming: IncomingRequests,
     pending: VecDeque<VerificationUpdate>,
@@ -168,6 +176,7 @@ impl Inner {
             incoming,
             pending: VecDeque::new(),
             timeline: None,
+            thread: None,
             #[cfg(not(target_arch = "wasm32"))]
             runtime: tokio::runtime::Handle::try_current().ok(),
         });
@@ -405,6 +414,7 @@ impl ClientPort for RealPort {
                     handle,
                     sender,
                 });
+                live.thread = None;
             }
             Ok(OpenedRoom { room_id })
         })
@@ -459,6 +469,82 @@ impl ClientPort for RealPort {
                         source: cause(&error),
                     },
                 })
+        })
+    }
+
+    fn open_thread(
+        &self,
+        room_id: String,
+        root: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let signed_in = inner.signed_in()?;
+            let handle = TimelineHandle::open_thread_by_id(
+                &signed_in,
+                &room_id,
+                &root,
+                &signed_in.session_id,
+            )
+            .await
+            .map_err(|error| map_timeline("Opening the thread", &room_id, &error))?;
+            let sender = handle.sender();
+            if let Some(live) = inner.live().as_mut() {
+                live.thread = Some(OpenThread {
+                    room_id,
+                    root,
+                    handle,
+                    sender,
+                });
+            }
+            Ok(())
+        })
+    }
+
+    fn poll_thread(&self) -> Option<ThreadUpdate> {
+        let mut live = self.inner.live();
+        let open = live.as_mut()?.thread.as_mut()?;
+        let diffs = open.handle.updates.try_next()?;
+        let (room_id, root) = (open.room_id.clone(), open.root.clone());
+        drop(live);
+        Some(ThreadUpdate {
+            room_id,
+            root,
+            diffs,
+        })
+    }
+
+    fn close_thread(&self) {
+        if let Some(live) = self.inner.live().as_mut() {
+            live.thread = None;
+        }
+    }
+
+    fn send_thread_text(
+        &self,
+        room_id: String,
+        root: String,
+        body: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let sender = inner
+                .live()
+                .as_ref()
+                .ok_or(ClientPortError::NotSignedIn)?
+                .thread
+                .as_ref()
+                .filter(|open| open.room_id == room_id && open.root == root)
+                .map(|open| open.sender.clone());
+            // A thread timeline's sender is what puts the reply in the thread.
+            let sender = sender.ok_or(ClientPortError::Failed {
+                operation: "Replying in the thread",
+                source: Box::new(super::Cause("that thread is not open".to_owned())),
+            })?;
+            sender
+                .send_text(&body)
+                .await
+                .map_err(|error| map_timeline("Replying in the thread", &room_id, &error))
         })
     }
 

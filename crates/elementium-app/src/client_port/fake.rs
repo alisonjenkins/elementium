@@ -5,12 +5,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use elementium_client::fake::{FakeClient, FakeError, FakeSession};
 use elementium_client::{
-    EncryptionStatus, ListDiff, NewRoom, RecoveryKey, RoomSummary, TimelineItem, VerificationState,
+    EncryptionStatus, EventRef, ItemBody, ListDiff, NewRoom, RecoveryKey, RoomSummary,
+    TimelineItem, VerificationState,
 };
 use elementium_platform::BoxFuture;
 
 use super::{
-    AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, SsoSignIn,
+    AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, SsoSignIn, ThreadUpdate,
     TimelineUpdate, VerificationCommand, VerificationUpdate,
 };
 
@@ -21,6 +22,7 @@ pub struct FakePort {
     client: FakeClient,
     diffs: Arc<Mutex<VecDeque<Vec<ListDiff<RoomSummary>>>>>,
     timeline: Arc<Mutex<OpenTimeline>>,
+    thread: Arc<Mutex<OpenThread>>,
     verification: Arc<Mutex<VecDeque<VerificationUpdate>>>,
 }
 
@@ -31,6 +33,13 @@ struct OpenTimeline {
     diffs: VecDeque<Vec<ListDiff<TimelineItem>>>,
 }
 
+/// The open thread, as its room and root event id, and the diffs not yet polled.
+#[derive(Debug, Default)]
+struct OpenThread {
+    open: Option<(String, String)>,
+    diffs: VecDeque<Vec<ListDiff<TimelineItem>>>,
+}
+
 impl FakePort {
     #[must_use]
     pub fn new(client: FakeClient) -> Self {
@@ -38,6 +47,7 @@ impl FakePort {
             client,
             diffs: Arc::default(),
             timeline: Arc::default(),
+            thread: Arc::default(),
             verification: Arc::default(),
         }
     }
@@ -210,6 +220,71 @@ impl ClientPort for FakePort {
         })
     }
 
+    fn open_thread(
+        &self,
+        room_id: String,
+        root: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let client = self.client.clone();
+        let thread = Arc::clone(&self.thread);
+        Box::pin(async move {
+            let items = client
+                .open_thread(&room_id, &root)
+                .await
+                .map_err(|error| map_error("Opening the thread", error))?;
+            *thread.lock().unwrap_or_else(PoisonError::into_inner) = OpenThread {
+                open: Some((room_id, root)),
+                diffs: VecDeque::from([vec![ListDiff::Reset { values: items }]]),
+            };
+            Ok(())
+        })
+    }
+
+    fn poll_thread(&self) -> Option<ThreadUpdate> {
+        let mut thread = self.thread.lock().unwrap_or_else(PoisonError::into_inner);
+        let diffs = thread.diffs.pop_front()?;
+        let (room_id, root) = thread.open.clone()?;
+        drop(thread);
+        Some(ThreadUpdate {
+            room_id,
+            root,
+            diffs,
+        })
+    }
+
+    fn close_thread(&self) {
+        *self.thread.lock().unwrap_or_else(PoisonError::into_inner) = OpenThread::default();
+    }
+
+    fn send_thread_text(
+        &self,
+        room_id: String,
+        root: String,
+        body: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        const OPERATION: &str = "Replying in the thread";
+        let client = self.client.clone();
+        let port = self.clone();
+        Box::pin(async move {
+            client
+                .send_thread_message(&room_id, &root, &body)
+                .await
+                .map_err(|error| map_error(OPERATION, error))?;
+            // The fake appends the echo and bumps the root's count; report both as diffs.
+            let replies = client
+                .open_thread(&room_id, &root)
+                .await
+                .map_err(|error| map_error(OPERATION, error))?;
+            let items = client
+                .open_timeline(&room_id)
+                .await
+                .map_err(|error| map_error(OPERATION, error))?;
+            port.push_thread_reply(&room_id, &root, replies.last().cloned());
+            port.push_root_change(&room_id, &root, &items);
+            Ok(())
+        })
+    }
+
     fn encryption_status(&self) -> BoxFuture<'static, Result<EncryptionStatus, ClientPortError>> {
         let client = self.client.clone();
         Box::pin(async move {
@@ -310,6 +385,34 @@ impl ClientPort for FakePort {
 }
 
 impl FakePort {
+    fn push_thread_reply(&self, room_id: &str, root: &str, reply: Option<TimelineItem>) {
+        let mut thread = self.thread.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_open = thread
+            .open
+            .as_ref()
+            .is_some_and(|(room, open_root)| room == room_id && open_root == root);
+        if is_open && let Some(value) = reply {
+            thread.diffs.push_back(vec![ListDiff::PushBack { value }]);
+        }
+    }
+
+    fn push_root_change(&self, room_id: &str, root: &str, items: &[TimelineItem]) {
+        let mut open = self.timeline.lock().unwrap_or_else(PoisonError::into_inner);
+        if open.room_id.as_deref() != Some(room_id) {
+            return;
+        }
+        let found = items.iter().enumerate().find(|(_, item)| {
+            matches!(&item.body, ItemBody::Event(event)
+                if matches!(&event.event_ref, EventRef::Remote { event_id } if event_id == root))
+        });
+        if let Some((index, value)) = found {
+            open.diffs.push_back(vec![ListDiff::Set {
+                index,
+                value: value.clone(),
+            }]);
+        }
+    }
+
     fn push_verification(&self, update: VerificationUpdate) {
         self.verification
             .lock()

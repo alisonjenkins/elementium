@@ -21,7 +21,7 @@ use elementium_platform::local_actor::{LocalActor, LocalFuture};
 
 use crate::client_port::{
     AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, RealPort, SsoSignIn,
-    TimelineUpdate, VerificationCommand, VerificationUpdate,
+    ThreadUpdate, TimelineUpdate, VerificationCommand, VerificationUpdate,
 };
 
 /// Updates the actor has pulled out of the client and the UI has not read yet.
@@ -29,6 +29,7 @@ use crate::client_port::{
 struct Inbox {
     rooms: Mutex<VecDeque<Vec<ListDiff<RoomSummary>>>>,
     timeline: Mutex<VecDeque<TimelineUpdate>>,
+    thread: Mutex<VecDeque<ThreadUpdate>>,
     verification: Mutex<VecDeque<VerificationUpdate>>,
     /// A pump is queued or running, so asking for another would only pile jobs up.
     pumping: AtomicBool,
@@ -102,6 +103,9 @@ impl WebClientPort {
             while let Some(update) = port.poll_timeline() {
                 locked(&inbox.timeline).push_back(update);
             }
+            while let Some(update) = port.poll_thread() {
+                locked(&inbox.thread).push_back(update);
+            }
             while let Some(update) = port.poll_verification() {
                 locked(&inbox.verification).push_back(update);
             }
@@ -160,6 +164,36 @@ impl ClientPort for WebClientPort {
     ) -> BoxFuture<'static, Result<(), ClientPortError>> {
         self.forward("Sending the message", move |port| {
             port.send_text(room_id, body)
+        })
+    }
+
+    fn open_thread(
+        &self,
+        room_id: String,
+        root: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        self.forward("Opening the thread", move |port| {
+            port.open_thread(room_id, root)
+        })
+    }
+
+    fn poll_thread(&self) -> Option<ThreadUpdate> {
+        self.next(|inbox| &inbox.thread)
+    }
+
+    fn close_thread(&self) {
+        locked(&self.inbox.thread).clear();
+        let _posted = self.actor.post(|port| async move { port.close_thread() });
+    }
+
+    fn send_thread_text(
+        &self,
+        room_id: String,
+        root: String,
+        body: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        self.forward("Replying in the thread", move |port| {
+            port.send_thread_text(room_id, root, body)
         })
     }
 
