@@ -431,3 +431,69 @@ async fn answering_an_invite_needs_one_and_can_be_scripted_to_fail() {
     let rooms = fake.room_list().await.expect("rooms");
     assert!(rooms.iter().any(|room| room.room_id == INVITE));
 }
+
+const FRIEND: &str = "@bob:example.org";
+
+#[tokio::test]
+async fn starting_a_dm_creates_a_joined_encrypted_direct_room() {
+    let fake = client();
+    fake.sign_in_with_oauth().await.expect("sign in");
+
+    let room_id = fake.start_dm(FRIEND).await.expect("started");
+
+    let rooms = fake.room_list().await.expect("rooms");
+    let dm = rooms
+        .iter()
+        .find(|room| room.room_id == room_id)
+        .expect("listed");
+    assert_eq!(dm.kind, RoomKind::Direct);
+    assert_eq!(dm.membership, Membership::Joined);
+    assert!(dm.encrypted);
+    assert_eq!(dm.display_name, FRIEND);
+    fake.open_timeline(&room_id).await.expect("opens");
+}
+
+#[tokio::test]
+async fn starting_a_dm_again_reuses_the_room() {
+    let fake = client();
+    fake.sign_in_with_oauth().await.expect("sign in");
+    let first = fake.start_dm(FRIEND).await.expect("started");
+
+    let again = fake.start_dm(&format!(" {FRIEND} ")).await.expect("reused");
+
+    assert_eq!(again, first);
+    let rooms = fake.room_list().await.expect("rooms");
+    assert_eq!(rooms.iter().filter(|room| room.room_id == first).count(), 1);
+}
+
+#[tokio::test]
+async fn a_dm_needs_another_valid_user_and_can_be_scripted_to_fail() {
+    let fake = client();
+    assert_eq!(
+        fake.start_dm(FRIEND).await,
+        Err(FakeError::SignedOut {
+            operation: Operation::StartDm
+        })
+    );
+    fake.sign_in_with_password("@alice:example.org", "hunter2")
+        .await
+        .expect("sign in");
+    assert_eq!(
+        fake.start_dm("bob").await,
+        Err(FakeError::InvalidUserId {
+            user_id: "bob".into()
+        })
+    );
+    assert_eq!(
+        fake.start_dm("@alice:example.org").await,
+        Err(FakeError::OwnUserId)
+    );
+    fake.fail_next(Operation::StartDm, "server said no");
+
+    assert!(matches!(
+        fake.start_dm(FRIEND).await,
+        Err(FakeError::Scripted { .. })
+    ));
+    let rooms = fake.room_list().await.expect("rooms");
+    assert_eq!(rooms, vec![room()]);
+}

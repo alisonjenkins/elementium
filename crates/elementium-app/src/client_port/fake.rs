@@ -79,6 +79,8 @@ fn map_error(operation: &'static str, error: FakeError) -> ClientPortError {
         FakeError::InvalidRecoveryKey => ClientPortError::InvalidRecoveryKey,
         FakeError::BackupExists => ClientPortError::BackupExists,
         FakeError::NoVerification => ClientPortError::NoVerification,
+        FakeError::InvalidUserId { user_id } => ClientPortError::InvalidUserId { user_id },
+        FakeError::OwnUserId => ClientPortError::OwnUserId,
         other @ FakeError::Scripted { .. } => ClientPortError::Failed {
             operation,
             source: Box::new(other),

@@ -171,6 +171,8 @@ pub enum ClientPortError {
     SessionEnded,
     #[error("{user_id} is not a Matrix user id. It looks like @name:server.")]
     InvalidUserId { user_id: String },
+    #[error("A direct message needs someone other than you. Enter their user id.")]
+    OwnUserId,
     #[error("There is no room {room_id}.")]
     UnknownRoom { room_id: String },
     #[error("{operation} is not available in this build yet.")]

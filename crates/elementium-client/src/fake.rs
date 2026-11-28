@@ -13,10 +13,13 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use matrix_sdk::ruma::UserId;
+
 use crate::{
     AuthKind, BackupStatus, CorrelationId, Decryption, EncryptionStatus, EventItem, EventRef,
     ItemBody, ItemContent, Membership, NewRoom, OlderHistory, RecoveryStatus, RoomKind,
-    RoomPrivacy, RoomSummary, SendState, Sender, TimelineItem, UnreadCounts, VerificationState,
+    RoomPrivacy, RoomSummary, SendState, Sender, StartDmError, TimelineItem, UnreadCounts,
+    VerificationState, dm_target,
 };
 
 /// An operation of [`FakeClient`] that can be scripted to fail.
@@ -33,6 +36,7 @@ pub enum Operation {
     CreateRoom,
     AcceptInvite,
     DeclineInvite,
+    StartDm,
     EncryptionStatus,
     VerificationState,
     Recover,
@@ -62,6 +66,10 @@ pub enum FakeError {
     NoVerification,
     #[error("a key backup already exists")]
     BackupExists,
+    #[error("{user_id} is not a Matrix user id")]
+    InvalidUserId { user_id: String },
+    #[error("a direct message needs someone other than yourself")]
+    OwnUserId,
 }
 
 /// The signed-in account, as the UI sees it.
@@ -96,6 +104,8 @@ struct State {
     session_ended: bool,
     failures: HashMap<Operation, Failure>,
     next_local: u64,
+    /// The direct message room with each user, by user id.
+    dms: HashMap<String, String>,
 }
 
 /// What one [`FakeClient::paginate_back`] revealed.
@@ -151,6 +161,7 @@ impl FakeClient {
                 session_ended: false,
                 failures: HashMap::new(),
                 next_local: 0,
+                dms: HashMap::new(),
             })),
         }
     }
@@ -562,6 +573,44 @@ impl FakeClient {
         state.timelines.remove(room_id);
         state.history.remove(room_id);
         Ok(())
+    }
+
+    /// Open a direct message with `user_id` and return its room id: the room already started
+    /// with that user, or a new joined, encrypted direct room named after them.
+    ///
+    /// # Errors
+    /// [`FakeError::InvalidUserId`] or [`FakeError::OwnUserId`], as the real client refuses them.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn start_dm(&self, user_id: &str) -> Result<String, FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::StartDm)?;
+        let own = Self::signed_in(&state, Operation::StartDm)?.user_id.clone();
+        let own = UserId::parse(own).ok();
+        let target = dm_target(own.as_deref(), user_id).map_err(|error| match error {
+            StartDmError::OwnUserId => FakeError::OwnUserId,
+            _ => FakeError::InvalidUserId {
+                user_id: user_id.trim().to_owned(),
+            },
+        })?;
+        let target = target.to_string();
+        if let Some(room_id) = state.dms.get(&target)
+            && state.rooms.iter().any(|room| room.room_id == *room_id)
+        {
+            return Ok(room_id.clone());
+        }
+        state.next_local = state.next_local.saturating_add(1);
+        let room_id = format!("!dm-{}:fake.invalid", state.next_local);
+        state.rooms.push(RoomSummary {
+            room_id: room_id.clone(),
+            display_name: target.clone(),
+            encrypted: true,
+            unread: UnreadCounts::default(),
+            membership: Membership::Joined,
+            kind: RoomKind::Direct,
+        });
+        state.timelines.insert(room_id.clone(), Vec::new());
+        state.dms.insert(target, room_id.clone());
+        Ok(room_id)
     }
 
     /// # Errors
