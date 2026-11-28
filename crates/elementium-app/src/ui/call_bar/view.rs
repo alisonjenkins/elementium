@@ -63,6 +63,10 @@ struct NoticeText;
 #[derive(Component)]
 struct JoinHintText;
 
+/// The row under the buttons that holds the hint, share and notice lines.
+#[derive(Component)]
+struct LinesRow;
+
 /// The call bar's view. Needs the render plugins.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CallBarViewPlugin;
@@ -74,8 +78,7 @@ impl Plugin for CallBarViewPlugin {
                 Update,
                 (
                     show_buttons,
-                    show_lines,
-                    show_join_hint,
+                    (show_lines, show_join_hint, fold_empty_lines).chain(),
                     show_when_in_call,
                     (publish_hit_areas, pointer_click).chain(),
                 ),
@@ -165,12 +168,19 @@ fn spawn_view(
             ],
         ));
     }
+    spawn_lines(&mut commands, root);
+}
+
+/// The hint, share and notice lines under the buttons, folded away while all are empty.
+fn spawn_lines(commands: &mut Commands, root: Entity) {
     commands.spawn((
         Node {
             column_gap: px(20),
             padding: UiRect::left(px(6)),
+            display: Display::None,
             ..default()
         },
+        LinesRow,
         ChildOf(root),
         children![
             (
@@ -263,6 +273,20 @@ fn show_join_hint(
         join_hint(&call, &room, &presence)
             .unwrap_or_default()
             .clone_into(&mut hint.0);
+    }
+}
+
+type LineFilter = Or<(With<JoinHintText>, With<IndicatorText>, With<NoticeText>)>;
+
+/// An empty lines row still takes height, which would push the buttons above the pill's middle.
+fn fold_empty_lines(lines: Query<&Text, LineFilter>, mut row: Single<&mut Node, With<LinesRow>>) {
+    let wanted = if lines.iter().all(|text| text.0.is_empty()) {
+        Display::None
+    } else {
+        Display::Flex
+    };
+    if row.display != wanted {
+        row.display = wanted;
     }
 }
 
