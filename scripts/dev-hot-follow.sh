@@ -82,7 +82,21 @@ classify() {
 
 dx_pid=""
 
+# Each dx session links a new ~1.8 GB fat archive (target/<triple>/<profile>/libdeps-<hash>.a)
+# and never deletes the old ones. Only call this while dx is stopped.
+prune_fat_archives() {
+    local stale=() path
+    while IFS= read -r path; do
+        stale+=("$path")
+    done < <(find "$worktree/target" -maxdepth 3 -name 'libdeps-*.a' -printf '%T@ %p\n' 2>/dev/null \
+        | sort -rn | tail -n +2 | cut -d' ' -f2-)
+    [[ ${#stale[@]} -eq 0 ]] && return
+    rm -f -- "${stale[@]}"
+    say "event=prune removed=${#stale[@]} kept_newest=libdeps-*.a"
+}
+
 start_dx() {
+    prune_fat_archives
     mkdir -p "$(dirname "$log")"
     (
         cd "$worktree"
