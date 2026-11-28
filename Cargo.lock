@@ -4540,6 +4540,7 @@ dependencies = [
  "image 0.25.10",
  "log",
  "notify-rust",
+ "open",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry-otlp",

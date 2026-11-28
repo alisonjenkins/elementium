@@ -10,6 +10,7 @@ pub mod delete;
 pub mod device_picker;
 pub mod edit;
 pub mod emoji_picker;
+pub mod files;
 pub mod fit;
 pub mod focus;
 pub mod focus_ring;
@@ -49,6 +50,7 @@ use delete::{DeletePlugin, DeleteViewPlugin};
 use device_picker::{DevicePickerPlugin, DevicePickerViewPlugin};
 use edit::EditPlugin;
 use emoji_picker::{EmojiPickerPlugin, EmojiPickerViewPlugin};
+use files::FilesPlugin;
 use fit::FitPlugin;
 use focus::FocusPlugin;
 use focus_ring::FocusRingViewPlugin;
@@ -107,6 +109,7 @@ impl Plugin for ChatLogicPlugin {
                 MediaPlugin,
                 DeletePlugin,
                 EmojiPickerPlugin,
+                FilesPlugin,
             ),
         ));
     }

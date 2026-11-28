@@ -55,6 +55,8 @@ dirs = "6.0.0"
 # Desktop notifications for new messages (notifications/desktop.rs). Already in the lock
 # through tauri-plugin-notification.
 notify-rust = "4.19"
+# Opens saved files with the desktop's default app (ui/files.rs).
+open = "5.4"
 # Opt-in OTLP export (otlp.rs, R13). One matching 0.33 set: tracing-opentelemetry 0.34 pins
 # opentelemetry 0.33. `http-proto` + the blocking reqwest client export from the SDK's own
 # batch threads, so no second tokio runtime is needed.
