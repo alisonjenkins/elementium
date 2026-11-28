@@ -18,6 +18,7 @@ use crate::ui::passphrase::PassphraseField;
 use crate::ui::recovery::RecoveryInput;
 use crate::ui::save_diagnostics::SaveDiagnostics;
 use crate::ui::sign_in::SignInField;
+use crate::ui::start_dm::StartDmField;
 
 /// A place keys can go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +58,11 @@ pub enum FocusStop {
     /// The invite card's "Accept" button, while an invited room is open.
     InviteAccept,
     InviteDecline,
+    /// The start-chat dialog's user id field, while the dialog is open.
+    StartDmUserId,
+    /// The start-chat dialog's "Start chat" button.
+    StartDmSubmit,
+    StartDmCancel,
 }
 
 impl FocusStop {
@@ -88,6 +94,15 @@ impl FocusStop {
                 | Self::CreateRoomPrivacy
                 | Self::CreateRoomSubmit
                 | Self::CreateRoomCancel
+        )
+    }
+
+    /// Any stop of the start-chat dialog.
+    #[must_use]
+    pub const fn is_start_dm(self) -> bool {
+        matches!(
+            self,
+            Self::StartDmUserId | Self::StartDmSubmit | Self::StartDmCancel
         )
     }
 
@@ -129,7 +144,10 @@ impl FocusStop {
             | Self::CreateRoomSubmit
             | Self::CreateRoomCancel
             | Self::InviteAccept
-            | Self::InviteDecline => None,
+            | Self::InviteDecline
+            | Self::StartDmUserId
+            | Self::StartDmSubmit
+            | Self::StartDmCancel => None,
         }
     }
 
@@ -195,6 +213,8 @@ pub struct OpenPanels {
     pub create_room: bool,
     /// The invite card of an invited room the user has open.
     pub invite: bool,
+    /// The start-chat dialog. While it is open it is the only thing that takes keys.
+    pub start_dm: bool,
     pub gate: GateStops,
 }
 
@@ -246,6 +266,13 @@ pub fn stops_with(signed_in: bool, room_open: bool, panels: OpenPanels) -> Vec<F
             FocusStop::CreateRoomPrivacy,
             FocusStop::CreateRoomSubmit,
             FocusStop::CreateRoomCancel,
+        ];
+    }
+    if signed_in && panels.start_dm {
+        return vec![
+            FocusStop::StartDmUserId,
+            FocusStop::StartDmSubmit,
+            FocusStop::StartDmCancel,
         ];
     }
     let mut all = stops(signed_in, room_open).to_vec();
@@ -363,6 +390,7 @@ fn update_focus(
     recovery_inputs: Query<Entity, With<RecoveryInput>>,
     passphrase_inputs: Query<(Entity, &PassphraseField)>,
     create_room_fields: Query<(Entity, &CreateRoomField)>,
+    start_dm_fields: Query<Entity, With<StartDmField>>,
 ) {
     let signed_in = matches!(*auth, AuthState::SignedIn(_));
     let room_open = matches!(*open, RoomOpenState::Open(_));
@@ -389,6 +417,11 @@ fn update_focus(
                         .get(entity)
                         .map(|(_, field)| FocusStop::of_create_room_field(*field))
                         .ok()
+                })
+                .or_else(|| {
+                    start_dm_fields
+                        .contains(entity)
+                        .then_some(FocusStop::StartDmUserId)
                 })
                 .or_else(|| composers.contains(entity).then_some(FocusStop::Composer))
                 .or_else(|| {
@@ -426,6 +459,7 @@ fn update_focus(
     let target = match stop {
         FocusStop::Composer => composers.iter().next(),
         FocusStop::Recovery => recovery_inputs.iter().next(),
+        FocusStop::StartDmUserId => start_dm_fields.iter().next(),
         FocusStop::Passphrase | FocusStop::PassphraseConfirm => {
             passphrase_inputs.iter().find_map(|(entity, field)| {
                 (FocusStop::of_passphrase_field(*field) == stop).then_some(entity)

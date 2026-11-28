@@ -21,6 +21,7 @@ pub mod room_list;
 pub mod save_diagnostics;
 pub mod sign_in;
 pub mod stage_avatars;
+pub mod start_dm;
 pub mod startup_error;
 pub mod style;
 pub mod timeline;
@@ -46,6 +47,7 @@ use recovery::{RecoveryPlugin, RecoveryViewPlugin};
 use room_list::{RoomListPlugin, RoomListViewPlugin};
 use sign_in::{SignInPlugin, SignInViewPlugin};
 use stage_avatars::StageAvatarsViewPlugin;
+use start_dm::StartDmPlugin;
 use timeline::{TimelineLogicPlugin, TimelineViewPlugin};
 use verification::{VerificationPlugin, VerificationViewPlugin};
 
@@ -73,7 +75,12 @@ impl Plugin for ChatLogicPlugin {
             VerificationPlugin,
             RecoveryPlugin,
             CallBarPlugin,
-            (InviteBridgePlugin, InvitePlugin, StartDmBridgePlugin),
+            (
+                InviteBridgePlugin,
+                InvitePlugin,
+                StartDmBridgePlugin,
+                StartDmPlugin,
+            ),
         ));
     }
 }
