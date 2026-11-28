@@ -30,7 +30,7 @@ use crate::client_bridge::{ClientBridgePlugin, CreateRoomBridgePlugin, Encryptio
 use backdrop::BackdropViewPlugin;
 use call_bar::{CallBarPlugin, CallBarViewPlugin};
 use composer::ComposerPlugin;
-use create_room::CreateRoomPlugin;
+use create_room::{CreateRoomPlugin, CreateRoomViewPlugin};
 use fit::FitPlugin;
 use focus::FocusPlugin;
 use focus_ring::FocusRingViewPlugin;
@@ -87,6 +87,7 @@ impl Plugin for ChatViewPlugin {
             TimelineViewPlugin,
             VerificationViewPlugin,
             RecoveryViewPlugin,
+            CreateRoomViewPlugin,
             CallBarViewPlugin,
             ParticipantsViewPlugin,
             StageAvatarsViewPlugin,

@@ -6,6 +6,8 @@
 //! privacy switch flip it, and Escape or "Cancel" closes it. A created room opens and the
 //! dialog closes; a refused one leaves the dialog and its text as they were, with the reason.
 
+mod view;
+
 use bevy::input_focus::{FocusCause, InputFocus};
 use bevy::prelude::*;
 use bevy::text::EditableText;
@@ -13,6 +15,8 @@ use elementium_client::{NewRoom, RoomPrivacy};
 
 use crate::client_bridge::{AuthState, CreateRoomFlow, CreateRoomRequested};
 use crate::ui::focus::{FocusSet, FocusStop, GateStops, OpenPanels, UiFocus};
+
+pub use view::CreateRoomViewPlugin;
 
 /// Which of the dialog's text fields an `EditableText` is.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
