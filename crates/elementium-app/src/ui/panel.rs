@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 
 /// Where a panel is and how large.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PanelSpec {
     /// The image's size in pixels, which is the UI's coordinate space.
     pub pixels: UVec2,

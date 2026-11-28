@@ -2,8 +2,8 @@
 
 use elementium_app::ui::layout::{
     CALL_BAR, LOGO, OVERLAY_Z, PARTICIPANTS, PASSPHRASE, RECOVERY, ROOM_LIST, SIGN_IN, SIGNED_IN,
-    SIGNED_OUT, STACKED, STAGE, TIMELINE, VERIFICATION, chat_layout, covered_from_top, fit_scale,
-    fits_in_view, fitted, overlaps,
+    SIGNED_OUT, STACKED, STAGE, TIMELINE, VERIFICATION, chat_layout, chat_layout_in_call,
+    covered_from_top, fit_scale, fits_in_view, fitted, overlaps,
 };
 use elementium_app::ui::panel::PanelSpec;
 
@@ -224,4 +224,74 @@ fn a_portrait_window_stacks_the_chat_larger_than_side_by_side() {
         chat.room_list.transform.translation.y > chat.timeline.transform.translation.y,
         "the room list sits above the timeline"
     );
+}
+
+/// Every aspect from tall (0.4) to ultrawide (4.0), in tenths.
+fn aspects() -> impl Iterator<Item = f32> {
+    (4_u8..=40).map(|tenths| f32::from(tenths) / 10.0)
+}
+
+#[test]
+fn in_a_call_every_panel_fits_any_window_from_tall_to_ultrawide() {
+    for aspect in aspects() {
+        let chat = chat_layout_in_call(aspect, true);
+        for (name, spec) in [
+            ("room list", chat.room_list),
+            ("timeline", chat.timeline),
+            ("call bar", chat.call_bar),
+            ("participants", chat.participants),
+            ("stage", chat.stage),
+        ] {
+            assert!(
+                fits_in_view(&scaled(&spec, chat.scale), aspect),
+                "{name} cut off at aspect {aspect} (scale {})",
+                chat.scale
+            );
+        }
+    }
+}
+
+#[test]
+fn in_a_call_the_call_bar_clears_the_chat_in_either_shape() {
+    for aspect in aspects() {
+        let chat = chat_layout_in_call(aspect, true);
+        let bar = scaled(&chat.call_bar, chat.scale);
+        for spec in [chat.room_list, chat.timeline, chat.participants] {
+            assert!(
+                !overlaps(&scaled(&spec, chat.scale), &bar),
+                "call bar overlaps at aspect {aspect}"
+            );
+        }
+    }
+}
+
+#[test]
+fn in_a_call_the_stage_and_participants_follow_the_chat_shape() {
+    for aspect in [9.0 / 16.0, ASPECT] {
+        let chat = chat_layout_in_call(aspect, true);
+        let hidden = covered_from_top(&chat.timeline, &chat.stage);
+        assert!(
+            (0.3..0.6).contains(&hidden),
+            "stage hides {hidden} at {aspect}"
+        );
+        assert!(covered_from_top(&chat.room_list, &chat.stage).abs() < f32::EPSILON);
+        assert!(!overlaps(&chat.timeline, &chat.participants), "at {aspect}");
+        assert!(overlaps(&chat.room_list, &chat.participants), "at {aspect}");
+        assert!(covered_from_top(&chat.room_list, &chat.participants).abs() < f32::EPSILON);
+    }
+}
+
+#[test]
+fn a_portrait_call_stacks_and_a_wide_one_sits_side_by_side() {
+    let tall = chat_layout_in_call(9.0 / 16.0, true);
+    assert!(tall.room_list.transform.translation.y > tall.timeline.transform.translation.y);
+    let wide = chat_layout_in_call(ASPECT, true);
+    assert!(wide.room_list.transform.translation.x < wide.timeline.transform.translation.x);
+}
+
+#[test]
+fn out_of_a_call_the_layout_is_as_before() {
+    for aspect in aspects() {
+        assert_eq!(chat_layout_in_call(aspect, false), chat_layout(aspect));
+    }
 }

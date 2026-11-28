@@ -9,7 +9,8 @@
 //! - z = 0, signed in: the room list and the timeline, side by side, or stacked in a tall
 //!   window.
 //! - z = [`STAGE_Z`]: the call's video tiles and participant list, in front of the chat while a
-//!   call is held.
+//!   call is held. They and the call bar follow the chat into its stacked shape, and while a
+//!   call is held the whole group is centred and scaled with the call bar under it.
 //! - z = [`OVERLAY_Z`]: verification and recovery, in front of the chat when they are on.
 //!
 //! Within a plane no two panels that can be on at the same time overlap. An overlay covers
@@ -77,18 +78,43 @@ pub const STACKED_TIMELINE: PanelSpec = PanelSpec {
 
 pub const STACKED: [PanelSpec; 2] = [STACKED_ROOM_LIST, STACKED_TIMELINE];
 
-/// One of the two chat panels.
+/// The call bar under the stacked timeline, a 0.05 gap below it.
+pub const STACKED_CALL_BAR: PanelSpec = PanelSpec {
+    transform: Transform::from_xyz(0.0, -1.295, 0.0),
+    ..CALL_BAR
+};
+
+/// Over the foot of the stacked room list, as [`PARTICIPANTS`] sits on the side-by-side one.
+pub const STACKED_PARTICIPANTS: PanelSpec = PanelSpec {
+    transform: Transform::from_xyz(0.0, 0.14, STAGE_Z),
+    ..PARTICIPANTS
+};
+
+/// Over the top of the stacked timeline, as [`STAGE`] sits on the side-by-side one.
+pub const STACKED_STAGE: PanelSpec = PanelSpec {
+    transform: Transform::from_xyz(0.0, -0.276, STAGE_Z),
+    ..STAGE
+};
+
+/// A panel that follows the chat's shape: the chat panels and the call's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChatPanel {
     RoomList,
     Timeline,
+    CallBar,
+    Participants,
+    /// Where the video tiles go; not a panel of its own.
+    Stage,
 }
 
-/// Where the chat panels go in a window of some shape, before scaling by `scale`.
-#[derive(Debug, Clone, Copy)]
+/// Where the chat and call panels go in a window of some shape, before scaling by `scale`.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChatLayout {
     pub room_list: PanelSpec,
     pub timeline: PanelSpec,
+    pub call_bar: PanelSpec,
+    pub participants: PanelSpec,
+    pub stage: PanelSpec,
     pub scale: f32,
 }
 
@@ -99,27 +125,112 @@ impl ChatLayout {
         match panel {
             ChatPanel::RoomList => self.room_list,
             ChatPanel::Timeline => self.timeline,
+            ChatPanel::CallBar => self.call_bar,
+            ChatPanel::Participants => self.participants,
+            ChatPanel::Stage => self.stage,
         }
+    }
+
+    /// Side by side at design size, out of a call: where the panels sit with no window.
+    #[must_use]
+    pub const fn design() -> Self {
+        Self {
+            room_list: ROOM_LIST,
+            timeline: TIMELINE,
+            call_bar: CALL_BAR,
+            participants: PARTICIPANTS,
+            stage: STAGE,
+            scale: 1.0,
+        }
+    }
+
+    const fn stacked() -> Self {
+        Self {
+            room_list: STACKED_ROOM_LIST,
+            timeline: STACKED_TIMELINE,
+            call_bar: STACKED_CALL_BAR,
+            participants: STACKED_PARTICIPANTS,
+            stage: STACKED_STAGE,
+            scale: 1.0,
+        }
+    }
+
+    const fn panels(&self) -> [PanelSpec; 5] {
+        [
+            self.room_list,
+            self.timeline,
+            self.call_bar,
+            self.participants,
+            self.stage,
+        ]
+    }
+
+    /// Every panel moved up or down so the room list, timeline and call bar are centred
+    /// as one group.
+    #[allow(
+        clippy::arithmetic_side_effects,
+        reason = "f32 geometry has no overflow to guard"
+    )]
+    fn centred_with_call_bar(mut self) -> Self {
+        let group = [self.room_list, self.timeline, self.call_bar];
+        let (low, high) = group
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(low, high), spec| {
+                let (min, max) = bounds(spec);
+                (low.min(min.y), high.max(max.y))
+            });
+        let shift = -(low + high) / 2.0;
+        for spec in [
+            &mut self.room_list,
+            &mut self.timeline,
+            &mut self.call_bar,
+            &mut self.participants,
+            &mut self.stage,
+        ] {
+            // A nearer panel moves further on screen; shift it less so it keeps its place.
+            let z = spec.transform.translation.z;
+            spec.transform.translation.y += shift * (CAMERA_Z - z) / CAMERA_Z;
+        }
+        self
+    }
+
+    /// The panels the window must hold: the chat, and every call panel while a call is held.
+    fn fitted_scale(&self, aspect: f32, in_call: bool) -> f32 {
+        let panels = self.panels();
+        let held = if in_call { panels.len() } else { 2 };
+        fit_scale(panels.get(..held).unwrap_or(&panels), aspect)
     }
 }
 
-/// Side by side or stacked, whichever shows the panels larger at this width over height.
+/// Side by side or stacked, whichever shows the panels larger at this width over height, out
+/// of a call.
 ///
 /// Wide windows keep the side-by-side design size; windows narrower than about square stack
 /// the panels.
 #[must_use]
 pub fn chat_layout(aspect: f32) -> ChatLayout {
-    let side = fit_scale(&SIGNED_IN, aspect);
-    let stacked = fit_scale(&STACKED, aspect);
-    let ([room_list, timeline], scale) = if stacked > side {
-        (STACKED, stacked)
+    chat_layout_in_call(aspect, false)
+}
+
+/// As [`chat_layout`], but while a call is held the call bar must fit too, so the group is
+/// centred with it and may shrink a little.
+#[must_use]
+pub fn chat_layout_in_call(aspect: f32, in_call: bool) -> ChatLayout {
+    let [side, stacked] = [ChatLayout::design(), ChatLayout::stacked()].map(|layout| {
+        let layout = if in_call {
+            layout.centred_with_call_bar()
+        } else {
+            layout
+        };
+        ChatLayout {
+            scale: layout.fitted_scale(aspect, in_call),
+            ..layout
+        }
+    });
+    if stacked.scale > side.scale {
+        stacked
     } else {
-        (SIGNED_IN, side)
-    };
-    ChatLayout {
-        room_list,
-        timeline,
-        scale,
+        side
     }
 }
 
