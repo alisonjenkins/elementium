@@ -28,6 +28,7 @@ pub enum Operation {
     SignOut,
     RoomList,
     OpenTimeline,
+    PaginateBack,
     SendMessage,
     CreateRoom,
     EncryptionStatus,
@@ -82,6 +83,8 @@ struct State {
     saved: Option<FakeSession>,
     rooms: Vec<RoomSummary>,
     timelines: HashMap<String, Vec<TimelineItem>>,
+    /// Items older than each room's timeline, oldest first, that paging back reveals.
+    history: HashMap<String, Vec<TimelineItem>>,
     status: EncryptionStatus,
     verification: VerificationState,
     recovery_key: Option<String>,
@@ -91,6 +94,15 @@ struct State {
     session_ended: bool,
     failures: HashMap<Operation, Failure>,
     next_local: u64,
+}
+
+/// What one [`FakeClient::paginate_back`] revealed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OlderPage {
+    /// The revealed items, oldest first; they now head the room's timeline.
+    pub items: Vec<TimelineItem>,
+    /// No older items are left.
+    pub reached_start: bool,
 }
 
 /// A fake homeserver-backed client. Cheap to clone; clones share one state.
@@ -123,6 +135,7 @@ impl FakeClient {
                 saved: None,
                 rooms: Vec::new(),
                 timelines: HashMap::new(),
+                history: HashMap::new(),
                 status: EncryptionStatus {
                     recovery: RecoveryStatus::Unknown,
                     backup: BackupStatus::Disabled,
@@ -159,6 +172,13 @@ impl FakeClient {
             state.timelines.insert(room.room_id.clone(), items);
             state.rooms.push(room);
         }
+        self
+    }
+
+    /// Give `room_id` these items, oldest first, before its timeline, for paging back to find.
+    #[must_use]
+    pub fn with_history(self, room_id: &str, items: Vec<TimelineItem>) -> Self {
+        self.state().history.insert(room_id.to_owned(), items);
         self
     }
 
@@ -334,6 +354,34 @@ impl FakeClient {
             )
             .cloned()
             .collect())
+    }
+
+    /// Move up to `count` of the newest items still hidden before `room_id`'s timeline onto
+    /// its front, as the real timeline does when it paginates backwards.
+    ///
+    /// # Errors
+    /// [`FakeError::UnknownRoom`] for a room that was not added.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn paginate_back(&self, room_id: &str, count: u16) -> Result<OlderPage, FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::PaginateBack)?;
+        Self::signed_in(&state, Operation::PaginateBack)?;
+        if !state.timelines.contains_key(room_id) {
+            return Err(FakeError::UnknownRoom {
+                room_id: room_id.to_owned(),
+            });
+        }
+        let hidden = state.history.entry(room_id.to_owned()).or_default();
+        let keep = hidden.len().saturating_sub(usize::from(count));
+        let items = hidden.split_off(keep);
+        let reached_start = hidden.is_empty();
+        if let Some(timeline) = state.timelines.get_mut(room_id) {
+            timeline.splice(0..0, items.iter().cloned());
+        }
+        Ok(OlderPage {
+            items,
+            reached_start,
+        })
     }
 
     /// Append a text message from the signed-in user, already `Sent`.
