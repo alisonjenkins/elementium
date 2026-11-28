@@ -21,6 +21,7 @@ use crate::runtime::AsyncBridge;
 
 mod create_room;
 mod encryption;
+mod history;
 
 pub use create_room::{CreateRoomBridgePlugin, CreateRoomFlow, CreateRoomRequested};
 pub use encryption::{
@@ -28,6 +29,7 @@ pub use encryption::{
     RestoreRecoveryRequested, SetupRecoveryRequested, StartVerificationRequested,
     VerificationCommandRequested, VerificationFlow, VerificationSession,
 };
+pub use history::{HistoryBridgePlugin, HistoryState, LoadOlderRequested};
 
 /// The port the app talks to. `Send + Sync` because Bevy stores resources across threads.
 #[derive(Resource, Clone)]
