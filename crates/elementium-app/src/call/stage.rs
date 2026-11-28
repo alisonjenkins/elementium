@@ -1,15 +1,16 @@
 //! The call stage: each [`VideoTile`] gets a quad in the 3D scene, laid out in a grid over
 //! [`layout::STAGE`].
 //!
-//! The quad is part of the tile's entity, so it goes when the tile does. The local preview is
-//! mirrored, as a mirror would show it.
+//! The quad is part of the tile's entity, so it goes when the tile does. The local camera
+//! preview is mirrored, as a mirror would show it; the local screen share is not, so its text
+//! reads the right way round.
 //!
 //! A person with no camera in the call still gets a cell: [`StageSlots`] lists the video tiles
 //! first, then one avatar per such person, and the UI draws the avatars in their cells.
 
 use bevy::math::Affine2;
 use bevy::prelude::*;
-use elementium_platform::call_media::{TrackId, TrackKind};
+use elementium_platform::call_media::{ParticipantId, TrackId, TrackKind};
 
 use super::members::CallMembers;
 use super::tiles::{TileRoster, TileTrack, VideoTile};
@@ -172,6 +173,12 @@ const MIRROR: Affine2 = Affine2 {
     translation: Vec2::new(1.0, 0.0),
 };
 
+/// Whether a tile is drawn flipped left to right: only this user's own camera.
+#[must_use]
+pub fn mirrored(kind: TrackKind, participant: Option<&ParticipantId>) -> bool {
+    participant.is_none() && kind == TrackKind::Camera
+}
+
 /// Gives each tile without a quad one: a unit rectangle, scaled to its place by [`lay_out`].
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
@@ -189,7 +196,7 @@ fn add_quads(
         let material = materials.add(StandardMaterial {
             base_color_texture: Some(tile.image.clone()),
             unlit: true,
-            uv_transform: if tile.participant.is_none() {
+            uv_transform: if mirrored(tile.kind, tile.participant.as_ref()) {
                 MIRROR
             } else {
                 Affine2::IDENTITY
@@ -311,7 +318,7 @@ impl Plugin for StagePlugin {
     reason = "tests index fixed-length grids they just built"
 )]
 mod tests {
-    use elementium_platform::call_media::{FrameSlot, ParticipantId};
+    use elementium_platform::call_media::FrameSlot;
 
     use super::*;
 
@@ -437,6 +444,14 @@ mod tests {
             slots(&tracks, &members()),
             [video("mine"), video("cam"), avatar("@off:x")]
         );
+    }
+
+    #[test]
+    fn only_the_own_camera_is_mirrored() {
+        assert!(mirrored(TrackKind::Camera, None));
+        assert!(!mirrored(TrackKind::Screen, None));
+        assert!(!mirrored(TrackKind::Camera, Some(&person("@cam:x", "B"))));
+        assert!(!mirrored(TrackKind::Screen, Some(&person("@cam:x", "B"))));
     }
 
     #[test]
