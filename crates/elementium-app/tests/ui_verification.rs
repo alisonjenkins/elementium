@@ -459,7 +459,10 @@ fn app_with_status(client: &FakeClient, wanted: &EncryptionStatus) -> (App, Enti
         .world_mut()
         .spawn((RecoveryInput, EditableText::new("")))
         .id();
-    tap(&mut app, &OPEN_RECOVERY);
+    // A device missing its keys has the panel open already.
+    if !app.world().resource::<OpenPanels>().recovery {
+        tap(&mut app, &OPEN_RECOVERY);
+    }
     assert_eq!(stop(&app), FocusStop::Recovery);
     (app, input)
 }
@@ -599,4 +602,66 @@ fn secrets_never_show_in_debug_output() {
         passphrase: Some(RecoveryKey::new("hunter-two-passphrase".to_owned())),
     };
     assert!(!format!("{request:?}").contains("hunter-two"));
+}
+
+// ---- the recovery prompt ---------------------------------------------------------------------
+
+fn recovery_open(app: &App) -> bool {
+    app.world().resource::<OpenPanels>().recovery
+}
+
+const fn enabled() -> EncryptionStatus {
+    status(
+        RecoveryStatus::Enabled,
+        BackupStatus::Enabled { version: None },
+        OlderHistory::Available,
+    )
+}
+
+#[test]
+fn a_device_missing_its_keys_opens_the_recovery_panel_by_itself() {
+    let client = fake();
+    set_status(&client, incomplete());
+
+    let mut app = signed_in_app(&client);
+
+    assert!(run_until(&mut app, recovery_open_world));
+    assert_eq!(stop(&app), FocusStop::Recovery);
+    assert_eq!(recovery_actions(&app)[0], RecoveryAction::Restore);
+}
+
+fn recovery_open_world(world: &World) -> bool {
+    world.resource::<OpenPanels>().recovery
+}
+
+#[test]
+fn a_device_with_its_keys_is_not_prompted() {
+    let client = fake();
+    set_status(&client, enabled());
+
+    let mut app = signed_in_app(&client);
+    for _ in 0..10 {
+        app.update();
+    }
+
+    assert!(!recovery_open(&app));
+    assert_eq!(stop(&app), FocusStop::RoomList);
+}
+
+#[test]
+fn a_closed_prompt_stays_closed_when_the_status_is_read_again() {
+    let client = fake();
+    set_status(&client, incomplete());
+    let mut app = signed_in_app(&client);
+    assert!(run_until(&mut app, recovery_open_world));
+
+    tap(&mut app, &OPEN_RECOVERY);
+    assert!(!recovery_open(&app));
+    app.world_mut()
+        .write_message(elementium_app::client_bridge::RefreshEncryptionRequested);
+    for _ in 0..10 {
+        app.update();
+    }
+
+    assert!(!recovery_open(&app), "asked once per sign-in");
 }

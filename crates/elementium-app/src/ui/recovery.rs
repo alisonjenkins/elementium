@@ -5,7 +5,9 @@
 //! [`view_model`] turns the bridge's [`RecoveryFlow`] into text lines and a short list of
 //! actions, with no Bevy in it. The user types in the panel's text field ([`RecoveryInput`]),
 //! moves through the actions with Up and Down and picks one with Enter, while the focus model
-//! ([`UiFocus`]) is on [`FocusStop::Recovery`]. Ctrl+Shift+K opens or closes the panel.
+//! ([`UiFocus`]) is on [`FocusStop::Recovery`]. Ctrl+Shift+K opens or closes the panel. It
+//! also opens by itself, once per sign-in, when this device lacks its keys: without them a new
+//! session reads no history, and newer clients send it no new keys until it is verified.
 //!
 //! Secrets: what the user types becomes a [`RecoveryKey`] and the field is cleared in the same
 //! frame, whether or not the attempt later succeeds. The new key never enters the view model;
@@ -158,7 +160,7 @@ impl Plugin for RecoveryPlugin {
         app.init_resource::<RecoverySelection>().add_systems(
             Update,
             (
-                open_panel.before(FocusSet),
+                (prompt_when_keys_missing, open_panel).before(FocusSet),
                 (reset_selection, handle_keys).chain().after(FocusSet),
             ),
         );
@@ -168,6 +170,45 @@ impl Plugin for RecoveryPlugin {
 fn clear_inputs(inputs: &mut Query<&mut EditableText, With<RecoveryInput>>) {
     for mut input in inputs.iter_mut() {
         input.clear();
+    }
+}
+
+/// Whether `flow` says this device lacks the keys its recovery holds.
+#[must_use]
+pub fn keys_missing(flow: &RecoveryFlow) -> bool {
+    flow.status
+        .as_ref()
+        .is_some_and(|status| status.recovery == RecoveryStatus::Incomplete)
+}
+
+/// Open the panel the first time a sign-in finds this device missing its keys.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn prompt_when_keys_missing(
+    auth: Res<AuthState>,
+    flow: Res<RecoveryFlow>,
+    mut panels: ResMut<OpenPanels>,
+    mut focus: ResMut<UiFocus>,
+    mut input: ResMut<InputFocus>,
+    entities: Query<Entity, With<RecoveryInput>>,
+    mut prompted: Local<bool>,
+) {
+    if !matches!(*auth, AuthState::SignedIn(_)) {
+        *prompted = false;
+        return;
+    }
+    if *prompted || !keys_missing(&flow) {
+        return;
+    }
+    *prompted = true;
+    if panels.recovery {
+        return;
+    }
+    panels.recovery = true;
+    focus.stop = FocusStop::Recovery;
+    match entities.iter().next() {
+        Some(entity) => input.set(entity, FocusCause::Navigated),
+        None => input.clear(),
     }
 }
 
