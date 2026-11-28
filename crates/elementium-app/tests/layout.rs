@@ -3,7 +3,7 @@
 use elementium_app::ui::layout::{
     CALL_BAR, LOGO, OVERLAY_Z, PARTICIPANTS, PASSPHRASE, RECOVERY, ROOM_LIST, SIGN_IN, SIGNED_IN,
     SIGNED_OUT, STACKED, STAGE, TIMELINE, VERIFICATION, chat_layout, chat_layout_in_call,
-    covered_from_top, fit_scale, fits_in_view, fitted, overlaps, seen_rect,
+    covered_from_bottom, covered_from_top, fit_scale, fits_in_view, fitted, overlaps, seen_rect,
 };
 use elementium_app::ui::panel::PanelSpec;
 
@@ -314,5 +314,19 @@ fn a_portrait_call_stacks_and_a_wide_one_sits_side_by_side() {
 fn out_of_a_call_the_layout_is_as_before() {
     for aspect in aspects() {
         assert_eq!(chat_layout_in_call(aspect, false), chat_layout(aspect));
+    }
+}
+
+#[test]
+fn the_participants_card_hides_the_foot_of_the_room_list_and_none_of_the_timeline() {
+    for aspect in [2.0, 0.5] {
+        let chat = chat_layout_in_call(aspect, true);
+        let hidden = covered_from_bottom(&chat.room_list, &chat.participants);
+        assert!(
+            (0.2..0.6).contains(&hidden),
+            "participants hide {hidden} of the room list at {aspect}"
+        );
+        assert!(covered_from_bottom(&chat.timeline, &chat.participants).abs() < f32::EPSILON);
+        assert!(covered_from_bottom(&chat.timeline, &chat.stage).abs() < f32::EPSILON);
     }
 }

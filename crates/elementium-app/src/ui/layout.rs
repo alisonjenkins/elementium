@@ -304,9 +304,9 @@ pub fn fits_in_view(spec: &PanelSpec, aspect: f32) -> bool {
     min.x >= -half_width && max.x <= half_width && min.y >= -half_height && max.y <= half_height
 }
 
-/// How far below `under`'s top edge `over` may start and still count as covering it from the
-/// top: the stage is inset 0.03 so its tiles do not touch the timeline's edge.
-const TOP_INSET_SLACK: f32 = 0.05;
+/// How far inside `under`'s top or foot edge `over` may start and still count as covering it
+/// from that edge: the call cards are inset 0.03 so they do not touch their panel's edge.
+const EDGE_INSET_SLACK: f32 = 0.05;
 
 /// How much of `under`'s height, from its top and as a fraction, `over` hides when seen
 /// from the camera. Zero when they do not overlap, or when `over` starts lower than a small
@@ -323,10 +323,33 @@ pub fn covered_from_top(under: &PanelSpec, over: &PanelSpec) -> f32 {
         || over_min.x >= under_max.x
         || over_max.y <= under_min.y
         || over_min.y >= under_max.y;
-    if apart || over_max.y < under_max.y - TOP_INSET_SLACK {
+    if apart || over_max.y < under_max.y - EDGE_INSET_SLACK {
         return 0.0;
     }
     ((under_max.y - over_min.y) / (under_max.y - under_min.y)).clamp(0.0, 1.0)
+}
+
+/// How much of `under`'s height, from its foot and as a fraction, `over` hides when seen
+/// from the camera.
+///
+/// Zero when they do not overlap, or when `over` starts higher than a small inset above
+/// `under`'s foot.
+#[must_use]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+pub fn covered_from_bottom(under: &PanelSpec, over: &PanelSpec) -> f32 {
+    let (under_min, under_max) = seen_bounds(under);
+    let (over_min, over_max) = seen_bounds(over);
+    let apart = over_max.x <= under_min.x
+        || over_min.x >= under_max.x
+        || over_max.y <= under_min.y
+        || over_min.y >= under_max.y;
+    if apart || over_min.y > under_min.y + EDGE_INSET_SLACK {
+        return 0.0;
+    }
+    ((over_max.y - under_min.y) / (under_max.y - under_min.y)).clamp(0.0, 1.0)
 }
 
 /// The largest scale, at most 1, at which every panel in `specs`, scaled about the view's
