@@ -1,14 +1,16 @@
 //! The view: draws the conversation and the composer on one texture-backed quad, as a glass
 //! card over the backdrop. Needs the render plugins.
 
+use bevy::picking::events::PointerClick;
 use bevy::prelude::*;
 use bevy::ui::UiTargetCamera;
 
 use super::{TimelineRow, TimelineView, starts_group};
-use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
+use crate::call::presence::CallPresence;
+use crate::call::{CallJoinRequested, CallStatus};
 use crate::client_bridge::{AuthState, OutgoingState, RoomOpenState};
-use crate::ui::call_bar::view_model;
+use crate::ui::call_bar::{join_label, join_request, view_model};
 use crate::ui::composer::{self, composer_notice};
 use crate::ui::fit::{FitChat, PlacedChat};
 use crate::ui::layout::{self, ChatPanel};
@@ -16,7 +18,9 @@ use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
 };
 use crate::ui::save_diagnostics::{SaveDiagnosticsStatus, diagnostics_text};
-use crate::ui::style::{EDGE_COLOR, MUTED_TEXT, avatar_color, card, initial};
+use crate::ui::style::{
+    EDGE_COLOR, MUTED_TEXT, PRIMARY_BUTTON, avatar_color, card, initial, rounded,
+};
 use crate::ui::wheel_scroll::{max_scroll, scroll_with_wheel};
 
 const PANEL: PanelSpec = layout::TIMELINE;
@@ -60,6 +64,13 @@ struct TimelineQuad;
 #[derive(Component)]
 struct TimelineRoot;
 
+/// The room header's Start call / Join call pill.
+#[derive(Component)]
+struct HeaderCallButton;
+
+#[derive(Component)]
+struct HeaderCallLabel;
+
 /// Space around the timeline's contents, in panel pixels.
 const PADDING: f32 = 24.0;
 
@@ -82,6 +93,8 @@ impl Plugin for TimelineViewPlugin {
                     show_diagnostics_status,
                     show_only_with_a_room,
                     clear_the_call_stage,
+                    show_header_call_button,
+                    join_from_the_header,
                 ),
             );
     }
@@ -186,13 +199,75 @@ fn title_bar() -> impl Bundle {
                 children![(Text::new(""), font(26.0), RoomInitial)],
             ),
             (
+                Node {
+                    flex_grow: 1.0,
+                    ..default()
+                },
                 Text::new(""),
                 font(TITLE_FONT),
                 TextLayout::no_wrap(),
                 TitleText
             ),
+            (
+                rounded(
+                    Node {
+                        display: Display::None,
+                        flex_shrink: 0.0,
+                        padding: UiRect::axes(px(22), px(10)),
+                        ..default()
+                    },
+                    999.0,
+                ),
+                BackgroundColor(PRIMARY_BUTTON),
+                HeaderCallButton,
+                children![(Text::new(""), font(NOTE_FONT), HeaderCallLabel)],
+            ),
         ],
     )
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn show_header_call_button(
+    call: Res<CallStatus>,
+    room: Res<RoomOpenState>,
+    presence: Res<CallPresence>,
+    mut buttons: Query<&mut Node, With<HeaderCallButton>>,
+    mut labels: Query<&mut Text, With<HeaderCallLabel>>,
+) {
+    let label = join_label(&call, &room, &presence);
+    let display = if label.is_some() {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    for mut node in &mut buttons {
+        if node.display != display {
+            node.display = display;
+        }
+    }
+    let text = label.unwrap_or_default();
+    for mut shown in &mut labels {
+        if shown.0 != text {
+            text.clone_into(&mut shown.0);
+        }
+    }
+}
+
+/// The button is spawned inside `children!`, where it cannot be given an observer.
+fn join_from_the_header(mut commands: Commands, added: Query<Entity, Added<HeaderCallButton>>) {
+    for button in &added {
+        commands.entity(button).observe(
+            |_: On<PointerClick>,
+             call: Res<CallStatus>,
+             room: Res<RoomOpenState>,
+             mut joins: MessageWriter<CallJoinRequested>| {
+                if let Some(join) = join_request(&call, &room) {
+                    joins.write(join);
+                }
+            },
+        );
+    }
 }
 
 fn circle(size: f32) -> Node {
