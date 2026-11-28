@@ -150,7 +150,9 @@ pub enum ClientPortError {
     SsoTimedOut,
     #[error("There is no saved session. Sign in with your password.")]
     NoSavedSession,
-    #[error("The saved session could not be read from the system keyring.")]
+    #[error(
+        "Photon could not use the system keyring for your saved session. Check that the keyring is unlocked, then try again."
+    )]
     SecretStore {
         #[source]
         source: BoxError,
