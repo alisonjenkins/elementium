@@ -204,3 +204,52 @@ pub async fn send_leave<P: HttpPort>(
     )
     .await
 }
+
+/// Leaves our own membership if an earlier run left it live, and says whether it did.
+///
+/// An unclean exit sends no leave, so the old join stays in room state until it expires.
+/// A join sent on top of it changes nothing peers can see, and they only send their call keys
+/// to a member they see arrive. Leaving first makes the next join a fresh arrival.
+///
+/// # Errors
+/// [`SendError`] when the read or the leave fails. A 404 is not an error: there is no
+/// membership to leave.
+pub async fn leave_leftover<P: HttpPort>(
+    port: &P,
+    homeserver: &str,
+    room_id: &str,
+    user_id: &str,
+    device_id: &str,
+) -> Result<bool, SendError> {
+    let mut request = state_request(
+        homeserver,
+        room_id,
+        SENT_EVENT_TYPE,
+        &state_key(user_id, device_id),
+        Value::Null,
+    );
+    request.method = Method::Get;
+    request.body = None;
+    let host = host_of(&request.url);
+    let response = port.send(request).await?;
+    if response.status == 404 {
+        return Ok(false);
+    }
+    if !(200..300).contains(&response.status) {
+        tracing::warn!(%host, status = response.status, "reading our own membership was refused");
+        return Err(SendError::Status {
+            host,
+            status: response.status,
+        });
+    }
+    let live = serde_json::from_slice::<Value>(&response.body)
+        .ok()
+        .and_then(|content| content.as_object().map(|fields| !fields.is_empty()))
+        .unwrap_or(false);
+    if !live {
+        return Ok(false);
+    }
+    tracing::info!(%host, "leaving a membership an earlier run left live");
+    send_leave(port, homeserver, room_id, user_id, device_id).await?;
+    Ok(true)
+}

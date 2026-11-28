@@ -16,8 +16,8 @@ use elementium_matrixrtc::membership::{
     ActiveMembers, Parsed, StateEvent, active_members, parse_member_event,
 };
 use elementium_matrixrtc::membership_send::{
-    JoinParams, SENT_EVENT_TYPE, SendError, join_content, leave_content, send_join, send_leave,
-    state_key,
+    JoinParams, SENT_EVENT_TYPE, SendError, join_content, leave_content, leave_leftover, send_join,
+    send_leave, state_key,
 };
 use serde_json::{Value, json};
 
@@ -112,6 +112,79 @@ async fn send_join_puts_the_captured_http_request() {
         !req.url.contains('@') && !req.url.contains('!'),
         "{}",
         req.url
+    );
+}
+
+fn state_answer(status: u16, content: &Value) -> HttpResponse {
+    HttpResponse {
+        status,
+        body: serde_json::to_vec(content).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn a_leftover_join_is_left_so_peers_see_the_next_join_as_new() {
+    let cap = entry("a", 48);
+    let (room, params) = join_for(&cap, "@tester1:localhost");
+    let params = params.borrow();
+    let port = FakePort::new(vec![
+        Ok(state_answer(200, &join_content(&params))),
+        FakePort::ok_event("$LEAVE"),
+    ]);
+
+    let left = leave_leftover(&port, HS, &room, params.user_id, params.device_id)
+        .await
+        .unwrap();
+
+    assert!(left, "a live membership from an earlier run must be left");
+    let reqs = port.recorded();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].method, Method::Get);
+    assert!(reqs[0].authenticated);
+    assert_eq!(reqs[1].method, Method::Put);
+    assert_eq!(
+        reqs[1].url, reqs[0].url,
+        "the leave goes to the same state key"
+    );
+    assert_eq!(reqs[1].body.as_ref().unwrap(), &leave_content());
+}
+
+#[tokio::test]
+async fn nothing_is_sent_when_there_is_no_leftover_join() {
+    for answer in [
+        Ok(state_answer(404, &json!({"errcode": "M_NOT_FOUND"}))),
+        Ok(state_answer(200, &leave_content())),
+    ] {
+        let port = FakePort::new(vec![answer]);
+
+        let left = leave_leftover(&port, HS, "!r:x", "@u:x", "D")
+            .await
+            .unwrap();
+
+        assert!(!left);
+        assert_eq!(port.recorded().len(), 1, "only the read");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_read_is_a_typed_error() {
+    let port = FakePort::new(vec![Ok(state_answer(
+        401,
+        &json!({"errcode": "M_UNKNOWN_TOKEN"}),
+    ))]);
+
+    let err = leave_leftover(&port, HS, "!r:x", "@u:x", "D")
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(err, SendError::Status { status: 401, .. }),
+        "{err:?}"
+    );
+    assert_eq!(
+        port.recorded().len(),
+        1,
+        "no leave without knowing the state"
     );
 }
 
