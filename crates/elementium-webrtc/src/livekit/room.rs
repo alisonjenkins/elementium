@@ -172,6 +172,56 @@ impl VideoSizeAnnouncer {
     }
 }
 
+/// Keeps the SFU sending a remote screen share only while it is watched, so a share nobody
+/// opened costs no bandwidth. Cloneable and independent of the room's own lock.
+#[derive(Clone)]
+pub struct ShareSubscriptions {
+    signal_sender: SignalSender,
+    router: Arc<RemoteVideoRouter>,
+}
+
+impl ShareSubscriptions {
+    /// Send whatever subscription changes the router's watch state calls for.
+    pub fn sync(&self) {
+        sync_share_subscriptions(&self.router, &self.signal_sender);
+    }
+}
+
+#[cfg(test)]
+impl ShareSubscriptions {
+    /// Subscriptions over `router`, and the requests they send.
+    pub(crate) fn for_test(
+        router: Arc<RemoteVideoRouter>,
+    ) -> (
+        Self,
+        mpsc::UnboundedReceiver<livekit_protocol::SignalRequest>,
+    ) {
+        let (signal_sender, rx) = SignalSender::test_channel();
+        (
+            Self {
+                signal_sender,
+                router,
+            },
+            rx,
+        )
+    }
+}
+
+/// Tell the SFU which screen-share tracks to send. A failed send is logged; the signalling
+/// channel is then closed and the call is reconnecting or ending.
+fn sync_share_subscriptions(router: &RemoteVideoRouter, signal_sender: &SignalSender) {
+    for update in router.share_subscription_changes() {
+        tracing::info!(
+            subscribe = update.subscribe,
+            tracks = ?update.track_sids,
+            "changing screen-share subscriptions"
+        );
+        if let Err(error) = signal_sender.send(signal_request::Message::Subscription(update)) {
+            tracing::warn!(%error, "sending a screen-share subscription change failed");
+        }
+    }
+}
+
 /// The `LiveKit` room manages signaling, transport, and participant state.
 pub struct LiveKitRoom {
     pub room_id: String,
@@ -521,6 +571,7 @@ impl LiveKitRoom {
             participants.insert(p.sid.clone(), p.clone());
             video_router.note_participant(p);
         }
+        sync_share_subscriptions(&video_router, &signal_sender);
 
         // What we will tell the SFU about every track we publish. Decided here, before the
         // policy is moved into the transport, so the declaration and the behaviour cannot
@@ -907,6 +958,15 @@ impl LiveKitRoom {
         self.transport
             .send_command(TransportCommand::WriteVideo(key, data, codec))
             .await
+    }
+
+    /// A handle that keeps unwatched remote screen shares unsubscribed.
+    #[must_use]
+    pub fn share_subscriptions(&self) -> ShareSubscriptions {
+        ShareSubscriptions {
+            signal_sender: self.signal_sender.clone(),
+            router: Arc::clone(&self.video_router),
+        }
     }
 
     /// Where this room's decoded remote video is routed, one slot per participant and source.
@@ -1309,6 +1369,7 @@ async fn signal_processing_loop(
                         );
                     }
                 }
+                sync_share_subscriptions(&video_router, &signal_sender);
             }
             // The SFU telling us which codecs subscribers are actually taking.
             //
@@ -2072,5 +2133,59 @@ mod gain_tests {
         let mut samples = [0.5, -0.5];
         apply_gain(&mut samples, 0.0);
         assert_eq!(samples, [0.0, 0.0]);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::panic)]
+mod share_subscription_tests {
+    use std::sync::Arc;
+
+    use super::{RemoteVideoRouter, ShareSubscriptions};
+    use livekit_protocol::signal_request::Message;
+    use livekit_protocol::{ParticipantInfo, TrackInfo, TrackSource};
+
+    fn sharer() -> ParticipantInfo {
+        ParticipantInfo {
+            sid: "PA_a".to_owned(),
+            identity: "@a:x:A".to_owned(),
+            tracks: vec![TrackInfo {
+                sid: "TR_s".to_owned(),
+                source: i32::from(TrackSource::ScreenShare),
+                ..TrackInfo::default()
+            }],
+            ..ParticipantInfo::default()
+        }
+    }
+
+    fn sent(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<livekit_protocol::SignalRequest>,
+    ) -> Vec<(bool, Vec<String>)> {
+        let mut sent = Vec::new();
+        while let Ok(request) = rx.try_recv() {
+            match request.message {
+                Some(Message::Subscription(update)) => {
+                    sent.push((update.subscribe, update.track_sids));
+                }
+                other => panic!("expected a subscription change, got {other:?}"),
+            }
+        }
+        sent
+    }
+
+    #[test]
+    fn the_sfu_is_told_to_stop_and_start_sending_a_share_as_it_is_watched() {
+        let router = Arc::new(RemoteVideoRouter::default());
+        let (shares, mut rx) = ShareSubscriptions::for_test(Arc::clone(&router));
+        router.note_participant(&sharer());
+
+        shares.sync();
+        assert_eq!(sent(&mut rx), vec![(false, vec!["TR_s".to_owned()])]);
+        shares.sync();
+        assert!(sent(&mut rx).is_empty());
+
+        router.set_share_audio_heard("@a:x", true);
+        shares.sync();
+        assert_eq!(sent(&mut rx), vec![(true, vec!["TR_s".to_owned()])]);
     }
 }
