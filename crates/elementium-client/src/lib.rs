@@ -53,8 +53,8 @@ pub use session::{AccountSession, AuthKind, SessionMeta, SessionSecrets, SignedI
 pub use session_watch::{SessionEnded, SessionWatch};
 pub use timeline::{
     Decryption, EventItem, EventRef, ItemBody, ItemContent, SendState, Sender, TimelineHandle,
-    TimelineItem, TimelineSender, Trust, UtdReason, map_content, map_send_state, map_timeline_item,
-    map_trust, map_utd_reason,
+    TimelineItem, TimelinePager, TimelineSender, Trust, UtdReason, map_content, map_send_state,
+    map_timeline_item, map_trust, map_utd_reason,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use to_device::{CallKeyFeed, ClientToDevice, FeedGuard};
