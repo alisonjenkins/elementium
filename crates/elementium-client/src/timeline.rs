@@ -316,7 +316,8 @@ impl std::fmt::Debug for TimelineHandle {
 }
 
 impl TimelineHandle {
-    /// Open the live timeline of `room`.
+    /// Open the live timeline of `room`. Thread replies are left out; their roots count them,
+    /// and [`Self::open_thread`] shows them.
     ///
     /// # Errors
     /// Returns [`TimelineError::Open`] when the SDK cannot build the timeline.
@@ -324,7 +325,11 @@ impl TimelineHandle {
     pub async fn open(room: &Room, session_id: &CorrelationId) -> Result<Self, TimelineError> {
         let room_id = room.room_id().to_string();
         let timeline = room
-            .timeline()
+            .timeline_builder()
+            .with_focus(TimelineFocus::Live {
+                hide_threaded_events: true,
+            })
+            .build()
             .await
             .map_err(|source| TimelineError::Open {
                 room_id: room_id.clone(),

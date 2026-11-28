@@ -154,6 +154,11 @@ async fn a_thread_is_its_root_then_its_replies_and_each_reply_counts_on_the_root
         vec![(None, 2), (root.clone(), 0), (root, 0)]
     );
     let room_items = fake.open_timeline(ROOM).await.expect("timeline");
+    assert_eq!(
+        bodies(&room_items),
+        vec!["start", "aside"],
+        "replies stay in the thread"
+    );
     assert_eq!(replies(&room_items)[0], (None, 2));
     assert_eq!(
         fake.open_thread("!nope:example.org", "$1")

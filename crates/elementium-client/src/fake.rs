@@ -311,7 +311,8 @@ impl FakeClient {
         Ok(state.rooms.clone())
     }
 
-    /// The items of `room_id`'s timeline, oldest first.
+    /// The items of `room_id`'s timeline, oldest first. Thread replies are left out, as the
+    /// real room timeline does; their roots count them.
     ///
     /// # Errors
     /// [`FakeError::UnknownRoom`] for a room that was not added.
@@ -320,13 +321,19 @@ impl FakeClient {
         let mut state = self.state();
         Self::check(&mut state, Operation::OpenTimeline)?;
         Self::signed_in(&state, Operation::OpenTimeline)?;
-        state
+        let items = state
             .timelines
             .get(room_id)
-            .cloned()
             .ok_or_else(|| FakeError::UnknownRoom {
                 room_id: room_id.to_owned(),
-            })
+            })?;
+        Ok(items
+            .iter()
+            .filter(
+                |item| !matches!(&item.body, ItemBody::Event(event) if event.thread_root.is_some()),
+            )
+            .cloned()
+            .collect())
     }
 
     /// Append a text message from the signed-in user, already `Sent`.

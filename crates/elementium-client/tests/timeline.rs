@@ -355,19 +355,19 @@ async fn live_timeline_maps_text_and_keeps_order() {
 }
 
 #[tokio::test]
-async fn a_thread_root_counts_its_replies_and_a_reply_names_its_root() {
+async fn the_room_timeline_counts_a_threads_replies_on_its_root_and_leaves_them_out() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
     client.event_cache().subscribe().expect("event cache");
     let room_id = room_id!("!room:example.org");
-    let root = event_id!("$root");
+    let thread_root = event_id!("$root");
     let f = EventFactory::new()
         .room(room_id)
         .sender(user_id!("@alice:example.org"));
     let latest = f
         .text_msg("second")
         .event_id(event_id!("$r2"))
-        .in_thread(root, event_id!("$r1"))
+        .in_thread(thread_root, event_id!("$r1"))
         .into_raw();
     let room = server
         .sync_room(
@@ -375,13 +375,13 @@ async fn a_thread_root_counts_its_replies_and_a_reply_names_its_root() {
             JoinedRoomBuilder::new(room_id)
                 .add_timeline_event(
                     f.text_msg("start")
-                        .event_id(root)
+                        .event_id(thread_root)
                         .with_bundled_thread_summary(latest, 2, false),
                 )
                 .add_timeline_event(
                     f.text_msg("first")
                         .event_id(event_id!("$r1"))
-                        .in_thread(root, root),
+                        .in_thread(thread_root, thread_root),
                 ),
         )
         .await;
@@ -398,12 +398,13 @@ async fn a_thread_root_counts_its_replies_and_a_reply_names_its_root() {
             })
             .collect()
     };
-    while threads(&items).len() < 2 {
+    while threads(&items).is_empty() {
         apply_diffs(&mut items, next_batch(&mut handle.updates).await).expect("fits");
     }
     assert_eq!(
         threads(&items),
-        vec![(None, 2), (Some("$root".to_owned()), 0)]
+        vec![(None, 2)],
+        "the reply stays in its thread"
     );
 }
 
