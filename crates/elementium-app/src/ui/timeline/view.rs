@@ -173,6 +173,11 @@ fn font(size: f32) -> TextFont {
     }
 }
 
+/// Wrap at spaces, and inside a word too long for the line, such as a long link.
+fn wrap_anywhere() -> TextLayout {
+    TextLayout::linebreak(LineBreak::WordOrCharacter)
+}
+
 fn spawn_view(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
@@ -694,7 +699,7 @@ fn spawn_body(parent: &mut ChildSpawnerCommands, row: &TimelineRow) {
                     BackgroundColor(SECONDARY_BUTTON),
                 ))
                 .with_children(|card| {
-                    card.spawn((Text::new(name.clone()), font(BODY_FONT)));
+                    card.spawn((Text::new(name.clone()), font(BODY_FONT), wrap_anywhere()));
                     if let Some(size) = size {
                         card.spawn((
                             Text::new(format_size(*size)),
@@ -705,7 +710,11 @@ fn spawn_body(parent: &mut ChildSpawnerCommands, row: &TimelineRow) {
                 });
         }
         None => {
-            parent.spawn((Text::new(row.body.clone()), font(BODY_FONT)));
+            parent.spawn((
+                Text::new(row.body.clone()),
+                font(BODY_FONT),
+                wrap_anywhere(),
+            ));
         }
     }
 }
@@ -1052,6 +1061,7 @@ fn spawn_quote(parent: &mut ChildSpawnerCommands, row: &TimelineRow) {
             Text::new(quote.clone()),
             font(NOTE_FONT),
             TextColor(MUTED_TEXT),
+            wrap_anywhere(),
             ReplyQuoteText,
         )],
     ));
