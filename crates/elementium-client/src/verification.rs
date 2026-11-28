@@ -222,8 +222,10 @@ impl VerificationHandle {
     /// Ask `user_id` to verify. For our own user id this is self-verification: every other
     /// session of ours is asked.
     ///
+    /// A user whose keys are not in the store yet is looked up on the homeserver.
+    ///
     /// # Errors
-    /// [`VerificationError::UnknownTarget`] when the user's keys are not known.
+    /// [`VerificationError::UnknownTarget`] when the user has no cross-signing keys.
     #[tracing::instrument(name = "verification.request_user", skip(client, session_id), fields(session_id = %session_id))]
     pub async fn request_user(
         client: &Client,
@@ -242,6 +244,18 @@ impl VerificationHandle {
                 target: target.clone(),
                 source: e.into(),
             })?;
+        // Someone in a new direct message may not be in the store yet.
+        let identity = match identity {
+            Some(identity) => Some(identity),
+            None => client
+                .encryption()
+                .request_user_identity(&user)
+                .await
+                .map_err(|e| VerificationError::Request {
+                    target: target.clone(),
+                    source: e,
+                })?,
+        };
         let Some(identity) = identity else {
             return Err(VerificationError::UnknownTarget { target });
         };
