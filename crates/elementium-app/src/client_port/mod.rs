@@ -14,8 +14,8 @@ use std::fmt;
 #[cfg(not(target_arch = "wasm32"))]
 use elementium_client::CallAccount;
 use elementium_client::{
-    CorrelationId, EncryptionStatus, ListDiff, NewRoom, RecoveryKey, RoomSummary, TimelineItem,
-    VerificationState,
+    CorrelationId, EncryptionStatus, ListDiff, NewRoom, RecoveryKey, RoomSummary, SyncStatus,
+    TimelineItem, VerificationState,
 };
 use elementium_platform::{BoxError, BoxFuture, MaybeSend, MaybeSync};
 use zeroize::Zeroizing;
@@ -229,6 +229,17 @@ pub trait ClientPort: MaybeSend + MaybeSync {
     /// and wipes what was saved, and the caller runs it. Never blocks.
     fn poll_session_ended(&self) -> Option<BoxFuture<'static, ()>> {
         None
+    }
+
+    /// The sync status, once each time it changes; `None` when it has not changed since the
+    /// last call or nobody is signed in. Never blocks.
+    fn poll_sync_status(&self) -> Option<SyncStatus> {
+        None
+    }
+
+    /// Start a stopped or failed sync again. Does nothing when nobody is signed in.
+    fn restart_sync(&self) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
     }
 
     /// Sign out: log this device out of the homeserver, forget the saved session and wipe the

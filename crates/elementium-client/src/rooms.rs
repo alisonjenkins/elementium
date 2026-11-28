@@ -14,6 +14,9 @@ use tokio::sync::{mpsc, watch};
 
 use crate::{CorrelationId, ListDiff, ListUpdates, SyncError};
 
+/// Wakes when the sync status changes; named so callers need no tokio of their own.
+pub type SyncStatusReceiver = watch::Receiver<SyncStatus>;
+
 /// Where the sync loop stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SyncStatus {
@@ -243,7 +246,7 @@ impl SyncHandle {
 
     /// A receiver that wakes when the status changes, for callers that prefer `changed()`.
     #[must_use]
-    pub fn status_receiver(&self) -> watch::Receiver<SyncStatus> {
+    pub fn status_receiver(&self) -> SyncStatusReceiver {
         self.status.clone()
     }
 

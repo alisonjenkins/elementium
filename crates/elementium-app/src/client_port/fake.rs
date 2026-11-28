@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use elementium_client::fake::{FakeClient, FakeError, FakeSession};
 use elementium_client::{
-    EncryptionStatus, EventRef, ItemBody, ListDiff, NewRoom, RecoveryKey, RoomSummary,
+    EncryptionStatus, EventRef, ItemBody, ListDiff, NewRoom, RecoveryKey, RoomSummary, SyncStatus,
     TimelineItem, VerificationState,
 };
 use elementium_platform::BoxFuture;
@@ -142,6 +142,19 @@ impl ClientPort for FakePort {
                 .await
                 .map(account)
                 .map_err(|error| map_error("Restoring the session", error))
+        })
+    }
+
+    fn poll_sync_status(&self) -> Option<SyncStatus> {
+        self.client.take_sync_status()
+    }
+
+    fn restart_sync(&self) -> BoxFuture<'static, ()> {
+        let client = self.client.clone();
+        Box::pin(async move {
+            if let Err(error) = client.restart_sync().await {
+                tracing::warn!(%error, "sync not restarted");
+            }
         })
     }
 

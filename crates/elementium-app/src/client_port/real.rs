@@ -13,9 +13,9 @@ use elementium_client::{
     OAuthSignInError, OAuthSignInRequest, PasswordCredentials, PasswordSignInError, RecoveryKey,
     RecoveryRestoreError, RecoverySetupError, RoomListUpdates, RoomSummary, SessionMeta,
     SessionRestoreError, SessionWatch, SignedIn, StartDmError, StateStream, StoreLocation,
-    SyncHandle, TimelineError, TimelineHandle, TimelineSender, VerificationHandle, accept_invite,
-    create_room, decline_invite, recovery, sign_in_with_oauth, sign_in_with_password, sign_out,
-    start_dm, verification,
+    SyncHandle, SyncStatus, TimelineError, TimelineHandle, TimelineSender, VerificationHandle,
+    accept_invite, create_room, decline_invite, recovery, sign_in_with_oauth,
+    sign_in_with_password, sign_out, start_dm, verification,
 };
 use elementium_platform::{BoxFuture, SecretStore};
 
@@ -71,6 +71,7 @@ struct Live {
     signed_in: SignedIn,
     watch: SessionWatch,
     sync: Arc<SyncHandle>,
+    sync_status: elementium_client::SyncStatusReceiver,
     rooms: Option<RoomListUpdates>,
     timeline: Option<OpenTimeline>,
     thread: Option<OpenThread>,
@@ -135,6 +136,7 @@ async fn end_live(inner: &Inner, live: Live) -> Result<(), ClientPortError> {
         signed_in,
         watch,
         sync,
+        sync_status,
         rooms,
         timeline,
         thread,
@@ -146,6 +148,7 @@ async fn end_live(inner: &Inner, live: Live) -> Result<(), ClientPortError> {
     } = live;
     drop((
         watch,
+        sync_status,
         rooms,
         timeline,
         thread,
@@ -220,12 +223,16 @@ impl Inner {
                 source: cause(&source),
             })?;
         sync.start().await;
+        let mut sync_status = sync.status_receiver();
+        // The first poll reports where sync stands now, not only later changes.
+        sync_status.mark_changed();
         let incoming = verification::incoming_requests(&signed_in.client, &signed_in.session_id);
         let watch = SessionWatch::start(&signed_in, Arc::clone(&self.config.secrets));
         *self.live() = Some(Live {
             signed_in,
             watch,
             sync: Arc::new(sync),
+            sync_status,
             rooms: None,
             verification: None,
             incoming,
@@ -385,6 +392,31 @@ impl ClientPort for RealPort {
                 tracing::warn!(%error, cause = ?std::error::Error::source(&error), %user_id, "ended session not fully cleared");
             }
         }))
+    }
+
+    fn poll_sync_status(&self) -> Option<SyncStatus> {
+        let mut guard = self.inner.live();
+        let receiver = &mut guard.as_mut()?.sync_status;
+        // A closed channel means sync is gone with the session; nothing more to report.
+        if !receiver.has_changed().unwrap_or(false) {
+            return None;
+        }
+        let status = receiver.borrow_and_update().clone();
+        drop(guard);
+        Some(status)
+    }
+
+    fn restart_sync(&self) -> BoxFuture<'static, ()> {
+        let sync = self
+            .inner
+            .live()
+            .as_ref()
+            .map(|live| Arc::clone(&live.sync));
+        Box::pin(async move {
+            if let Some(sync) = sync {
+                sync.start().await;
+            }
+        })
     }
 
     fn sign_out(&self) -> BoxFuture<'static, Result<(), ClientPortError>> {
