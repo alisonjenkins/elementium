@@ -61,6 +61,7 @@ const MINUTE_MS: u64 = 60_000;
 
 fn room(id: &str, name: &str, unread: u64) -> RoomSummary {
     RoomSummary {
+        call: Vec::new(),
         avatar: None,
         room_id: id.to_owned(),
         display_name: name.to_owned(),
@@ -347,6 +348,7 @@ fn client() -> FakeClient {
         "!general:example.org".to_owned(),
         "!design:example.org".to_owned(),
         "!releases:example.org".to_owned(),
+        "!calls:example.org".to_owned(),
     ];
     children.extend(extra.iter().map(|name| many_room_id(name)));
     let client = extra.iter().fold(FakeClient::new(), |client, name| {
@@ -361,7 +363,24 @@ fn client() -> FakeClient {
         )
         .with_room(room("!releases:example.org", "Releases", 0), vec![])
         .with_room(room("!random:example.org", "Random", 12), vec![])
-        .with_room(room("!calls:example.org", "Call testing", 0), vec![])
+        .with_room(
+            RoomSummary {
+                call: vec![
+                    elementium_client::CallMember {
+                        user_id: "@grace:example.org".to_owned(),
+                        display_name: Some("Grace".to_owned()),
+                        avatar: Some(elementium_client::Media::plain(AVATARS[2].0)),
+                    },
+                    elementium_client::CallMember {
+                        user_id: "@linus:example.org".to_owned(),
+                        display_name: Some("Linus".to_owned()),
+                        avatar: None,
+                    },
+                ],
+                ..room("!calls:example.org", "Call testing", 0)
+            },
+            vec![],
+        )
         .with_room(
             with_kind(
                 with_avatar(room(SPACE, "Photon", 0), AVATARS[0].0),

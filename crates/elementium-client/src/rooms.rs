@@ -91,6 +91,17 @@ pub struct RoomSummary {
     pub kind: RoomKind,
     /// The room's picture (`m.room.avatar`), if it has one.
     pub avatar: Option<Media>,
+    /// The people in the room's call, once each however many devices they joined with, this
+    /// account included. Empty when no call is going.
+    pub call: Vec<CallMember>,
+}
+
+/// One person in a room's call, as the room's member list knows them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallMember {
+    pub user_id: String,
+    pub display_name: Option<String>,
+    pub avatar: Option<Media>,
 }
 
 impl RoomSummary {
@@ -112,6 +123,7 @@ impl RoomSummary {
             membership: map_membership(state),
             kind: RoomKind::Room,
             avatar: None,
+            call: Vec::new(),
         }
     }
 
@@ -146,9 +158,40 @@ impl RoomSummary {
         Self {
             kind,
             avatar,
+            call: call_members(room).await,
             ..summary
         }
     }
+}
+
+/// The people in `room`'s call, once each, in the order the call lists them. Names and
+/// pictures come from the stored member list; someone not in it yet shows by id.
+async fn call_members(room: &Room) -> Vec<CallMember> {
+    let mut seen = std::collections::HashSet::new();
+    let mut members = Vec::new();
+    for user_id in room.active_room_call_participants() {
+        if !seen.insert(user_id.clone()) {
+            continue;
+        }
+        let member = room
+            .get_member_no_sync(&user_id)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::debug!(%error, "cannot read a call member");
+                None
+            });
+        members.push(CallMember {
+            user_id: user_id.to_string(),
+            display_name: member
+                .as_ref()
+                .and_then(|member| member.display_name().map(ToOwned::to_owned)),
+            avatar: member
+                .as_ref()
+                .and_then(|member| member.avatar_url())
+                .map(|url| Media::new(MediaSource::Plain(url.to_owned()), None)),
+        });
+    }
+    members
 }
 
 /// The picture of the first person a direct message is with, for a DM with none of its own.

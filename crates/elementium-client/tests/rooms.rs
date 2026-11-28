@@ -41,6 +41,7 @@ fn summary_carries_every_field() {
     assert_eq!(
         summary,
         RoomSummary {
+            call: Vec::new(),
             avatar: None,
             room_id: "!r:example.org".into(),
             display_name: "Team".into(),
@@ -348,5 +349,82 @@ async fn a_direct_message_without_a_picture_shows_the_other_persons() {
     assert_eq!(
         RoomSummary::from_room(&dm_room).await.avatar,
         Some(Media::plain("mxc://example.org/friend"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_room_lists_the_people_in_its_call_once_each() {
+    use elementium_client::{CallMember, Media};
+    use matrix_sdk::ruma::events::call::member::{
+        ActiveFocus, ActiveLivekitFocus, Application, CallApplicationContent,
+        CallMemberEventContent, CallMemberStateKey, CallScope, Focus, LivekitFocus,
+    };
+    use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, mxc_uri, user_id};
+    use matrix_sdk_test::JoinedRoomBuilder;
+    use matrix_sdk_test::event_factory::EventFactory;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!call:example.org");
+    let alice = user_id!("@alice:example.org");
+    let bob = user_id!("@bob:example.org");
+    let factory = EventFactory::new().room(room_id);
+    let in_call = |user, device: &str| {
+        let content = CallMemberEventContent::new(
+            Application::Call(CallApplicationContent::new(
+                "call".to_owned(),
+                CallScope::Room,
+            )),
+            device.into(),
+            ActiveFocus::Livekit(ActiveLivekitFocus::new()),
+            vec![Focus::Livekit(LivekitFocus::new(
+                "alias".to_owned(),
+                "https://lk.example.org".to_owned(),
+            ))],
+            Some(MilliSecondsSinceUnixEpoch::now()),
+            None,
+        );
+        factory
+            .event(content)
+            .sender(user)
+            .state_key(
+                CallMemberStateKey::new(user.to_owned(), Some(format!("{device}_m.call")), false)
+                    .as_ref(),
+            )
+            .server_ts(MilliSecondsSinceUnixEpoch::now())
+    };
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_state_event(
+                    factory
+                        .member(alice)
+                        .display_name("Alice")
+                        .avatar_url(mxc_uri!("mxc://example.org/alice")),
+                )
+                .add_state_event(factory.member(bob))
+                .add_state_event(in_call(alice, "PHONE"))
+                .add_state_event(in_call(alice, "LAPTOP"))
+                .add_state_event(in_call(bob, "DESK")),
+        )
+        .await;
+
+    let mut call = RoomSummary::from_room(&room).await.call;
+    call.sort_by(|a, b| a.user_id.cmp(&b.user_id));
+    assert_eq!(
+        call,
+        vec![
+            CallMember {
+                user_id: alice.to_string(),
+                display_name: Some("Alice".to_owned()),
+                avatar: Some(Media::plain("mxc://example.org/alice")),
+            },
+            CallMember {
+                user_id: bob.to_string(),
+                display_name: None,
+                avatar: None,
+            },
+        ]
     );
 }

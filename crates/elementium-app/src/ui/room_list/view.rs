@@ -8,8 +8,8 @@ use bevy::ui::UiTargetCamera;
 
 use elementium_client::RoomSummary;
 
-use super::RoomSelection;
 use super::rail::{RailEntry, RailSelection, rail_entries, rail_title, rail_unread, visible_rooms};
+use super::{RoomSelection, call_names};
 use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
 use crate::client_bridge::{AuthState, OpenRoomRequested, RoomsState};
@@ -25,7 +25,7 @@ use crate::ui::panel::{
 use crate::ui::sign_out::OpenSignOutRequested;
 use crate::ui::start_dm::OpenStartDmRequested;
 use crate::ui::style::{
-    BADGE, CARD_BACKGROUND, LINE, LINE_2, MENTION_BADGE, SECONDARY_BUTTON, SELECTED_GLOW,
+    BADGE, CARD_BACKGROUND, LINE, LINE_2, LIVE, MENTION_BADGE, SECONDARY_BUTTON, SELECTED_GLOW,
     SELECTED_ROW, TEXT, TEXT_2, TEXT_3, accent_gradient, avatar_color, badge_text, initial, radius,
     size, text_font,
 };
@@ -40,6 +40,8 @@ const RAIL_ICON: f32 = 38.0;
 const ROW_HEIGHT: f32 = 30.0;
 const AVATAR_SIZE: f32 = 20.0;
 const HEADER_HEIGHT: f32 = 48.0;
+const CALL_MEMBER_HEIGHT: f32 = 22.0;
+const CALL_MEMBER_AVATAR: f32 = 16.0;
 
 #[derive(Component)]
 struct RoomListRoot;
@@ -272,11 +274,88 @@ fn spawn_room_row(rows: &mut ChildSpawnerCommands, room: &RoomSummary, selected:
                 ..default()
             },
         ));
+        if !room.call.is_empty() {
+            // A call is going: a small live dot, with who is in it listed under the row.
+            row.spawn((
+                Node {
+                    width: px(7),
+                    height: px(7),
+                    flex_shrink: 0.0,
+                    border_radius: BorderRadius::all(percent(50)),
+                    ..default()
+                },
+                BackgroundColor(LIVE),
+                BoxShadow::new(LIVE.with_alpha(0.25), px(0), px(0), px(3), px(0)),
+            ));
+        }
         if let Some(count) = badge_text(room.unread.notifications) {
             row.spawn(badge(count, room.unread.highlights > 0));
         }
     });
     row.observe(open_clicked_room(room.room_id.clone()));
+    if !room.call.is_empty() {
+        spawn_call_members(rows, room);
+    }
+}
+
+/// Who is in a room's call, one short line each under the room's row, so the user sees who
+/// they would join before joining.
+fn spawn_call_members(rows: &mut ChildSpawnerCommands, room: &RoomSummary) {
+    rows.spawn(Node {
+        flex_direction: FlexDirection::Column,
+        flex_shrink: 0.0,
+        row_gap: px(1),
+        padding: UiRect {
+            left: px(8.0 + AVATAR_SIZE + 8.0),
+            bottom: px(4),
+            ..default()
+        },
+        ..default()
+    })
+    .with_children(|list| {
+        for (member, name) in room.call.iter().zip(call_names(room)) {
+            list.spawn(Node {
+                height: px(CALL_MEMBER_HEIGHT),
+                flex_shrink: 0.0,
+                align_items: AlignItems::Center,
+                column_gap: px(7),
+                ..default()
+            })
+            .with_children(|line| {
+                line.spawn((
+                    Node {
+                        width: px(CALL_MEMBER_AVATAR),
+                        height: px(CALL_MEMBER_AVATAR),
+                        flex_shrink: 0.0,
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        border_radius: BorderRadius::all(percent(50)),
+                        ..default()
+                    },
+                    BackgroundColor(avatar_color(&member.user_id)),
+                    children![
+                        (
+                            Text::new(initial(&name)),
+                            text_font(9.0, FontWeight::SEMIBOLD),
+                            TextColor(Color::WHITE),
+                        ),
+                        picture_layer(member.avatar.as_ref(), BorderRadius::all(percent(50))),
+                    ],
+                ));
+                line.spawn((
+                    Text::new(name),
+                    text_font(size::SMALL + 0.5, FontWeight::NORMAL),
+                    TextColor(TEXT_2),
+                    TextLayout::no_wrap(),
+                    Node {
+                        min_width: px(0),
+                        overflow: Overflow::clip(),
+                        ..default()
+                    },
+                ));
+            });
+        }
+    });
 }
 
 /// What a rail icon shows: a symbol for People and Home, the space's initial otherwise, on a

@@ -172,6 +172,7 @@ mod tests {
 
     fn joined(notifications: u64, highlights: u64) -> RoomSummary {
         RoomSummary {
+            call: Vec::new(),
             avatar: None,
             room_id: "!r:example.org".to_owned(),
             display_name: "General".to_owned(),

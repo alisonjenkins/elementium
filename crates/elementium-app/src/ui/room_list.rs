@@ -59,6 +59,21 @@ pub fn row_label(room: &RoomSummary) -> String {
     }
 }
 
+/// The names listed under a room with a call going: each person's display name, or the
+/// local part of their id when they have none. Empty when no call is going.
+#[must_use]
+pub fn call_names(room: &RoomSummary) -> Vec<String> {
+    room.call
+        .iter()
+        .map(|member| {
+            member.display_name.clone().unwrap_or_else(|| {
+                let id = member.user_id.trim_start_matches('@');
+                id.split_once(':').map_or(id, |(local, _)| local).to_owned()
+            })
+        })
+        .collect()
+}
+
 /// The room `nav` moves the selection to, or `None` when the list is empty or `nav` is
 /// [`RoomNav::Activate`] or a rail move. Moving past either end stops there.
 #[must_use]

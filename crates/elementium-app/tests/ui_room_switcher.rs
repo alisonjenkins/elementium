@@ -35,6 +35,7 @@ const OTHER: &str = "!other:example.org";
 
 fn room(id: &str, name: &str) -> RoomSummary {
     RoomSummary {
+        call: Vec::new(),
         avatar: None,
         room_id: id.to_owned(),
         display_name: name.to_owned(),

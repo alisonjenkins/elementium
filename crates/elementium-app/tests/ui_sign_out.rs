@@ -37,6 +37,7 @@ const ROOM: &str = "!a:example.org";
 fn fake() -> FakeClient {
     FakeClient::new().with_account(USER, PASSWORD).with_room(
         RoomSummary {
+            call: Vec::new(),
             avatar: None,
             room_id: ROOM.to_owned(),
             display_name: "General".to_owned(),

@@ -103,7 +103,8 @@ impl Plugin for AvatarsPlugin {
     }
 }
 
-/// The pictures to hold: every listed room's and every shown message sender's, each once.
+/// The pictures to hold: every listed room's, every person's in a listed room's call, and
+/// every shown message sender's, each once.
 #[must_use]
 pub fn wanted<'a>(rooms: &'a RoomsState, view: &'a TimelineView) -> Vec<&'a Media> {
     let mut seen = HashSet::new();
@@ -111,6 +112,13 @@ pub fn wanted<'a>(rooms: &'a RoomsState, view: &'a TimelineView) -> Vec<&'a Medi
         .rooms
         .iter()
         .filter_map(|room| room.avatar.as_ref())
+        .chain(
+            rooms
+                .rooms
+                .iter()
+                .flat_map(|room| &room.call)
+                .filter_map(|member| member.avatar.as_ref()),
+        )
         .chain(view.rows.iter().filter_map(|row| row.avatar.as_ref()))
         .filter(|media| seen.insert(media.key()))
         .collect()
@@ -223,7 +231,7 @@ fn show_ready(
 
 #[cfg(test)]
 mod tests {
-    use elementium_client::{Membership, RoomKind, RoomSummary, UnreadCounts};
+    use elementium_client::{CallMember, Membership, RoomKind, RoomSummary, UnreadCounts};
 
     use super::*;
     use crate::ui::timeline::TimelineRow;
@@ -231,6 +239,7 @@ mod tests {
     fn room(id: &str, avatar: Option<&str>) -> RoomSummary {
         RoomSummary {
             avatar: avatar.map(Media::plain),
+            call: Vec::new(),
             room_id: id.to_owned(),
             display_name: id.to_owned(),
             encrypted: false,
@@ -248,12 +257,20 @@ mod tests {
     }
 
     #[test]
-    fn listed_rooms_and_shown_senders_are_wanted_once_each() {
+    fn listed_rooms_their_callers_and_shown_senders_are_wanted_once_each() {
         let rooms = RoomsState {
             rooms: vec![
                 room("!a:x", Some("mxc://x/room")),
                 room("!b:x", None),
                 room("!c:x", Some("mxc://x/alice")),
+                RoomSummary {
+                    call: vec![CallMember {
+                        user_id: "@carol:x".to_owned(),
+                        display_name: None,
+                        avatar: Some(Media::plain("mxc://x/carol")),
+                    }],
+                    ..room("!d:x", Some("mxc://x/room"))
+                },
             ],
             ..RoomsState::default()
         };
@@ -267,6 +284,14 @@ mod tests {
             ..TimelineView::default()
         };
         let keys: Vec<&str> = wanted(&rooms, &view).iter().map(|m| m.key()).collect();
-        assert_eq!(keys, ["mxc://x/room", "mxc://x/alice", "mxc://x/bob"]);
+        assert_eq!(
+            keys,
+            [
+                "mxc://x/room",
+                "mxc://x/alice",
+                "mxc://x/carol",
+                "mxc://x/bob"
+            ]
+        );
     }
 }

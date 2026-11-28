@@ -33,7 +33,7 @@ use elementium_app::ui::emoji_picker::{
 use elementium_app::ui::focus::{FocusStop, OpenPanels, UiFocus};
 use elementium_app::ui::focus_ring::{FocusRingViewPlugin, ring};
 use elementium_app::ui::reply::{CancelReply, Reply, ReplyDraft, ReplyRequested};
-use elementium_app::ui::room_list::{RoomNav, RoomSelection, moved_to, row_label};
+use elementium_app::ui::room_list::{RoomNav, RoomSelection, call_names, moved_to, row_label};
 use elementium_app::ui::save_diagnostics::SaveDiagnostics;
 use elementium_app::ui::sign_in::{
     FormError, SignInField, SignInFormError, SubmitSignIn, SubmitSso,
@@ -41,8 +41,8 @@ use elementium_app::ui::sign_in::{
 use elementium_app::ui::timeline::{self, TimelineView};
 use elementium_client::fake::{FakeClient, Operation};
 use elementium_client::{
-    Decryption, EventItem, EventRef, ItemBody, ItemContent, Media, Membership, Reaction,
-    RoomSummary, SendState, Sender, TimelineItem, UnreadCounts,
+    CallMember, Decryption, EventItem, EventRef, ItemBody, ItemContent, Media, Membership,
+    Reaction, RoomSummary, SendState, Sender, TimelineItem, UnreadCounts,
 };
 
 const USER: &str = "@tester1:example.org";
@@ -50,6 +50,7 @@ const PASSWORD: &str = "correct horse battery staple";
 
 fn room(id: &str, name: &str, unread: u64) -> RoomSummary {
     RoomSummary {
+        call: Vec::new(),
         avatar: None,
         room_id: id.to_owned(),
         display_name: name.to_owned(),
@@ -367,6 +368,26 @@ fn a_row_shows_the_name_and_the_unread_count() {
         "Releases  (3 unread)"
     );
     assert_eq!(row_label(&mentioned), "Ops  (2 unread, mentioned)");
+}
+
+#[test]
+fn a_room_in_a_call_lists_who_is_in_it_by_name_or_handle() {
+    let mut calling = room("!c", "Hangout", 0);
+    calling.call = vec![
+        CallMember {
+            user_id: "@ada:example.org".to_owned(),
+            display_name: Some("Ada".to_owned()),
+            avatar: None,
+        },
+        CallMember {
+            user_id: "@grace:example.org".to_owned(),
+            display_name: None,
+            avatar: None,
+        },
+    ];
+
+    assert_eq!(call_names(&calling), ["Ada", "grace"]);
+    assert!(call_names(&room("!q", "Quiet", 0)).is_empty());
 }
 
 // ---- the sign-in form -------------------------------------------------------------------

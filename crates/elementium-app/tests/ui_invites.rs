@@ -32,6 +32,7 @@ const JOINED: &str = "!joined:example.org";
 
 fn room(id: &str, name: &str, membership: Membership) -> RoomSummary {
     RoomSummary {
+        call: Vec::new(),
         avatar: None,
         room_id: id.to_owned(),
         display_name: name.to_owned(),

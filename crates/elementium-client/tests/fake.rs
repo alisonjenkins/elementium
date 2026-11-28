@@ -18,6 +18,7 @@ const ROOM: &str = "!room:example.org";
 
 fn room() -> RoomSummary {
     RoomSummary {
+        call: Vec::new(),
         avatar: None,
         room_id: ROOM.into(),
         display_name: "Team".into(),

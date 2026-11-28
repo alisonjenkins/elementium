@@ -33,6 +33,7 @@ const BROKEN: &str = "mxc://example.org/broken";
 fn room(id: &str, avatar: Option<&str>) -> RoomSummary {
     RoomSummary {
         avatar: avatar.map(Media::plain),
+        call: Vec::new(),
         room_id: id.to_owned(),
         display_name: id.to_owned(),
         encrypted: false,
