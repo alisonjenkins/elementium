@@ -55,7 +55,7 @@ use sign_in::{SignInPlugin, SignInViewPlugin};
 use sign_out::{SignOutPlugin, SignOutViewPlugin};
 use stage_avatars::StageAvatarsViewPlugin;
 use start_dm::{StartDmPlugin, StartDmViewPlugin};
-use sync_banner::SyncBannerPlugin;
+use sync_banner::{SyncBannerPlugin, SyncBannerViewPlugin};
 use timeline::{TimelineLogicPlugin, TimelineViewPlugin};
 use verification::{VerificationPlugin, VerificationViewPlugin};
 
@@ -119,6 +119,7 @@ impl Plugin for ChatViewPlugin {
                 RoomSwitcherViewPlugin,
                 DevicePickerViewPlugin,
                 SignOutViewPlugin,
+                SyncBannerViewPlugin,
             ),
             CallBarViewPlugin,
             ParticipantsViewPlugin,

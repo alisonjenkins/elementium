@@ -4,6 +4,8 @@
 //! An offline sync retries by itself, so the banner only reports it. A sync that stopped with
 //! an error is started again, waiting longer after each failure ([`retry_delay`]).
 
+mod view;
+
 use std::time::Duration;
 
 use bevy::prelude::*;
@@ -11,6 +13,8 @@ use elementium_client::SyncStatus;
 
 use crate::client_bridge::{AuthState, BridgeSet, ClientHandle};
 use crate::runtime::AsyncBridge;
+
+pub use view::SyncBannerViewPlugin;
 
 /// The longest wait between two restarts of a failed sync: long enough not to hammer a
 /// homeserver that keeps refusing, short enough that a fixed one is noticed soon.
