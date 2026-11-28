@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use matrix_sdk::Room;
 use matrix_sdk::room::edit::EditedContent;
+use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::events::room::message::{
     MessageType, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
@@ -837,6 +838,25 @@ impl TimelineSender {
             })?;
         tracing::debug!("message deleted");
         Ok(())
+    }
+
+    /// Sends a read receipt for the latest event in the room, which clears its unread counts
+    /// once the homeserver has it. Resolves `false` when there was nothing new to mark.
+    ///
+    /// # Errors
+    /// [`TimelineError::MarkRead`] when the receipt fails to send.
+    #[tracing::instrument(name = "timeline.mark_read", skip_all, fields(room_id = %self.room_id, session_id = %self.session_id))]
+    pub async fn mark_read(&self) -> Result<bool, TimelineError> {
+        let sent = self
+            .timeline
+            .mark_as_read(ReceiptType::Read)
+            .await
+            .map_err(|source| TimelineError::MarkRead {
+                room_id: self.room_id.clone(),
+                source,
+            })?;
+        tracing::debug!(sent, "room marked read");
+        Ok(sent)
     }
 }
 
