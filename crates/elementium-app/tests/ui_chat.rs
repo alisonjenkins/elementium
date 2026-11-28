@@ -18,8 +18,8 @@ use bevy::text::EditableText;
 use elementium_app::client_bridge::{
     AuthState, ClientHandle, CloseThreadRequested, HistoryState, LoadOlderRequested,
     OpenRoomRequested, OpenThreadRequested, OutgoingState, ReactionState, RestoreRequested,
-    RoomOpenState, RoomsState, SendMessageRequested, SignInError, SignInRequested, ThreadRef,
-    ThreadState, TimelineState, ToggleReactionRequested,
+    RoomOpenState, RoomsState, SendFileRequested, SendMessageRequested, SignInError,
+    SignInRequested, ThreadRef, ThreadState, TimelineState, ToggleReactionRequested,
 };
 use elementium_app::client_port::{ClientPortError, FakePort, Password, PasswordSignIn};
 use elementium_app::runtime::RuntimePlugin;
@@ -554,6 +554,38 @@ fn a_sent_message_reaches_the_client_and_joins_the_timeline() {
         w.resource::<OutgoingState>().sent == 1 && w.resource::<TimelineState>().items.len() == 3
     }));
     assert_eq!(bodies(&app), ["hello", "hi", "on my way"]);
+}
+
+#[test]
+fn a_sent_file_joins_the_timeline_without_counting_as_a_message() {
+    let mut app = signed_in_app(&chatty());
+    open(&mut app, "!a:example.org");
+
+    app.world_mut().write_message(SendFileRequested {
+        room_id: "!a:example.org".to_owned(),
+        filename: "plan.pdf".to_owned(),
+        bytes: b"%PDF".to_vec(),
+    });
+
+    assert!(run_until(&mut app, |w| {
+        w.resource::<TimelineState>().items.len() == 3
+    }));
+    let outgoing = app.world().resource::<OutgoingState>();
+    assert!(!outgoing.in_flight && outgoing.error.is_none());
+    assert_eq!(outgoing.sent, 0, "the composer keeps what was typed");
+    let last = app
+        .world()
+        .resource::<TimelineState>()
+        .items
+        .last()
+        .cloned();
+    assert!(matches!(
+        last.map(|item| item.body),
+        Some(ItemBody::Event(event)) if matches!(
+            &event.content,
+            ItemContent::File { name, size: Some(4), .. } if name == "plan.pdf"
+        )
+    ));
 }
 
 #[test]
