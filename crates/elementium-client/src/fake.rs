@@ -37,6 +37,7 @@ pub enum Operation {
     Edit,
     Redact,
     FetchMedia,
+    MarkRead,
     CreateRoom,
     AcceptInvite,
     DeclineInvite,
@@ -120,6 +121,8 @@ struct State {
     /// A sync status change not yet read.
     sync_status: Option<SyncStatus>,
     sync_restarts: u32,
+    /// Read receipts sent, by room id.
+    receipts: HashMap<String, u32>,
     failures: HashMap<Operation, Failure>,
     next_local: u64,
     /// The direct message room with each user, by user id.
@@ -181,6 +184,7 @@ impl FakeClient {
                 session_ended: false,
                 sync_status: None,
                 sync_restarts: 0,
+                receipts: HashMap::new(),
                 failures: HashMap::new(),
                 next_local: 0,
                 dms: HashMap::new(),
@@ -551,6 +555,34 @@ impl FakeClient {
             })?;
         toggle_own_reaction(&mut event.reactions, key);
         Ok(())
+    }
+
+    /// Send a read receipt for `room_id`: its unread counts go back to zero.
+    ///
+    /// # Errors
+    /// [`FakeError::UnknownRoom`] for a room that was not added.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn mark_read(&self, room_id: &str) -> Result<(), FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::MarkRead)?;
+        Self::signed_in(&state, Operation::MarkRead)?;
+        let room = state
+            .rooms
+            .iter_mut()
+            .find(|room| room.room_id == room_id)
+            .ok_or_else(|| FakeError::UnknownRoom {
+                room_id: room_id.to_owned(),
+            })?;
+        room.unread = UnreadCounts::default();
+        let sent = state.receipts.entry(room_id.to_owned()).or_default();
+        *sent = sent.saturating_add(1);
+        Ok(())
+    }
+
+    /// How many read receipts [`Self::mark_read`] has sent for `room_id`.
+    #[must_use]
+    pub fn receipts_sent(&self, room_id: &str) -> u32 {
+        self.state().receipts.get(room_id).copied().unwrap_or(0)
     }
 
     /// Replace the text of the event `event_id`, which this account sent, and mark it edited.
