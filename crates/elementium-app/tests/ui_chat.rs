@@ -37,8 +37,8 @@ use elementium_app::ui::sign_in::{
 use elementium_app::ui::timeline::{self, TimelineView};
 use elementium_client::fake::{FakeClient, Operation};
 use elementium_client::{
-    Decryption, EventItem, EventRef, ItemBody, ItemContent, Membership, Reaction, RoomSummary,
-    SendState, Sender, TimelineItem, UnreadCounts,
+    Decryption, EventItem, EventRef, ItemBody, ItemContent, Media, Membership, Reaction,
+    RoomSummary, SendState, Sender, TimelineItem, UnreadCounts,
 };
 
 const USER: &str = "@tester1:example.org";
@@ -1194,6 +1194,7 @@ fn messages_in_a_row_from_one_sender_share_one_header() {
         reactions: Vec::new(),
         edited: false,
         editable: false,
+        attachment: None,
     };
     let (ada, ada_again, grace) = (said("Ada"), said("Ada"), said("Grace"));
     assert!(timeline::starts_group(None, &ada));
@@ -1986,5 +1987,107 @@ fn only_own_sent_text_can_be_edited() {
     assert_eq!(
         rows.iter().map(|row| row.editable).collect::<Vec<_>>(),
         vec![true, false, false]
+    );
+}
+
+#[test]
+fn rows_carry_pictures_and_files_but_not_what_cannot_be_read() {
+    let mut picture = message("1", "alice", "x");
+    let mut file = message("2", "alice", "x");
+    let mut hidden = message("3", "alice", "x");
+    for (item, content) in [
+        (
+            &mut picture,
+            ItemContent::Image {
+                body: "sunset.png".to_owned(),
+                media: Media::plain("mxc://example.org/picture"),
+                width: Some(800),
+                height: Some(600),
+            },
+        ),
+        (
+            &mut file,
+            ItemContent::File {
+                name: "notes.pdf".to_owned(),
+                size: Some(2_400_000),
+                media: Media::plain("mxc://example.org/file"),
+            },
+        ),
+        (
+            &mut hidden,
+            ItemContent::Image {
+                body: "x".to_owned(),
+                media: Media::plain("mxc://example.org/hidden"),
+                width: None,
+                height: None,
+            },
+        ),
+    ] {
+        if let ItemBody::Event(event) = &mut item.body {
+            event.content = content;
+        }
+    }
+    if let ItemBody::Event(event) = &mut hidden.body {
+        event.decryption = Decryption::UnableToDecrypt {
+            reason: elementium_client::UtdReason::MissingKey,
+        };
+    }
+
+    let attachments: Vec<_> = timeline::rows(&[picture, file, hidden])
+        .into_iter()
+        .map(|row| row.attachment)
+        .collect();
+
+    assert_eq!(
+        attachments,
+        [
+            Some(timeline::Attachment::Image {
+                media: Media::plain("mxc://example.org/picture"),
+                width: Some(800),
+                height: Some(600),
+            }),
+            Some(timeline::Attachment::File {
+                name: "notes.pdf".to_owned(),
+                size: Some(2_400_000),
+            }),
+            None,
+        ]
+    );
+}
+
+#[test]
+fn pictures_keep_their_shape_inside_the_box_and_never_grow() {
+    assert_eq!(
+        timeline::image_box(Some(960), Some(360)),
+        Vec2::new(480.0, 180.0)
+    );
+    assert_eq!(
+        timeline::image_box(Some(100), Some(720)),
+        Vec2::new(50.0, 360.0)
+    );
+    assert_eq!(
+        timeline::image_box(Some(64), Some(48)),
+        Vec2::new(64.0, 48.0)
+    );
+    assert_eq!(timeline::image_box(None, Some(48)), timeline::IMAGE_MAX);
+    assert_eq!(timeline::image_box(Some(0), Some(48)), timeline::IMAGE_MAX);
+}
+
+#[test]
+fn file_sizes_read_the_way_file_managers_show_them() {
+    let sizes: Vec<_> = [
+        999,
+        1_000,
+        2_400_000,
+        15_000_000,
+        999_999,
+        3_000_000_000_000_000,
+    ]
+    .into_iter()
+    .map(timeline::format_size)
+    .collect();
+    assert_eq!(
+        sizes,
+        ["999 B", "1.0 KB", "2.4 MB", "15 MB", "1.0 MB", "3000 TB"]
     );
 }

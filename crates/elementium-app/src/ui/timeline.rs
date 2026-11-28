@@ -10,7 +10,7 @@ mod view;
 
 use bevy::prelude::*;
 use elementium_client::{
-    Decryption, EventItem, EventRef, ItemBody, ItemContent, Reaction, ReplyQuote, SendState,
+    Decryption, EventItem, EventRef, ItemBody, ItemContent, Media, Reaction, ReplyQuote, SendState,
     Sender, TimelineItem,
 };
 
@@ -45,6 +45,90 @@ pub struct TimelineRow {
     pub edited: bool,
     /// This account sent it as text and the server has it, so its text can be changed.
     pub editable: bool,
+    /// The picture or file the message carries, shown in place of its text.
+    pub attachment: Option<Attachment>,
+}
+
+/// A picture or file in a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Attachment {
+    /// A picture to show. The sizes are what the sender said, when they said.
+    Image {
+        media: Media,
+        width: Option<u32>,
+        height: Option<u32>,
+    },
+    /// A file to name. Video and audio show as files until they can play.
+    File { name: String, size: Option<u64> },
+}
+
+/// The largest box a picture is drawn in, in panel pixels.
+pub const IMAGE_MAX: Vec2 = Vec2::new(480.0, 360.0);
+
+/// The box a picture of `width` by `height` is drawn in: its own shape, scaled down to fit
+/// [`IMAGE_MAX`], never up. A picture of unknown size gets the whole box.
+#[must_use]
+pub fn image_box(width: Option<u32>, height: Option<u32>) -> Vec2 {
+    let (Some(width), Some(height)) = (width, height) else {
+        return IMAGE_MAX;
+    };
+    if width == 0 || height == 0 {
+        return IMAGE_MAX;
+    }
+    let side = |pixels: u32| f32::from(u16::try_from(pixels).unwrap_or(u16::MAX));
+    let (width, height) = (side(width), side(height));
+    let scale = (IMAGE_MAX.x / width).min(IMAGE_MAX.y / height).min(1.0);
+    Vec2::new(width * scale, height * scale)
+}
+
+/// A file size the way people read it, such as "2.4 MB". Decimal units, as file managers use.
+#[must_use]
+pub fn format_size(bytes: u64) -> String {
+    if bytes < 1000 {
+        return format!("{bytes} B");
+    }
+    #[allow(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a size label needs three figures"
+    )]
+    let mut value = bytes as f64 / 1000.0;
+    let mut unit = "KB";
+    for larger in ["MB", "GB", "TB"] {
+        if value < 999.95 {
+            break;
+        }
+        value /= 1000.0;
+        unit = larger;
+    }
+    if value < 10.0 {
+        format!("{value:.1} {unit}")
+    } else {
+        format!("{value:.0} {unit}")
+    }
+}
+
+fn attachment(event: &EventItem) -> Option<Attachment> {
+    if matches!(event.decryption, Decryption::UnableToDecrypt { .. }) {
+        return None;
+    }
+    match &event.content {
+        ItemContent::Image {
+            media,
+            width,
+            height,
+            ..
+        } => Some(Attachment::Image {
+            media: media.clone(),
+            width: *width,
+            height: *height,
+        }),
+        ItemContent::File { name, size, .. } => Some(Attachment::File {
+            name: name.clone(),
+            size: *size,
+        }),
+        _ => None,
+    }
 }
 
 /// One reaction key under a message, and how many people used it.
@@ -320,6 +404,7 @@ pub fn rows(items: &[TimelineItem]) -> Vec<TimelineRow> {
                     reactions: event.reactions.iter().map(ReactionChip::from).collect(),
                     edited: event.edited,
                     editable: is_editable(event),
+                    attachment: attachment(event),
                     sender,
                     day: day.take(),
                 })
