@@ -39,7 +39,7 @@ use futures_util::future::{Either, select};
 use super::controls::{CallControlRequest, CallControls, ControlsPlugin, ControlsStatus};
 use super::diagnostics::DiagnosticsReporter;
 use super::keys::{KeyExchange, KeyState};
-use super::members::CallMembers;
+use super::members::{CallMembers, Speaking};
 use super::session::{CallSession, MembershipPort};
 use super::state::{CallError, CallState, JoiningProgress, ReconnectPhase};
 use super::tiles::{TileRoster, TileTrack, tracks_of};
@@ -63,6 +63,7 @@ pub struct CallSnapshot {
     /// The session's video tracks, for [`TileRoster`]. Empty when there is no session.
     pub tiles: Vec<TileTrack>,
     pub members: CallMembers,
+    pub speaking: Speaking,
 }
 
 #[derive(Debug, Default)]
@@ -163,6 +164,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
             controls: controls.status(),
             tiles: tracks_of(session),
             members: members_of(session, &own),
+            speaking: Speaking::new(session.active_speakers()),
         });
     };
     status.set(joining(&room_id));
@@ -172,6 +174,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
 
     let (mut known, mut diagnostics) =
         (Vec::<ParticipantId>::new(), DiagnosticsReporter::default());
+    let mut speaking = Speaking::default();
     loop {
         let waiting_until = match session.state() {
             CallState::Reconnecting {
@@ -213,7 +216,9 @@ pub async fn run_call<M, G, S, A, C, P, T>(
                 }
                 Heard::Tick => {
                     tick_media(&session, &controls, &mut keys, &mut diagnostics);
-                    if controls.end_share_if_gone(&mut session).await {
+                    let mut changed = speakers_changed(&session, &mut speaking);
+                    changed |= controls.end_share_if_gone(&mut session).await;
+                    if changed {
                         report(&session, &controls);
                     }
                     if reconnect_if_lost(&mut session, keys.now()).await {
@@ -277,6 +282,27 @@ fn tick_media<M, G, S, A, C, T>(
 
 /// What the call's diagnostics line reports: the transport's counters and the media
 /// pipeline's own.
+/// Refreshes `last` from the media and says whether it differs, logging each change once.
+fn speakers_changed<M, G, S>(session: &CallSession<M, G, S>, last: &mut Speaking) -> bool
+where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+{
+    let now = Speaking::new(session.active_speakers());
+    if now == *last {
+        return false;
+    }
+    let users: Vec<&str> = now
+        .participants()
+        .iter()
+        .map(|speaker| speaker.user_id.as_str())
+        .collect();
+    tracing::debug!(count = users.len(), ?users, "active speakers changed");
+    *last = now;
+    true
+}
+
 fn call_stats<M, G, S, A, C>(
     session: &CallSession<M, G, S>,
     controls: &CallControls<A, C>,
@@ -405,6 +431,7 @@ fn joining(room_id: &str) -> CallSnapshot {
         controls: ControlsStatus::default(),
         tiles: Vec::new(),
         members: CallMembers::default(),
+        speaking: Speaking::default(),
     }
 }
 
@@ -518,6 +545,7 @@ pub(crate) async fn fail_until_left(
         controls: ControlsStatus::default(),
         tiles: Vec::new(),
         members: CallMembers::default(),
+        speaking: Speaking::default(),
     });
     while let Some(request) = requests.next().await {
         if request == CallControlRequest::Leave {
@@ -532,6 +560,7 @@ pub(crate) async fn fail_until_left(
         controls: ControlsStatus::default(),
         tiles: Vec::new(),
         members: CallMembers::default(),
+        speaking: Speaking::default(),
     });
 }
 
@@ -587,6 +616,7 @@ impl Plugin for CallOwnerPlugin {
         }
         app.init_resource::<TileRoster>()
             .init_resource::<CallMembers>()
+            .init_resource::<Speaking>()
             .insert_resource(CallOwner::new(Arc::clone(&self.builder)))
             .add_systems(
                 Update,
@@ -654,6 +684,7 @@ fn publish_status(
     mut controls: ResMut<ControlsStatus>,
     mut roster: ResMut<TileRoster>,
     mut members: ResMut<CallMembers>,
+    mut speaking: ResMut<Speaking>,
     mut seen: Local<u64>,
 ) {
     let (revision, snapshot) = owner.status.read();
@@ -665,6 +696,9 @@ fn publish_status(
     *controls = snapshot.controls;
     if *members != snapshot.members {
         *members = snapshot.members;
+    }
+    if *speaking != snapshot.speaking {
+        *speaking = snapshot.speaking;
     }
     // `set` marks the roster changed, so it runs only when the tracks differ.
     if !roster.matches(&snapshot.tiles) {
@@ -756,6 +790,8 @@ pub mod fake {
         epoch: u64,
         /// The next this-many connects are refused.
         refuse_connects: u32,
+        /// Who the media sessions report as speaking.
+        speakers: Vec<ParticipantId>,
         feed: Option<UnboundedSender<ReceivedToDevice>>,
     }
 
@@ -881,6 +917,10 @@ pub mod fake {
         fn frame_slot(&self, track_id: &TrackId) -> Option<FrameSlot> {
             self.inner.frame_slot(track_id)
         }
+
+        fn active_speakers(&self) -> Vec<ParticipantId> {
+            lock(&self.state).speakers.clone()
+        }
     }
 
     const FAKE_POLL_MS: u64 = 5;
@@ -960,6 +1000,11 @@ pub mod fake {
         /// Replaces who else is in the call.
         pub fn set_participants(&self, participants: Vec<ParticipantId>) {
             lock(&self.state).peers = participants;
+        }
+
+        /// Replaces who the call's media reports as speaking.
+        pub fn set_speakers(&self, speakers: Vec<ParticipantId>) {
+            lock(&self.state).speakers = speakers;
         }
 
         /// Every key message the call sent, in order.

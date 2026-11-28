@@ -36,6 +36,32 @@ impl CallMembers {
     }
 }
 
+/// Who in the held call is speaking now, as the media reports it. Kept apart from
+/// [`CallMembers`] so a speaker change restyles the chips without rebuilding them.
+#[derive(Resource, Debug, Default, Clone, PartialEq, Eq)]
+pub struct Speaking(Vec<ParticipantId>);
+
+impl Speaking {
+    /// Sorted and without repeats, so two reports of the same speakers compare equal.
+    #[must_use]
+    pub fn new(mut speakers: Vec<ParticipantId>) -> Self {
+        speakers.sort_by(|a, b| (&a.user_id, &a.device_id).cmp(&(&b.user_id, &b.device_id)));
+        speakers.dedup();
+        Self(speakers)
+    }
+
+    #[must_use]
+    pub fn participants(&self) -> &[ParticipantId] {
+        &self.0
+    }
+
+    /// Whether any device of this user is speaking: the chips are one per person.
+    #[must_use]
+    pub fn user_is_speaking(&self, user_id: &str) -> bool {
+        self.0.iter().any(|speaker| speaker.user_id == user_id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,5 +102,25 @@ mod tests {
             members.lines(),
             ["@me:x.test (you)", "@a:x.test", "@b:x.test"]
         );
+    }
+
+    #[test]
+    fn the_same_speakers_in_any_order_are_equal() {
+        let one = Speaking::new(vec![id("@b:x.test", "B1"), id("@a:x.test", "A1")]);
+        let two = Speaking::new(vec![
+            id("@a:x.test", "A1"),
+            id("@b:x.test", "B1"),
+            id("@a:x.test", "A1"),
+        ]);
+        assert_eq!(one, two);
+        assert_eq!(one.participants().len(), 2);
+    }
+
+    #[test]
+    fn a_user_speaks_when_any_of_their_devices_does() {
+        let speaking = Speaking::new(vec![id("@a:x.test", "A2")]);
+        assert!(speaking.user_is_speaking("@a:x.test"));
+        assert!(!speaking.user_is_speaking("@b:x.test"));
+        assert!(!Speaking::default().user_is_speaking("@a:x.test"));
     }
 }

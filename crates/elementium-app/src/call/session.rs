@@ -294,6 +294,15 @@ where
         media.stats()
     }
 
+    /// Who the media reports as speaking now; empty without a media session.
+    #[must_use]
+    pub fn active_speakers(&self) -> Vec<ParticipantId> {
+        let Some(media) = self.media.as_ref() else {
+            return Vec::new();
+        };
+        media.active_speakers()
+    }
+
     /// Joins: sends membership, gets a grant, connects, then publishes the configured tracks.
     ///
     /// # Errors
