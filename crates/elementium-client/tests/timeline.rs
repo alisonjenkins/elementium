@@ -710,3 +710,58 @@ async fn open_by_id_within_gives_up_on_a_room_that_never_comes() {
 fn text_item_helper_is_plain() {
     assert_eq!(event(&text_item("x", "y")).decryption, Decryption::Plain);
 }
+
+#[tokio::test]
+async fn a_reply_names_the_message_it_answers() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    client.event_cache().subscribe().expect("event cache");
+    let room_id = room_id!("!room:example.org");
+    let f = EventFactory::new().room(room_id);
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(
+                    f.text_msg("lunch?")
+                        .sender(user_id!("@bob:example.org"))
+                        .event_id(event_id!("$ask")),
+                )
+                .add_timeline_event(
+                    f.text_msg("yes")
+                        .sender(user_id!("@alice:example.org"))
+                        .event_id(event_id!("$answer"))
+                        .reply_to(event_id!("$ask")),
+                ),
+        )
+        .await;
+    let mut handle = TimelineHandle::open(&room, &CorrelationId::new())
+        .await
+        .expect("opens");
+    let mut mirror = ListMirror::default();
+    for _ in 0..500 {
+        mirror.sync(&mut handle.updates).expect("fits");
+        let reply = mirror.items().iter().find_map(|i| match &i.body {
+            ItemBody::Event(e) if e.content == ItemContent::Text { body: "yes".into() } => {
+                Some(e.in_reply_to.clone())
+            }
+            _ => None,
+        });
+        if let Some(Some(quote)) = reply
+            && quote.quoted.is_some()
+        {
+            assert_eq!(quote.event_id, "$ask");
+            let quoted = quote.quoted.expect("checked");
+            assert_eq!(quoted.sender.user_id, "@bob:example.org");
+            assert_eq!(
+                quoted.content,
+                ItemContent::Text {
+                    body: "lunch?".into()
+                }
+            );
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the reply never named the message it answers");
+}

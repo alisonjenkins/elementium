@@ -12,9 +12,9 @@ use matrix_sdk::ruma::events::room::message::{MessageType, RoomMessageEventConte
 use matrix_sdk::ruma::{EventId, RoomId};
 use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk_ui::timeline::{
-    EncryptedMessage, EventSendState, EventTimelineItem, MsgLikeKind, RoomExt as _, Timeline,
-    TimelineDetails, TimelineEventItemId, TimelineEventShieldState, TimelineFocus,
-    TimelineItemContent, TimelineItemKind, VirtualTimelineItem,
+    EncryptedMessage, EventSendState, EventTimelineItem, InReplyToDetails, MsgLikeKind,
+    RoomExt as _, Timeline, TimelineDetails, TimelineEventItemId, TimelineEventShieldState,
+    TimelineFocus, TimelineItemContent, TimelineItemKind, VirtualTimelineItem,
 };
 use tokio::sync::mpsc;
 
@@ -50,6 +50,23 @@ pub struct EventItem {
     pub thread_root: Option<String>,
     /// How many replies the thread this event starts has; 0 when it starts none.
     pub thread_replies: u32,
+    /// The message this event replies to; `None` when it is not a reply.
+    pub in_reply_to: Option<ReplyQuote>,
+}
+
+/// The message a reply answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplyQuote {
+    pub event_id: String,
+    /// `None` while the SDK has not loaded the replied-to event, or could not.
+    pub quoted: Option<QuotedEvent>,
+}
+
+/// Who sent the replied-to message and what it said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuotedEvent {
+    pub sender: Sender,
+    pub content: ItemContent,
 }
 
 /// The server's event id, or the local id of an echo the server has not accepted yet.
@@ -278,6 +295,10 @@ fn map_event_item(item: &EventTimelineItem) -> EventItem {
         ),
         _ => (None, 0),
     };
+    let in_reply_to = match item.content() {
+        TimelineItemContent::MsgLike(msg) => msg.in_reply_to.as_ref().map(map_reply),
+        _ => None,
+    };
     EventItem {
         event_ref,
         sender: Sender {
@@ -290,6 +311,27 @@ fn map_event_item(item: &EventTimelineItem) -> EventItem {
         send_state,
         thread_root,
         thread_replies,
+        in_reply_to,
+    }
+}
+
+fn map_reply(details: &InReplyToDetails) -> ReplyQuote {
+    let quoted = match &details.event {
+        TimelineDetails::Ready(event) => Some(QuotedEvent {
+            sender: Sender {
+                user_id: event.sender.to_string(),
+                display_name: match &event.sender_profile {
+                    TimelineDetails::Ready(profile) => profile.display_name.clone(),
+                    _ => None,
+                },
+            },
+            content: map_content(&event.content, None).0,
+        }),
+        _ => None,
+    };
+    ReplyQuote {
+        event_id: details.event_id.to_string(),
+        quoted,
     }
 }
 

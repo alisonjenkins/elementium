@@ -443,6 +443,7 @@ fn message(id: &str, from: &str, body: &str) -> TimelineItem {
             send_state: Some(SendState::Sent),
             thread_root: None,
             thread_replies: 0,
+            in_reply_to: None,
         })),
     }
 }

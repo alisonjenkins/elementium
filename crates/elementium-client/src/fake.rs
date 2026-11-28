@@ -493,6 +493,7 @@ impl FakeClient {
                 send_state: Some(SendState::Sent),
                 thread_root: thread_root.map(ToOwned::to_owned),
                 thread_replies: 0,
+                in_reply_to: None,
             })),
         };
         let items = state
