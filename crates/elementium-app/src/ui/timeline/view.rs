@@ -7,6 +7,7 @@ use bevy::prelude::*;
 use bevy::text::EditableText;
 use bevy::ui::{UiSystems, UiTargetCamera};
 use bevy::ui_widgets::{Activate, Button};
+use elementium_client::Media;
 
 use super::history::{kept_from_bottom, near_top, prepended};
 use super::{
@@ -28,6 +29,7 @@ use crate::ui::composer::{
 use crate::ui::delete::DeleteRequested;
 use crate::ui::edit::{CancelEdit, EditDraft, EditRequested};
 use crate::ui::emoji_picker::OpenEmojiPickerRequested;
+use crate::ui::files::SaveFileRequested;
 use crate::ui::fit::{FitChat, PlacedChat};
 use crate::ui::focus::{FocusStop, UiFocus};
 use crate::ui::focus_ring::{focus_on, ring};
@@ -787,6 +789,7 @@ fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool)
     };
     let editable = row.editable;
     let deletable = row.deletable;
+    let attachment = row.attachment.clone();
     let mut bar = Entity::PLACEHOLDER;
     message.with_children(|message| {
         bar = message
@@ -829,6 +832,20 @@ fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool)
                         });
                     },
                 );
+                if let Some((media, name)) = attachment.as_ref().map(saveable) {
+                    for (label, open) in [("Save", false), ("Open", true)] {
+                        let (media, name) = (media.clone(), name.clone());
+                        action_pill(bar, label).observe(
+                            move |_: On<PointerClick>, mut saves: MessageWriter<SaveFileRequested>| {
+                                saves.write(SaveFileRequested {
+                                    media: media.clone(),
+                                    name: name.clone(),
+                                    open,
+                                });
+                            },
+                        );
+                    }
+                }
                 if editable {
                     let edit = event_id.clone();
                     action_pill(bar, "Edit").observe(
@@ -866,6 +883,15 @@ fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool)
                 }
             },
         );
+}
+
+/// The file behind a message's attachment, and the name to save it under.
+fn saveable(attachment: &Attachment) -> (Media, String) {
+    match attachment {
+        Attachment::File { media, name, .. } | Attachment::Image { media, name, .. } => {
+            (media.clone(), name.clone())
+        }
+    }
 }
 
 /// One pill of a message's hover bar.
