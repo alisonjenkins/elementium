@@ -16,7 +16,7 @@ use crate::call::{CallJoinRequested, CallStatus};
 use crate::client_bridge::{
     AnswerInviteRequested, AuthState, CloseThreadRequested, HistoryState, InviteFlow,
     LoadOlderRequested, OpenRoomRequested, OpenThreadRequested, OutgoingState, RoomOpenState,
-    TimelineState,
+    TimelineState, ToggleReactionRequested,
 };
 use crate::ui::call_bar::{back_to_call_request, join_label, join_request, view_model};
 use crate::ui::composer::{
@@ -583,8 +583,9 @@ fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool
             if let Some(link) = &row.thread {
                 spawn_thread_link(line, link);
             }
+            spawn_reactions(line, row, can_reply);
         });
-        offer_reply(&mut line, row, can_reply);
+        offer_actions(&mut line, row, can_reply);
         return;
     }
     let colour = avatar_color(&row.sender);
@@ -634,69 +635,172 @@ fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool
                 if let Some(link) = &row.thread {
                     spawn_thread_link(column, link);
                 }
+                spawn_reactions(column, row, can_reply);
             });
     });
-    offer_reply(&mut message, row, can_reply);
+    offer_actions(&mut message, row, can_reply);
 }
 
-/// Marks a message's Reply button, shown while the pointer is over the message.
+/// Marks a message's hover bar: the quick reactions and the Reply button.
 #[derive(Component)]
-pub struct ReplyButton;
+pub struct MessageActions;
 
-/// A "Reply" pill at the message's top right, shown while the pointer is over the message.
-/// Only a sent message of the room's own timeline can be replied to.
-fn offer_reply(message: &mut EntityCommands, row: &TimelineRow, can_reply: bool) {
-    let Some(event_id) = row.event_id.clone().filter(|_| can_reply) else {
+/// The reactions the hover bar offers, one press each.
+const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
+
+/// A bar at the message's top right, shown while the pointer is over the message: a quick
+/// reaction for each of [`QUICK_REACTIONS`], then "Reply". Only a sent message of the room's
+/// own timeline can be reacted to or replied to.
+fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool) {
+    let Some(event_id) = row.event_id.clone().filter(|_| can_act) else {
         return;
     };
-    let mut button = Entity::PLACEHOLDER;
+    let mut bar = Entity::PLACEHOLDER;
     message.with_children(|message| {
-        button = message
+        bar = message
             .spawn((
-                rounded(
-                    Node {
-                        position_type: PositionType::Absolute,
-                        top: px(0),
-                        right: px(0),
-                        padding: UiRect::axes(px(14), px(4)),
-                        ..default()
-                    },
-                    999.0,
-                ),
-                BackgroundColor(SECONDARY_BUTTON),
-                Visibility::Hidden,
-                ReplyButton,
-                children![(
-                    Text::new("Reply"),
-                    font(NOTE_FONT),
-                    TextColor(EDGE_COLOR.with_alpha(1.0)),
-                    Pickable::IGNORE,
-                )],
-            ))
-            .observe(
-                move |_: On<PointerClick>, mut replies: MessageWriter<ReplyRequested>| {
-                    replies.write(ReplyRequested {
-                        event_id: event_id.clone(),
-                    });
+                Node {
+                    position_type: PositionType::Absolute,
+                    top: px(0),
+                    right: px(0),
+                    column_gap: px(4),
+                    ..default()
                 },
-            )
+                Visibility::Hidden,
+                MessageActions,
+            ))
+            .with_children(|bar| {
+                for key in QUICK_REACTIONS {
+                    let event_id = event_id.clone();
+                    action_pill(bar, key).observe(
+                        move |_: On<PointerClick>,
+                              room: Res<RoomOpenState>,
+                              mut toggles: MessageWriter<ToggleReactionRequested>| {
+                            toggle_reaction(&room, &mut toggles, &event_id, key);
+                        },
+                    );
+                }
+                let event_id = event_id.clone();
+                action_pill(bar, "Reply").observe(
+                    move |_: On<PointerClick>, mut replies: MessageWriter<ReplyRequested>| {
+                        replies.write(ReplyRequested {
+                            event_id: event_id.clone(),
+                        });
+                    },
+                );
+            })
             .id();
     });
     message
         .observe(
-            move |_: On<PointerEnter>, mut shown: Query<&mut Visibility, With<ReplyButton>>| {
-                if let Ok(mut visibility) = shown.get_mut(button) {
+            move |_: On<PointerEnter>, mut shown: Query<&mut Visibility, With<MessageActions>>| {
+                if let Ok(mut visibility) = shown.get_mut(bar) {
                     *visibility = Visibility::Inherited;
                 }
             },
         )
         .observe(
-            move |_: On<PointerLeave>, mut shown: Query<&mut Visibility, With<ReplyButton>>| {
-                if let Ok(mut visibility) = shown.get_mut(button) {
+            move |_: On<PointerLeave>, mut shown: Query<&mut Visibility, With<MessageActions>>| {
+                if let Ok(mut visibility) = shown.get_mut(bar) {
                     *visibility = Visibility::Hidden;
                 }
             },
         );
+}
+
+/// One pill of a message's hover bar.
+fn action_pill<'a>(bar: &'a mut ChildSpawnerCommands, label: &str) -> EntityCommands<'a> {
+    bar.spawn((
+        rounded(
+            Node {
+                padding: UiRect::axes(px(12), px(4)),
+                ..default()
+            },
+            999.0,
+        ),
+        BackgroundColor(SECONDARY_BUTTON),
+        children![(
+            Text::new(label),
+            font(NOTE_FONT),
+            TextColor(EDGE_COLOR.with_alpha(1.0)),
+            Pickable::IGNORE,
+        )],
+    ))
+}
+
+/// Asks to add or take back this account's `key` on a message of the open room.
+fn toggle_reaction(
+    room: &RoomOpenState,
+    toggles: &mut MessageWriter<ToggleReactionRequested>,
+    event_id: &str,
+    key: &str,
+) {
+    if let RoomOpenState::Open(room) = room {
+        toggles.write(ToggleReactionRequested {
+            room_id: room.room_id.clone(),
+            event_id: event_id.to_owned(),
+            key: key.to_owned(),
+        });
+    }
+}
+
+/// How strongly a chip this account is one of takes the accent colour.
+const MINE_FILL_ALPHA: f32 = 0.45;
+
+/// Marks a reaction chip under a message.
+#[derive(Component)]
+pub struct ReactionChipButton;
+
+/// The reactions under a message, one chip each, such as "👍 2". A chip this account is one of
+/// is filled with the accent; a click adds or takes back this account's reaction. Chips in a thread only show.
+fn spawn_reactions(parent: &mut ChildSpawnerCommands, row: &TimelineRow, can_react: bool) {
+    if row.reactions.is_empty() {
+        return;
+    }
+    let event_id = row.event_id.clone().filter(|_| can_react);
+    parent
+        .spawn(Node {
+            flex_wrap: FlexWrap::Wrap,
+            column_gap: px(6),
+            row_gap: px(6),
+            margin: UiRect::top(px(6)),
+            ..default()
+        })
+        .with_children(|chips| {
+            for chip in &row.reactions {
+                let fill = if chip.mine {
+                    EDGE_COLOR.with_alpha(MINE_FILL_ALPHA)
+                } else {
+                    SECONDARY_BUTTON
+                };
+                let mut button = chips.spawn((
+                    rounded(
+                        Node {
+                            padding: UiRect::axes(px(12), px(4)),
+                            ..default()
+                        },
+                        999.0,
+                    ),
+                    BackgroundColor(fill),
+                    ReactionChipButton,
+                    children![(
+                        Text::new(chip.label.clone()),
+                        font(NOTE_FONT),
+                        Pickable::IGNORE,
+                    )],
+                ));
+                if let Some(event_id) = event_id.clone() {
+                    let key = chip.key.clone();
+                    button.observe(
+                        move |_: On<PointerClick>,
+                              room: Res<RoomOpenState>,
+                              mut toggles: MessageWriter<ToggleReactionRequested>| {
+                            toggle_reaction(&room, &mut toggles, &event_id, &key);
+                        },
+                    );
+                }
+            }
+        });
 }
 
 /// Marks the "Replying to ..." pill above the composer.
