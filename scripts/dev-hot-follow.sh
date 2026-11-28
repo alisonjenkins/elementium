@@ -4,7 +4,7 @@
 #
 # Runs `dx serve --hot-patch` in FOLLOW_WORKTREE and fetches main every FOLLOW_INTERVAL
 # seconds. When main moves, the worktree is checked out (detached) at the new main and:
-#   - docs and specs only: nothing else happens;
+#   - docs, specs, CI and repo tooling only: nothing else happens;
 #   - Rust edits inside the app crate that add no types, fields, attributes, systems or
 #     plugins, and stay out of the call media threads: dx patches them into the running app;
 #   - anything else, or a patch dx does not report within FOLLOW_PATCH_TIMEOUT seconds:
@@ -58,13 +58,15 @@ classify() {
     while IFS= read -r path; do
         case "$path" in
             *.md | specs/* | docs/* | crates/*/tests/* | crates/*/benches/*) ;;
+            # Repo tooling and config the running app never reads.
+            .github/* | .claude/* | .specify/* | scripts/* | test-env/* | justfile | renovate.json | .gitignore | .envrc) ;;
             "$thread_src"*) echo "restart call-thread-code:$path"; return ;;
             "$app_src"*.rs) code+=("$path") ;;
             *) echo "restart non-patchable-file:$path"; return ;;
         esac
     done < <(git -C "$worktree" diff --name-only "$from" "$to")
     if [[ ${#code[@]} -eq 0 ]]; then
-        echo "none docs-only"
+        echo "none no-app-change"
         return
     fi
     lines="$(git -C "$worktree" diff --no-ext-diff -U0 "$from" "$to" -- "${code[@]}" \
