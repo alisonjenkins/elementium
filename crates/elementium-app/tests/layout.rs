@@ -366,3 +366,34 @@ fn the_participants_card_hides_none_of_the_timelines_foot() {
         assert!(covered_from_bottom(&chat.timeline, &chat.stage).abs() < f32::EPSILON);
     }
 }
+
+/// The height of the view on the chat's plane.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+fn view_height() -> f32 {
+    2.0 * CAMERA_Z * std::f32::consts::FRAC_PI_8.tan()
+}
+
+#[test]
+fn out_of_a_call_a_wide_window_shows_the_timeline_nearly_the_view_tall() {
+    let chat = chat_layout(ASPECT);
+    let timeline = seen_rect(&scaled(&chat.timeline, chat.scale));
+    let share = timeline.height() / view_height();
+    assert!(share > 0.9, "timeline is {share} of the view tall");
+}
+
+#[test]
+fn a_wide_call_keeps_the_stage_as_large_as_a_square_timeline_left_it() {
+    // A 1.1 by 1.1 timeline left the stage at 0.906 of its size in a 16:9 call.
+    let chat = chat_layout_in_call(ASPECT, true);
+    let stage = seen_rect(&scaled(&chat.stage, chat.scale));
+    assert!(stage.width() > 1.449, "stage is {} wide", stage.width());
+    let timeline = seen_rect(&scaled(&chat.timeline, chat.scale));
+    assert!(
+        timeline.height() > 1.2,
+        "timeline is {} tall",
+        timeline.height()
+    );
+}

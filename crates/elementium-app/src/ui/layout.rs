@@ -57,9 +57,11 @@ pub const ROOM_LIST: PanelSpec = PanelSpec {
     transform: Transform::from_xyz(-0.55, 0.0, 0.0),
 };
 
+/// Taller than wide, nearly the view's height at design size, so more of the conversation
+/// shows. The pixels keep the other panels' density, about 873 a unit.
 pub const TIMELINE: PanelSpec = PanelSpec {
-    pixels: UVec2::new(960, 960),
-    world: Vec2::new(1.1, 1.1),
+    pixels: UVec2::new(960, 1188),
+    world: Vec2::new(1.1, 1.36),
     transform: Transform::from_xyz(0.65, 0.0, 0.0),
 };
 
@@ -67,9 +69,9 @@ pub const TIMELINE: PanelSpec = PanelSpec {
 pub const SIGNED_IN: [PanelSpec; 2] = [ROOM_LIST, TIMELINE];
 
 /// The room list above the timeline, as a tall window shows them. The pair is centred, with
-/// a 0.05 gap: 1.2 + 0.05 + 1.1 high in all.
+/// a 0.05 gap: 1.2 + 0.05 + 1.36 high in all.
 pub const STACKED_ROOM_LIST: PanelSpec = PanelSpec {
-    transform: Transform::from_xyz(0.0, 0.575, 0.0),
+    transform: Transform::from_xyz(0.0, 0.705, 0.0),
     ..ROOM_LIST
 };
 
@@ -82,16 +84,16 @@ pub const STACKED: [PanelSpec; 2] = [STACKED_ROOM_LIST, STACKED_TIMELINE];
 
 /// The call bar under the stacked timeline, a 0.05 gap below it, centred under the stage.
 pub const STACKED_CALL_BAR: PanelSpec = PanelSpec {
-    transform: Transform::from_xyz(0.0, -1.295, 0.0),
+    transform: Transform::from_xyz(0.0, -1.425, 0.0),
     ..CALL_BAR
 };
 
 /// Over the top of the stacked timeline, as [`PARTICIPANTS`] sits on the side-by-side one.
 pub const STACKED_PARTICIPANTS: PanelSpec =
-    seen_as(PARTICIPANTS_PIXELS, 0.0, -0.255, PARTICIPANTS_SEEN);
+    seen_as(PARTICIPANTS_PIXELS, 0.0, -0.125, PARTICIPANTS_SEEN);
 
 /// Above the stacked timeline with a 0.05 gap, over the room list it hides for the call.
-pub const STACKED_STAGE: PanelSpec = seen_as(STAGE_PIXELS, 0.0, 0.525, STAGE_SEEN);
+pub const STACKED_STAGE: PanelSpec = seen_as(STAGE_PIXELS, 0.0, 0.655, STAGE_SEEN);
 
 /// A panel that follows the chat's shape: the chat panels and the call's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,8 +262,9 @@ pub const CALL_BAR: PanelSpec = PanelSpec {
 /// The plane the call stage sits on: in front of the chat, behind the overlays.
 pub const STAGE_Z: f32 = 0.2;
 
-/// The stage's size as seen on the chat's plane: as tall as the timeline and wide enough for
-/// one camera at 16:9 to fill it, so the call's pictures get most of the window.
+/// The stage's size as seen on the chat's plane: wide enough for one camera at 16:9 to fill
+/// it, so the call's pictures get most of the window. It stays shorter than the timeline:
+/// a 16:9 camera at this width is only 0.9 tall.
 const STAGE_SEEN: Vec2 = Vec2::new(1.6, 1.1);
 /// A thousand pixels a unit, as the other panels have, so the avatar cards' text keeps its
 /// size.
@@ -269,7 +272,8 @@ const STAGE_PIXELS: UVec2 = UVec2::new(1600, 1100);
 
 /// Where the call's video tiles go: over the room list, which a call hides.
 ///
-/// It reaches out to the room list's left, 0.05 clear of the timeline, and level with it. The
+/// It reaches out to the room list's left, 0.05 clear of the timeline, and centred level
+/// with it. The
 /// tiles are quads, and the avatar cards one panel the stage's size.
 pub const STAGE: PanelSpec = seen_as(STAGE_PIXELS, -0.75, 0.0, STAGE_SEEN);
 
@@ -279,7 +283,7 @@ const PARTICIPANTS_SEEN: Vec2 = Vec2::new(0.84, 0.3);
 const PARTICIPANTS_PIXELS: UVec2 = UVec2::new(672, 240);
 
 /// Who is in the call, over the top of the timeline while in a call, 0.03 below its top edge.
-pub const PARTICIPANTS: PanelSpec = seen_as(PARTICIPANTS_PIXELS, 0.65, 0.37, PARTICIPANTS_SEEN);
+pub const PARTICIPANTS: PanelSpec = seen_as(PARTICIPANTS_PIXELS, 0.65, 0.5, PARTICIPANTS_SEEN);
 
 /// A panel on the [`STAGE_Z`] plane that the camera sees with centre (`x`, `y`) and size
 /// `seen` on the chat's plane, so it lines up with the chat panel under it instead of
