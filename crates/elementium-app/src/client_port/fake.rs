@@ -86,6 +86,23 @@ fn map_error(operation: &'static str, error: FakeError) -> ClientPortError {
     }
 }
 
+/// Report the whole room list again, as the real list does when a membership changes.
+async fn report_room_list(
+    client: &FakeClient,
+    diffs: &Mutex<VecDeque<Vec<ListDiff<RoomSummary>>>>,
+    operation: &'static str,
+) -> Result<(), ClientPortError> {
+    let values = client
+        .room_list()
+        .await
+        .map_err(|error| map_error(operation, error))?;
+    diffs
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push_back(vec![ListDiff::Reset { values }]);
+    Ok(())
+}
+
 impl ClientPort for FakePort {
     fn sign_in_password(
         &self,
@@ -244,6 +261,31 @@ impl ClientPort for FakePort {
                 .unwrap_or_else(PoisonError::into_inner)
                 .push_back(vec![ListDiff::PushBack { value: created }]);
             Ok(room_id)
+        })
+    }
+
+    fn accept_invite(&self, room_id: String) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let client = self.client.clone();
+        let diffs = Arc::clone(&self.diffs);
+        Box::pin(async move {
+            client
+                .accept_invite(&room_id)
+                .await
+                .map(drop)
+                .map_err(|error| map_error("Accepting the invite", error))?;
+            report_room_list(&client, &diffs, "Accepting the invite").await
+        })
+    }
+
+    fn decline_invite(&self, room_id: String) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let client = self.client.clone();
+        let diffs = Arc::clone(&self.diffs);
+        Box::pin(async move {
+            client
+                .decline_invite(&room_id)
+                .await
+                .map_err(|error| map_error("Declining the invite", error))?;
+            report_room_list(&client, &diffs, "Declining the invite").await
         })
     }
 

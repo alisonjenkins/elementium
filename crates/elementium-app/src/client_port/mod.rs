@@ -275,6 +275,28 @@ pub trait ClientPort: MaybeSend + MaybeSync {
         })
     }
 
+    /// Join the room `room_id` the account is invited to. The room list reports the new
+    /// membership through [`Self::poll_room_list`].
+    fn accept_invite(&self, room_id: String) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        drop(room_id);
+        Box::pin(async {
+            Err(ClientPortError::Unsupported {
+                operation: "Accepting an invite",
+            })
+        })
+    }
+
+    /// Turn down the invite to `room_id`. The room leaves the list through
+    /// [`Self::poll_room_list`].
+    fn decline_invite(&self, room_id: String) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        drop(room_id);
+        Box::pin(async {
+            Err(ClientPortError::Unsupported {
+                operation: "Declining an invite",
+            })
+        })
+    }
+
     /// Open the thread at the event `root` in the open room `room_id`, replacing the thread
     /// opened before. After it succeeds, [`Self::poll_thread`] yields its root then its replies.
     fn open_thread(

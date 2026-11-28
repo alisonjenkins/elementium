@@ -9,12 +9,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use futures_util::{FutureExt, StreamExt};
 
 use elementium_client::{
-    CreateRoomError, EncryptionStatus, IncomingRequests, ListDiff, NewRoom, OAuthSignInError,
-    OAuthSignInRequest, PasswordCredentials, PasswordSignInError, RecoveryKey,
+    CreateRoomError, EncryptionStatus, IncomingRequests, InviteError, ListDiff, NewRoom,
+    OAuthSignInError, OAuthSignInRequest, PasswordCredentials, PasswordSignInError, RecoveryKey,
     RecoveryRestoreError, RecoverySetupError, RoomListUpdates, RoomSummary, SessionMeta,
     SessionRestoreError, SessionWatch, SignedIn, StateStream, StoreLocation, SyncHandle,
-    TimelineError, TimelineHandle, TimelineSender, VerificationHandle, create_room, recovery,
-    sign_in_with_oauth, sign_in_with_password, sign_out, verification,
+    TimelineError, TimelineHandle, TimelineSender, VerificationHandle, accept_invite, create_room,
+    decline_invite, recovery, sign_in_with_oauth, sign_in_with_password, sign_out, verification,
 };
 use elementium_platform::{BoxFuture, SecretStore};
 
@@ -497,6 +497,26 @@ impl ClientPort for RealPort {
         })
     }
 
+    fn accept_invite(&self, room_id: String) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let signed_in = inner.signed_in()?;
+            accept_invite(&signed_in, &room_id)
+                .await
+                .map_err(|error| map_invite("Accepting the invite", error))
+        })
+    }
+
+    fn decline_invite(&self, room_id: String) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let signed_in = inner.signed_in()?;
+            decline_invite(&signed_in, &room_id)
+                .await
+                .map_err(|error| map_invite("Declining the invite", error))
+        })
+    }
+
     fn open_thread(
         &self,
         room_id: String,
@@ -739,6 +759,18 @@ fn map_timeline(operation: &'static str, room_id: &str, error: &TimelineError) -
         _ => ClientPortError::Failed {
             operation,
             source: cause(error),
+        },
+    }
+}
+
+fn map_invite(operation: &'static str, error: InviteError) -> ClientPortError {
+    match error {
+        InviteError::InvalidRoomId { room_id, .. } | InviteError::UnknownRoom { room_id } => {
+            ClientPortError::UnknownRoom { room_id }
+        }
+        InviteError::Request { .. } => ClientPortError::Failed {
+            operation,
+            source: cause(&error),
         },
     }
 }

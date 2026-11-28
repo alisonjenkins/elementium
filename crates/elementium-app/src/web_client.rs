@@ -173,6 +173,18 @@ impl ClientPort for WebClientPort {
         })
     }
 
+    fn accept_invite(&self, room_id: String) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        self.forward("Accepting the invite", move |port| {
+            port.accept_invite(room_id)
+        })
+    }
+
+    fn decline_invite(&self, room_id: String) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        self.forward("Declining the invite", move |port| {
+            port.decline_invite(room_id)
+        })
+    }
+
     fn open_thread(
         &self,
         room_id: String,
