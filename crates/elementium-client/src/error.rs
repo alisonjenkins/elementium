@@ -360,4 +360,11 @@ pub enum TimelineError {
         #[source]
         source: matrix_sdk_ui::timeline::Error,
     },
+    #[error("editing {event_id} in {room_id}")]
+    Edit {
+        room_id: String,
+        event_id: String,
+        #[source]
+        source: matrix_sdk_ui::timeline::Error,
+    },
 }

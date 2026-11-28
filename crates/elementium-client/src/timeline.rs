@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use matrix_sdk::Room;
+use matrix_sdk::room::edit::EditedContent;
 use matrix_sdk::ruma::events::room::message::{
     MessageType, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
 };
@@ -695,6 +696,36 @@ impl TimelineSender {
                 source,
             })?;
         tracing::debug!(added, "reaction toggled");
+        Ok(())
+    }
+
+    /// Replaces the text of a message this account sent. The timeline shows the new text, marked
+    /// edited, once the edit is sent.
+    ///
+    /// # Errors
+    /// [`TimelineError::InvalidEventId`] for a malformed id; [`TimelineError::Edit`] when the
+    /// event is not in the timeline, cannot be edited (not this account's, not text), or the edit
+    /// fails to send.
+    #[tracing::instrument(name = "timeline.edit", skip_all, fields(room_id = %self.room_id, session_id = %self.session_id))]
+    pub async fn edit(&self, event_id: &str, body: &str) -> Result<(), TimelineError> {
+        let parsed = EventId::parse(event_id).map_err(|source| TimelineError::InvalidEventId {
+            event_id: event_id.to_owned(),
+            source,
+        })?;
+        self.timeline
+            .edit(
+                &TimelineEventItemId::EventId(parsed),
+                EditedContent::RoomMessage(RoomMessageEventContentWithoutRelation::text_plain(
+                    body,
+                )),
+            )
+            .await
+            .map_err(|source| TimelineError::Edit {
+                room_id: self.room_id.clone(),
+                event_id: event_id.to_owned(),
+                source,
+            })?;
+        tracing::debug!("message edited");
         Ok(())
     }
 }
