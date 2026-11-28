@@ -8,13 +8,16 @@
 //! - `mid` -> (participant sid, track sid), from the `msid` of the remote offer
 //!   ([`PcEvent::RemoteTrackAdded`](crate::peer_connection::PcEvent)),
 //! - participant sid -> identity, and
-//! - track sid -> camera or screen, both from `ParticipantInfo` in the join response and
+//! - track sid -> its source, both from `ParticipantInfo` in the join response and
 //!   later participant updates.
 //!
 //! Resolution happens when a frame arrives, not when the track is added, because the
 //! three facts can arrive in any order.
+//!
+//! The same resolution says whose an audio `mid` is, so the router also holds how loud each
+//! user plays ([`RemoteVideoRouter::audio_gain`]) and who is sharing a screen.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use elementium_platform::FrameSlot;
@@ -31,8 +34,8 @@ pub struct RemoteVideoRouter {
 struct Inner {
     /// Participant sid -> `LiveKit` identity.
     identities: HashMap<String, String>,
-    /// Track sid -> source, for camera and screen-share tracks only.
-    sources: HashMap<String, TrackSource>,
+    /// Track sid -> what the SFU says of it.
+    tracks: HashMap<String, KnownTrack>,
     /// `mid` -> (participant sid, track sid).
     mids: HashMap<String, (String, String)>,
     slots: HashMap<(String, TrackSource), FrameSlot>,
@@ -40,6 +43,19 @@ struct Inner {
     unrouted: u64,
     /// Per `mid`: what has arrived and what decoded.
     inbound: HashMap<String, InboundCount>,
+    /// Matrix user id -> gain, for users set to other than 1.
+    volumes: HashMap<String, f32>,
+    /// Matrix user ids whose screen-share audio is heard.
+    share_audio_heard: HashSet<String>,
+}
+
+/// One remote track, as the latest participant update describes it.
+#[derive(Debug, Clone)]
+struct KnownTrack {
+    /// Sid of the participant who publishes it.
+    participant: String,
+    source: TrackSource,
+    muted: bool,
 }
 
 /// What one inbound track (one `mid`) has been through, as counted by the subscriber loop.
@@ -75,8 +91,16 @@ fn source_of(raw: i32) -> Option<TrackSource> {
     match livekit_protocol::TrackSource::try_from(raw).ok()? {
         livekit_protocol::TrackSource::Camera => Some(TrackSource::Camera),
         livekit_protocol::TrackSource::ScreenShare => Some(TrackSource::ScreenShare),
-        _ => None,
+        livekit_protocol::TrackSource::Microphone => Some(TrackSource::Microphone),
+        livekit_protocol::TrackSource::ScreenShareAudio => Some(TrackSource::ScreenShareAudio),
+        livekit_protocol::TrackSource::Unknown => None,
     }
+}
+
+/// The Matrix user a `LiveKit` identity, `user:device`, belongs to. A user id holds a `:`
+/// itself, so the device is what follows the last one.
+fn user_of(identity: &str) -> &str {
+    identity.rsplit_once(':').map_or(identity, |(user, _)| user)
 }
 
 impl RemoteVideoRouter {
@@ -95,15 +119,26 @@ impl RemoteVideoRouter {
             .clone()
     }
 
-    /// Learn a participant's sid, identity and track sources from the SFU.
+    /// Learn a participant's sid, identity and tracks from the SFU. An update lists every
+    /// track the participant publishes, so a track it no longer lists is forgotten.
     pub fn note_participant(&self, info: &ParticipantInfo) {
         let mut inner = self.lock();
         inner
             .identities
             .insert(info.sid.clone(), info.identity.clone());
+        inner
+            .tracks
+            .retain(|_, known| known.participant != info.sid);
         for track in &info.tracks {
             if let Some(source) = source_of(track.source) {
-                inner.sources.insert(track.sid.clone(), source);
+                inner.tracks.insert(
+                    track.sid.clone(),
+                    KnownTrack {
+                        participant: info.sid.clone(),
+                        source,
+                        muted: track.muted,
+                    },
+                );
             }
         }
     }
@@ -113,8 +148,66 @@ impl RemoteVideoRouter {
     pub fn forget_participant(&self, info: &ParticipantInfo) {
         let mut inner = self.lock();
         inner.identities.remove(&info.sid);
-        for track in &info.tracks {
-            inner.sources.remove(&track.sid);
+        inner
+            .tracks
+            .retain(|_, known| known.participant != info.sid);
+    }
+
+    /// The identities of the participants publishing an unmuted screen share, sorted.
+    #[must_use]
+    pub fn screen_sharers(&self) -> Vec<String> {
+        let inner = self.lock();
+        let mut sharers: Vec<String> = inner
+            .tracks
+            .values()
+            .filter(|known| known.source == TrackSource::ScreenShare && !known.muted)
+            .filter_map(|known| inner.identities.get(&known.participant).cloned())
+            .collect();
+        drop(inner);
+        sharers.sort();
+        sharers.dedup();
+        sharers
+    }
+
+    /// Play `user_id`'s audio at `gain` times its volume. Takes a Matrix user id, so every
+    /// device of that user follows it.
+    pub fn set_volume(&self, user_id: &str, gain: f32) {
+        let gain = if gain.is_finite() { gain.max(0.0) } else { 1.0 };
+        let mut inner = self.lock();
+        if (gain - 1.0).abs() < f32::EPSILON {
+            inner.volumes.remove(user_id);
+        } else {
+            inner.volumes.insert(user_id.to_owned(), gain);
+        }
+    }
+
+    /// Whether `user_id`'s screen-share audio is heard. It is not until asked for.
+    pub fn set_share_audio_heard(&self, user_id: &str, heard: bool) {
+        let mut inner = self.lock();
+        if heard {
+            inner.share_audio_heard.insert(user_id.to_owned());
+        } else {
+            inner.share_audio_heard.remove(user_id);
+        }
+    }
+
+    /// The gain to play audio `mid` at. A `mid` whose owner is not known yet plays at 1, so
+    /// a voice is never lost to a late participant update; screen-share audio is the
+    /// exception once known, silent until its user's share is watched.
+    #[must_use]
+    pub fn audio_gain(&self, mid: &str) -> f32 {
+        let inner = self.lock();
+        let Some((participant, track)) = inner.mids.get(mid) else {
+            return 1.0;
+        };
+        let Some(identity) = inner.identities.get(participant) else {
+            return 1.0;
+        };
+        let user = user_of(identity);
+        let volume = inner.volumes.get(user).copied().unwrap_or(1.0);
+        match inner.tracks.get(track).map(|known| known.source) {
+            Some(TrackSource::ScreenShareAudio) if !inner.share_audio_heard.contains(user) => 0.0,
+            _ => volume,
         }
     }
 
@@ -142,8 +235,8 @@ impl RemoteVideoRouter {
         let mut inner = self.lock();
         let owner = inner.mids.get(mid).and_then(|(participant, track)| {
             let identity = inner.identities.get(participant)?;
-            let source = *inner.sources.get(track)?;
-            Some((identity.clone(), source))
+            let source = inner.tracks.get(track)?.source;
+            is_video_source(source).then(|| (identity.clone(), source))
         });
         let slot = if let Some(key) = owner {
             Some(inner.slots.entry(key).or_default().clone())
@@ -357,5 +450,114 @@ mod tests {
             })
             .collect();
         assert_eq!(seen, vec![(Some("@a:x:A".to_owned()), 2, 1, true)]);
+    }
+
+    fn mic() -> i32 {
+        i32::from(livekit_protocol::TrackSource::Microphone)
+    }
+
+    fn share_audio() -> i32 {
+        i32::from(livekit_protocol::TrackSource::ScreenShareAudio)
+    }
+
+    fn muted(mut info: ParticipantInfo, track_sid: &str) -> ParticipantInfo {
+        for track in &mut info.tracks {
+            if track.sid == track_sid {
+                track.muted = true;
+            }
+        }
+        info
+    }
+
+    #[test]
+    fn a_users_volume_scales_their_microphone_on_every_device() {
+        let router = RemoteVideoRouter::default();
+        router.note_participant(&participant("PA_a", "@a:x:A", &[("TR_a", mic())]));
+        router.note_participant(&participant("PA_b", "@a:x:B", &[("TR_b", mic())]));
+        router.note_participant(&participant("PA_c", "@c:x:C", &[("TR_c", mic())]));
+        router.note_mid("0", Some("PA_a|TR_a"));
+        router.note_mid("1", Some("PA_b|TR_b"));
+        router.note_mid("2", Some("PA_c|TR_c"));
+
+        router.set_volume("@a:x", 1.5);
+
+        assert!((router.audio_gain("0") - 1.5).abs() < f32::EPSILON);
+        assert!((router.audio_gain("1") - 1.5).abs() < f32::EPSILON);
+        assert!((router.audio_gain("2") - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn audio_of_an_unknown_owner_plays_at_full_volume() {
+        let router = RemoteVideoRouter::default();
+        router.set_volume("@a:x", 0.0);
+        router.note_mid("0", Some("PA_a|TR_a"));
+
+        assert!((router.audio_gain("0") - 1.0).abs() < f32::EPSILON);
+        assert!((router.audio_gain("9") - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn share_audio_is_silent_until_its_share_is_watched() {
+        let router = RemoteVideoRouter::default();
+        router.note_participant(&participant(
+            "PA_a",
+            "@a:x:A",
+            &[("TR_s", screen()), ("TR_sa", share_audio())],
+        ));
+        router.note_mid("0", Some("PA_a|TR_sa"));
+        assert!(router.audio_gain("0").abs() < f32::EPSILON);
+
+        router.set_share_audio_heard("@a:x", true);
+        router.set_volume("@a:x", 0.5);
+        assert!((router.audio_gain("0") - 0.5).abs() < f32::EPSILON);
+
+        router.set_share_audio_heard("@a:x", false);
+        assert!(router.audio_gain("0").abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_volume_that_is_not_a_number_resets_to_full() {
+        let router = RemoteVideoRouter::default();
+        router.note_participant(&participant("PA_a", "@a:x:A", &[("TR_a", mic())]));
+        router.note_mid("0", Some("PA_a|TR_a"));
+
+        router.set_volume("@a:x", f32::NAN);
+        assert!((router.audio_gain("0") - 1.0).abs() < f32::EPSILON);
+        router.set_volume("@a:x", -2.0);
+        assert!(router.audio_gain("0").abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn sharers_are_participants_with_an_unmuted_screen_track() {
+        let router = RemoteVideoRouter::default();
+        let a = participant(
+            "PA_a",
+            "@a:x:A",
+            &[("TR_ac", camera()), ("TR_as", screen())],
+        );
+        router.note_participant(&a);
+        router.note_participant(&participant("PA_b", "@b:x:B", &[("TR_bc", camera())]));
+        assert_eq!(router.screen_sharers(), vec!["@a:x:A".to_owned()]);
+
+        router.note_participant(&muted(a.clone(), "TR_as"));
+        assert!(router.screen_sharers().is_empty());
+
+        router.note_participant(&a);
+        assert_eq!(router.screen_sharers(), vec!["@a:x:A".to_owned()]);
+        router.note_participant(&participant("PA_a", "@a:x:A", &[("TR_ac", camera())]));
+        assert!(router.screen_sharers().is_empty());
+
+        router.note_participant(&a);
+        router.forget_participant(&a);
+        assert!(router.screen_sharers().is_empty());
+    }
+
+    #[test]
+    fn audio_frames_never_reach_a_video_slot() {
+        let router = RemoteVideoRouter::default();
+        router.note_participant(&participant("PA_a", "@a:x:A", &[("TR_a", mic())]));
+        router.note_mid("0", Some("PA_a|TR_a"));
+
+        assert!(!router.route("0", frame(1)));
     }
 }

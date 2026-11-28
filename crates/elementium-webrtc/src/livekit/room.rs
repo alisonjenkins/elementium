@@ -1439,8 +1439,21 @@ async fn signal_processing_loop(
     );
 }
 
-/// Decode one inbound subscriber Opus packet and play it. Returns the updated
-/// decoded-frame counter.
+/// Scale `samples` by `gain`. A gain of 1 leaves them alone.
+fn apply_gain(samples: &mut [f32], gain: f32) {
+    if (gain - 1.0).abs() < f32::EPSILON {
+        return;
+    }
+    for sample in samples {
+        *sample *= gain;
+    }
+}
+
+/// Decode one inbound subscriber Opus packet and play it at `gain` times its level. Returns
+/// the updated decoded-frame counter.
+///
+/// A packet at gain 0 is still decoded, so the track's decoder state stays in step and it
+/// resumes cleanly when the gain comes back up.
 ///
 /// `contiguous` (str0m's gap signal) is intentionally not acted on here -- see the
 /// disabled-concealment comment in `audio_pipeline::start_playback` for why: a test
@@ -1453,6 +1466,7 @@ fn decode_and_play_subscriber_audio(
     opus_data: &elementium_types::PlaintextMedia,
     opus_decoders: &mut HashMap<String, elementium_codec::OpusDecoder>,
     player: Option<&elementium_media::audio_playback::AudioSink>,
+    gain: f32,
     mut decoded_audio_count: u64,
 ) -> u64 {
     // Opus decoder creation with fixed, known-valid parameters (48kHz, stereo) cannot
@@ -1467,7 +1481,7 @@ fn decode_and_play_subscriber_audio(
     };
 
     match decoder.decode(opus_data, 960) {
-        Ok(frame) => {
+        Ok(mut frame) => {
             decoded_audio_count = decoded_audio_count.saturating_add(1);
             // Per-frame, at TRACE so it costs nothing in production. The INFO line below
             // is throttled to every 100th frame, which is fine for eyeballing a live log
@@ -1499,6 +1513,7 @@ fn decode_and_play_subscriber_audio(
                 // Keyed by `mid` so the mixer plays this track's consecutive frames
                 // sequentially while summing it with other participants' tracks sharing
                 // the same output stream -- see `AudioSink::play`.
+                apply_gain(&mut frame.data, gain);
                 p.play(mid, frame);
             }
         }
@@ -1667,6 +1682,7 @@ fn process_transport_events(
                     &opus_data,
                     &mut opus_decoders,
                     player.as_ref(),
+                    video_router.audio_gain(&mid),
                     decoded_audio_count,
                 );
                 video_router.count_inbound(&mid, false, decoded_audio_count > before);
@@ -2028,5 +2044,33 @@ mod video_size_tests {
         assert_eq!((update.width, update.height), (2560, 1440));
         announcer.announce(key, 2560, 1440).expect("send");
         assert!(next_update(&mut rx).is_none());
+    }
+}
+
+#[cfg(test)]
+// The gains and samples are powers of two, so the products are exact.
+#[allow(clippy::float_cmp)]
+mod gain_tests {
+    use super::apply_gain;
+
+    #[test]
+    fn gain_scales_every_sample() {
+        let mut samples = [0.5, -0.25, 0.0];
+        apply_gain(&mut samples, 2.0);
+        assert_eq!(samples, [1.0, -0.5, 0.0]);
+    }
+
+    #[test]
+    fn unit_gain_leaves_samples_exact() {
+        let mut samples = [0.123_456_79, -0.987_654_3];
+        apply_gain(&mut samples, 1.0);
+        assert_eq!(samples, [0.123_456_79, -0.987_654_3]);
+    }
+
+    #[test]
+    fn zero_gain_silences() {
+        let mut samples = [0.5, -0.5];
+        apply_gain(&mut samples, 0.0);
+        assert_eq!(samples, [0.0, 0.0]);
     }
 }

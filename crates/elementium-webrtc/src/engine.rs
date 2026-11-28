@@ -1419,6 +1419,22 @@ impl platform::MediaSession for LiveKitMediaSession {
         )
     }
 
+    fn screen_sharers(&self) -> Vec<platform::ParticipantId> {
+        self.video
+            .screen_sharers()
+            .iter()
+            .map(|identity| participant_of(identity))
+            .collect()
+    }
+
+    fn set_volume(&self, user_id: &str, gain: f32) {
+        self.video.set_volume(user_id, gain);
+    }
+
+    fn set_share_audio_heard(&self, user_id: &str, heard: bool) {
+        self.video.set_share_audio_heard(user_id, heard);
+    }
+
     fn stats(&self) -> platform::TransportStats {
         // Inbound counts come from the subscriber loop; outbound ones from the app's
         // media pipeline. Fields nobody measures stay `None` or zero rather than guessed.
