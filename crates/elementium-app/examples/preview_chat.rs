@@ -7,8 +7,10 @@
 //! watched and one whose watched share plays quieter, for the call view's look. With
 //! `PREVIEW_CREATE_ROOM=1` it opens the create-room dialog with a name typed in. With
 //! `PREVIEW_THREAD=1` it opens the room's thread. With `PREVIEW_REPLY=1` it starts a reply
-//! to one message, so the composer shows its "Replying to" pill. With `PREVIEW_CALL=1 PREVIEW_SHARE=1` the
-//! call also carries our own share of a tab's audio, followed.
+//! to one message, so the composer shows its "Replying to" pill. With `PREVIEW_EDIT=1` it starts
+//! editing one message, so the composer holds its text under an "Editing" pill. With
+//! `PREVIEW_CALL=1 PREVIEW_SHARE=1` the call also carries our own share of a tab's audio,
+//! followed.
 
 use std::sync::Arc;
 
@@ -26,6 +28,7 @@ use elementium_app::client_bridge::{
 use elementium_app::client_port::{FakePort, Password, PasswordSignIn};
 use elementium_app::share::indicator::{AudioIndicator, ShareIndicator, VideoIndicator};
 use elementium_app::ui::create_room::{CreateRoomField, OpenCreateRoomRequested};
+use elementium_app::ui::edit::EditRequested;
 use elementium_app::ui::focus::OpenPanels;
 use elementium_app::ui::reply::ReplyRequested;
 use elementium_app::ui::room_list::RoomSelection;
@@ -109,6 +112,10 @@ const REPLIED_TO: u64 = 4;
 /// The message that carries reactions, one of them this account's.
 const REACTED: u64 = 4;
 
+/// A message shown as edited, and the one `PREVIEW_EDIT` starts editing.
+const EDITED: u64 = 6;
+const BEING_EDITED: u64 = 2;
+
 fn reactions() -> Vec<Reaction> {
     [("🎉", 3, true), ("👍", 2, false), ("😂", 1, false)]
         .into_iter()
@@ -186,6 +193,7 @@ fn conversation() -> Vec<TimelineItem> {
             if index == REACTED {
                 event.reactions = reactions();
             }
+            event.edited = index == EDITED;
         }
         item
     });
@@ -317,6 +325,27 @@ fn start_a_reply(
         return;
     }
     requests.write(ReplyRequested { event_id });
+    *asked = true;
+}
+
+/// Starts editing a message once it is on screen.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn start_an_edit(
+    view: Res<TimelineView>,
+    mut asked: Local<bool>,
+    mut requests: MessageWriter<EditRequested>,
+) {
+    let event_id = format!("$preview{BEING_EDITED}");
+    if *asked
+        || !view
+            .rows
+            .iter()
+            .any(|row| row.event_id.as_ref() == Some(&event_id))
+    {
+        return;
+    }
+    requests.write(EditRequested { event_id });
     *asked = true;
 }
 
@@ -490,6 +519,9 @@ fn main() -> AppExit {
     }
     if std::env::var_os("PREVIEW_REPLY").is_some() {
         app.add_systems(Update, start_a_reply.after(open_first_room));
+    }
+    if std::env::var_os("PREVIEW_EDIT").is_some() {
+        app.add_systems(Update, start_an_edit.after(open_first_room));
     }
     if std::env::var_os("PREVIEW_THREAD").is_some() {
         app.add_systems(Update, open_the_thread.after(open_first_room));
