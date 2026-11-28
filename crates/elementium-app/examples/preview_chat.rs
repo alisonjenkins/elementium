@@ -12,7 +12,8 @@
 //! `PREVIEW_DELETE=1` it asks to delete one message, so the delete card shows. With
 //! `PREVIEW_EMOJI=1` it opens the emoji picker on one message. With
 //! `PREVIEW_MEDIA=1` the room ends with a picture and a file; adding `PREVIEW_SAVE=1` saves the
-//! file to Downloads, so the composer shows the saved notice. With
+//! file to Downloads, so the composer shows the saved notice. With `PREVIEW_ATTACH=1` it sends
+//! a picture as if picked in the file chooser. With
 //! `PREVIEW_CALL=1 PREVIEW_SHARE=1` the call also carries our own share of a tab's audio,
 //! followed. With `PREVIEW_MANY_ROOMS=1` the space holds more rooms than its list can show.
 //! `PREVIEW_WINDOW=1920x1080` sizes the window, for screenshots.
@@ -28,7 +29,7 @@ use elementium_app::call::state::CallState;
 use elementium_app::call::tiles::{TileRoster, TileTrack};
 use elementium_app::client_bridge::{
     AuthState, ClientHandle, OpenRoomRequested, OpenThreadRequested, RoomOpenState, RoomsState,
-    SignInRequested,
+    SendFileRequested, SignInRequested,
 };
 use elementium_app::client_port::{FakePort, Password, PasswordSignIn};
 use elementium_app::share::indicator::{AudioIndicator, ShareIndicator, VideoIndicator};
@@ -592,6 +593,32 @@ fn save_the_file(
     *asked = true;
 }
 
+/// Where the fake client keeps the picture `PREVIEW_ATTACH` sends.
+const ATTACHED_PICTURE: &str = "mxc://fake.local/sent-gradient.png";
+
+/// Sends a picture to the room once its timeline is on screen, as the file chooser would.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn attach_a_picture(
+    room: Res<RoomOpenState>,
+    view: Res<TimelineView>,
+    mut sent: Local<bool>,
+    mut requests: MessageWriter<SendFileRequested>,
+) {
+    let RoomOpenState::Open(room) = &*room else {
+        return;
+    };
+    if *sent || view.rows.is_empty() {
+        return;
+    }
+    requests.write(SendFileRequested {
+        room_id: room.room_id.clone(),
+        filename: "gradient.png".to_owned(),
+        bytes: picture_bytes(),
+    });
+    *sent = true;
+}
+
 /// Opens the room's thread once the room is open.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
@@ -755,6 +782,7 @@ fn main() -> AppExit {
             for (mxc, colour) in AVATARS {
                 client.set_media(mxc, avatar_bytes(colour));
             }
+            client.set_media(ATTACHED_PICTURE, picture_bytes());
             client
         }))),
         logging.diagnostics(),
@@ -782,6 +810,9 @@ fn main() -> AppExit {
     }
     if std::env::var_os("PREVIEW_SAVE").is_some() {
         app.add_systems(Update, save_the_file.after(open_first_room));
+    }
+    if std::env::var_os("PREVIEW_ATTACH").is_some() {
+        app.add_systems(Update, attach_a_picture.after(open_first_room));
     }
     if std::env::var_os("PREVIEW_THREAD").is_some() {
         app.add_systems(Update, open_the_thread.after(open_first_room));
