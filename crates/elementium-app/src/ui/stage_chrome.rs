@@ -1,0 +1,498 @@
+//! Tile chrome: what each call tile wears over its picture. That is a small pill bottom left with
+//! the person's name, and an edge that lights up while they speak.
+//!
+//! Every stage cell gets one, video or avatar, drawn on one texture-backed quad over the whole
+//! stage a hair in front of the video quads. Only the pill and the edge are drawn; the rest of
+//! the image is clear, so the picture shows through untouched.
+
+use std::collections::HashMap;
+use std::hash::BuildHasher;
+
+use bevy::prelude::*;
+use bevy::text::FontWeight;
+use bevy::ui::UiTargetCamera;
+use elementium_platform::call_media::{TrackId, TrackKind};
+
+use crate::call::CallStatus;
+use crate::call::controls::ControlsStatus;
+use crate::call::members::{CallMembers, Speaking};
+use crate::call::stage::{StageSlot, StageSlots, cell_in_pixels, cells, fit};
+use crate::call::tiles::VideoTile;
+use crate::client_bridge::RoomsState;
+use crate::ui::call_bar::view_model;
+use crate::ui::fit::PlacedChat;
+use crate::ui::layout;
+use crate::ui::panel::{Panel, PanelLook, PanelQuad, ensure_scene_camera, spawn_panel_with};
+use crate::ui::stage_avatars::{AVATAR_CARD_RADIUS, TILE_ASPECT};
+use crate::ui::style::{ACCENT, LINE_2, LIVE, TEXT_3, text_font};
+
+/// How far in front of the video quads the chrome sits, in world units: enough to win the
+/// depth test, too little to see.
+const BEFORE_VIDEO: f32 = 0.001;
+/// A video quad has square corners, so its edge does too, near enough.
+const VIDEO_RADIUS: f32 = 4.0;
+// The stage image is drawn at about half its pixel size in the current call layout, so these
+// are about twice what they look.
+const PILL_HEIGHT: f32 = 46.0;
+const PILL_INSET: f32 = 18.0;
+const PILL_FONT: f32 = 24.0;
+const PILL_DOT: f32 = 11.0;
+const SPEAKING_EDGE: f32 = 4.0;
+/// The glow round a speaker's tile: rings outside the edge, each wider and fainter. A box
+/// shadow would also fill under the tile and tint the picture.
+const GLOW_RINGS: [(f32, f32); 3] = [(5.0, 0.40), (10.0, 0.18), (16.0, 0.07)];
+
+/// What one tile shows: whose it is, the pill's words, and where it is on the stage image.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TileChrome {
+    /// The user whose speaking lights the edge.
+    pub user: String,
+    pub label: String,
+    /// In the stage image's pixels, from the top left.
+    pub rect: Rect,
+    /// Avatar cards are rounder than videos.
+    pub avatar: bool,
+}
+
+/// A video tile as the chrome needs it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShownVideo {
+    pub track_id: TrackId,
+    pub user: String,
+    pub kind: TrackKind,
+    /// Width over height of its picture.
+    pub aspect: f32,
+}
+
+/// The name a pill shows for `user`: their name in the room when known, else their id's local
+/// part.
+#[must_use]
+pub fn display_name<S: BuildHasher>(user: &str, names: &HashMap<String, String, S>) -> String {
+    names.get(user).cloned().unwrap_or_else(|| {
+        let id = user.trim_start_matches('@');
+        id.split_once(':').map_or(id, |(local, _)| local).to_owned()
+    })
+}
+
+/// The chrome for every stage cell: each video at the shape of its picture, each avatar at
+/// [`TILE_ASPECT`], as the stage and the avatar cards place them.
+#[must_use]
+pub fn tile_chrome<S: BuildHasher>(
+    slots: &StageSlots,
+    videos: &[ShownVideo],
+    names: &HashMap<String, String, S>,
+) -> Vec<TileChrome> {
+    let stage = layout::STAGE;
+    let grid = cells(slots.0.len(), stage.world);
+    slots
+        .0
+        .iter()
+        .zip(&grid)
+        .filter_map(|(slot, cell)| {
+            let (user, label, aspect, avatar) = match slot {
+                StageSlot::Video(track_id) => {
+                    let video = videos.iter().find(|video| &video.track_id == track_id)?;
+                    let name = display_name(&video.user, names);
+                    let label = if video.kind == TrackKind::Screen {
+                        format!("{name} \u{b7} screen")
+                    } else {
+                        name
+                    };
+                    (video.user.clone(), label, video.aspect, false)
+                }
+                StageSlot::Avatar(user) => {
+                    (user.clone(), display_name(user, names), TILE_ASPECT, true)
+                }
+            };
+            let tile = Rect::from_center_size(cell.center(), fit(aspect, cell.size()));
+            Some(TileChrome {
+                user,
+                label,
+                rect: cell_in_pixels(tile, stage.world, stage.pixels),
+                avatar,
+            })
+        })
+        .collect()
+}
+
+/// Every call member's name in the room, from the room list's view of each room's call.
+#[must_use]
+pub fn call_names(rooms: &RoomsState) -> HashMap<String, String> {
+    rooms
+        .rooms
+        .iter()
+        .flat_map(|room| &room.call)
+        .filter_map(|member| {
+            member
+                .display_name
+                .clone()
+                .map(|name| (member.user_id.clone(), name))
+        })
+        .collect()
+}
+
+#[derive(Component)]
+struct ChromeQuad;
+
+type ChromeQuadPlace = (&'static mut Transform, &'static mut Visibility);
+
+/// The node the chrome is rebuilt into.
+#[derive(Component)]
+struct ChromeRoot;
+
+/// One tile's edge, for the user whose speaking lights it.
+#[derive(Component)]
+struct TileEdge(String);
+
+/// One ring of a tile's glow, shown while its user speaks.
+#[derive(Component)]
+struct GlowRing(String);
+
+/// The dot in a tile's pill, lit while its user speaks.
+#[derive(Component)]
+struct PillDot(String);
+
+/// The tile chrome's view. Needs the render plugins.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct StageChromeViewPlugin;
+
+impl Plugin for StageChromeViewPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<StageSlots>()
+            .init_resource::<Speaking>()
+            .init_resource::<PlacedChat>()
+            .init_resource::<CallMembers>()
+            .add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
+            .add_systems(
+                Update,
+                (
+                    rebuild_chrome,
+                    light_speakers.after(rebuild_chrome),
+                    place_and_show,
+                ),
+            );
+    }
+}
+
+fn spawn_view(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let Panel { ui_camera, quad } = spawn_panel_with(
+        &mut commands,
+        &mut images,
+        &mut meshes,
+        &mut materials,
+        layout::STAGE,
+        8,
+        PanelLook::Glass,
+    );
+    commands
+        .entity(quad)
+        .insert((ChromeQuad, Visibility::Hidden));
+    commands.spawn((
+        Node {
+            width: percent(100),
+            height: percent(100),
+            ..default()
+        },
+        ChromeRoot,
+        UiTargetCamera(ui_camera),
+    ));
+}
+
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+fn spawn_tile(root: &mut ChildSpawnerCommands, chrome: &TileChrome) {
+    let size = chrome.rect.size();
+    let radius = if chrome.avatar {
+        AVATAR_CARD_RADIUS
+    } else {
+        VIDEO_RADIUS
+    };
+    root.spawn((
+        TileEdge(chrome.user.clone()),
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(chrome.rect.min.x),
+            top: px(chrome.rect.min.y),
+            width: px(size.x),
+            height: px(size.y),
+            border: px(1).all(),
+            border_radius: BorderRadius::all(px(radius)),
+            ..default()
+        },
+        BorderColor::all(LINE_2),
+    ))
+    .with_children(|tile| {
+        let mut inner = 0.0;
+        for (outset, alpha) in GLOW_RINGS {
+            tile.spawn((
+                GlowRing(chrome.user.clone()),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(-outset),
+                    right: px(-outset),
+                    top: px(-outset),
+                    bottom: px(-outset),
+                    border: px(outset - inner).all(),
+                    border_radius: BorderRadius::all(px(radius + outset)),
+                    ..default()
+                },
+                BorderColor::all(ACCENT.with_alpha(alpha)),
+                Visibility::Hidden,
+            ));
+            inner = outset;
+        }
+        tile.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(PILL_INSET),
+                bottom: px(PILL_INSET),
+                height: px(PILL_HEIGHT),
+                max_width: px(2.0f32.mul_add(-PILL_INSET, size.x).max(0.0)),
+                padding: UiRect::horizontal(px(16)),
+                column_gap: px(11),
+                align_items: AlignItems::Center,
+                border_radius: BorderRadius::all(px(PILL_HEIGHT / 2.0)),
+                overflow: Overflow::clip(),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.02, 0.03, 0.06, 0.55)),
+        ))
+        .with_children(|pill| {
+            pill.spawn((
+                PillDot(chrome.user.clone()),
+                Node {
+                    width: px(PILL_DOT),
+                    height: px(PILL_DOT),
+                    flex_shrink: 0.0,
+                    border_radius: BorderRadius::all(percent(50)),
+                    ..default()
+                },
+                BackgroundColor(TEXT_3),
+            ));
+            pill.spawn((
+                Text::new(chrome.label.clone()),
+                text_font(PILL_FONT, FontWeight::SEMIBOLD),
+                TextColor(Color::WHITE),
+                TextLayout::no_wrap(),
+            ));
+        });
+    });
+}
+
+/// Rebuilds the chrome when the cells, the pictures' shapes or the names change.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn rebuild_chrome(
+    mut commands: Commands,
+    slots: Res<StageSlots>,
+    members: Res<CallMembers>,
+    rooms: Res<RoomsState>,
+    (images, tiles): (Res<Assets<Image>>, Query<&VideoTile>),
+    root: Single<Entity, With<ChromeRoot>>,
+    mut shown: Local<Vec<TileChrome>>,
+) {
+    let own = members.own.as_ref().map(|own| own.user_id.clone());
+    let videos: Vec<ShownVideo> = tiles
+        .iter()
+        .filter_map(|tile| {
+            let user = tile
+                .participant
+                .as_ref()
+                .map(|who| who.user_id.clone())
+                .or_else(|| own.clone())?;
+            let aspect = images
+                .get(&tile.image)
+                .map(Image::size_f32)
+                .filter(|size| size.x > 0.0 && size.y > 0.0)
+                .map_or(1.0, |size| size.x / size.y);
+            Some(ShownVideo {
+                track_id: tile.track_id.clone(),
+                user,
+                kind: tile.kind,
+                aspect,
+            })
+        })
+        .collect();
+    let wanted = tile_chrome(&slots, &videos, &call_names(&rooms));
+    if *shown == wanted {
+        return;
+    }
+    tracing::debug!(tiles = wanted.len(), "tile chrome rebuilt");
+    commands.entity(*root).despawn_children();
+    commands.entity(*root).with_children(|root| {
+        for chrome in &wanted {
+            spawn_tile(root, chrome);
+        }
+    });
+    *shown = wanted;
+}
+
+/// Lights the edge and the pill dot of whoever is speaking. Runs on a speaker change, and on
+/// chrome just rebuilt, which starts unlit.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn light_speakers(
+    speaking: Res<Speaking>,
+    added: Query<(), Added<TileEdge>>,
+    mut edges: Query<(&TileEdge, &mut Node, &mut BorderColor)>,
+    mut rings: Query<(&GlowRing, &mut Visibility)>,
+    mut dots: Query<(&PillDot, &mut BackgroundColor)>,
+) {
+    if !speaking.is_changed() && added.is_empty() {
+        return;
+    }
+    for (TileEdge(user), mut node, mut border) in &mut edges {
+        let (width, colour) = if speaking.user_is_speaking(user) {
+            (SPEAKING_EDGE, ACCENT)
+        } else {
+            (1.0, LINE_2)
+        };
+        if node.border != px(width).all() {
+            node.border = px(width).all();
+        }
+        border.set_if_neq(BorderColor::all(colour));
+    }
+    for (GlowRing(user), mut visibility) in &mut rings {
+        visibility.set_if_neq(if speaking.user_is_speaking(user) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+    for (PillDot(user), mut dot) in &mut dots {
+        let colour = if speaking.user_is_speaking(user) {
+            LIVE
+        } else {
+            TEXT_3
+        };
+        dot.set_if_neq(BackgroundColor(colour));
+    }
+}
+
+/// Keeps the quad on the stage as the chat is fitted, and shows it only in a call.
+// Bevy systems take their parameters by value.
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+fn place_and_show(
+    call: Res<CallStatus>,
+    controls: Res<ControlsStatus>,
+    slots: Res<StageSlots>,
+    placed: Res<PlacedChat>,
+    mut quads: Query<ChromeQuadPlace, (With<ChromeQuad>, With<PanelQuad>)>,
+) {
+    let chat = placed.0;
+    let mut wanted = layout::fitted(&chat.stage, chat.scale);
+    wanted.translation.z += BEFORE_VIDEO;
+    let shown = if view_model(&call, &controls).is_some() && !slots.0.is_empty() {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for (mut transform, mut visibility) in &mut quads {
+        if *transform != wanted {
+            *transform = wanted;
+        }
+        if *visibility != shown {
+            *visibility = shown;
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing, reason = "tests index lists they just built")]
+mod tests {
+    use elementium_client::{CallMember, Membership, RoomKind, RoomSummary, UnreadCounts};
+
+    use super::*;
+
+    fn video(id: &str, user: &str, kind: TrackKind, aspect: f32) -> ShownVideo {
+        ShownVideo {
+            track_id: TrackId(id.to_owned()),
+            user: user.to_owned(),
+            kind,
+            aspect,
+        }
+    }
+
+    #[test]
+    fn a_pill_names_the_person_or_falls_back_to_their_handle() {
+        let names = HashMap::from([("@ada:x".to_owned(), "Ada".to_owned())]);
+        assert_eq!(display_name("@ada:x", &names), "Ada");
+        assert_eq!(display_name("@grace:x", &names), "grace");
+    }
+
+    #[test]
+    fn every_cell_gets_chrome_and_a_screen_says_so() {
+        let slots = StageSlots(vec![
+            StageSlot::Video(TrackId("cam".to_owned())),
+            StageSlot::Video(TrackId("screen".to_owned())),
+            StageSlot::Avatar("@b:x".to_owned()),
+        ]);
+        let videos = [
+            video("cam", "@a:x", TrackKind::Camera, 16.0 / 9.0),
+            video("screen", "@a:x", TrackKind::Screen, 4.0 / 3.0),
+        ];
+        let chrome = tile_chrome(&slots, &videos, &HashMap::new());
+        let labels: Vec<&str> = chrome.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["a", "a \u{b7} screen", "b"]);
+        assert_eq!(
+            chrome.iter().map(|c| c.avatar).collect::<Vec<_>>(),
+            [false, false, true]
+        );
+        let screen = chrome[1].rect.size();
+        assert!((screen.x / screen.y - 4.0 / 3.0).abs() < 1e-2, "{screen:?}");
+        for (i, a) in chrome.iter().enumerate() {
+            for b in &chrome[i + 1..] {
+                let shared = a.rect.intersect(b.rect);
+                assert!(shared.is_empty() || shared.size().min_element() < 1e-3);
+            }
+        }
+    }
+
+    #[test]
+    fn a_video_with_no_tile_yet_gets_no_chrome() {
+        let slots = StageSlots(vec![StageSlot::Video(TrackId("cam".to_owned()))]);
+        assert!(tile_chrome(&slots, &[], &HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn names_come_from_the_rooms_calls() {
+        let rooms = RoomsState {
+            rooms: vec![RoomSummary {
+                avatar: None,
+                call: vec![
+                    CallMember {
+                        user_id: "@ada:x".to_owned(),
+                        display_name: Some("Ada".to_owned()),
+                        avatar: None,
+                    },
+                    CallMember {
+                        user_id: "@anon:x".to_owned(),
+                        display_name: None,
+                        avatar: None,
+                    },
+                ],
+                room_id: "!r:x".to_owned(),
+                display_name: "Room".to_owned(),
+                encrypted: false,
+                unread: UnreadCounts::default(),
+                membership: Membership::Joined,
+                kind: RoomKind::Room,
+            }],
+            ..RoomsState::default()
+        };
+        let names = call_names(&rooms);
+        assert_eq!(names.get("@ada:x").map(String::as_str), Some("Ada"));
+        assert!(!names.contains_key("@anon:x"));
+    }
+}

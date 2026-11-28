@@ -2,33 +2,37 @@
 //! cell [`StageSlots`] gives them, the same shape as a video tile beside it.
 //!
 //! The cards are drawn on one texture-backed quad over the whole stage, a hair behind the video
-//! quads so the clear parts of the image never cover a video.
+//! quads so the clear parts of the image never cover a video. A card shows the person's picture
+//! or initial; their name pill and speaking edge are the tile chrome's
+//! ([`super::stage_chrome`]), as on a video tile.
+
+use std::collections::HashMap;
 
 use bevy::prelude::*;
 use bevy::ui::UiTargetCamera;
+use elementium_client::Media;
 
 use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
-use crate::call::members::Speaking;
 use crate::call::stage::{StageSlots, cell_in_pixels, cells, fit};
+use crate::client_bridge::RoomsState;
+use crate::ui::avatars::picture_layer;
 use crate::ui::call_bar::view_model;
 use crate::ui::fit::PlacedChat;
 use crate::ui::layout;
 use crate::ui::panel::{Panel, PanelLook, PanelQuad, ensure_scene_camera, spawn_panel_with};
-use crate::ui::style::{
-    CARD_BACKGROUND, EDGE_COLOR, SELECTED_GLOW, avatar_color, initial, rounded,
-};
+use crate::ui::stage_chrome::display_name;
+use crate::ui::style::{CARD_BACKGROUND, avatar_color, initial, rounded};
 
 /// A video's usual shape, so an avatar card matches the camera tiles around it.
-const TILE_ASPECT: f32 = 16.0 / 9.0;
+pub const TILE_ASPECT: f32 = 16.0 / 9.0;
 /// How far behind the video quads the cards sit, in world units: enough to win the depth
 /// test, too little to see.
 const BEHIND_VIDEO: f32 = 0.001;
-const CARD_RADIUS: f32 = 18.0;
+/// The cards' corner radius; the tile chrome's edge follows it.
+pub const AVATAR_CARD_RADIUS: f32 = 14.0;
 /// The avatar circle's diameter as a share of the card's shorter side.
 const AVATAR_SHARE: f32 = 0.42;
-const NAME_FONT: f32 = 22.0;
-const SPEAKING_GLOW_BLUR: f32 = 18.0;
 
 /// One avatar card's place on the stage's image.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,10 +69,6 @@ type AvatarQuadPlace = (&'static mut Transform, &'static mut Visibility);
 #[derive(Component)]
 struct AvatarCards;
 
-/// A card, for the user it shows.
-#[derive(Component)]
-struct AvatarTile(String);
-
 /// The avatar tiles' view. Needs the render plugins.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct StageAvatarsViewPlugin;
@@ -76,13 +76,10 @@ pub struct StageAvatarsViewPlugin;
 impl Plugin for StageAvatarsViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<StageSlots>()
-            .init_resource::<Speaking>()
+            .init_resource::<RoomsState>()
             .init_resource::<PlacedChat>()
             .add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
-            .add_systems(
-                Update,
-                (show_cards, glow_speakers.after(show_cards), place_and_show),
-            );
+            .add_systems(Update, (show_cards, place_and_show));
     }
 }
 
@@ -127,12 +124,10 @@ fn spawn_view(
     clippy::arithmetic_side_effects,
     reason = "f32 geometry has no overflow to guard"
 )]
-fn card(card: &AvatarCard) -> impl Bundle {
+fn card(card: &AvatarCard, picture: Option<&Media>) -> impl Bundle {
     let size = card.rect.size();
     let circle = size.min_element() * AVATAR_SHARE;
     (
-        AvatarTile(card.user.clone()),
-        BoxShadow::default(),
         rounded(
             Node {
                 position_type: PositionType::Absolute,
@@ -147,24 +142,27 @@ fn card(card: &AvatarCard) -> impl Bundle {
                 overflow: Overflow::clip(),
                 ..default()
             },
-            CARD_RADIUS,
+            AVATAR_CARD_RADIUS,
         ),
         BackgroundColor(CARD_BACKGROUND),
-        children![
-            (
-                Node {
-                    width: px(circle),
-                    height: px(circle),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    border_radius: BorderRadius::all(percent(50)),
-                    ..default()
-                },
-                BackgroundColor(avatar_color(&card.user)),
-                children![(Text::new(initial(&card.user)), font(circle * 0.45))],
-            ),
-            (Text::new(card.user.clone()), font(NAME_FONT)),
-        ],
+        children![(
+            Node {
+                width: px(circle),
+                height: px(circle),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                border_radius: BorderRadius::all(percent(50)),
+                ..default()
+            },
+            BackgroundColor(avatar_color(&card.user)),
+            children![
+                (
+                    Text::new(initial(&display_name(&card.user, &HashMap::new()))),
+                    font(circle * 0.45)
+                ),
+                picture_layer(picture, BorderRadius::all(percent(50))),
+            ],
+        ),],
     )
 }
 
@@ -173,51 +171,26 @@ fn card(card: &AvatarCard) -> impl Bundle {
 fn show_cards(
     mut commands: Commands,
     slots: Res<StageSlots>,
+    rooms: Res<RoomsState>,
     root: Single<Entity, With<AvatarCards>>,
 ) {
-    if !slots.is_changed() {
+    if !slots.is_changed() && !rooms.is_changed() {
         return;
     }
+    let pictures: HashMap<&str, &Media> = rooms
+        .rooms
+        .iter()
+        .flat_map(|room| &room.call)
+        .filter_map(|member| Some((member.user_id.as_str(), member.avatar.as_ref()?)))
+        .collect();
     let cards = avatar_cards(&slots);
     tracing::debug!(count = cards.len(), "avatar tiles rebuilt");
     commands.entity(*root).despawn_children();
     commands.entity(*root).with_children(|root| {
         for shown in &cards {
-            root.spawn(card(shown));
+            root.spawn(card(shown, pictures.get(shown.user.as_str()).copied()));
         }
     });
-}
-
-/// Rings a speaking person's card as their chip is ringed. Runs on a speaker change, and on
-/// cards just rebuilt, which start unlit.
-// Bevy systems take their parameters by value.
-#[allow(clippy::needless_pass_by_value)]
-fn glow_speakers(
-    speaking: Res<Speaking>,
-    added: Query<(), Added<AvatarTile>>,
-    mut cards: Query<(&AvatarTile, &mut BorderColor, &mut BoxShadow)>,
-) {
-    if !speaking.is_changed() && added.is_empty() {
-        return;
-    }
-    for (AvatarTile(user), mut border, mut shadow) in &mut cards {
-        let (ring, glow) = if speaking.user_is_speaking(user) {
-            (
-                SELECTED_GLOW,
-                BoxShadow::new(
-                    SELECTED_GLOW.with_alpha(0.35),
-                    px(0),
-                    px(0),
-                    px(0),
-                    px(SPEAKING_GLOW_BLUR),
-                ),
-            )
-        } else {
-            (EDGE_COLOR, BoxShadow::default())
-        };
-        border.set_if_neq(BorderColor::all(ring));
-        shadow.set_if_neq(glow);
-    }
 }
 
 /// Keeps the quad on the stage as the chat is fitted, and shows it only in a call that has

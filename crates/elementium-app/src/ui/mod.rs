@@ -31,6 +31,7 @@ pub mod save_diagnostics;
 pub mod sign_in;
 pub mod sign_out;
 pub mod stage_avatars;
+pub mod stage_chrome;
 pub mod start_dm;
 pub mod startup_error;
 pub mod style;
@@ -68,6 +69,7 @@ use room_switcher::{RoomSwitcherPlugin, RoomSwitcherViewPlugin};
 use sign_in::{SignInPlugin, SignInViewPlugin};
 use sign_out::{SignOutPlugin, SignOutViewPlugin};
 use stage_avatars::StageAvatarsViewPlugin;
+use stage_chrome::StageChromeViewPlugin;
 use start_dm::{StartDmPlugin, StartDmViewPlugin};
 use sync_banner::{SyncBannerPlugin, SyncBannerViewPlugin};
 use timeline::{TimelineLogicPlugin, TimelineViewPlugin};
@@ -146,7 +148,7 @@ impl Plugin for ChatViewPlugin {
             ),
             CallBarViewPlugin,
             ParticipantsViewPlugin,
-            StageAvatarsViewPlugin,
+            (StageAvatarsViewPlugin, StageChromeViewPlugin),
             PanelPointerPlugin,
         ));
     }
