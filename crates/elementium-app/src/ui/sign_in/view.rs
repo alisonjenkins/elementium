@@ -100,6 +100,7 @@ fn field(label: &str, kind: SignInField, initial: &str) -> impl Bundle {
                             ..default()
                         },
                         TextInput,
+                        bevy::input_focus::tab_navigation::TabIndex(0),
                         EditableText::new(initial),
                         TextLayout::no_wrap(),
                         font(FIELD_FONT),

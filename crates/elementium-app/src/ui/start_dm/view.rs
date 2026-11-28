@@ -89,6 +89,7 @@ fn user_id_field() -> impl Bundle {
                         ..default()
                     },
                     TextInput,
+                    bevy::input_focus::tab_navigation::TabIndex(0),
                     EditableText::new(""),
                     TextLayout::no_wrap(),
                     font(FIELD_FONT),

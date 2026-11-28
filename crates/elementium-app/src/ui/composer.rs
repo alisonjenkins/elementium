@@ -112,6 +112,7 @@ pub fn input_bundle(font: TextFont) -> impl Bundle {
                     ..default()
                 },
                 TextInput,
+                bevy::input_focus::tab_navigation::TabIndex(0),
                 EditableText::new(""),
                 TextLayout::no_wrap(),
                 font.clone(),
