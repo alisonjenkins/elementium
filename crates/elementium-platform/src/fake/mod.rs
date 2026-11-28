@@ -505,6 +505,8 @@ pub struct FakeCallMedia {
     keyframes: Arc<KeyframeRequests>,
     /// The last size announced for each video track, shared with every session.
     sizes: Arc<Mutex<HashMap<TrackKind, (u32, u32)>>>,
+    /// Who every session says is speaking, from [`FakeCallMedia::set_speakers`].
+    speakers: Arc<Mutex<Vec<ParticipantId>>>,
 }
 
 /// Records what is written, as (track, byte count).
@@ -558,6 +560,11 @@ impl FakeCallMedia {
         lock(&self.unsupported).push(media);
     }
 
+    /// Play the SFU reporting `speakers` as the devices speaking now, on every session.
+    pub fn set_speakers(&self, speakers: Vec<ParticipantId>) {
+        *lock(&self.speakers) = speakers;
+    }
+
     /// Deliver `frame` as the newest decoded frame of `track_id`, replacing one nobody took.
     /// Returns `false` when no session handed out that track id.
     pub fn push_frame(&self, track_id: &TrackId, frame: VideoFrame) -> bool {
@@ -587,6 +594,7 @@ impl CallMediaBackend for FakeCallMedia {
         let written = Arc::clone(&self.written);
         let keyframes = Arc::clone(&self.keyframes);
         let sizes = Arc::clone(&self.sizes);
+        let speakers = Arc::clone(&self.speakers);
         Box::pin(async move {
             if let Some(error) = refusal {
                 return Err(error);
@@ -603,6 +611,7 @@ impl CallMediaBackend for FakeCallMedia {
                 published: Mutex::new(Vec::new()),
                 keys: Mutex::new(Vec::new()),
                 next_id: AtomicU64::new(1),
+                speakers,
             });
             Ok(session)
         })
@@ -618,6 +627,7 @@ struct FakeMediaSession {
     published: Mutex<Vec<TrackId>>,
     keys: Mutex<Vec<(ParticipantId, u8)>>,
     next_id: AtomicU64,
+    speakers: Arc<Mutex<Vec<ParticipantId>>>,
 }
 
 impl FakeMediaSession {
@@ -690,6 +700,10 @@ impl MediaSession for FakeMediaSession {
 
     fn take_unsupported_media(&self) -> Vec<UnsupportedMedia> {
         std::mem::take(&mut *lock(&self.unsupported))
+    }
+
+    fn active_speakers(&self) -> Vec<ParticipantId> {
+        lock(&self.speakers).clone()
     }
 
     fn media_writer(&self) -> Option<Arc<dyn MediaWriter>> {

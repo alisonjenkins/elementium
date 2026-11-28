@@ -400,6 +400,12 @@ pub trait MediaSession: MaybeSend + MaybeSync {
     fn media_writer(&self) -> Option<Arc<dyn MediaWriter>> {
         None
     }
+
+    /// The devices the SFU says are speaking now, this one included, in no set order. Empty
+    /// when the transport does not report speakers.
+    fn active_speakers(&self) -> Vec<ParticipantId> {
+        Vec::new()
+    }
 }
 
 impl<T: MediaSession + ?Sized> MediaSession for Box<T> {
@@ -442,6 +448,10 @@ impl<T: MediaSession + ?Sized> MediaSession for Box<T> {
 
     fn media_writer(&self) -> Option<Arc<dyn MediaWriter>> {
         (**self).media_writer()
+    }
+
+    fn active_speakers(&self) -> Vec<ParticipantId> {
+        (**self).active_speakers()
     }
 }
 

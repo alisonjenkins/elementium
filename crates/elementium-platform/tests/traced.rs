@@ -498,3 +498,15 @@ fn spans_carry_each_wrappers_own_correlation_id() {
         .collect();
     assert_eq!(ids, [first.to_string(), second.to_string()]);
 }
+
+#[test]
+fn speakers_pass_through_the_traced_and_boxed_session() {
+    let fake = FakeCallMedia::default();
+    fake.set_speakers(vec![participant()]);
+    let traced = Traced::new(fake, CorrelationId::new());
+    let session = block_on(traced.connect(grant())).ok().unwrap();
+
+    assert_eq!(session.active_speakers(), vec![participant()]);
+    traced.inner().set_speakers(Vec::new());
+    assert!(session.active_speakers().is_empty());
+}

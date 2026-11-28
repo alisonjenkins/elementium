@@ -302,6 +302,10 @@ impl<B: MediaSession> MediaSession for Traced<B> {
     fn media_writer(&self) -> Option<std::sync::Arc<dyn crate::call_media::MediaWriter>> {
         self.inner.media_writer()
     }
+
+    fn active_speakers(&self) -> Vec<crate::call_media::ParticipantId> {
+        self.inner.active_speakers()
+    }
 }
 
 impl<B: CallMediaBackend> CallMediaBackend for Traced<B> {
