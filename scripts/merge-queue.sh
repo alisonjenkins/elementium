@@ -15,7 +15,8 @@
 #     labels the PR `queue:conflict` and the PR is skipped until the label is removed;
 #   - refuse fixup! / squash! / amend! commits and unsigned commits;
 #   - push the head to main as a fast-forward, which GitHub records as the PR being merged;
-#   - point the PRs stacked on that branch at main and delete the branch.
+#   - point the PRs stacked on that branch at main, then delete the branch once none is left
+#     on it (deleting a PR's base branch closes the PR).
 #
 # Usage: merge-queue.sh [--dry-run]
 #   QUEUE_WORKTREE  git checkout the script works in (default: the repository this script is in)
@@ -145,11 +146,21 @@ try_pr() {
         act git push --quiet "$remote" "$head:refs/heads/$base"
     fi
 
-    local child
+    # Deleting a branch closes every open PR still based on it, so retarget the children first
+    # and keep the branch while any of them has not moved.
+    local child left
     for child in $(gh pr list --base "$branch" --state open --json number --jq '.[].number'); do
         log "PR #$child: base $branch landed; pointing it at $base"
-        act gh pr edit "$child" --base "$base"
+        act gh pr edit "$child" --base "$base" || log "PR #$child: retarget to $base failed"
     done
+    if ! $dry_run; then
+        left="$(gh pr list --base "$branch" --state open --json number --jq '[.[].number] | join(" ")')"
+        if [[ -n "$left" ]]; then
+            log "PR #$number: keeping $branch, still the base of open PRs: $left"
+            fetch
+            return 0
+        fi
+    fi
     act git push --quiet "$remote" --delete "$branch"
     $dry_run && return 1
     fetch
