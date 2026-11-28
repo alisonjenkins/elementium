@@ -27,6 +27,9 @@ use elementium_app::ui::ChatLogicPlugin;
 use elementium_app::ui::composer::{ComposerInput, compose, composer_notice, placeholder};
 use elementium_app::ui::delete::{CancelDelete, Delete, DeleteRequested, PendingDelete};
 use elementium_app::ui::edit::{CancelEdit, Edit, EditDraft, EditRequested};
+use elementium_app::ui::emoji_picker::{
+    EmojiPicker, EmojiSearchField, OpenEmojiPickerRequested, PickEmoji,
+};
 use elementium_app::ui::focus::{FocusStop, OpenPanels, UiFocus};
 use elementium_app::ui::focus_ring::{FocusRingViewPlugin, ring};
 use elementium_app::ui::reply::{CancelReply, Reply, ReplyDraft, ReplyRequested};
@@ -2225,4 +2228,143 @@ fn file_sizes_read_the_way_file_managers_show_them() {
         sizes,
         ["999 B", "1.0 KB", "2.4 MB", "15 MB", "1.0 MB", "3000 TB"]
     );
+}
+
+fn with_search_field(app: &mut App) -> Entity {
+    app.world_mut()
+        .spawn((EditableText::new(""), EmojiSearchField))
+        .id()
+}
+
+fn ask_for_picker(app: &mut App, event_id: &str) {
+    app.world_mut().write_message(OpenEmojiPickerRequested {
+        event_id: event_id.to_owned(),
+    });
+    app.update();
+    app.update();
+}
+
+fn search_for(app: &mut App, field: Entity, text: &str) {
+    app.world_mut()
+        .entity_mut(field)
+        .insert(EditableText::new(text));
+    app.update();
+}
+
+fn first_reactions(w: &World) -> Vec<Reaction> {
+    match &w.resource::<TimelineState>().items[0].body {
+        ItemBody::Event(event) => event.reactions.clone(),
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn the_picker_searches_every_emoji_and_enter_reacts_with_the_highlighted_one() {
+    let mut app = signed_in_app(&chatty());
+    let field = with_search_field(&mut app);
+    open(&mut app, "!a:example.org");
+
+    ask_for_picker(&mut app, "$1");
+
+    assert!(app.world().resource::<OpenPanels>().emoji_picker);
+    assert_eq!(stop(&app), FocusStop::EmojiPicker);
+    assert_eq!(app.world().resource::<InputFocus>().get(), Some(field));
+    assert!(app.world().resource::<EmojiPicker>().results.len() > 1500);
+
+    search_for(&mut app, field, "rocket");
+    let picker = app.world().resource::<EmojiPicker>();
+    assert_eq!(picker.highlighted().map(emojis::Emoji::as_str), Some("🚀"));
+    assert_eq!(picker.selected, 0);
+
+    tap(&mut app, &[KeyCode::Enter]);
+
+    assert!(!app.world().resource::<OpenPanels>().emoji_picker);
+    assert_eq!(stop(&app), FocusStop::Timeline);
+    assert!(run_until(&mut app, |w| !first_reactions(w).is_empty()));
+    assert_eq!(
+        first_reactions(app.world()),
+        [Reaction {
+            key: "🚀".to_owned(),
+            count: 1,
+            mine: true
+        }]
+    );
+}
+
+#[test]
+fn the_arrows_move_the_picker_highlight_and_a_pick_reacts_with_that_one() {
+    let mut app = signed_in_app(&chatty());
+    with_search_field(&mut app);
+    open(&mut app, "!a:example.org");
+    ask_for_picker(&mut app, "$2");
+
+    tap(&mut app, &[KeyCode::ArrowDown]);
+    tap(&mut app, &[KeyCode::ArrowRight]);
+    let picker = app.world().resource::<EmojiPicker>();
+    let wanted = picker.results[11].as_str().to_owned();
+    assert_eq!(picker.selected, 11);
+
+    tap(&mut app, &[KeyCode::ArrowUp]);
+    assert_eq!(app.world().resource::<EmojiPicker>().selected, 1);
+    tap(&mut app, &[KeyCode::ArrowUp]);
+    assert_eq!(app.world().resource::<EmojiPicker>().selected, 0);
+
+    app.world_mut().write_message(PickEmoji(11));
+    app.update();
+
+    assert!(!app.world().resource::<OpenPanels>().emoji_picker);
+    let reacted = |w: &World| match &w.resource::<TimelineState>().items[1].body {
+        ItemBody::Event(event) => event.reactions.iter().any(|r| r.key == wanted),
+        _ => false,
+    };
+    assert!(run_until(&mut app, reacted));
+}
+
+#[test]
+fn escape_closes_the_picker_without_reacting() {
+    let mut app = signed_in_app(&chatty());
+    let field = with_search_field(&mut app);
+    open(&mut app, "!a:example.org");
+    ask_for_picker(&mut app, "$1");
+    search_for(&mut app, field, "heart");
+
+    tap(&mut app, &[KeyCode::Escape]);
+
+    assert!(!app.world().resource::<OpenPanels>().emoji_picker);
+    assert_eq!(stop(&app), FocusStop::Timeline);
+    assert!(app.world().resource::<EmojiPicker>().target.is_none());
+    for _ in 0..10 {
+        app.update();
+    }
+    assert!(first_reactions(app.world()).is_empty());
+
+    ask_for_picker(&mut app, "$1");
+    assert_eq!(app.world().resource::<EmojiPicker>().query, "");
+    assert!(app.world().resource::<EmojiPicker>().results.len() > 1500);
+}
+
+#[test]
+fn moving_to_another_room_closes_the_picker() {
+    let mut app = signed_in_app(&chatty());
+    with_search_field(&mut app);
+    open(&mut app, "!a:example.org");
+    ask_for_picker(&mut app, "$1");
+
+    open(&mut app, "!b:example.org");
+
+    assert!(!app.world().resource::<OpenPanels>().emoji_picker);
+    assert!(app.world().resource::<EmojiPicker>().target.is_none());
+}
+
+#[test]
+fn the_picker_does_not_open_over_the_delete_card() {
+    let mut app = signed_in_app(&chatty());
+    with_search_field(&mut app);
+    open(&mut app, "!a:example.org");
+    ask_to_delete(&mut app, "$1");
+
+    ask_for_picker(&mut app, "$1");
+
+    assert!(!app.world().resource::<OpenPanels>().emoji_picker);
+    assert_eq!(stop(&app), FocusStop::DeleteConfirm);
 }
