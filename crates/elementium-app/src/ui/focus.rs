@@ -13,6 +13,7 @@ use bevy::prelude::*;
 
 use crate::client_bridge::{AuthState, BridgeSet, RoomOpenState};
 use crate::ui::composer::ComposerInput;
+use crate::ui::create_room::CreateRoomField;
 use crate::ui::passphrase::PassphraseField;
 use crate::ui::recovery::RecoveryInput;
 use crate::ui::save_diagnostics::SaveDiagnostics;
@@ -45,6 +46,14 @@ pub enum FocusStop {
     PassphraseForget,
     /// The passphrase prompt's "Try again" button, shown when the storage is out of reach.
     PassphraseRetry,
+    /// The create-room dialog's name field, while the dialog is open.
+    CreateRoomName,
+    CreateRoomTopic,
+    /// The create-room dialog's private or public switch.
+    CreateRoomPrivacy,
+    /// The create-room dialog's "Create room" button.
+    CreateRoomSubmit,
+    CreateRoomCancel,
 }
 
 impl FocusStop {
@@ -66,6 +75,34 @@ impl FocusStop {
         matches!(self, Self::SignInButton | Self::SignInSsoButton)
     }
 
+    /// Any stop of the create-room dialog.
+    #[must_use]
+    pub const fn is_create_room(self) -> bool {
+        matches!(
+            self,
+            Self::CreateRoomName
+                | Self::CreateRoomTopic
+                | Self::CreateRoomPrivacy
+                | Self::CreateRoomSubmit
+                | Self::CreateRoomCancel
+        )
+    }
+
+    const fn create_room_field(self) -> Option<CreateRoomField> {
+        match self {
+            Self::CreateRoomName => Some(CreateRoomField::Name),
+            Self::CreateRoomTopic => Some(CreateRoomField::Topic),
+            _ => None,
+        }
+    }
+
+    const fn of_create_room_field(field: CreateRoomField) -> Self {
+        match field {
+            CreateRoomField::Name => Self::CreateRoomName,
+            CreateRoomField::Topic => Self::CreateRoomTopic,
+        }
+    }
+
     const fn sign_in_field(self) -> Option<SignInField> {
         match self {
             Self::Homeserver => Some(SignInField::Homeserver),
@@ -82,7 +119,12 @@ impl FocusStop {
             | Self::PassphraseConfirm
             | Self::PassphraseSubmit
             | Self::PassphraseForget
-            | Self::PassphraseRetry => None,
+            | Self::PassphraseRetry
+            | Self::CreateRoomName
+            | Self::CreateRoomTopic
+            | Self::CreateRoomPrivacy
+            | Self::CreateRoomSubmit
+            | Self::CreateRoomCancel => None,
         }
     }
 
@@ -142,6 +184,8 @@ pub enum GateStops {
 pub struct OpenPanels {
     pub verification: bool,
     pub recovery: bool,
+    /// The create-room dialog. While it is open it is the only thing that takes keys.
+    pub create_room: bool,
     pub gate: GateStops,
 }
 
@@ -185,6 +229,15 @@ pub fn stops_with(signed_in: bool, room_open: bool, panels: OpenPanels) -> Vec<F
                 FocusStop::PassphraseSubmit,
             ];
         }
+    }
+    if signed_in && panels.create_room {
+        return vec![
+            FocusStop::CreateRoomName,
+            FocusStop::CreateRoomTopic,
+            FocusStop::CreateRoomPrivacy,
+            FocusStop::CreateRoomSubmit,
+            FocusStop::CreateRoomCancel,
+        ];
     }
     let mut all = stops(signed_in, room_open).to_vec();
     if signed_in {
@@ -250,7 +303,7 @@ pub fn settle_with(
     let all = stops_with(signed_in, room_open, panels);
     if all.is_empty() || all.contains(&current) {
         current
-    } else if signed_in {
+    } else if signed_in && all.contains(&FocusStop::RoomList) {
         FocusStop::RoomList
     } else {
         all.first().copied().unwrap_or(FocusStop::Homeserver)
@@ -297,6 +350,7 @@ fn update_focus(
     composers: Query<Entity, With<ComposerInput>>,
     recovery_inputs: Query<Entity, With<RecoveryInput>>,
     passphrase_inputs: Query<(Entity, &PassphraseField)>,
+    create_room_fields: Query<(Entity, &CreateRoomField)>,
 ) {
     let signed_in = matches!(*auth, AuthState::SignedIn(_));
     let room_open = matches!(*open, RoomOpenState::Open(_));
@@ -316,6 +370,12 @@ fn update_focus(
                     passphrase_inputs
                         .get(entity)
                         .map(|(_, field)| FocusStop::of_passphrase_field(*field))
+                        .ok()
+                })
+                .or_else(|| {
+                    create_room_fields
+                        .get(entity)
+                        .map(|(_, field)| FocusStop::of_create_room_field(*field))
                         .ok()
                 })
                 .or_else(|| composers.contains(entity).then_some(FocusStop::Composer))
@@ -357,6 +417,11 @@ fn update_focus(
         FocusStop::Passphrase | FocusStop::PassphraseConfirm => {
             passphrase_inputs.iter().find_map(|(entity, field)| {
                 (FocusStop::of_passphrase_field(*field) == stop).then_some(entity)
+            })
+        }
+        FocusStop::CreateRoomName | FocusStop::CreateRoomTopic => {
+            create_room_fields.iter().find_map(|(entity, field)| {
+                (stop.create_room_field() == Some(*field)).then_some(entity)
             })
         }
         _ => stop.sign_in_field().and_then(|wanted| {

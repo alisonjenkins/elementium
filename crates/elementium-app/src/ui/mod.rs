@@ -5,6 +5,7 @@ use bevy::prelude::*;
 pub mod backdrop;
 pub mod call_bar;
 pub mod composer;
+pub mod create_room;
 pub mod fit;
 pub mod focus;
 pub mod focus_ring;
@@ -29,6 +30,7 @@ use crate::client_bridge::{ClientBridgePlugin, CreateRoomBridgePlugin, Encryptio
 use backdrop::BackdropViewPlugin;
 use call_bar::{CallBarPlugin, CallBarViewPlugin};
 use composer::ComposerPlugin;
+use create_room::CreateRoomPlugin;
 use fit::FitPlugin;
 use focus::FocusPlugin;
 use focus_ring::FocusRingViewPlugin;
@@ -61,6 +63,7 @@ impl Plugin for ChatLogicPlugin {
             ComposerPlugin,
             EncryptionBridgePlugin,
             CreateRoomBridgePlugin,
+            CreateRoomPlugin,
             VerificationPlugin,
             RecoveryPlugin,
             CallBarPlugin,
