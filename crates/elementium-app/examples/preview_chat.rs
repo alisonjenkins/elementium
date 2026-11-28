@@ -10,6 +10,7 @@
 //! to one message, so the composer shows its "Replying to" pill. With `PREVIEW_EDIT=1` it starts
 //! editing one message, so the composer holds its text under an "Editing" pill. With
 //! `PREVIEW_DELETE=1` it asks to delete one message, so the delete card shows. With
+//! `PREVIEW_EMOJI=1` it opens the emoji picker on one message. With
 //! `PREVIEW_MEDIA=1` the room ends with a picture and a file. With
 //! `PREVIEW_CALL=1 PREVIEW_SHARE=1` the call also carries our own share of a tab's audio,
 //! followed.
@@ -32,6 +33,7 @@ use elementium_app::share::indicator::{AudioIndicator, ShareIndicator, VideoIndi
 use elementium_app::ui::create_room::{CreateRoomField, OpenCreateRoomRequested};
 use elementium_app::ui::delete::DeleteRequested;
 use elementium_app::ui::edit::EditRequested;
+use elementium_app::ui::emoji_picker::OpenEmojiPickerRequested;
 use elementium_app::ui::focus::OpenPanels;
 use elementium_app::ui::reply::ReplyRequested;
 use elementium_app::ui::room_list::RoomSelection;
@@ -435,6 +437,27 @@ fn ask_to_delete(
     *asked = true;
 }
 
+/// Opens the emoji picker on the message `PREVIEW_EDIT` would edit once it is on screen.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn open_the_picker(
+    view: Res<TimelineView>,
+    mut asked: Local<bool>,
+    mut requests: MessageWriter<OpenEmojiPickerRequested>,
+) {
+    let event_id = format!("$preview{BEING_EDITED}");
+    if *asked
+        || !view
+            .rows
+            .iter()
+            .any(|row| row.event_id.as_ref() == Some(&event_id))
+    {
+        return;
+    }
+    requests.write(OpenEmojiPickerRequested { event_id });
+    *asked = true;
+}
+
 /// Opens the room's thread once the room is open.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
@@ -615,6 +638,9 @@ fn main() -> AppExit {
     }
     if std::env::var_os("PREVIEW_DELETE").is_some() {
         app.add_systems(Update, ask_to_delete.after(open_first_room));
+    }
+    if std::env::var_os("PREVIEW_EMOJI").is_some() {
+        app.add_systems(Update, open_the_picker.after(open_first_room));
     }
     if std::env::var_os("PREVIEW_THREAD").is_some() {
         app.add_systems(Update, open_the_thread.after(open_first_room));
