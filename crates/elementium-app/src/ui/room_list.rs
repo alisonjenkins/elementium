@@ -16,8 +16,11 @@ mod view;
 use bevy::prelude::*;
 use elementium_client::RoomSummary;
 
+use crate::call::CallStatus;
+use crate::call::controls::ControlsStatus;
 use crate::client_bridge::{AuthState, OpenRoomRequested, RoomsState};
-use crate::ui::focus::{FocusSet, FocusStop, UiFocus};
+use crate::ui::call_bar::view_model;
+use crate::ui::focus::{FocusSet, FocusStop, OpenPanels, UiFocus};
 use rail::{RailSelection, rail_entries, rail_moved, visible_rooms};
 
 pub use view::RoomListViewPlugin;
@@ -85,15 +88,35 @@ impl Plugin for RoomListPlugin {
         app.add_message::<RoomNav>()
             .init_resource::<RoomSelection>()
             .init_resource::<RailSelection>()
+            .init_resource::<CallStatus>()
+            .init_resource::<ControlsStatus>()
+            .init_resource::<OpenPanels>()
             .add_systems(
                 Update,
                 (
-                    keys_to_nav.run_if(resource_exists::<ButtonInput<KeyCode>>),
-                    navigate,
-                )
-                    .chain()
-                    .after(FocusSet),
+                    hide_in_a_call.before(FocusSet),
+                    (
+                        keys_to_nav.run_if(resource_exists::<ButtonInput<KeyCode>>),
+                        navigate,
+                    )
+                        .chain()
+                        .after(FocusSet),
+                ),
             );
+    }
+}
+
+/// The call bar's call takes the room list's side of the screen; its stop goes with it.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn hide_in_a_call(
+    call: Res<CallStatus>,
+    controls: Res<ControlsStatus>,
+    mut panels: ResMut<OpenPanels>,
+) {
+    let hidden = view_model(&call, &controls).is_some();
+    if panels.room_list_hidden != hidden {
+        panels.room_list_hidden = hidden;
     }
 }
 

@@ -63,6 +63,8 @@ pub enum FocusStop {
     /// The start-chat dialog's "Start chat" button.
     StartDmSubmit,
     StartDmCancel,
+    /// The room switcher, while it is open: arrows pick a room and Enter opens it.
+    RoomSwitcher,
 }
 
 impl FocusStop {
@@ -147,7 +149,8 @@ impl FocusStop {
             | Self::InviteDecline
             | Self::StartDmUserId
             | Self::StartDmSubmit
-            | Self::StartDmCancel => None,
+            | Self::StartDmCancel
+            | Self::RoomSwitcher => None,
         }
     }
 
@@ -215,6 +218,10 @@ pub struct OpenPanels {
     pub invite: bool,
     /// The start-chat dialog. While it is open it is the only thing that takes keys.
     pub start_dm: bool,
+    /// The room switcher. While it is open it is the only thing that takes keys.
+    pub room_switcher: bool,
+    /// A call has taken the room list's side of the screen, so Tab and Escape pass it by.
+    pub room_list_hidden: bool,
     pub gate: GateStops,
 }
 
@@ -275,7 +282,13 @@ pub fn stops_with(signed_in: bool, room_open: bool, panels: OpenPanels) -> Vec<F
             FocusStop::StartDmCancel,
         ];
     }
+    if signed_in && panels.room_switcher {
+        return vec![FocusStop::RoomSwitcher];
+    }
     let mut all = stops(signed_in, room_open).to_vec();
+    if panels.room_list_hidden {
+        all.retain(|stop| *stop != FocusStop::RoomList);
+    }
     if signed_in {
         if panels.invite {
             all.extend([FocusStop::InviteAccept, FocusStop::InviteDecline]);
