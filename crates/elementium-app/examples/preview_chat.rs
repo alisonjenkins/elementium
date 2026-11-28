@@ -6,7 +6,8 @@
 //! With `PREVIEW_CALL=1` it also shows a held call with peers, one sharing a screen not yet
 //! watched and one whose watched share plays quieter, for the call view's look. With
 //! `PREVIEW_CREATE_ROOM=1` it opens the create-room dialog with a name typed in. With
-//! `PREVIEW_THREAD=1` it opens the room's thread. With `PREVIEW_CALL=1 PREVIEW_SHARE=1` the
+//! `PREVIEW_THREAD=1` it opens the room's thread. With `PREVIEW_REPLY=1` it starts a reply
+//! to one message, so the composer shows its "Replying to" pill. With `PREVIEW_CALL=1 PREVIEW_SHARE=1` the
 //! call also carries our own share of a tab's audio, followed.
 
 use std::sync::Arc;
@@ -26,13 +27,15 @@ use elementium_app::client_port::{FakePort, Password, PasswordSignIn};
 use elementium_app::share::indicator::{AudioIndicator, ShareIndicator, VideoIndicator};
 use elementium_app::ui::create_room::{CreateRoomField, OpenCreateRoomRequested};
 use elementium_app::ui::focus::OpenPanels;
+use elementium_app::ui::reply::ReplyRequested;
 use elementium_app::ui::room_list::RoomSelection;
 use elementium_app::ui::room_list::rail::{RailEntry, RailSelection};
+use elementium_app::ui::timeline::TimelineView;
 use elementium_app::{assembly, platform};
 use elementium_client::fake::FakeClient;
 use elementium_client::{
-    Decryption, EventItem, EventRef, ItemBody, ItemContent, Membership, RoomSummary, SendState,
-    Sender, TimelineItem, UnreadCounts,
+    Decryption, EventItem, EventRef, ItemBody, ItemContent, Membership, QuotedEvent, ReplyQuote,
+    RoomSummary, SendState, Sender, TimelineItem, UnreadCounts,
 };
 use elementium_platform::AudioScope;
 use elementium_platform::call_media::{FrameSlot, ParticipantId, TrackId, TrackKind};
@@ -97,6 +100,35 @@ const THREAD_REPLIES: [(&str, &str); 2] = [
     ("Ada", "Three works. I'll share my screen."),
 ];
 
+/// A reply in the room, and the message it answers.
+const REPLY: u64 = 7;
+const REPLIED_TO: u64 = 4;
+
+fn quote_of(index: u64) -> ReplyQuote {
+    let quoted = conversation_line(index);
+    ReplyQuote {
+        event_id: format!("$preview{index}"),
+        quoted: quoted.map(|(from, body)| QuotedEvent {
+            sender: Sender {
+                user_id: format!("@{}:example.org", from.to_lowercase()),
+                display_name: Some(from.to_owned()),
+            },
+            content: ItemContent::Text {
+                body: body.to_owned(),
+            },
+        }),
+    }
+}
+
+/// Who said the room's message at `index`, and what.
+fn conversation_line(index: u64) -> Option<(&'static str, &'static str)> {
+    (index == REPLIED_TO).then_some((
+        "Linus",
+        "Screen sharing with audio worked first time for me, which is a pleasant surprise \
+         after last week.",
+    ))
+}
+
 fn in_thread(mut item: TimelineItem) -> TimelineItem {
     if let ItemBody::Event(event) = &mut item.body {
         event.thread_root = Some(format!("$preview{THREAD_ROOT}"));
@@ -122,13 +154,19 @@ fn conversation() -> Vec<TimelineItem> {
         ),
         ("Grace", "Shall we try a call later?"),
         ("Ada", "Sounds good, after lunch."),
+        ("Grace", "Same here, mine came through clean."),
     ]
     .into_iter()
     .zip(1_u64..)
     .map(|((from, body), index)| {
         let mut item = message(index, from, body);
-        if let (ItemBody::Event(event), THREAD_ROOT) = (&mut item.body, index) {
-            event.thread_replies = u32::try_from(THREAD_REPLIES.len()).unwrap_or(u32::MAX);
+        if let ItemBody::Event(event) = &mut item.body {
+            if index == THREAD_ROOT {
+                event.thread_replies = u32::try_from(THREAD_REPLIES.len()).unwrap_or(u32::MAX);
+            }
+            if index == REPLY {
+                event.in_reply_to = Some(quote_of(REPLIED_TO));
+            }
         }
         item
     });
@@ -240,6 +278,27 @@ fn open_create_room(
         }
     }
     *done = true;
+}
+
+/// Starts a reply once the message it answers is on screen.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn start_a_reply(
+    view: Res<TimelineView>,
+    mut asked: Local<bool>,
+    mut requests: MessageWriter<ReplyRequested>,
+) {
+    let event_id = format!("$preview{REPLIED_TO}");
+    if *asked
+        || !view
+            .rows
+            .iter()
+            .any(|row| row.event_id.as_ref() == Some(&event_id))
+    {
+        return;
+    }
+    requests.write(ReplyRequested { event_id });
+    *asked = true;
 }
 
 /// Opens the room's thread once the room is open.
@@ -409,6 +468,9 @@ fn main() -> AppExit {
     }
     if std::env::var_os("PREVIEW_CREATE_ROOM").is_some() {
         app.add_systems(Update, open_create_room.after(open_first_room));
+    }
+    if std::env::var_os("PREVIEW_REPLY").is_some() {
+        app.add_systems(Update, start_a_reply.after(open_first_room));
     }
     if std::env::var_os("PREVIEW_THREAD").is_some() {
         app.add_systems(Update, open_the_thread.after(open_first_room));
