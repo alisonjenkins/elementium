@@ -37,6 +37,7 @@ pub enum Operation {
     Edit,
     Redact,
     FetchMedia,
+    Typing,
     CreateRoom,
     AcceptInvite,
     DeclineInvite,
@@ -126,6 +127,10 @@ struct State {
     dms: HashMap<String, String>,
     /// Uploaded files' bytes, by `mxc://` URI.
     media: HashMap<String, Vec<u8>>,
+    /// The last typing notice this account sent in each room.
+    typing_sent: HashMap<String, bool>,
+    /// Who else is typing in each room, not yet read.
+    others_typing: HashMap<String, Vec<String>>,
 }
 
 /// What one [`FakeClient::paginate_back`] revealed.
@@ -185,6 +190,8 @@ impl FakeClient {
                 next_local: 0,
                 dms: HashMap::new(),
                 media: HashMap::new(),
+                typing_sent: HashMap::new(),
+                others_typing: HashMap::new(),
             })),
         }
     }
@@ -941,6 +948,46 @@ impl FakeClient {
     #[must_use]
     pub fn take_session_ended(&self) -> bool {
         std::mem::take(&mut self.state().session_ended)
+    }
+
+    /// Tell the room `room_id` whether this account is typing.
+    ///
+    /// # Errors
+    /// [`FakeError::SignedOut`] when nobody is signed in; [`FakeError::UnknownRoom`] for a
+    /// room that was not added.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn set_typing(&self, room_id: &str, typing: bool) -> Result<(), FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::Typing)?;
+        Self::signed_in(&state, Operation::Typing)?;
+        if !state.timelines.contains_key(room_id) {
+            return Err(FakeError::UnknownRoom {
+                room_id: room_id.to_owned(),
+            });
+        }
+        state.typing_sent.insert(room_id.to_owned(), typing);
+        Ok(())
+    }
+
+    /// The last typing notice sent in `room_id`; `None` when none was.
+    #[must_use]
+    pub fn typing_sent(&self, room_id: &str) -> Option<bool> {
+        self.state().typing_sent.get(room_id).copied()
+    }
+
+    /// Test helper: `names` are now typing in `room_id`; an empty list means nobody is. Read it
+    /// with [`Self::take_others_typing`].
+    pub fn set_others_typing(&self, room_id: &str, names: &[&str]) {
+        self.state().others_typing.insert(
+            room_id.to_owned(),
+            names.iter().map(|name| (*name).to_owned()).collect(),
+        );
+    }
+
+    /// Who else is typing in `room_id`, if that changed since the last call.
+    #[must_use]
+    pub fn take_others_typing(&self, room_id: &str) -> Option<Vec<String>> {
+        self.state().others_typing.remove(room_id)
     }
 
     /// Test helper: sync moves to `status`. Read it with [`Self::take_sync_status`].

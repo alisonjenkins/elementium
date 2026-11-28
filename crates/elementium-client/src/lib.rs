@@ -33,6 +33,7 @@ mod session_watch;
 mod timeline;
 #[cfg(not(target_arch = "wasm32"))]
 mod to_device;
+mod typing;
 pub mod verification;
 
 pub use auth::{
@@ -65,6 +66,7 @@ pub use timeline::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use to_device::{CallKeyFeed, CallKeyInbox, ClientToDevice, FeedGuard};
+pub use typing::TypingWatch;
 pub use verification::{
     IncomingRequests, StateStream, VerificationHandle, VerificationState, direct_target,
 };
