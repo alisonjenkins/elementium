@@ -37,6 +37,10 @@ jobs:
           # Only main writes the cache, so a PR cannot poison it for others.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # src-tauri's tauri::generate_context! needs frontendDist to exist. The Element Web build
+      # it points at is fetched by scripts/fetch-element-web.sh and is not needed for clippy.
+      - name: Stub the Element Web dist
+        run: mkdir -p element-web-dist
       - name: just ci
         env:
           CARGO_BUILD_JOBS: "4"
