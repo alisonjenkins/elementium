@@ -323,8 +323,13 @@ clean-merged *args:
 # What the PR check runs (.github/workflows/ci.yml). Clippy builds every crate, so it also
 # covers `cargo check`. Not yet included: fmt-check (the tree is not rustfmt-clean),
 # check-no-platform-cfg (27 platform cfgs in elementium-app sit outside platform.rs), tests
-# and the release build in check-release-static.
-ci: check-crate-boundaries lint
+# other than smoke, and the release build in check-release-static.
+ci: check-crate-boundaries lint smoke
+
+# Start the app once, headless, over the client fake: catches start-up panics such as a bundle
+# holding two of one component. No D-Bus, so the keyring is never reached.
+smoke:
+    DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent cargo test -p elementium-app --features fake --test app_assembly
 
 # Run clippy lints over every target, tests included; most UI tests need the client fake
 lint:
