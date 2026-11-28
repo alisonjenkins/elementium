@@ -978,6 +978,7 @@ fn start(world: &mut World, command: Command) -> Result<Started, ControlError> {
                 room_id,
                 body,
                 thread_root: None,
+                in_reply_to: None,
             });
             Ok(Started::Wait(Wait::Send { sent_before }))
         }

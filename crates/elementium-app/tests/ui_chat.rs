@@ -516,12 +516,48 @@ fn a_sent_message_reaches_the_client_and_joins_the_timeline() {
         room_id: "!a:example.org".to_owned(),
         body: "on my way".to_owned(),
         thread_root: None,
+        in_reply_to: None,
     });
 
     assert!(run_until(&mut app, |w| {
         w.resource::<OutgoingState>().sent == 1 && w.resource::<TimelineState>().items.len() == 3
     }));
     assert_eq!(bodies(&app), ["hello", "hi", "on my way"]);
+}
+
+#[test]
+fn a_sent_reply_joins_the_timeline_quoting_the_message_it_answers() {
+    let mut app = signed_in_app(&chatty());
+    open(&mut app, "!a:example.org");
+
+    app.world_mut().write_message(SendMessageRequested {
+        room_id: "!a:example.org".to_owned(),
+        body: "hey".to_owned(),
+        thread_root: None,
+        in_reply_to: Some("$1".to_owned()),
+    });
+
+    assert!(run_until(&mut app, |w| {
+        w.resource::<OutgoingState>().sent == 1 && w.resource::<TimelineState>().items.len() == 3
+    }));
+    assert_eq!(bodies(&app), ["hello", "hi", "hey"]);
+    let quote = app
+        .world()
+        .resource::<TimelineState>()
+        .items
+        .last()
+        .and_then(|item| match &item.body {
+            ItemBody::Event(event) => event.in_reply_to.clone(),
+            _ => None,
+        })
+        .expect("the reply quotes a message");
+    assert_eq!(quote.event_id, "$1");
+    assert_eq!(
+        quote.quoted.map(|quoted| quoted.content),
+        Some(ItemContent::Text {
+            body: "hello".to_owned()
+        })
+    );
 }
 
 #[test]
@@ -535,6 +571,7 @@ fn a_failed_send_is_shown_as_text_and_counts_as_not_sent() {
         room_id: "!a:example.org".to_owned(),
         body: "lost".to_owned(),
         thread_root: None,
+        in_reply_to: None,
     });
 
     assert!(run_until(&mut app, |w| w
@@ -771,6 +808,7 @@ fn a_thread_reply_joins_the_thread_and_counts_on_the_root() {
         room_id: "!a:example.org".to_owned(),
         body: "works for me".to_owned(),
         thread_root: Some("$1".to_owned()),
+        in_reply_to: None,
     });
 
     assert!(run_until(&mut app, |w| w

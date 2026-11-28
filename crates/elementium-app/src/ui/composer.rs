@@ -206,6 +206,7 @@ fn submit_composer(
         room_id: room.room_id.clone(),
         body,
         thread_root,
+        in_reply_to: None,
     });
 }
 

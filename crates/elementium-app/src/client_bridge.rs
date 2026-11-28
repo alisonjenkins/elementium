@@ -82,6 +82,9 @@ pub struct SendMessageRequested {
     pub body: String,
     /// The root event id of the open thread to reply in, or `None` for the room itself.
     pub thread_root: Option<String>,
+    /// The event id of the room message this answers, or `None` for a plain message. Ignored
+    /// inside a thread.
+    pub in_reply_to: Option<String>,
 }
 
 /// Ask to open the thread at the event `root` in the open room, replacing any open thread.
@@ -596,9 +599,10 @@ fn handle_send_message(
         outgoing.error = None;
         let room_id = request.room_id.clone();
         let body = request.body.clone();
-        let send = match request.thread_root.clone() {
-            Some(root) => client.0.send_thread_text(room_id, root, body),
-            None => client.0.send_text(room_id, body),
+        let send = match (request.thread_root.clone(), request.in_reply_to.clone()) {
+            (Some(root), _) => client.0.send_thread_text(room_id, root, body),
+            (None, Some(event_id)) => client.0.send_reply(room_id, event_id, body),
+            (None, None) => client.0.send_text(room_id, body),
         };
         bridge.spawn(
             send,
