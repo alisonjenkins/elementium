@@ -9,7 +9,7 @@ all events belonging to the same logical operation.
 Pipe stdout through `jq` (or any JSON log tool):
 
 ```bash
-cargo run -p elementium 2>&1 | tee /tmp/elementium.log
+cargo run -p elementium-app 2>&1 | tee /tmp/elementium.log
 jq -r 'select(.fields.correlation_id != null) | .fields.correlation_id' /tmp/elementium.log | sort -u
 jq -c --arg cid "<a-correlation_id>" 'select(.fields.correlation_id == $cid)' /tmp/elementium.log
 ```
@@ -21,15 +21,12 @@ crate it touched.
 
 - **`app_instance`** — one per process lifetime, entered at startup in `main()`. Fallback scope
   for anything logged before a call/session exists (device enumeration, secret-store init).
-- **`call`** — one per `getUserMedia` invocation (`get_user_media` in
-  `src-tauri/src/commands/media_devices.rs`), covers audio/video capture → encode.
-- **`peer_connection`** — one per `create_peer_connection`, covers ICE/DTLS lifecycle and the
-  PC's I/O loop.
-- **`session`** — one per `livekit_connect`, covers the LiveKit connect/room/publish lifecycle;
-  reused (not re-minted) by `livekit_disconnect` and `publish_track` for the same room.
+- **`call_id`** — one per call the app joins (`call/session.rs`), carried by the `call.join`,
+  `call.reconnect`, `call.publish` and `call.unpublish` spans. Each published track adds a
+  `track_id` of its own.
 
-Spans nest: a `call` or `session` span's `correlation_id` shadows the `app_instance` root for
-events emitted while it's active.
+Spans nest: an event inside a call carries both the `app_instance` `correlation_id` and the
+call's `call_id`, so filter on `call_id` to follow one call.
 
 ## Controlling verbosity
 
@@ -37,15 +34,15 @@ events emitted while it's active.
 no rebuild required:
 
 ```bash
-RUST_LOG=elementium_webrtc=debug,info cargo run -p elementium
+RUST_LOG=elementium_webrtc=debug,info cargo run -p elementium-app
 ```
 
 Default (no `RUST_LOG` set) is `info` for everything.
 
 ## Writing a test that asserts on logged behavior
 
-Use `elementium-observability-test`'s `LogCapture` (a `dev-dependency` in `elementium-webrtc` and
-`elementium`/src-tauri) instead of asserting only on a function's return value:
+Use `elementium-observability-test`'s `LogCapture` (a `dev-dependency` in `elementium-webrtc`,
+`elementium-media` and `elementium-app`) instead of asserting only on a function's return value:
 
 ```rust
 use elementium_observability_test::LogCapture;
@@ -57,8 +54,8 @@ let event = capture.find_event("some_event_name").expect("expected event to fire
 event.assert_field("reason", "expected_reason");
 ```
 
-See `crates/elementium-webrtc/src/engine.rs`'s `encrypt_or_drop_emits_structured_warning_when_no_key_set`
-and `src-tauri/src/commands/media_devices.rs`'s `zero_channels_is_clamped_without_panic_and_logged`
+See `crates/elementium-webrtc/src/e2ee_io.rs`'s `encrypt_or_drop_emits_structured_warning_when_no_key_set`
+and `crates/elementium-media/src/audio_playback.rs`'s `zero_channels_is_clamped_without_panic_and_logged`
 for worked examples.
 
 ## Rules for new logging call sites
