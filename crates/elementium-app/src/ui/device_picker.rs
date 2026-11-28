@@ -220,6 +220,7 @@ fn open_picker(
         || panels.room_switcher
         || panels.sign_out
         || panels.delete_confirm
+        || panels.emoji_picker
     {
         return;
     }

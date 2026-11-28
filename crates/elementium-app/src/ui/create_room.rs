@@ -167,6 +167,7 @@ fn open_dialog(
         || panels.device_picker
         || panels.sign_out
         || panels.delete_confirm
+        || panels.emoji_picker
     {
         return;
     }

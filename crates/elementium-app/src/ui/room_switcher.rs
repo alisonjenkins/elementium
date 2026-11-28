@@ -159,6 +159,7 @@ fn open_switcher(
         || panels.device_picker
         || panels.sign_out
         || panels.delete_confirm
+        || panels.emoji_picker
     {
         return;
     }

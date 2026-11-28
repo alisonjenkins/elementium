@@ -155,6 +155,7 @@ fn open_card(
         || panels.room_switcher
         || panels.device_picker
         || panels.sign_out
+        || panels.emoji_picker
     {
         return;
     }
