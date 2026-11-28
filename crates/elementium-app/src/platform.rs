@@ -711,6 +711,10 @@ mod web_fonts {
         ("NotoSansCJKjp-Regular.subset.otf", "Noto Sans CJK JP"),
     ];
 
+    /// Colour emoji, loaded with the rest but not waited for: at ~10 MB it lands after the text
+    /// fonts, and `emoji_font` points the emoji generic at it once it has.
+    const EMOJI: &str = "NotoColorEmoji.ttf";
+
     /// Holds the handles for good: dropping one unloads its font and clears the collection.
     #[derive(Resource)]
     struct Shipped {
@@ -733,7 +737,9 @@ mod web_fonts {
     fn load(mut commands: Commands, assets: Res<AssetServer>) {
         let handles = SHIPPED
             .iter()
-            .map(|(file, _)| assets.load(format!("fonts/{file}")))
+            .map(|(file, _)| *file)
+            .chain(std::iter::once(EMOJI))
+            .map(|file| assets.load(format!("fonts/{file}")))
             .collect();
         commands.insert_resource(Shipped {
             _keep_alive: handles,

@@ -218,6 +218,9 @@
               --unicodes='U+3000-30FF,U+31F0-31FF,U+4E00-9FFF,U+FF00-FFEF' \
               --layout-features='kern,liga,locl,ccmp,mark,mkmk' --output-file=cjk-var.otf
             fonttools varLib.instancer cjk-var.otf wght=400 -o $out/NotoSansCJKjp-Regular.subset.otf
+            # Colour emoji, whole: CBDT bitmaps Bevy draws in colour, ~10 MB. Not subset, so every
+            # emoji the picker offers draws; the app loads it after the text fonts.
+            cp ${pkgs.noto-fonts-color-emoji}/share/fonts/noto/NotoColorEmoji.ttf $out/
           '';
 
         mkDevShell = { toolchain, extraPackages ? [ ], extraHook ? "" }: pkgs.mkShell {
