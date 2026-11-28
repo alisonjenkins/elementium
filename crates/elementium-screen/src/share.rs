@@ -725,6 +725,34 @@ pub fn share_audio_choices(
     first.into_iter().map(stream_scope).collect()
 }
 
+/// The streams [`share_audio_choices`] offers, with whether each plays now and which
+/// application it belongs to: its process when it reports one, else its application or node
+/// name.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn share_audio_activity(
+    nodes: &[elementium_media::pipewire_nodes::PipewireAudioSource],
+    own_pid: u32,
+) -> Vec<elementium_platform::StreamActivity> {
+    application_streams(nodes, own_pid)
+        .map(|node| elementium_platform::StreamActivity {
+            scope: stream_scope(node),
+            application: application_of(node),
+            playing: node.running,
+        })
+        .collect()
+}
+
+/// The application a stream belongs to, for grouping a browser's tabs.
+#[cfg(target_os = "linux")]
+fn application_of(node: &elementium_media::pipewire_nodes::PipewireAudioSource) -> String {
+    match node.application_pid.or(node.client_pid) {
+        Some(pid) => format!("pid-{pid}"),
+        None if !node.application_name.is_empty() => format!("name-{}", node.application_name),
+        None => format!("name-{}", node.name),
+    }
+}
+
 /// Playback streams of other applications: never a sink, never one of ours, by either pid, and
 /// never a virtual or effect output, which carries our own playback too.
 #[cfg(target_os = "linux")]
@@ -807,6 +835,16 @@ impl elementium_platform::ShareAudioBackend for PipewireShareAudio {
         }
         let owner = self.owner.owner_of(source);
         share_audio_choices(&self.nodes(), self.own_pid, owner.as_ref())
+    }
+
+    fn stream_activity(
+        &self,
+        source: &elementium_platform::ShareSource,
+    ) -> Vec<elementium_platform::StreamActivity> {
+        if !matches!(source, elementium_platform::ShareSource::Window { .. }) {
+            return Vec::new();
+        }
+        share_audio_activity(&self.nodes(), self.own_pid)
     }
 
     fn start(

@@ -9,7 +9,9 @@ use elementium_platform::{
     WindowOwnerResolver,
 };
 
-use super::{PipewireShareAudio, scope_for_source, select_node, share_audio_choices};
+use super::{
+    PipewireShareAudio, scope_for_source, select_node, share_audio_activity, share_audio_choices,
+};
 
 const OWN_PID: u32 = 100;
 
@@ -367,4 +369,50 @@ fn a_virtual_or_effect_output_is_never_offered_matched_or_selected() {
         stream: Some("4".into()),
     };
     assert!(select_node(&effect, &nodes, OWN_PID).is_err());
+}
+
+fn playing(node: PipewireAudioSource) -> PipewireAudioSource {
+    PipewireAudioSource {
+        running: true,
+        ..node
+    }
+}
+
+#[test]
+fn activity_lists_the_choices_with_whether_each_plays_grouped_by_process() {
+    let mut by_client = playing(stream(6, 61, None, "Track"));
+    by_client.client_pid = Some(8);
+    let nodes = [
+        sink(1),
+        stream(4, 41, Some(7), "Paused tab"),
+        playing(stream(5, 51, Some(7), "Video tab")),
+        by_client,
+        playing(app(9, "player", None)),
+        playing(stream(10, 0, Some(OWN_PID), "Our call")),
+        playing(effect_output(11)),
+    ];
+    let activity = share_audio_activity(&nodes, OWN_PID);
+    let seen: Vec<_> = activity
+        .iter()
+        .map(|a| (a.scope.clone(), a.application.as_str(), a.playing))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (picked("Browser: Paused tab", "41"), "pid-7", false),
+            (picked("Browser: Video tab", "51"), "pid-7", true),
+            (picked("Browser: Track", "61"), "pid-8", true),
+            (picked("player", "node-9"), "name-player", true),
+        ]
+    );
+}
+
+#[test]
+fn the_backend_reports_activity_for_a_window_but_none_for_a_monitor() {
+    let backend = PipewireShareAudio::with_lister(
+        Arc::new(|| Ok(vec![playing(stream(2, 21, Some(7), "Tab"))])),
+        OWN_PID,
+    );
+    assert_eq!(backend.stream_activity(&window("x")).len(), 1);
+    assert!(backend.stream_activity(&monitor()).is_empty());
 }
