@@ -14,6 +14,7 @@ pub mod focus_ring;
 pub mod invite;
 pub mod layout;
 pub mod logo;
+pub mod media;
 pub mod panel;
 pub mod panel_pointer;
 pub mod participants;
@@ -48,6 +49,7 @@ use fit::FitPlugin;
 use focus::FocusPlugin;
 use focus_ring::FocusRingViewPlugin;
 use invite::InvitePlugin;
+use media::MediaPlugin;
 use panel_pointer::PanelPointerPlugin;
 use participants::ParticipantsViewPlugin;
 use passphrase::{PassphrasePlugin, PassphraseViewPlugin};
@@ -98,6 +100,7 @@ impl Plugin for ChatLogicPlugin {
                 SyncBannerPlugin,
                 ReplyPlugin,
                 EditPlugin,
+                MediaPlugin,
             ),
         ));
     }
