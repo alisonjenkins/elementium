@@ -37,6 +37,7 @@ pub mod start_dm;
 pub mod startup_error;
 pub mod style;
 pub mod sync_banner;
+pub mod tile_menu;
 pub mod timeline;
 pub mod verification;
 pub mod wheel_scroll;

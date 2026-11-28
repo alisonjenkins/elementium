@@ -8,23 +8,34 @@
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 
+use bevy::picking::Pickable;
+use bevy::picking::events::PointerClick;
+use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::text::FontWeight;
 use bevy::ui::UiTargetCamera;
 use elementium_platform::call_media::{TrackId, TrackKind};
 
 use crate::call::CallStatus;
-use crate::call::controls::ControlsStatus;
+use crate::call::controls::{CallControlRequest, ControlsStatus};
 use crate::call::members::{CallMembers, Speaking};
+use crate::call::remote::RemoteMedia;
 use crate::call::stage::{StageSlot, StageSlots, cell_in_pixels, cells, fit};
 use crate::call::tiles::VideoTile;
 use crate::client_bridge::RoomsState;
 use crate::ui::call_bar::view_model;
 use crate::ui::fit::PlacedChat;
 use crate::ui::layout;
-use crate::ui::panel::{Panel, PanelLook, PanelQuad, ensure_scene_camera, spawn_panel_with};
+use crate::ui::panel::{
+    Panel, PanelLook, PanelQuad, PanelSurface, ensure_scene_camera, spawn_panel_with,
+};
+use crate::ui::participants::{ChipAction, chip_request};
 use crate::ui::stage_avatars::{AVATAR_CARD_RADIUS, TILE_ASPECT};
-use crate::ui::style::{ACCENT, LINE_2, LIVE, TEXT_3, text_font};
+use crate::ui::style::{ACCENT, LINE_2, LIVE, TEXT, TEXT_3, text_font};
+use crate::ui::tile_menu::{
+    MutedForMe, OpenMenu, TileMenu, TileMenuPlugin, VOLUME_STEPS, clamp_menu, lit_steps,
+    menu_model, step_percent, toggle_mute,
+};
 
 /// How far in front of the video quads the chrome sits, in world units: enough to win the
 /// depth test, too little to see.
@@ -38,6 +49,11 @@ const PILL_INSET: f32 = 18.0;
 const PILL_FONT: f32 = 24.0;
 const PILL_DOT: f32 = 11.0;
 const SPEAKING_EDGE: f32 = 4.0;
+const MENU_WIDTH: f32 = 470.0;
+const MENU_ROW: f32 = 56.0;
+const MENU_PADDING: f32 = 10.0;
+const MENU_RADIUS: f32 = 16.0;
+const MENU_FONT: f32 = 24.0;
 /// The glow round a speaker's tile: rings outside the edge, each wider and fainter. A box
 /// shadow would also fill under the tile and tint the picture.
 const GLOW_RINGS: [(f32, f32); 3] = [(5.0, 0.40), (10.0, 0.18), (16.0, 0.07)];
@@ -134,7 +150,11 @@ pub fn call_names(rooms: &RoomsState) -> HashMap<String, String> {
 #[derive(Component)]
 struct ChromeQuad;
 
-type ChromeQuadPlace = (&'static mut Transform, &'static mut Visibility);
+type ChromeQuadPlace = (
+    &'static mut Transform,
+    &'static mut Visibility,
+    &'static mut PanelSurface,
+);
 
 /// The node the chrome is rebuilt into.
 #[derive(Component)]
@@ -162,12 +182,16 @@ impl Plugin for StageChromeViewPlugin {
             .init_resource::<Speaking>()
             .init_resource::<PlacedChat>()
             .init_resource::<CallMembers>()
+            .init_resource::<RemoteMedia>()
+            .add_plugins(TileMenuPlugin)
             .add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
             .add_systems(
                 Update,
                 (
                     rebuild_chrome,
                     light_speakers.after(rebuild_chrome),
+                    show_menu,
+                    close_menu_out_of_a_call,
                     place_and_show,
                 ),
             );
@@ -192,15 +216,57 @@ fn spawn_view(
     commands
         .entity(quad)
         .insert((ChromeQuad, Visibility::Hidden));
+    commands
+        .spawn((
+            Node {
+                width: percent(100),
+                height: percent(100),
+                ..default()
+            },
+            ChromeRoot,
+            UiTargetCamera(ui_camera),
+        ))
+        .observe(close_menu_on_click);
+    // The menu has a root of its own, drawn over the tiles, that lets clicks through to them.
     commands.spawn((
         Node {
+            position_type: PositionType::Absolute,
             width: percent(100),
             height: percent(100),
             ..default()
         },
-        ChromeRoot,
+        Pickable::IGNORE,
+        MenuRoot,
         UiTargetCamera(ui_camera),
     ));
+}
+
+/// The node the open tile menu is rebuilt into.
+#[derive(Component)]
+struct MenuRoot;
+
+/// A click on a tile or between them, not on the menu, closes the menu.
+fn close_menu_on_click(_: On<PointerClick>, mut menu: ResMut<TileMenu>) {
+    if menu.open.is_some() {
+        menu.open = None;
+    }
+}
+
+/// A right-click on someone else's tile opens their menu where the pointer is.
+fn open_menu_on_right_click(
+    user: String,
+) -> impl FnMut(On<PointerClick>, Res<CallMembers>, ResMut<TileMenu>) {
+    move |mut click, members, mut menu| {
+        if click.button != PointerButton::Secondary {
+            return;
+        }
+        click.propagate(false);
+        let own = members.own.as_ref().is_some_and(|own| own.user_id == user);
+        menu.open = (!own).then(|| OpenMenu {
+            user: user.clone(),
+            at: click.pointer.position,
+        });
+    }
 }
 
 #[allow(
@@ -228,6 +294,7 @@ fn spawn_tile(root: &mut ChildSpawnerCommands, chrome: &TileChrome) {
         },
         BorderColor::all(LINE_2),
     ))
+    .observe(open_menu_on_right_click(chrome.user.clone()))
     .with_children(|tile| {
         let mut inner = 0.0;
         for (outset, alpha) in GLOW_RINGS {
@@ -376,6 +443,257 @@ fn light_speakers(
     }
 }
 
+/// The menu closes with the call.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn close_menu_out_of_a_call(
+    call: Res<CallStatus>,
+    controls: Res<ControlsStatus>,
+    mut menu: ResMut<TileMenu>,
+) {
+    if menu.open.is_some() && view_model(&call, &controls).is_none() {
+        menu.open = None;
+    }
+}
+
+/// Rebuilds the open menu when it opens, closes or what it shows changes.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn show_menu(
+    mut commands: Commands,
+    menu: Res<TileMenu>,
+    remote: Res<RemoteMedia>,
+    muted: Res<MutedForMe>,
+    rooms: Res<RoomsState>,
+    root: Single<Entity, With<MenuRoot>>,
+) {
+    if !menu.is_changed() && !remote.is_changed() && !muted.is_changed() {
+        return;
+    }
+    commands.entity(*root).despawn_children();
+    let Some(open) = &menu.open else {
+        return;
+    };
+    let model = menu_model(&remote, &muted, &open.user);
+    let name = display_name(&open.user, &call_names(&rooms));
+    let rows = [
+        true,
+        true,
+        true,
+        model.share_volume.is_some(),
+        model.watch.is_some(),
+    ]
+    .into_iter()
+    .filter(|shown| *shown)
+    .map(|_| MENU_ROW)
+    .sum::<f32>();
+    let size = Vec2::new(MENU_WIDTH, MENU_PADDING.mul_add(2.0, rows));
+    let at = clamp_menu(open.at, size, layout::STAGE.pixels.as_vec2());
+    let user = open.user.clone();
+    commands.entity(*root).with_children(|root| {
+        root.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(at.x),
+                top: px(at.y),
+                width: px(size.x),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::all(px(MENU_PADDING)),
+                border: px(1).all(),
+                border_radius: BorderRadius::all(px(MENU_RADIUS)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.05, 0.06, 0.10, 0.96)),
+            BorderColor::all(LINE_2),
+            BoxShadow::new(
+                Color::srgba(0.0, 0.0, 0.0, 0.5),
+                px(0),
+                px(12),
+                px(0),
+                px(40),
+            ),
+        ))
+        .observe(|mut click: On<PointerClick>| click.propagate(false))
+        .with_children(|card| {
+            card.spawn((
+                Node {
+                    height: px(MENU_ROW),
+                    align_items: AlignItems::Center,
+                    padding: UiRect::horizontal(px(12)),
+                    ..default()
+                },
+                children![(
+                    Text::new(name),
+                    text_font(MENU_FONT - 2.0, FontWeight::SEMIBOLD),
+                    TextColor(TEXT_3),
+                    TextLayout::no_wrap(),
+                )],
+            ));
+            menu_row(card, "Mute for me", |row| {
+                row.spawn(toggle(model.muted));
+            })
+            .observe(mute_clicked(user.clone()));
+            menu_row(card, "Volume", |row| {
+                volume_bar(row, model.volume, &user, VolumeOf::Voice);
+            });
+            if let Some(share) = model.share_volume {
+                menu_row(card, "Screen audio", |row| {
+                    volume_bar(row, share, &user, VolumeOf::Screen);
+                });
+            }
+            if let Some(watch) = model.watch {
+                menu_row(card, watch, |_| {}).observe(watch_clicked(user.clone()));
+            }
+        });
+    });
+}
+
+/// One line of the menu: its label, then whatever `rest` adds on the right.
+fn menu_row<'a>(
+    card: &'a mut ChildSpawnerCommands,
+    label: &str,
+    rest: impl FnOnce(&mut ChildSpawnerCommands),
+) -> EntityCommands<'a> {
+    let mut row = card.spawn((
+        Node {
+            height: px(MENU_ROW),
+            align_items: AlignItems::Center,
+            column_gap: px(16),
+            padding: UiRect::horizontal(px(12)),
+            border_radius: BorderRadius::all(px(10)),
+            ..default()
+        },
+        BackgroundColor(Color::NONE),
+    ));
+    row.with_children(|row| {
+        row.spawn((
+            Text::new(label),
+            text_font(MENU_FONT, FontWeight::NORMAL),
+            TextColor(TEXT),
+            TextLayout::no_wrap(),
+            Node {
+                flex_grow: 1.0,
+                ..default()
+            },
+        ));
+        rest(row);
+    });
+    row
+}
+
+/// The on/off switch at the end of "Mute for me".
+fn toggle(on: bool) -> impl Bundle {
+    (
+        Node {
+            width: px(52),
+            height: px(30),
+            padding: UiRect::all(px(4)),
+            justify_content: if on {
+                JustifyContent::FlexEnd
+            } else {
+                JustifyContent::FlexStart
+            },
+            border_radius: BorderRadius::all(px(15)),
+            ..default()
+        },
+        BackgroundColor(if on { ACCENT } else { LINE_2 }),
+        children![(
+            Node {
+                width: px(22),
+                height: px(22),
+                border_radius: BorderRadius::all(percent(50)),
+                ..default()
+            },
+            BackgroundColor(Color::WHITE),
+        )],
+    )
+}
+
+/// Which volume a bar sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VolumeOf {
+    Voice,
+    Screen,
+}
+
+/// A bar of [`VOLUME_STEPS`] steps, lit up to `percent`, then the percentage. A click on a step
+/// sets the volume to it.
+fn volume_bar(row: &mut ChildSpawnerCommands, percent: u16, user: &str, of: VolumeOf) {
+    let lit = lit_steps(percent);
+    row.spawn(Node {
+        column_gap: px(3),
+        align_items: AlignItems::Center,
+        ..default()
+    })
+    .with_children(|bar| {
+        for step in 0..VOLUME_STEPS {
+            let user = user.to_owned();
+            bar.spawn((
+                Node {
+                    width: px(18),
+                    height: px(26),
+                    padding: UiRect::vertical(px(8)),
+                    ..default()
+                },
+                children![(
+                    Node {
+                        width: percent_of_parent(),
+                        height: percent_of_parent(),
+                        border_radius: BorderRadius::all(px(3)),
+                        ..default()
+                    },
+                    BackgroundColor(if step < lit { ACCENT } else { LINE_2 }),
+                )],
+            ))
+            .observe(
+                move |_: On<PointerClick>, mut requests: MessageWriter<CallControlRequest>| {
+                    let percent = step_percent(step);
+                    requests.write(match of {
+                        VolumeOf::Voice => CallControlRequest::SetVolume {
+                            user_id: user.clone(),
+                            percent,
+                        },
+                        VolumeOf::Screen => CallControlRequest::SetShareVolume {
+                            user_id: user.clone(),
+                            percent,
+                        },
+                    });
+                },
+            );
+        }
+    });
+    row.spawn((
+        Text::new(format!("{percent}%")),
+        text_font(MENU_FONT - 4.0, FontWeight::NORMAL),
+        TextColor(TEXT_3),
+        Node {
+            width: px(64),
+            ..default()
+        },
+    ));
+}
+
+const fn percent_of_parent() -> Val {
+    Val::Percent(100.0)
+}
+
+fn mute_clicked(
+    user: String,
+) -> impl FnMut(On<PointerClick>, Res<RemoteMedia>, ResMut<MutedForMe>, MessageWriter<CallControlRequest>)
+{
+    move |_, remote, mut muted, mut requests| {
+        requests.write(toggle_mute(&remote, &mut muted, &user));
+    }
+}
+
+fn watch_clicked(
+    user: String,
+) -> impl FnMut(On<PointerClick>, Res<RemoteMedia>, MessageWriter<CallControlRequest>) {
+    move |_, remote, mut requests| {
+        requests.write(chip_request(&remote, &user, ChipAction::ToggleWatch));
+    }
+}
+
 /// Keeps the quad on the stage as the chat is fitted, and shows it only in a call.
 // Bevy systems take their parameters by value.
 #[allow(
@@ -398,9 +716,13 @@ fn place_and_show(
     } else {
         Visibility::Hidden
     };
-    for (mut transform, mut visibility) in &mut quads {
+    for (mut transform, mut visibility, mut surface) in &mut quads {
         if *transform != wanted {
             *transform = wanted;
+        }
+        // The pointer finds the quad by its surface, so the surface moves with it.
+        if surface.spec.transform != wanted {
+            surface.spec.transform = wanted;
         }
         if *visibility != shown {
             *visibility = shown;
