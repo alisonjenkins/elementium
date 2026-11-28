@@ -5,6 +5,11 @@
 //! room's count goes up, and the user is not reading that room in a focused window,
 //! [`NotificationPlugin`] writes a [`ShowNotification`]. The first list after sign-in only sets
 //! the baseline, so start-up does not replay rooms that were already unread.
+//!
+//! Showing them is the platform's job: [`DesktopNotificationsPlugin`] on desktop.
+
+#[cfg(not(target_arch = "wasm32"))]
+mod desktop;
 
 use std::collections::HashMap;
 
@@ -13,6 +18,9 @@ use bevy::window::Window;
 use elementium_client::{Membership, RoomKind, RoomSummary, UnreadCounts};
 
 use crate::client_bridge::{AuthState, BridgeSet, RoomOpenState, RoomsState};
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use desktop::DesktopNotificationsPlugin;
 
 /// The body when someone mentions the user.
 pub const MENTIONED: &str = "Mentioned you";

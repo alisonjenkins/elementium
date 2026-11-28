@@ -4539,6 +4539,7 @@ dependencies = [
  "futures-util",
  "image 0.25.10",
  "log",
+ "notify-rust",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry-otlp",
