@@ -227,6 +227,9 @@
           # that the tests can fail (constitution III): `just mutants-diff`.
           packages = [
             pkgs.cargo-mutants
+            # Runs the app with live code patching: `just dev-hot`. Its version must match the
+            # `subsecond` crate in Cargo.lock, or patches are refused.
+            pkgs.dioxus-cli
             monadoRuntime
             wasmBindgenCli
             # Headless browser and driver for `wasm-bindgen-test-runner`; tests only.
