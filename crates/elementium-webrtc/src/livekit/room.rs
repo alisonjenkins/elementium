@@ -25,6 +25,14 @@ use crate::livekit::transport::{Transport, TransportCommand, TransportEvent};
 use crate::livekit::video_router::RemoteVideoRouter;
 use crate::peer_connection::PcEvent;
 
+/// One participant starting or stopping speaking.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeakerChange {
+    pub sid: String,
+    pub active: bool,
+}
+
 /// Events emitted by the room to the Tauri layer.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase", tag = "type")]
@@ -61,10 +69,12 @@ pub enum RoomEvent {
     },
     #[serde(rename_all = "camelCase")]
     ConnectionStateChanged { room_id: String, state: String },
+    /// The speakers whose state changed, by participant sid. The SFU sends only the
+    /// changes, so a speaker who stops arrives with `active: false`.
     #[serde(rename_all = "camelCase")]
     ActiveSpeakersChanged {
         room_id: String,
-        speakers: Vec<String>,
+        speakers: Vec<SpeakerChange>,
     },
     /// The SFU has told us which codec subscribers can actually take.
     ///
@@ -1061,7 +1071,7 @@ fn send_room_event(tx: &mpsc::UnboundedSender<RoomEvent>, event: RoomEvent) {
             );
         }
         RoomEvent::ActiveSpeakersChanged { room_id, speakers } => {
-            tracing::debug!(room_id = %room_id, speakers = ?speakers, "active speakers changed");
+            tracing::debug!(room_id = %room_id, speakers = ?speakers, "speakers changed");
         }
     }
     // A failed send means the receiver has been dropped, so the frontend is no longer
@@ -1380,17 +1390,19 @@ async fn signal_processing_loop(
                 }
             }
             signal_response::Message::SpeakersChanged(speakers) => {
-                let identities: Vec<String> = speakers
+                let changes: Vec<SpeakerChange> = speakers
                     .speakers
                     .iter()
-                    .filter(|s| s.active)
-                    .map(|s| s.sid.clone())
+                    .map(|s| SpeakerChange {
+                        sid: s.sid.clone(),
+                        active: s.active,
+                    })
                     .collect();
                 send_room_event(
                     &event_tx,
                     RoomEvent::ActiveSpeakersChanged {
                         room_id: room_id.clone(),
-                        speakers: identities,
+                        speakers: changes,
                     },
                 );
             }
