@@ -27,6 +27,7 @@ use crate::ui::composer::{
 };
 use crate::ui::delete::DeleteRequested;
 use crate::ui::edit::{CancelEdit, EditDraft, EditRequested};
+use crate::ui::emoji_picker::OpenEmojiPickerRequested;
 use crate::ui::fit::{FitChat, PlacedChat};
 use crate::ui::focus::{FocusStop, UiFocus};
 use crate::ui::focus_ring::{focus_on, ring};
@@ -777,7 +778,7 @@ pub struct MessageActions;
 const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
 
 /// A bar at the message's top right, shown while the pointer is over the message: a quick
-/// reaction for each of [`QUICK_REACTIONS`], then "Reply", then "Edit" on this account's own
+/// reaction for each of [`QUICK_REACTIONS`], "+" for the emoji picker, then "Reply", then "Edit" on this account's own
 /// text and "Delete" on any of its own messages. Only a sent message of the room's own timeline can be acted on.
 fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool) {
     let Some(event_id) = row.event_id.clone().filter(|_| can_act) else {
@@ -810,6 +811,15 @@ fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool)
                         },
                     );
                 }
+                let pick_for = event_id.clone();
+                action_pill(bar, "+").observe(
+                    move |_: On<PointerClick>,
+                          mut pickers: MessageWriter<OpenEmojiPickerRequested>| {
+                        pickers.write(OpenEmojiPickerRequested {
+                            event_id: pick_for.clone(),
+                        });
+                    },
+                );
                 let reply_to = event_id.clone();
                 action_pill(bar, "Reply").observe(
                     move |_: On<PointerClick>, mut replies: MessageWriter<ReplyRequested>| {
