@@ -24,7 +24,7 @@ use tokio::sync::mpsc;
 
 use crate::media::Media;
 use crate::rooms::{TaskGuard, spawn_guarded};
-use crate::{CorrelationId, ListDiff, ListUpdates, SignedIn, TimelineError};
+use crate::{CorrelationId, ListDiff, ListUpdates, SignedIn, TimelineError, key_backfill};
 
 /// One entry of a room's timeline. `id` is stable for the life of the item.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -464,6 +464,8 @@ pub struct TimelineHandle {
     /// The first batch is a `Reset` with the current items.
     pub updates: ListUpdates<TimelineItem>,
     _task: TaskGuard,
+    /// Fetches the keys of undecryptable messages from the key backup.
+    _key_backfill: TaskGuard,
 }
 
 impl std::fmt::Debug for TimelineHandle {
@@ -572,13 +574,20 @@ impl TimelineHandle {
         let own_user_id = timeline.room().own_user_id().to_owned();
         let (items, stream) = timeline.subscribe().await;
         let (tx, rx) = mpsc::unbounded_channel();
-        let task = spawn_guarded(forward_timeline(items, stream, own_user_id, tx));
+        let (key_tx, key_rx) = mpsc::unbounded_channel();
+        let task = spawn_guarded(forward_timeline(items, stream, own_user_id, tx, key_tx));
+        let room = timeline.room().clone();
+        let key_backfill = spawn_guarded(key_backfill::fetch_sessions(key_rx, move |id| {
+            let room = room.clone();
+            async move { fetch_room_key(&room, &id).await }
+        }));
         Self {
             timeline,
             room_id,
             session_id: session_id.clone(),
             updates: ListUpdates::new(rx),
             _task: task,
+            _key_backfill: key_backfill,
         }
     }
 
@@ -865,6 +874,56 @@ impl TimelinePager {
     }
 }
 
+/// Fetch the key of Megolm session `session_id` in `room` from the key backup.
+async fn fetch_room_key(room: &Room, session_id: &str) -> key_backfill::Fetched {
+    match room
+        .client()
+        .encryption()
+        .backups()
+        .download_room_key(room.room_id(), session_id)
+        .await
+    {
+        Ok(true) => key_backfill::Fetched::Imported,
+        Ok(false) => key_backfill::Fetched::NoBackupKey,
+        Err(_) => key_backfill::Fetched::Failed,
+    }
+}
+
+/// The items a diff puts in the list.
+fn inserted_items<T>(diff: &matrix_sdk_ui::eyeball_im::VectorDiff<T>) -> Vec<&T> {
+    use matrix_sdk_ui::eyeball_im::VectorDiff;
+    match diff {
+        VectorDiff::Append { values } | VectorDiff::Reset { values } => values.iter().collect(),
+        VectorDiff::PushFront { value }
+        | VectorDiff::PushBack { value }
+        | VectorDiff::Insert { value, .. }
+        | VectorDiff::Set { value, .. } => vec![value],
+        VectorDiff::Clear
+        | VectorDiff::PopFront
+        | VectorDiff::PopBack
+        | VectorDiff::Remove { .. }
+        | VectorDiff::Truncate { .. } => Vec::new(),
+    }
+}
+
+/// Ask for the key of each undecryptable message among `items` not asked for before.
+fn request_missing_keys<'a>(
+    items: impl IntoIterator<Item = &'a Arc<matrix_sdk_ui::timeline::TimelineItem>>,
+    asked: &mut key_backfill::AskedSessions,
+    keys: &mpsc::UnboundedSender<String>,
+) {
+    let ids = items
+        .into_iter()
+        .filter_map(|item| item.as_event())
+        .filter_map(|event| key_backfill::missing_session_id(event.content()));
+    for id in asked.take_new(ids) {
+        // The fetch task only stops with the handle, which stops this pump too.
+        if keys.send(id).is_err() {
+            break;
+        }
+    }
+}
+
 async fn forward_timeline(
     items: matrix_sdk_ui::eyeball_im::Vector<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
     stream: impl futures_util::Stream<
@@ -874,8 +933,11 @@ async fn forward_timeline(
     >,
     own_user_id: matrix_sdk::ruma::OwnedUserId,
     tx: mpsc::UnboundedSender<Vec<ListDiff<TimelineItem>>>,
+    keys: mpsc::UnboundedSender<String>,
 ) {
     use futures_util::StreamExt as _;
+    let mut asked = key_backfill::AskedSessions::default();
+    request_missing_keys(&items, &mut asked, &keys);
     let initial = ListDiff::Reset {
         values: items
             .iter()
@@ -887,6 +949,7 @@ async fn forward_timeline(
     }
     let mut stream = std::pin::pin!(stream);
     while let Some(batch) = stream.next().await {
+        request_missing_keys(batch.iter().flat_map(inserted_items), &mut asked, &keys);
         let diffs = batch
             .into_iter()
             .map(|diff| ListDiff::from(diff.map(|item| map_timeline_item(&item, &own_user_id))))

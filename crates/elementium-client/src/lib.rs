@@ -24,6 +24,7 @@ pub mod fake;
 #[cfg(not(target_arch = "wasm32"))]
 mod http;
 mod invites;
+mod key_backfill;
 mod media;
 pub mod recovery;
 mod rooms;
@@ -113,7 +114,9 @@ pub(crate) const fn threading_support() -> ThreadingSupport {
 /// restores from recovery or verifies imports the backup key and then cannot read older history
 /// (SC-004). `OneShot` downloads every backed-up room key as soon as the backup key arrives, from
 /// secret storage or from `m.secret.send`; the timeline then redecrypts on the keys received.
-/// The cost is one request for the whole backup, so a very large account restores slowly.
+/// Each open timeline also fetches the key of every message it still cannot decrypt
+/// ([`key_backfill`]), which covers a failed download and keys backed up later. The cost is one
+/// request for the whole backup, so a very large account restores slowly.
 ///
 /// Cross-signing is bootstrapped at sign-in when the account has none. Without it recovery setup
 /// stores no cross-signing secrets, and a restoring session's recovery state stays "incomplete".
@@ -178,6 +181,7 @@ mod tests {
         ));
     }
 
+    /// The whole backup downloads when the backup key arrives; [`key_backfill`] fills the gaps.
     #[test]
     fn clients_download_every_backed_up_room_key_once_the_backup_key_arrives() {
         assert_eq!(
