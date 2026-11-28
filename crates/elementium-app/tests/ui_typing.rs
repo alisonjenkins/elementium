@@ -165,6 +165,16 @@ fn click(app: &mut App, window: Entity, on: Entity) {
     app.update();
 }
 
+fn tab(app: &mut App) {
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Tab);
+    app.update();
+    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    keys.release(KeyCode::Tab);
+    keys.clear();
+}
+
 fn type_text(app: &mut App, window: Entity, text: &str) {
     for character in text.chars() {
         app.world_mut().write_message(KeyboardInput {
@@ -226,6 +236,24 @@ fn clicking_the_composer_during_a_call_lets_typing_reach_it() {
     assert!(app.world().resource::<OpenPanels>().room_list_hidden);
 
     click(&mut app, window, composer);
+    type_text(&mut app, window, "hi");
+
+    assert_eq!(
+        (stop(&app), focused(&app)),
+        (FocusStop::Composer, Some(composer))
+    );
+    assert_eq!(typed(&app, composer), "hi");
+}
+
+#[test]
+fn clicking_elsewhere_while_in_the_composer_keeps_typing_in_it() {
+    let (mut app, window, composer) = app();
+    tab(&mut app);
+    tab(&mut app);
+    assert_eq!(stop(&app), FocusStop::Composer);
+    let elsewhere = app.world_mut().spawn(Node::default()).id();
+
+    click(&mut app, window, elsewhere);
     type_text(&mut app, window, "hi");
 
     assert_eq!(

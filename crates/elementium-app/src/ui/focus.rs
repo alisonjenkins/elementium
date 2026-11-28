@@ -447,6 +447,7 @@ fn update_focus(
     // A click (or auto-focus) put Bevy's focus on a field: follow it. Skipped on a key that
     // moves the model, which decides where focus goes this frame.
     let mut stop = ui.stop;
+    let mut moved = false;
     if !tab && !escape && input.is_changed() {
         let clicked = input.get().and_then(|entity| {
             fields
@@ -477,11 +478,13 @@ fn update_focus(
                         .then_some(FocusStop::Recovery)
                 })
         });
-        if let Some(clicked) = clicked {
-            stop = clicked;
+        match clicked {
+            Some(clicked) => stop = clicked,
+            // A click off every field (the composer's padding, a message, the window) clears
+            // Bevy's focus; put it back on the model's field so the next key still lands.
+            None => moved = true,
         }
     }
-    let mut moved = false;
     if tab {
         stop = step_with(
             settle_with(stop, signed_in, room_open, *panels),
@@ -523,9 +526,11 @@ fn update_focus(
                 .find_map(|(entity, field)| (*field == wanted).then_some(entity))
         }),
     };
+    // Writing only on a real change keeps the click-away re-target above from firing again.
     match target {
-        Some(entity) => input.set(entity, FocusCause::Navigated),
-        None => input.clear(),
+        Some(entity) if input.get() != Some(entity) => input.set(entity, FocusCause::Navigated),
+        None if input.get().is_some() => input.clear(),
+        _ => {}
     }
 }
 
