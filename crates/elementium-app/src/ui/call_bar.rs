@@ -21,6 +21,10 @@
 //! in it, from [`CallPresence`]. Clicking the hint joins through [`join_request`], the same gate
 //! the shortcut uses.
 //!
+//! While a call is held and another room is open, Ctrl+Shift+J and the room header's
+//! "Back to call" button open the call's room again through [`back_to_call_request`]. The call
+//! itself never follows the open room: it stays in its own room until it is left.
+//!
 //! [`CallBarPlugin`] also copies the controls' share indicator into [`ShareIndicatorState`], and
 //! keeps a failed share start in [`CallBarNotice`] for [`NOTICE_FOR`].
 
@@ -35,7 +39,7 @@ use crate::call::members::CallMembers;
 use crate::call::presence::{CallPresence, hint_text};
 use crate::call::state::CallState;
 use crate::call::{CallJoinRequested, CallStatus};
-use crate::client_bridge::RoomOpenState;
+use crate::client_bridge::{OpenRoomRequested, RoomOpenState};
 use crate::share::audio::scope_shown;
 use crate::share::indicator::{AudioIndicator, ShareIndicatorState};
 use elementium_platform::AudioScope;
@@ -213,6 +217,44 @@ pub const fn joinable_room<'a>(call: &CallStatus, room: &'a RoomOpenState) -> Op
     }
 }
 
+/// The room of the call held while another room is open, or `None` when no call is held or its
+/// room is the one open.
+#[must_use]
+pub fn call_elsewhere<'a>(call: &'a CallStatus, room: &RoomOpenState) -> Option<&'a str> {
+    let call_room = held_call_room(call)?;
+    (open_room_id(room) != Some(call_room)).then_some(call_room)
+}
+
+/// The room a call is held in: any state but idle or leaving.
+#[must_use]
+pub fn held_call_room(call: &CallStatus) -> Option<&str> {
+    if matches!(call.state, CallState::Idle | CallState::Leaving(_)) {
+        return None;
+    }
+    call.room_id.as_deref()
+}
+
+/// The room on screen, open or on its way, refused or an invite.
+#[must_use]
+pub const fn open_room_id(room: &RoomOpenState) -> Option<&str> {
+    match room {
+        RoomOpenState::Open(opened) => Some(opened.room_id.as_str()),
+        RoomOpenState::Opening { room_id }
+        | RoomOpenState::Failed { room_id, .. }
+        | RoomOpenState::Invited { room_id } => Some(room_id.as_str()),
+        RoomOpenState::Idle => None,
+    }
+}
+
+/// Opening the call's room again, while [`call_elsewhere`] has one. The shortcut and the header
+/// button both go through this.
+#[must_use]
+pub fn back_to_call_request(call: &CallStatus, room: &RoomOpenState) -> Option<OpenRoomRequested> {
+    call_elsewhere(call, room).map(|room_id| OpenRoomRequested {
+        room_id: room_id.to_owned(),
+    })
+}
+
 /// The join hint, shown in place of the bar while [`joinable_room`] has a room. It says whether
 /// that room already has a call going, from `presence`.
 #[must_use]
@@ -224,14 +266,19 @@ pub fn join_hint(
     joinable_room(call, room).map(|room_id| hint_text(presence.people_in(room_id)))
 }
 
-/// The label of the room header's call button, shown while [`joinable_room`] has a room:
-/// "Join call" when that room already has a call going, else "Start call".
+/// The label of the room header's call button, or `None` when it is hidden.
+///
+/// While [`joinable_room`] has a room: "Join call" when that room already has a call going,
+/// else "Start call". While [`call_elsewhere`] has one: "Back to call".
 #[must_use]
 pub fn join_label(
     call: &CallStatus,
     room: &RoomOpenState,
     presence: &CallPresence,
 ) -> Option<&'static str> {
+    if call_elsewhere(call, room).is_some() {
+        return Some("Back to call");
+    }
     joinable_room(call, room).map(|room_id| {
         if presence.people_in(room_id) == 0 {
             "Start call"
@@ -314,6 +361,7 @@ impl Plugin for CallBarPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<CallControlRequest>()
             .add_message::<CallJoinRequested>()
+            .add_message::<OpenRoomRequested>()
             .init_resource::<RoomOpenState>()
             .init_resource::<CallStatus>()
             .init_resource::<CallPresence>()
@@ -366,6 +414,7 @@ fn join_shortcut(
     call: Res<CallStatus>,
     room: Res<RoomOpenState>,
     mut joins: MessageWriter<CallJoinRequested>,
+    mut opens: MessageWriter<OpenRoomRequested>,
 ) {
     let held = |left, right| keys.pressed(left) || keys.pressed(right);
     if !(held(KeyCode::ControlLeft, KeyCode::ControlRight)
@@ -376,6 +425,8 @@ fn join_shortcut(
     }
     if let Some(join) = join_request(&call, &room) {
         joins.write(join);
+    } else if let Some(back) = back_to_call_request(&call, &room) {
+        opens.write(back);
     }
 }
 

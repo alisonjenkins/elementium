@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use elementium_app::call::controls::{CallControlRequest, ControlsStatus};
 use elementium_app::call::presence::CallPresence;
-use elementium_app::call::state::{CallState, JoiningProgress};
+use elementium_app::call::state::{CallState, JoiningProgress, LeavingProgress};
 use elementium_app::call::{CallJoinRequested, CallStatus};
 use elementium_app::client_bridge::RoomOpenState;
 use elementium_app::client_port::OpenedRoom;
@@ -17,7 +17,8 @@ use elementium_app::share::indicator::{
 };
 use elementium_app::ui::call_bar::{
     CallBarAction, CallBarClick, CallBarHitAreas, CallBarNotice, CallBarPlugin, CallBarTarget,
-    JOIN_KEY, NOTICE_FOR, hit_test, join_hint, join_label, view_model,
+    JOIN_KEY, NOTICE_FOR, back_to_call_request, call_elsewhere, hit_test, join_hint, join_label,
+    view_model,
 };
 use elementium_platform::AudioScope;
 
@@ -408,6 +409,7 @@ fn the_header_call_button_starts_or_joins_only_with_an_open_room_and_no_call() {
     set_presence(&mut app, "!elsewhere:example.test", 2);
     assert_eq!(label(&app), Some("Start call"));
     app.world_mut().resource_mut::<CallStatus>().state = CallState::Connected;
+    open_room(&mut app, "!room:example.test");
     assert_eq!(label(&app), None, "the call bar replaces it");
 }
 
@@ -637,4 +639,59 @@ fn ctrl_shift_a_does_nothing_while_the_button_is_not_offered() {
     let mut app = connected();
     press(&mut app, CallBarAction::ShareAudio);
     assert_eq!(sent(&mut app), vec![]);
+}
+
+fn call_in(app: &mut App, room_id: &str, state: CallState) {
+    *app.world_mut().resource_mut::<CallStatus>() = CallStatus {
+        room_id: Some(room_id.to_owned()),
+        state,
+        participants: 2,
+    };
+}
+
+#[test]
+fn from_another_room_the_header_button_goes_back_to_the_call() {
+    let mut app = joins_in(CallState::Idle);
+    call_in(&mut app, "!call:example.test", CallState::Connected);
+    open_room(&mut app, "!other:example.test");
+    assert_eq!(label(&app), Some("Back to call"));
+    assert_eq!(
+        call_elsewhere(
+            app.world().resource::<CallStatus>(),
+            app.world().resource::<RoomOpenState>()
+        ),
+        Some("!call:example.test")
+    );
+
+    open_room(&mut app, "!call:example.test");
+    assert_eq!(label(&app), None, "the call bar is the way out");
+
+    open_room(&mut app, "!other:example.test");
+    call_in(
+        &mut app,
+        "!call:example.test",
+        CallState::Leaving(LeavingProgress::default()),
+    );
+    assert_eq!(
+        label(&app),
+        None,
+        "a call on its way out is not gone back to"
+    );
+}
+
+#[test]
+fn ctrl_shift_j_from_another_room_opens_the_calls_room_and_joins_nothing() {
+    let mut app = joins_in(CallState::Idle);
+    app.add_message::<elementium_app::client_bridge::OpenRoomRequested>();
+    call_in(&mut app, "!call:example.test", CallState::Connected);
+    open_room(&mut app, "!other:example.test");
+    assert_eq!(
+        back_to_call_request(
+            app.world().resource::<CallStatus>(),
+            app.world().resource::<RoomOpenState>()
+        )
+        .map(|request| request.room_id),
+        Some("!call:example.test".to_owned())
+    );
+    assert_eq!(join_keys(&mut app), vec![]);
 }

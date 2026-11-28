@@ -15,9 +15,10 @@ use crate::call::presence::CallPresence;
 use crate::call::{CallJoinRequested, CallStatus};
 use crate::client_bridge::{
     AnswerInviteRequested, AuthState, CloseThreadRequested, HistoryState, InviteFlow,
-    LoadOlderRequested, OpenThreadRequested, OutgoingState, RoomOpenState, TimelineState,
+    LoadOlderRequested, OpenRoomRequested, OpenThreadRequested, OutgoingState, RoomOpenState,
+    TimelineState,
 };
-use crate::ui::call_bar::{join_label, join_request, view_model};
+use crate::ui::call_bar::{back_to_call_request, join_label, join_request, view_model};
 use crate::ui::composer::{
     self, ComposerInput, ComposerPlaceholder, composer_notice, placeholder, thread_placeholder,
 };
@@ -386,9 +387,12 @@ fn join_from_the_header(mut commands: Commands, added: Query<Entity, Added<Heade
             |_: On<PointerClick>,
              call: Res<CallStatus>,
              room: Res<RoomOpenState>,
-             mut joins: MessageWriter<CallJoinRequested>| {
+             mut joins: MessageWriter<CallJoinRequested>,
+             mut opens: MessageWriter<OpenRoomRequested>| {
                 if let Some(join) = join_request(&call, &room) {
                     joins.write(join);
+                } else if let Some(back) = back_to_call_request(&call, &room) {
+                    opens.write(back);
                 }
             },
         );
