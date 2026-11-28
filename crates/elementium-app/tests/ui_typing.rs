@@ -43,6 +43,7 @@ const ROOM: &str = "!a:example.org";
 
 fn client() -> FakeClient {
     let room = RoomSummary {
+        avatar: None,
         room_id: ROOM.to_owned(),
         display_name: "General".to_owned(),
         encrypted: true,

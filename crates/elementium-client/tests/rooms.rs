@@ -41,6 +41,7 @@ fn summary_carries_every_field() {
     assert_eq!(
         summary,
         RoomSummary {
+            avatar: None,
             room_id: "!r:example.org".into(),
             display_name: "Team".into(),
             encrypted: true,
@@ -277,4 +278,36 @@ async fn a_room_in_m_direct_is_a_direct_message() {
         RoomSummary::from_room(&plain_room).await.kind,
         RoomKind::Room
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_room_with_an_avatar_carries_it() {
+    use elementium_client::Media;
+    use matrix_sdk::ruma::events::room::avatar::RoomAvatarEventContent;
+    use matrix_sdk::ruma::{owned_mxc_uri, user_id};
+    use matrix_sdk_test::JoinedRoomBuilder;
+    use matrix_sdk_test::event_factory::EventFactory;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let pictured = room_id!("!pictured:example.org");
+    let plain = room_id!("!plain:example.org");
+    let mut content = RoomAvatarEventContent::new();
+    content.url = Some(owned_mxc_uri!("mxc://example.org/face"));
+    let factory = EventFactory::new()
+        .room(pictured)
+        .sender(user_id!("@owner:example.org"));
+    let pictured_room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(pictured).add_state_event(factory.event(content).state_key("")),
+        )
+        .await;
+    let plain_room = server.sync_joined_room(&client, plain).await;
+
+    assert_eq!(
+        RoomSummary::from_room(&pictured_room).await.avatar,
+        Some(Media::plain("mxc://example.org/face"))
+    );
+    assert_eq!(RoomSummary::from_room(&plain_room).await.avatar, None);
 }

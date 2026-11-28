@@ -4,6 +4,7 @@
 //! requests, and encrypted media is decrypted on the way in.
 
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
+use matrix_sdk::ruma::api::client::media::get_content_thumbnail::v3::Method;
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::{OwnedMxcUri, UInt};
 
@@ -63,6 +64,9 @@ pub enum MediaSize {
     /// Something to show at about this size. May be the whole file: encrypted media without
     /// a thumbnail of its own cannot be thumbnailed by the server, so the caller scales it.
     Thumbnail { width: u32, height: u32 },
+    /// A square of `side` pixels cut from the middle, for an avatar. Like `Thumbnail`, may be
+    /// the whole file when the server cannot make one.
+    Square { side: u32 },
     /// The uploaded file.
     Full,
 }
@@ -84,16 +88,30 @@ pub enum MediaError {
 pub fn request(media: &Media, size: MediaSize) -> MediaRequestParameters {
     match (size, &media.thumbnail, &media.source) {
         (MediaSize::Full, _, source)
-        | (MediaSize::Thumbnail { .. }, None, source @ MediaSource::Encrypted(_)) => {
+        | (
+            MediaSize::Thumbnail { .. } | MediaSize::Square { .. },
+            None,
+            source @ MediaSource::Encrypted(_),
+        ) => MediaRequestParameters {
+            source: source.clone(),
+            format: MediaFormat::File,
+        },
+        (MediaSize::Thumbnail { .. } | MediaSize::Square { .. }, Some(thumbnail), _) => {
             MediaRequestParameters {
-                source: source.clone(),
+                source: thumbnail.clone(),
                 format: MediaFormat::File,
             }
         }
-        (MediaSize::Thumbnail { .. }, Some(thumbnail), _) => MediaRequestParameters {
-            source: thumbnail.clone(),
-            format: MediaFormat::File,
-        },
+        (MediaSize::Square { side }, None, source @ MediaSource::Plain(_)) => {
+            MediaRequestParameters {
+                source: source.clone(),
+                format: MediaFormat::Thumbnail(MediaThumbnailSettings::with_method(
+                    Method::Crop,
+                    UInt::from(side),
+                    UInt::from(side),
+                )),
+            }
+        }
         (MediaSize::Thumbnail { width, height }, None, source @ MediaSource::Plain(_)) => {
             MediaRequestParameters {
                 source: source.clone(),
@@ -154,6 +172,26 @@ mod tests {
         let request = request(&media, THUMB);
         assert!(matches!(request.format, MediaFormat::File));
         assert_eq!(uri(&request.source).as_str(), "mxc://example.org/t");
+    }
+
+    #[test]
+    fn a_square_of_plain_media_is_cropped_by_the_server() {
+        let request = request(
+            &Media::plain("mxc://example.org/a"),
+            MediaSize::Square { side: 96 },
+        );
+        let side = UInt::from(96u32);
+        assert!(
+            matches!(
+                &request.format,
+                MediaFormat::Thumbnail(settings)
+                    if settings.method == Method::Crop
+                        && settings.width == side
+                        && settings.height == side
+            ),
+            "{:?}",
+            request.format
+        );
     }
 
     #[test]

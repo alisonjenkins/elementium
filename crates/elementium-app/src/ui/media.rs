@@ -70,13 +70,21 @@ pub enum DecodeError {
 /// [`DecodeError`] when the bytes are not PNG, JPEG, WebP or GIF, are damaged, or need more
 /// than 64 MiB to decode.
 pub fn decode(bytes: &[u8]) -> Result<Image, DecodeError> {
+    decode_within(bytes, MAX_SIDE)
+}
+
+/// Decode `bytes` into a texture no wider or taller than `max_side`, keeping its shape.
+///
+/// # Errors
+/// As [`decode`].
+pub fn decode_within(bytes: &[u8], max_side: u32) -> Result<Image, DecodeError> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MAX_DECODE_BYTES);
     reader.limits(limits);
     let decoded = reader.decode()?;
-    let fitted = if decoded.width() > MAX_SIDE || decoded.height() > MAX_SIDE {
-        decoded.thumbnail(MAX_SIDE, MAX_SIDE)
+    let fitted = if decoded.width() > max_side || decoded.height() > max_side {
+        decoded.thumbnail(max_side, max_side)
     } else {
         decoded
     };

@@ -219,6 +219,7 @@ mod tests {
 
     fn room(id: &str) -> RoomSummary {
         RoomSummary {
+            avatar: None,
             room_id: id.to_owned(),
             display_name: id.trim_start_matches('!').to_owned(),
             encrypted: true,

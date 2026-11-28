@@ -61,6 +61,7 @@ fn device(id: &str, kind: MediaDeviceKind) -> MediaDevice {
 fn in_a_call() -> App {
     let client = FakeClient::new().with_account(USER, PASSWORD).with_room(
         RoomSummary {
+            avatar: None,
             room_id: CALL_ROOM.to_owned(),
             display_name: "Standup".to_owned(),
             encrypted: true,

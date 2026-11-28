@@ -20,8 +20,9 @@ use crate::call::{CallJoinRequested, CallStatus};
 use crate::client_bridge::{
     AnswerInviteRequested, AuthState, CloseThreadRequested, HistoryState, InviteFlow,
     LoadOlderRequested, OpenRoomRequested, OpenThreadRequested, OutgoingState, RoomOpenState,
-    TimelineState, ToggleReactionRequested,
+    RoomsState, TimelineState, ToggleReactionRequested,
 };
+use crate::ui::avatars::{AvatarImage, picture_layer};
 use crate::ui::call_bar::{back_to_call_request, join_label, join_request, view_model};
 use crate::ui::composer::{
     self, ComposerInput, ComposerPlaceholder, composer_notice, placeholder, thread_placeholder,
@@ -39,13 +40,14 @@ use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
 };
 use crate::ui::reply::{CancelReply, ReplyDraft, ReplyRequested};
+use crate::ui::room_list::RoomSelection;
 use crate::ui::save_diagnostics::{SaveDiagnosticsStatus, diagnostics_text};
 use crate::ui::style::{
     EDGE_COLOR, LINE, MUTED_TEXT, PRIMARY_BUTTON, SECONDARY_BUTTON, TEXT, TEXT_3, avatar_color,
     card, initial, radius, rounded, size, text_font,
 };
-use bevy::text::FontWeight;
 use crate::ui::wheel_scroll::{max_scroll, scroll_with_wheel};
+use bevy::text::FontWeight;
 
 const PANEL: PanelSpec = layout::TIMELINE;
 
@@ -84,6 +86,10 @@ struct TitleText;
 /// The open room's avatar beside the title.
 #[derive(Component)]
 struct RoomAvatar;
+
+/// The open room's picture over its initial in the header.
+#[derive(Component)]
+struct RoomPicture;
 
 #[derive(Component)]
 struct RoomInitial;
@@ -308,12 +314,18 @@ fn title_bar() -> impl Bundle {
                 circle(ROOM_AVATAR),
                 BackgroundColor(Color::NONE),
                 RoomAvatar,
-                children![(
-                    Text::new(""),
-                    bold(size::CAPTION + 0.5),
-                    TextColor(Color::WHITE),
-                    RoomInitial
-                )],
+                children![
+                    (
+                        Text::new(""),
+                        bold(size::CAPTION + 0.5),
+                        TextColor(Color::WHITE),
+                        RoomInitial
+                    ),
+                    (
+                        picture_layer(None, BorderRadius::all(percent(50))),
+                        RoomPicture
+                    ),
+                ],
             ),
             (
                 Node {
@@ -1398,12 +1410,23 @@ fn show_title_and_notice(
 #[allow(clippy::needless_pass_by_value)]
 fn show_room_avatar(
     view: Res<TimelineView>,
+    rooms: Res<RoomsState>,
+    selection: Res<RoomSelection>,
     mut avatar: Single<&mut BackgroundColor, With<RoomAvatar>>,
     mut letter: Single<&mut Text, With<RoomInitial>>,
+    mut picture: Single<&mut AvatarImage, With<RoomPicture>>,
 ) {
-    if !view.is_changed() {
+    if !view.is_changed() && !rooms.is_changed() && !selection.is_changed() {
         return;
     }
+    let key = selection
+        .room_id
+        .as_deref()
+        .and_then(|id| rooms.rooms.iter().find(|room| room.room_id == id))
+        .and_then(|room| room.avatar.as_ref())
+        .map(|media| media.key().to_owned())
+        .unwrap_or_default();
+    picture.set_if_neq(AvatarImage(key));
     avatar.0 = if view.title.is_empty() {
         Color::NONE
     } else {

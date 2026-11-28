@@ -50,6 +50,7 @@ const PASSWORD: &str = "correct horse battery staple";
 
 fn room(id: &str, name: &str, unread: u64) -> RoomSummary {
     RoomSummary {
+        avatar: None,
         room_id: id.to_owned(),
         display_name: name.to_owned(),
         encrypted: true,

@@ -8,11 +8,12 @@
 use std::sync::Arc;
 
 use matrix_sdk::ruma::RoomId;
+use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::{Client, Room, RoomState};
 use matrix_sdk_ui::sync_service::{State, SyncService};
 use tokio::sync::{mpsc, watch};
 
-use crate::{CorrelationId, ListDiff, ListUpdates, SyncError};
+use crate::{CorrelationId, ListDiff, ListUpdates, Media, SyncError};
 
 /// Wakes when the sync status changes; named so callers need no tokio of their own.
 pub type SyncStatusReceiver = watch::Receiver<SyncStatus>;
@@ -88,6 +89,8 @@ pub struct RoomSummary {
     pub unread: UnreadCounts,
     pub membership: Membership,
     pub kind: RoomKind,
+    /// The room's picture (`m.room.avatar`), if it has one.
+    pub avatar: Option<Media>,
 }
 
 impl RoomSummary {
@@ -108,6 +111,7 @@ impl RoomSummary {
             unread,
             membership: map_membership(state),
             kind: RoomKind::Room,
+            avatar: None,
         }
     }
 
@@ -133,7 +137,14 @@ impl RoomSummary {
             },
             room.state(),
         );
-        Self { kind, ..summary }
+        let avatar = room
+            .avatar_url()
+            .map(|url| Media::new(MediaSource::Plain(url), None));
+        Self {
+            kind,
+            avatar,
+            ..summary
+        }
     }
 }
 

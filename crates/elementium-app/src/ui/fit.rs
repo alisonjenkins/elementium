@@ -16,11 +16,11 @@ use bevy::window::PrimaryWindow;
 
 use super::layout::{self, ChatLayout, ChatPanel, SIGNED_OUT};
 use super::panel::{PanelSpec, PanelSurface};
-use bevy::camera::NormalizedRenderTarget;
-use bevy::render::render_resource::Extent3d;
 use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
 use crate::ui::call_bar::view_model;
+use bevy::camera::NormalizedRenderTarget;
+use bevy::render::render_resource::Extent3d;
 
 /// Scale this quad with the signed-out group; the spec is where it sits at full size.
 #[derive(Component, Debug, Clone, Copy)]
@@ -303,7 +303,10 @@ mod tests {
         app.update();
         let wanted = layout::islands(Vec2::new(1920.0, 1080.0)).timeline;
         let placed = app.world().get::<Transform>(timeline).copied();
-        assert_eq!(placed.map(|t| t.translation), Some(wanted.transform.translation));
+        assert_eq!(
+            placed.map(|t| t.translation),
+            Some(wanted.transform.translation)
+        );
         // The quad keeps its mesh and is stretched to the size wanted.
         let stretch = wanted.world / layout::TIMELINE.world;
         assert_eq!(placed.map(|t| t.scale), Some(stretch.extend(1.0)));

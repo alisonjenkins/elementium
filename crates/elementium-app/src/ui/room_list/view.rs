@@ -13,6 +13,7 @@ use super::rail::{RailEntry, RailSelection, rail_entries, rail_title, rail_unrea
 use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
 use crate::client_bridge::{AuthState, OpenRoomRequested, RoomsState};
+use crate::ui::avatars::picture_layer;
 use crate::ui::call_bar::view_model;
 use crate::ui::create_room::OpenCreateRoomRequested;
 use crate::ui::fit::FitChat;
@@ -25,11 +26,11 @@ use crate::ui::sign_out::OpenSignOutRequested;
 use crate::ui::start_dm::OpenStartDmRequested;
 use crate::ui::style::{
     BADGE, CARD_BACKGROUND, LINE, LINE_2, MENTION_BADGE, SECONDARY_BUTTON, SELECTED_GLOW,
-    SELECTED_ROW, TEXT, TEXT_2, TEXT_3, accent_gradient, avatar_color, badge_text, initial,
-    radius, size, text_font,
+    SELECTED_ROW, TEXT, TEXT_2, TEXT_3, accent_gradient, avatar_color, badge_text, initial, radius,
+    size, text_font,
 };
-use bevy::text::FontWeight;
 use crate::ui::wheel_scroll::scroll_with_wheel;
+use bevy::text::FontWeight;
 const PANEL: PanelSpec = layout::ROOM_LIST;
 
 /// The rail's width, the gap after it, and its icons.
@@ -201,11 +202,14 @@ fn avatar(room: &RoomSummary) -> impl Bundle {
             ..default()
         },
         BackgroundColor(avatar_color(&room.room_id)),
-        children![(
-            Text::new(initial(&room.display_name)),
-            text_font(size::CAPTION, FontWeight::SEMIBOLD),
-            TextColor(Color::WHITE),
-        )],
+        children![
+            (
+                Text::new(initial(&room.display_name)),
+                text_font(size::CAPTION, FontWeight::SEMIBOLD),
+                TextColor(Color::WHITE),
+            ),
+            picture_layer(room.avatar.as_ref(), BorderRadius::all(percent(50))),
+        ],
     )
 }
 
@@ -325,6 +329,13 @@ fn spawn_rail_icon(
             text_font(size::BODY + 0.5, FontWeight::SEMIBOLD),
             TextColor(if selected { Color::WHITE } else { TEXT_2 }),
         ));
+        if let RailEntry::Space(id) = entry {
+            let space = rooms.iter().find(|room| &room.room_id == id);
+            icon.spawn(picture_layer(
+                space.and_then(|space| space.avatar.as_ref()),
+                BorderRadius::all(px(10)),
+            ));
+        }
         if selected {
             // The bar left of the chosen icon, as a server rail marks the open server.
             icon.spawn((

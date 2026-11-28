@@ -61,6 +61,7 @@ const MINUTE_MS: u64 = 60_000;
 
 fn room(id: &str, name: &str, unread: u64) -> RoomSummary {
     RoomSummary {
+        avatar: None,
         room_id: id.to_owned(),
         display_name: name.to_owned(),
         encrypted: true,
@@ -75,6 +76,44 @@ fn room(id: &str, name: &str, unread: u64) -> RoomSummary {
 
 fn with_kind(summary: RoomSummary, kind: elementium_client::RoomKind) -> RoomSummary {
     RoomSummary { kind, ..summary }
+}
+
+/// The pictures some preview rooms carry, as `(mxc, base colour)`.
+const AVATARS: [(&str, [u8; 3]); 3] = [
+    ("mxc://example.org/space-avatar", [120, 90, 255]),
+    ("mxc://example.org/design-avatar", [255, 140, 60]),
+    ("mxc://example.org/sam-avatar", [40, 190, 150]),
+];
+
+fn with_avatar(summary: RoomSummary, mxc: &str) -> RoomSummary {
+    RoomSummary {
+        avatar: Some(elementium_client::Media::plain(mxc)),
+        ..summary
+    }
+}
+
+/// A square picture of soft rings in `colour`, so a picture is easy to tell from an initial.
+fn avatar_bytes(colour: [u8; 3]) -> Vec<u8> {
+    let image = image::RgbaImage::from_fn(128, 128, |x, y| {
+        let (dx, dy) = (x.abs_diff(64), y.abs_diff(64));
+        let ring = (dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy)) / 96) % 2;
+        let [r, g, b] = colour.map(|c| {
+            if ring == 0 {
+                c
+            } else {
+                (c / 2).saturating_add(40)
+            }
+        });
+        image::Rgba([r, g, b, 255])
+    });
+    let mut bytes = Vec::new();
+    if let Err(error) = image.write_to(
+        &mut std::io::Cursor::new(&mut bytes),
+        image::ImageFormat::Png,
+    ) {
+        tracing::warn!(%error, "preview avatar not encoded");
+    }
+    bytes
 }
 
 /// The space the preview opens on: it holds the first three rooms.
@@ -313,20 +352,23 @@ fn client() -> FakeClient {
     client
         .with_account(USER, PASSWORD)
         .with_room(room("!general:example.org", "General", 0), conversation())
-        .with_room(room("!design:example.org", "Design", 4), vec![])
+        .with_room(
+            with_avatar(room("!design:example.org", "Design", 4), AVATARS[1].0),
+            vec![],
+        )
         .with_room(room("!releases:example.org", "Releases", 0), vec![])
         .with_room(room("!random:example.org", "Random", 12), vec![])
         .with_room(room("!calls:example.org", "Call testing", 0), vec![])
         .with_room(
             with_kind(
-                room(SPACE, "Photon", 0),
+                with_avatar(room(SPACE, "Photon", 0), AVATARS[0].0),
                 elementium_client::RoomKind::Space { children },
             ),
             vec![],
         )
         .with_room(
             with_kind(
-                room("!sam:example.org", "Sam", 2),
+                with_avatar(room("!sam:example.org", "Sam", 2), AVATARS[2].0),
                 elementium_client::RoomKind::Direct,
             ),
             vec![],
@@ -688,6 +730,9 @@ fn main() -> AppExit {
             let client = client();
             client.set_media(PICTURE, picture_bytes());
             client.set_media(FILE, b"preview file".to_vec());
+            for (mxc, colour) in AVATARS {
+                client.set_media(mxc, avatar_bytes(colour));
+            }
             client
         }))),
         logging.diagnostics(),

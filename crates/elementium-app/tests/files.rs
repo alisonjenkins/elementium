@@ -29,6 +29,7 @@ const FILE: &str = "mxc://example.org/file";
 
 fn room() -> RoomSummary {
     RoomSummary {
+        avatar: None,
         room_id: "!a:example.org".to_owned(),
         display_name: "General".to_owned(),
         encrypted: true,
