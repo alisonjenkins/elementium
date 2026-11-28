@@ -42,11 +42,12 @@ test run cannot destroy an environment someone was using.
 For the app:
 
 ```sh
-just dev-test-env       # stack up, Element Web pointed here, participants created
+just call-peers         # stack up, participants created and held in a call
+just dev                # in another terminal
 just test-env-down      # stop it
 ```
 
-Log in as `tester1` / `test-password-1`. The app and any Playwright participants then
+Sign in to `http://localhost:8008` as `tester1` / `test-password-1`. The app and any Playwright participants then
 share a homeserver — without that they are on different ones and never see each
 other, which looks exactly like a broken call.
 
@@ -97,10 +98,11 @@ why, so they are written down rather than rediscovered.
 
 ## How the app is pointed here
 
-`ELEMENTIUM_TEST_ENV=1` makes `scripts/patch-element-web.sh` deploy
-`element-web-config/config.test-env.json` instead of the usual one. That is the only
-difference; the normal config is untouched, so an ordinary `just dev` still talks to
-whatever homeserver it always did.
+By hand: the app has no build-time homeserver, so sign in to `http://localhost:8008`.
+Nothing else changes, and signing in elsewhere afterwards needs only a sign-out.
+
+The Element Web far end the Playwright specs drive is a plain upstream release that
+`fetch-element-web.sh` downloads; `element-web-config.json` points it here.
 
 ## Driving Element Call
 
@@ -109,13 +111,12 @@ through a real Element Call: joining in sequence, one leaving, and hanging up an
 calling again. All of them pass, so neither reported fault is Element Call and Matrix
 alone on this stack.
 
-That leaves one configuration untested — Elementium as a participant — and Playwright
-cannot drive it, because it is a Tauri application with a native WebRTC stack. So the
-other side is supplied instead:
+Elementium itself is a native application, not a page, so Playwright drives it
+through its test control instead. By hand, the other side is supplied:
 
 ```sh
 just call-peers      # tester2 and tester3 join a call and stay in it
-just dev-test-env    # in another terminal; log in as tester1 and join
+just dev             # in another terminal; sign in as tester1 and join
 ```
 
 While it holds, each participant reports what it can hear and whose keys it holds, so
@@ -124,24 +125,18 @@ While it holds, each participant reports what it can hear and whose keys it hold
 ## The same thing, with nobody watching
 
 ```sh
-just test-app-call
+just test-native-call
 ```
 
-One command: stack up if it is not already, a real Element Web participant in a call,
-Elementium joining it by itself under Xvfb, and assertions on what each end actually
-decodes — `frontend/tests/matrixrtc/app-call.spec.ts`. A stack it did not start is left
+One command: a `test-control` build of the app under Xvfb, signed in and joined to a
+room with Element Call participants in Chromium, and assertions on audio and video both
+ways and on the key at a join and a leave —
+`frontend/tests/matrixrtc/native-app-call.spec.ts`. A stack it did not start is left
 running, as everywhere else here.
 
-It needs a camera and a microphone on the host. Elementium publishes real capture; there
-is no fake device on the native path the way Chromium has one, so this cannot run on a
-machine with neither, and the webcam light comes on while it runs. Only the GUI is
-headless.
-
-Its last test — whether a participant who joins *after* Elementium can decrypt its media —
-was written expecting to fail and does not. Element Call, not Elementium, distributes and
-rotates the key here, and Elementium adopts each one it is handed. The suspected
-"distributed once at join" fault therefore belongs to the native LiveKit path, which this
-test does not exercise; the comment on the test says so.
+Nothing on the host is opened. The app's camera is a generated picture and its
+microphone a tone file, it cannot reach PipeWire, and the spec fails if the process
+holds any `/dev/video*` or `/dev/snd/*` file.
 
 ## Things that were not obvious, part two
 
