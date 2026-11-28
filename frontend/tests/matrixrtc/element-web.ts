@@ -1,17 +1,13 @@
 /**
  * Serve Element Web to Playwright participants, pointed at the local stack.
  *
- * These participants are "the other person" in a call: ordinary Element Web clients, not
- * Elementium. That distinction is not cosmetic. Elementium's shims replace
- * `RTCPeerConnection` with one that forwards to Rust over Tauri IPC, and in a plain Chromium
- * there is no Tauri to forward to -- installing them would produce a client that cannot
- * negotiate anything, and every test would fail for a reason unrelated to what it measures.
- *
- * So the copy served here has the shim script removed and the homeserver config replaced.
- * The files on disk are not touched: `element-web-dist/` stays patched for the application,
- * and the substitutions happen in the response.
+ * These participants are "the other person" in a call: ordinary Element Web clients, an
+ * unmodified upstream release fetched by `test-env/fetch-element-web.sh`. Only the
+ * homeserver config is replaced, in the response; the files on disk are not touched.
  */
 import { createServer, type Server } from "node:http";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,8 +15,9 @@ import type { Page } from "@playwright/test";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "../../..");
-const DIST = path.join(REPO, "element-web-dist");
-const TEST_CONFIG = path.join(REPO, "element-web-config/config.test-env.json");
+const TEST_ENV = path.join(REPO, "test-env");
+const DIST = path.join(TEST_ENV, "element-web");
+const TEST_CONFIG = path.join(TEST_ENV, "element-web-config.json");
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -40,26 +37,10 @@ export interface ElementWebServer {
   close: () => Promise<void>;
 }
 
-/**
- * Remove everything Elementium injects into the dist from a served page.
- *
- * Applied to every HTML document, not just the entry page: the Element Call widget has its
- * own `index.html` and carries its own copies. Missing one produced a participant that
- * reached the call and then failed at `enumerateDevices`, because the shim was asking a
- * Tauri backend that does not exist in a browser.
- *
- * The autojoin driver matters just as much and is easier to miss. `just app-join` injects it
- * into the same `element-web-dist/` this server reads, along with a session for tester1. A
- * page served with it still present logs itself in as tester1 and drives itself into a call,
- * silently replacing whatever session this harness seeded -- which presents as every
- * participant being the same user, in a room they are not in.
- */
-function withoutShims(html: string): string {
-  return html
-    .replace(/<script[^>]*src="[^"]*elementium-shims\.js"[^>]*>\s*<\/script>/g, "")
-    .replace(/<script[^>]*src="[^"]*elementium-autojoin\.js"[^>]*>\s*<\/script>/g, "")
-    .replace(/<script>window\.__ELEMENTIUM_AUTOJOIN[\s\S]*?<\/script>/g, "")
-    .replace(/<script>window\.__ELEMENTIUM_SHIM_FINGERPRINT[\s\S]*?<\/script>/g, "");
+/** Fetch the pinned release on first use, the same way the stack itself is pulled. */
+function ensureDist(): void {
+  if (existsSync(path.join(DIST, "index.html"))) return;
+  execFileSync(path.join(TEST_ENV, "fetch-element-web.sh"), { stdio: "inherit" });
 }
 
 /**
@@ -70,6 +51,7 @@ function withoutShims(html: string): string {
  * secure context, and loopback counts as one where a LAN address does not.
  */
 export async function startElementWeb(): Promise<ElementWebServer> {
+  ensureDist();
   const testConfig = await readFile(TEST_CONFIG, "utf8");
 
   const httpd: Server = createServer((req, res) => {
@@ -111,12 +93,6 @@ export async function startElementWeb(): Promise<ElementWebServer> {
       }
 
       try {
-        if (pathname.endsWith(".html")) {
-          const html = await readFile(file, "utf8");
-          res.writeHead(200, { "content-type": MIME[".html"]! });
-          res.end(withoutShims(html));
-          return;
-        }
         const body = await readFile(file);
         res.writeHead(200, {
           "content-type": MIME[path.extname(pathname)] ?? "application/octet-stream",
