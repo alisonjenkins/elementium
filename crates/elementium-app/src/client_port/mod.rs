@@ -175,6 +175,8 @@ pub enum ClientPortError {
     OwnUserId,
     #[error("There is no room {room_id}.")]
     UnknownRoom { room_id: String },
+    #[error("Only a direct message with one other person can verify them.")]
+    NotDirect { room_id: String },
     #[error("{operation} is not available in this build yet.")]
     Unsupported { operation: &'static str },
     #[error("{operation} failed. The log has details.")]
