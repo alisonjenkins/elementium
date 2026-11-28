@@ -25,7 +25,7 @@ pub mod timeline;
 pub mod verification;
 pub mod wheel_scroll;
 
-use crate::client_bridge::{ClientBridgePlugin, EncryptionBridgePlugin};
+use crate::client_bridge::{ClientBridgePlugin, CreateRoomBridgePlugin, EncryptionBridgePlugin};
 use backdrop::BackdropViewPlugin;
 use call_bar::{CallBarPlugin, CallBarViewPlugin};
 use composer::ComposerPlugin;
@@ -60,6 +60,7 @@ impl Plugin for ChatLogicPlugin {
             TimelineLogicPlugin,
             ComposerPlugin,
             EncryptionBridgePlugin,
+            CreateRoomBridgePlugin,
             VerificationPlugin,
             RecoveryPlugin,
             CallBarPlugin,

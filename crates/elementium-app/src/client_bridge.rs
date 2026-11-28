@@ -19,8 +19,10 @@ use crate::client_port::{
 };
 use crate::runtime::AsyncBridge;
 
+mod create_room;
 mod encryption;
 
+pub use create_room::{CreateRoomBridgePlugin, CreateRoomFlow, CreateRoomRequested};
 pub use encryption::{
     EncryptionBridgePlugin, RecoveryBusy, RecoveryFlow, RefreshEncryptionRequested,
     RestoreRecoveryRequested, SetupRecoveryRequested, StartVerificationRequested,
