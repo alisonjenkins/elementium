@@ -14,9 +14,12 @@ use crate::call::controls::ControlsStatus;
 use crate::call::presence::CallPresence;
 use crate::client_bridge::RoomOpenState;
 use crate::share::indicator::{ShareIndicator, ShareIndicatorState};
+use crate::ui::fit::FitChat;
 use crate::ui::layout;
+use crate::ui::layout::ChatPanel;
 use crate::ui::panel::{
-    Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, panel_pixel, spawn_panel_with,
+    Panel, PanelLook, PanelQuad, PanelSpec, PanelSurface, ensure_scene_camera, panel_pixel,
+    spawn_panel_with,
 };
 use crate::ui::style::{MUTED_TEXT, SECONDARY_BUTTON, card, rounded};
 
@@ -105,7 +108,7 @@ fn spawn_view(
     );
     commands
         .entity(quad)
-        .insert((CallBarQuad, Visibility::Hidden));
+        .insert((CallBarQuad, FitChat(ChatPanel::CallBar), Visibility::Hidden));
     let (bar, fill, edge) = card(Node {
         width: percent(100),
         height: percent(100),
@@ -325,6 +328,7 @@ fn pointer_click(
     mouse: Res<ButtonInput<MouseButton>>,
     window: Query<&Window, With<PrimaryWindow>>,
     camera: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+    surface: Query<&PanelSurface, With<CallBarQuad>>,
     mut clicks: MessageWriter<CallBarClick>,
 ) {
     if !mouse.just_pressed(MouseButton::Left) {
@@ -339,7 +343,9 @@ fn pointer_click(
     let Ok(ray) = camera.viewport_to_world(transform, cursor) else {
         return;
     };
-    if let Some(point) = panel_pixel(&PANEL, ray) {
+    // The surface follows the quad as the window changes shape; the spec is where it starts.
+    let spec = surface.single().map_or(PANEL, |surface| surface.spec);
+    if let Some(point) = panel_pixel(&spec, ray) {
         clicks.write(CallBarClick(point));
     }
 }

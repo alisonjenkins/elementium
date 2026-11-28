@@ -10,7 +10,7 @@ use crate::call::controls::ControlsStatus;
 use crate::client_bridge::{AuthState, OutgoingState, RoomOpenState};
 use crate::ui::call_bar::view_model;
 use crate::ui::composer::{self, composer_notice};
-use crate::ui::fit::FitChat;
+use crate::ui::fit::{FitChat, PlacedChat};
 use crate::ui::layout::{self, ChatPanel};
 use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
@@ -288,10 +288,13 @@ fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool
 fn clear_the_call_stage(
     call: Res<CallStatus>,
     controls: Res<ControlsStatus>,
+    placed: Option<Res<PlacedChat>>,
     mut root: Single<&mut Node, With<TimelineRoot>>,
 ) {
     let hidden = if view_model(&call, &controls).is_some() {
-        layout::covered_from_top(&PANEL, &layout::STAGE)
+        let chat = placed.map_or_else(layout::ChatLayout::design, |placed| placed.0);
+        // Both specs are at full size; scaling them alike leaves the share covered unchanged.
+        layout::covered_from_top(&chat.timeline, &chat.stage)
             * f32::from(u16::try_from(PANEL.pixels.y).unwrap_or(u16::MAX))
     } else {
         0.0

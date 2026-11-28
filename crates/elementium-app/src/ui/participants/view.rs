@@ -8,7 +8,8 @@ use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
 use crate::call::members::CallMembers;
 use crate::ui::call_bar::view_model;
-use crate::ui::layout;
+use crate::ui::fit::FitChat;
+use crate::ui::layout::{self, ChatPanel};
 use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
 };
@@ -63,9 +64,11 @@ fn spawn_view(
         6,
         PanelLook::Glass,
     );
-    commands
-        .entity(quad)
-        .insert((ParticipantsQuad, Visibility::Hidden));
+    commands.entity(quad).insert((
+        ParticipantsQuad,
+        FitChat(ChatPanel::Participants),
+        Visibility::Hidden,
+    ));
     commands.spawn((
         card(Node {
             width: percent(100),

@@ -8,6 +8,7 @@ use bevy::math::Affine2;
 use bevy::prelude::*;
 
 use super::tiles::{TileRoster, VideoTile};
+use crate::ui::fit::PlacedChat;
 use crate::ui::layout;
 
 /// Space left between two tiles, in world units.
@@ -106,9 +107,12 @@ fn add_quads(
 fn lay_out(
     roster: Res<TileRoster>,
     images: Res<Assets<Image>>,
+    placed: Option<Res<PlacedChat>>,
     mut tiles: Query<(&VideoTile, &mut Transform), With<Mesh3d>>,
 ) {
-    let stage = layout::STAGE;
+    let chat = placed.map_or_else(layout::ChatLayout::design, |placed| placed.0);
+    let stage = chat.stage;
+    let centre = layout::fitted(&stage, chat.scale).translation;
     let cells = cells(roster.tracks().len(), stage.world);
     for (tile, mut transform) in &mut tiles {
         let Some(cell) = roster
@@ -124,9 +128,9 @@ fn lay_out(
             .map(Image::size_f32)
             .filter(|size| size.x > 0.0 && size.y > 0.0)
             .map_or(1.0, |size| size.x / size.y);
-        let size = fit(aspect, cell.size());
+        let size = fit(aspect, cell.size()) * chat.scale;
         let wanted = Transform {
-            translation: stage.transform.translation + cell.center().extend(0.0),
+            translation: centre + (cell.center() * chat.scale).extend(0.0),
             scale: size.extend(1.0),
             ..default()
         };
