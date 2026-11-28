@@ -145,6 +145,16 @@ impl ClientPort for FakePort {
         })
     }
 
+    fn sign_out(&self) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let client = self.client.clone();
+        Box::pin(async move {
+            client
+                .sign_out()
+                .await
+                .map_err(|error| map_error("Signing out", error))
+        })
+    }
+
     fn start_room_list(&self) -> BoxFuture<'static, Result<(), ClientPortError>> {
         let client = self.client.clone();
         let diffs = Arc::clone(&self.diffs);

@@ -231,6 +231,17 @@ pub trait ClientPort: MaybeSend + MaybeSync {
         None
     }
 
+    /// Sign out: log this device out of the homeserver, forget the saved session and wipe the
+    /// local store. The account is dropped as soon as this is called, so a failure still
+    /// leaves nobody signed in; the error says what could not be cleared.
+    fn sign_out(&self) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        Box::pin(async {
+            Err(ClientPortError::Unsupported {
+                operation: "Signing out",
+            })
+        })
+    }
+
     /// Open the live room list. After it succeeds, [`Self::poll_room_list`] yields diffs;
     /// the first batch is a `Reset`.
     fn start_room_list(&self) -> BoxFuture<'static, Result<(), ClientPortError>>;

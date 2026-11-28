@@ -128,6 +128,56 @@ impl Drop for Inner {
     }
 }
 
+/// Stop `live`'s sync, sign out, and clear the saved session file. Every other handle on the
+/// client is dropped first: `sign_out` wipes the store and needs the client gone.
+async fn end_live(inner: &Inner, live: Live) -> Result<(), ClientPortError> {
+    let Live {
+        signed_in,
+        watch,
+        sync,
+        rooms,
+        timeline,
+        thread,
+        verification,
+        incoming,
+        pending,
+        #[cfg(not(target_arch = "wasm32"))]
+            runtime: _,
+    } = live;
+    drop((
+        watch,
+        rooms,
+        timeline,
+        thread,
+        verification,
+        incoming,
+        pending,
+    ));
+    sync.stop().await;
+    drop(sync);
+    let signed_out = sign_out(signed_in, &*inner.config.secrets, &inner.config.store)
+        .await
+        .map_err(|error| ClientPortError::Failed {
+            operation: "Signing out",
+            source: cause(&error),
+        });
+    let file_cleared = inner.config.session_file.as_ref().map_or(Ok(()), |file| {
+        file.clear().map_err(|error| ClientPortError::Failed {
+            operation: "Clearing the saved session",
+            source: cause(&error),
+        })
+    });
+    match (signed_out, file_cleared) {
+        (Err(error), file) => {
+            if let Err(file_error) = file {
+                tracing::warn!(error = %file_error, cause = ?std::error::Error::source(&file_error), "saved session file not cleared either");
+            }
+            Err(error)
+        }
+        (Ok(()), file) => file,
+    }
+}
+
 /// Drop `value` inside `runtime`'s context. The store's connection pool hands each connection
 /// to a tokio blocking thread when dropped, and panics outside a runtime; the last session
 /// handle can be dropped on Bevy's main thread at exit, after the runtime has stopped. A
@@ -328,25 +378,30 @@ impl ClientPort for RealPort {
         };
         let inner = Arc::clone(&self.inner);
         Some(Box::pin(async move {
-            let Live {
-                signed_in, sync, ..
-            } = live;
-            let user_id = signed_in.session.meta.user_id.clone();
-            sync.stop().await;
-            drop(sync);
+            let user_id = live.signed_in.session.meta.user_id.clone();
             // The tokens are dead, so the saved session could only fail the next launch the
             // same way; sign-in starts clean.
-            if let Err(error) =
-                sign_out(signed_in, &*inner.config.secrets, &inner.config.store).await
-            {
+            if let Err(error) = end_live(&inner, live).await {
                 tracing::warn!(%error, cause = ?std::error::Error::source(&error), %user_id, "ended session not fully cleared");
             }
-            if let Some(file) = &inner.config.session_file
-                && let Err(error) = file.clear()
-            {
-                tracing::warn!(%error, cause = ?std::error::Error::source(&error), %user_id, "saved session file not cleared");
-            }
         }))
+    }
+
+    fn sign_out(&self) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let live = self.inner.live().take();
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let live = live.ok_or(ClientPortError::NotSignedIn)?;
+            let user_id = live.signed_in.session.meta.user_id.clone();
+            let result = end_live(&inner, live).await;
+            match &result {
+                Ok(()) => tracing::info!(%user_id, "signed out"),
+                Err(error) => {
+                    tracing::warn!(%error, cause = ?std::error::Error::source(error), %user_id, "signed out, but not everything was cleared");
+                }
+            }
+            result
+        })
     }
 
     fn start_room_list(&self) -> BoxFuture<'static, Result<(), ClientPortError>> {
