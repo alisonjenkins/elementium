@@ -222,6 +222,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
                     tick_media(&session, &controls, &mut keys, &mut diagnostics);
                     let mut changed = speakers_changed(&session, &mut speaking);
                     changed |= controls.end_share_if_gone(&mut session).await;
+                    changed |= controls.follow_share_audio(keys.now()).await;
                     changed |= sharers_changed(&mut session, &own, &mut sharing);
                     if changed {
                         report(&session, &controls);
