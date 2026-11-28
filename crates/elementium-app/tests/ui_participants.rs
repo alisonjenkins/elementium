@@ -14,6 +14,7 @@ use bevy::asset::AssetPlugin;
 use bevy::prelude::*;
 use elementium_app::call::CallJoinRequested;
 use elementium_app::call::controls::CallControlRequest;
+use elementium_app::call::controls::ControlsStatus;
 use elementium_app::call::members::CallMembers;
 use elementium_app::call::owner::CallOwnerPlugin;
 use elementium_app::call::owner::fake::FakeCallBuilder;
@@ -21,7 +22,7 @@ use elementium_app::call::tiles::VideoTile;
 use elementium_app::runtime::RuntimePlugin;
 use elementium_app::ui::call_bar::CallBarPlugin;
 use elementium_app::ui::panel::PanelQuad;
-use elementium_app::ui::participants::ParticipantsViewPlugin;
+use elementium_app::ui::participants::{ParticipantsViewPlugin, own_marks};
 use elementium_platform::call_media::ParticipantId;
 
 fn app() -> App {
@@ -130,4 +131,16 @@ fn this_user_stays_listed_after_the_camera_is_turned_off() {
         .iter(w)
         .all(|tile| tile.participant.is_some())));
     assert!(texts(app.world_mut()).contains("(you)"));
+}
+
+#[test]
+fn the_own_chip_marks_a_muted_microphone_and_what_this_device_sends() {
+    assert_eq!(own_marks(&ControlsStatus::default()), ["Muted"]);
+    let sending = ControlsStatus {
+        microphone_live: true,
+        camera_live: true,
+        screen_live: true,
+        ..ControlsStatus::default()
+    };
+    assert_eq!(own_marks(&sending), ["Camera", "Sharing"]);
 }
