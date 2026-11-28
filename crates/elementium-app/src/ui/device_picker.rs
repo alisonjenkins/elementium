@@ -6,6 +6,8 @@
 //! ([`FocusStop::DevicePicker`]): Up, Down, Home and End move the highlight, Enter switches to
 //! the highlighted device and closes the card, and Escape closes it without switching.
 
+mod view;
+
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 
@@ -14,6 +16,8 @@ use crate::call::controls::{CallControlRequest, ControlsStatus};
 use crate::client_bridge::AuthState;
 use crate::ui::call_bar::held_call_room;
 use crate::ui::focus::{FocusSet, FocusStop, GateStops, OpenPanels, UiFocus};
+
+pub use view::DevicePickerViewPlugin;
 
 /// The letter after Ctrl+Shift that opens and closes the picker.
 pub const PICKER_KEY: KeyCode = KeyCode::KeyG;

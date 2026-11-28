@@ -38,7 +38,7 @@ use backdrop::BackdropViewPlugin;
 use call_bar::{CallBarPlugin, CallBarViewPlugin};
 use composer::ComposerPlugin;
 use create_room::{CreateRoomPlugin, CreateRoomViewPlugin};
-use device_picker::DevicePickerPlugin;
+use device_picker::{DevicePickerPlugin, DevicePickerViewPlugin};
 use fit::FitPlugin;
 use focus::FocusPlugin;
 use focus_ring::FocusRingViewPlugin;
@@ -108,7 +108,11 @@ impl Plugin for ChatViewPlugin {
             VerificationViewPlugin,
             RecoveryViewPlugin,
             CreateRoomViewPlugin,
-            (StartDmViewPlugin, RoomSwitcherViewPlugin),
+            (
+                StartDmViewPlugin,
+                RoomSwitcherViewPlugin,
+                DevicePickerViewPlugin,
+            ),
             CallBarViewPlugin,
             ParticipantsViewPlugin,
             StageAvatarsViewPlugin,
