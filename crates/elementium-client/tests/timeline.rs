@@ -13,8 +13,11 @@ use elementium_client::{
     ListDiffError, ListMirror, SendState, SessionMeta, SessionSecrets, SignedIn, TimelineError,
     TimelineHandle, TimelineItem, Trust, apply_diffs, map_content, map_send_state, map_trust,
 };
+use matrix_sdk::ThreadingSupport;
 use matrix_sdk::ruma::{event_id, room_id, user_id};
-use matrix_sdk::test_utils::mocks::{MatrixMockServer, RoomMessagesResponseTemplate};
+use matrix_sdk::test_utils::mocks::{
+    MatrixMockServer, RoomMessagesResponseTemplate, RoomRelationsResponseTemplate,
+};
 use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
 use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::{EventSendState, TimelineEventShieldState, TimelineItemContent};
@@ -401,6 +404,95 @@ async fn a_thread_root_counts_its_replies_and_a_reply_names_its_root() {
     assert_eq!(
         threads(&items),
         vec![(None, 2), (Some("$root".to_owned()), 0)]
+    );
+}
+
+#[tokio::test]
+async fn a_thread_shows_its_root_and_replies_and_sends_into_the_thread() {
+    let server = MatrixMockServer::new().await;
+    let client = server
+        .client_builder()
+        .on_builder(|builder| {
+            builder.with_threading_support(ThreadingSupport::Enabled {
+                with_subscriptions: false,
+            })
+        })
+        .build()
+        .await;
+    client.event_cache().subscribe().expect("event cache");
+    let room_id = room_id!("!room:example.org");
+    let thread_root = event_id!("$root");
+    let f = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@alice:example.org"));
+    server
+        .mock_room_event()
+        .match_event_id()
+        .ok(f.text_msg("start").event_id(thread_root).into())
+        .mount()
+        .await;
+    server
+        .mock_room_relations()
+        .match_target_event(thread_root.to_owned())
+        .ok(RoomRelationsResponseTemplate::default().events(vec![
+            f.text_msg("first")
+                .event_id(event_id!("$r1"))
+                .in_thread(thread_root, thread_root)
+                .into_raw(),
+        ]))
+        .mount()
+        .await;
+    server.mock_room_state_encryption().plain().mount().await;
+    server.mock_room_send().ok(event_id!("$sent")).mount().await;
+    let room = server.sync_joined_room(&client, room_id).await;
+
+    let mut handle =
+        TimelineHandle::open_thread(&room, thread_root.as_str(), &CorrelationId::new())
+            .await
+            .expect("opens the thread");
+    handle.send_text("second").await.expect("queued");
+    let mut mirror = ListMirror::default();
+    for _ in 0..500 {
+        mirror.sync(&mut handle.updates).expect("fits");
+        let events: Vec<_> = mirror
+            .items()
+            .iter()
+            .filter_map(|i| match &i.body {
+                ItemBody::Event(e) => Some((e.content.clone(), e.thread_root.clone())),
+                _ => None,
+            })
+            .collect();
+        if events.len() == 3 {
+            let text = |body: &str| ItemContent::Text { body: body.into() };
+            let in_root = Some("$root".to_owned());
+            assert_eq!(
+                events,
+                vec![
+                    (text("start"), None),
+                    (text("first"), in_root.clone()),
+                    (text("second"), in_root),
+                ]
+            );
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the thread never showed its root, its reply and the sent reply");
+}
+
+#[tokio::test]
+async fn opening_a_thread_names_a_bad_event_id() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room = server
+        .sync_joined_room(&client, room_id!("!room:example.org"))
+        .await;
+    let error = TimelineHandle::open_thread(&room, "not-an-event", &CorrelationId::new())
+        .await
+        .expect_err("refused");
+    assert!(
+        matches!(&error, TimelineError::InvalidEventId { event_id, .. } if event_id == "not-an-event"),
+        "{error:?}"
     );
 }
 

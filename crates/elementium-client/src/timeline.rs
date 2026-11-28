@@ -8,13 +8,13 @@
 use std::sync::Arc;
 
 use matrix_sdk::Room;
-use matrix_sdk::ruma::RoomId;
 use matrix_sdk::ruma::events::room::message::{MessageType, RoomMessageEventContent};
+use matrix_sdk::ruma::{EventId, RoomId};
 use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk_ui::timeline::{
     EncryptedMessage, EventSendState, EventTimelineItem, MsgLikeKind, RoomExt as _, Timeline,
-    TimelineDetails, TimelineEventItemId, TimelineEventShieldState, TimelineItemContent,
-    TimelineItemKind, VirtualTimelineItem,
+    TimelineDetails, TimelineEventItemId, TimelineEventShieldState, TimelineFocus,
+    TimelineItemContent, TimelineItemKind, VirtualTimelineItem,
 };
 use tokio::sync::mpsc;
 
@@ -293,7 +293,10 @@ fn map_event_item(item: &EventTimelineItem) -> EventItem {
     }
 }
 
-/// A room's live timeline. Dropping it stops the background task.
+/// Thread events loaded when a thread opens: enough to fill the panel.
+const THREAD_FIRST_PAGE: u16 = 50;
+
+/// A room's live timeline, or one thread of it. Dropping it stops the background task.
 pub struct TimelineHandle {
     timeline: Arc<Timeline>,
     room_id: String,
@@ -327,6 +330,72 @@ impl TimelineHandle {
                 room_id: room_id.clone(),
                 source,
             })?;
+        Ok(Self::subscribe(timeline, room_id, session_id).await)
+    }
+
+    /// Open the thread of `room` that starts at `root_event_id`: the root, then its replies.
+    /// The first page of the thread is loaded before this returns, since a thread timeline
+    /// starts with only what the event cache holds. A failed load is logged and the thread
+    /// shows what the cache has; sending replies into the thread still works.
+    ///
+    /// # Errors
+    /// [`TimelineError::InvalidEventId`], or [`TimelineError::Open`] when the SDK cannot build
+    /// the timeline.
+    #[tracing::instrument(name = "timeline.open_thread", skip_all, fields(room_id = %room.room_id(), root = root_event_id, session_id = %session_id))]
+    pub async fn open_thread(
+        room: &Room,
+        root_event_id: &str,
+        session_id: &CorrelationId,
+    ) -> Result<Self, TimelineError> {
+        let thread_root =
+            EventId::parse(root_event_id).map_err(|source| TimelineError::InvalidEventId {
+                event_id: root_event_id.to_owned(),
+                source,
+            })?;
+        let room_id = room.room_id().to_string();
+        let timeline = room
+            .timeline_builder()
+            .with_focus(TimelineFocus::Thread {
+                root_event_id: thread_root,
+            })
+            .build()
+            .await
+            .map_err(|source| TimelineError::Open {
+                room_id: room_id.clone(),
+                source,
+            })?;
+        let handle = Self::subscribe(timeline, room_id, session_id).await;
+        if let Err(error) = handle.paginate_back(THREAD_FIRST_PAGE).await {
+            tracing::warn!(error = %error, "loading the thread's first page failed");
+        }
+        Ok(handle)
+    }
+
+    /// [`Self::open_thread`] in the room `room_id` of `signed_in`'s account.
+    ///
+    /// # Errors
+    /// [`TimelineError::InvalidRoomId`], [`TimelineError::UnknownRoom`], or as
+    /// [`Self::open_thread`].
+    pub async fn open_thread_by_id(
+        signed_in: &SignedIn,
+        room_id: &str,
+        root_event_id: &str,
+        session_id: &CorrelationId,
+    ) -> Result<Self, TimelineError> {
+        let id = RoomId::parse(room_id).map_err(|source| TimelineError::InvalidRoomId {
+            room_id: room_id.to_owned(),
+            source,
+        })?;
+        let room = signed_in
+            .client
+            .get_room(&id)
+            .ok_or_else(|| TimelineError::UnknownRoom {
+                room_id: room_id.to_owned(),
+            })?;
+        Self::open_thread(&room, root_event_id, session_id).await
+    }
+
+    async fn subscribe(timeline: Timeline, room_id: String, session_id: &CorrelationId) -> Self {
         #[cfg_attr(
             target_arch = "wasm32",
             allow(
@@ -338,13 +407,13 @@ impl TimelineHandle {
         let (items, stream) = timeline.subscribe().await;
         let (tx, rx) = mpsc::unbounded_channel();
         let task = spawn_guarded(forward_timeline(items, stream, tx));
-        Ok(Self {
+        Self {
             timeline,
             room_id,
             session_id: session_id.clone(),
             updates: ListUpdates::new(rx),
             _task: task,
-        })
+        }
     }
 
     /// Open the live timeline of the room `room_id` of `signed_in`'s account.

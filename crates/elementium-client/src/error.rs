@@ -325,6 +325,12 @@ pub enum TimelineError {
     },
     #[error("this account has no room {room_id}")]
     UnknownRoom { room_id: String },
+    #[error("{event_id} is not an event id")]
+    InvalidEventId {
+        event_id: String,
+        #[source]
+        source: matrix_sdk::ruma::IdParseError,
+    },
     #[error("opening the timeline of {room_id}")]
     Open {
         room_id: String,
