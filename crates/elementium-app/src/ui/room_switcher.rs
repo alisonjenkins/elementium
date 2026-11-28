@@ -158,6 +158,7 @@ fn open_switcher(
         || panels.start_dm
         || panels.device_picker
         || panels.sign_out
+        || panels.delete_confirm
     {
         return;
     }

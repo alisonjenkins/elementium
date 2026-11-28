@@ -166,6 +166,7 @@ fn open_dialog(
         || panels.start_dm
         || panels.device_picker
         || panels.sign_out
+        || panels.delete_confirm
     {
         return;
     }

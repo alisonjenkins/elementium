@@ -160,6 +160,7 @@ fn open_card(
         || panels.start_dm
         || panels.room_switcher
         || panels.device_picker
+        || panels.delete_confirm
     {
         return;
     }

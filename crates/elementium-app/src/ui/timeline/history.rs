@@ -47,6 +47,7 @@ mod tests {
             reactions: Vec::new(),
             edited: false,
             editable: false,
+            deletable: false,
             attachment: None,
         }
     }

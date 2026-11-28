@@ -70,6 +70,8 @@ pub enum FocusStop {
     DevicePicker,
     /// The sign-out card, while it is open: Enter signs out and Escape keeps the session.
     SignOut,
+    /// The delete card, while it is open: Enter deletes the message and Escape keeps it.
+    DeleteConfirm,
     /// The call bar's "Follow tab" button, while the bar shows it.
     FollowTab,
 }
@@ -160,6 +162,7 @@ impl FocusStop {
             | Self::RoomSwitcher
             | Self::DevicePicker
             | Self::SignOut
+            | Self::DeleteConfirm
             | Self::FollowTab => None,
         }
     }
@@ -234,6 +237,9 @@ pub struct OpenPanels {
     pub device_picker: bool,
     /// The sign-out card. While it is open it is the only thing that takes keys.
     pub sign_out: bool,
+    /// The card asking before a message is deleted. While it is open it is the only thing
+    /// that takes keys.
+    pub delete_confirm: bool,
     /// A call has taken the room list's side of the screen, so Tab and Escape pass it by.
     pub room_list_hidden: bool,
     /// The call bar shows its "Follow tab" button.
@@ -306,6 +312,9 @@ pub fn stops_with(signed_in: bool, room_open: bool, panels: OpenPanels) -> Vec<F
     }
     if signed_in && panels.sign_out {
         return vec![FocusStop::SignOut];
+    }
+    if signed_in && panels.delete_confirm {
+        return vec![FocusStop::DeleteConfirm];
     }
     let mut all = stops(signed_in, room_open).to_vec();
     if panels.room_list_hidden {

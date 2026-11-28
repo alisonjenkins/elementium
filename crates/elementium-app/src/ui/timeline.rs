@@ -45,6 +45,9 @@ pub struct TimelineRow {
     pub edited: bool,
     /// This account sent it as text and the server has it, so its text can be changed.
     pub editable: bool,
+    /// This account sent it, the server has it and it is not deleted yet, so it can be
+    /// deleted.
+    pub deletable: bool,
     /// The picture or file the message carries, shown in place of its text.
     pub attachment: Option<Attachment>,
 }
@@ -298,6 +301,13 @@ fn is_editable(event: &EventItem) -> bool {
         && !matches!(event.decryption, Decryption::UnableToDecrypt { .. })
 }
 
+/// Own events only, as for [`is_editable`]; pictures and files count, deleted ones do not.
+fn is_deletable(event: &EventItem) -> bool {
+    event.send_state.is_some()
+        && remote_id(event).is_some()
+        && !matches!(&event.content, ItemContent::Unsupported { event_type } if event_type == "redacted")
+}
+
 fn body_text(event: &EventItem, sender: &str) -> String {
     if matches!(event.decryption, Decryption::UnableToDecrypt { .. }) {
         return "Unable to decrypt this message.".to_owned();
@@ -404,6 +414,7 @@ pub fn rows(items: &[TimelineItem]) -> Vec<TimelineRow> {
                     reactions: event.reactions.iter().map(ReactionChip::from).collect(),
                     edited: event.edited,
                     editable: is_editable(event),
+                    deletable: is_deletable(event),
                     attachment: attachment(event),
                     sender,
                     day: day.take(),

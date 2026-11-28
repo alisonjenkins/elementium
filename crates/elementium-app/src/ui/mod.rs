@@ -6,6 +6,7 @@ pub mod backdrop;
 pub mod call_bar;
 pub mod composer;
 pub mod create_room;
+pub mod delete;
 pub mod device_picker;
 pub mod edit;
 pub mod fit;
@@ -43,6 +44,7 @@ use backdrop::BackdropViewPlugin;
 use call_bar::{CallBarPlugin, CallBarViewPlugin};
 use composer::ComposerPlugin;
 use create_room::{CreateRoomPlugin, CreateRoomViewPlugin};
+use delete::{DeletePlugin, DeleteViewPlugin};
 use device_picker::{DevicePickerPlugin, DevicePickerViewPlugin};
 use edit::EditPlugin;
 use fit::FitPlugin;
@@ -101,6 +103,7 @@ impl Plugin for ChatLogicPlugin {
                 ReplyPlugin,
                 EditPlugin,
                 MediaPlugin,
+                DeletePlugin,
             ),
         ));
     }
@@ -129,6 +132,7 @@ impl Plugin for ChatViewPlugin {
                 DevicePickerViewPlugin,
                 SignOutViewPlugin,
                 SyncBannerViewPlugin,
+                DeleteViewPlugin,
             ),
             CallBarViewPlugin,
             ParticipantsViewPlugin,

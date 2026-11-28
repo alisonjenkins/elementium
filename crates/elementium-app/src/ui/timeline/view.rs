@@ -25,6 +25,7 @@ use crate::ui::call_bar::{back_to_call_request, join_label, join_request, view_m
 use crate::ui::composer::{
     self, ComposerInput, ComposerPlaceholder, composer_notice, placeholder, thread_placeholder,
 };
+use crate::ui::delete::DeleteRequested;
 use crate::ui::edit::{CancelEdit, EditDraft, EditRequested};
 use crate::ui::fit::{FitChat, PlacedChat};
 use crate::ui::focus::{FocusStop, UiFocus};
@@ -765,12 +766,13 @@ const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "�
 
 /// A bar at the message's top right, shown while the pointer is over the message: a quick
 /// reaction for each of [`QUICK_REACTIONS`], then "Reply", then "Edit" on this account's own
-/// text. Only a sent message of the room's own timeline can be acted on.
+/// text and "Delete" on any of its own messages. Only a sent message of the room's own timeline can be acted on.
 fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool) {
     let Some(event_id) = row.event_id.clone().filter(|_| can_act) else {
         return;
     };
     let editable = row.editable;
+    let deletable = row.deletable;
     let mut bar = Entity::PLACEHOLDER;
     message.with_children(|message| {
         bar = message
@@ -805,9 +807,19 @@ fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool)
                     },
                 );
                 if editable {
+                    let edit = event_id.clone();
                     action_pill(bar, "Edit").observe(
                         move |_: On<PointerClick>, mut edits: MessageWriter<EditRequested>| {
                             edits.write(EditRequested {
+                                event_id: edit.clone(),
+                            });
+                        },
+                    );
+                }
+                if deletable {
+                    action_pill(bar, "Delete").observe(
+                        move |_: On<PointerClick>, mut deletes: MessageWriter<DeleteRequested>| {
+                            deletes.write(DeleteRequested {
                                 event_id: event_id.clone(),
                             });
                         },

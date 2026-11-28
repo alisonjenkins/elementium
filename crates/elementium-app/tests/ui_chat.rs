@@ -25,8 +25,9 @@ use elementium_app::client_port::{ClientPortError, FakePort, Password, PasswordS
 use elementium_app::runtime::RuntimePlugin;
 use elementium_app::ui::ChatLogicPlugin;
 use elementium_app::ui::composer::{ComposerInput, compose, composer_notice, placeholder};
+use elementium_app::ui::delete::{CancelDelete, Delete, DeleteRequested, PendingDelete};
 use elementium_app::ui::edit::{CancelEdit, Edit, EditDraft, EditRequested};
-use elementium_app::ui::focus::{FocusStop, UiFocus};
+use elementium_app::ui::focus::{FocusStop, OpenPanels, UiFocus};
 use elementium_app::ui::focus_ring::{FocusRingViewPlugin, ring};
 use elementium_app::ui::reply::{CancelReply, Reply, ReplyDraft, ReplyRequested};
 use elementium_app::ui::room_list::{RoomNav, RoomSelection, moved_to, row_label};
@@ -1194,6 +1195,7 @@ fn messages_in_a_row_from_one_sender_share_one_header() {
         reactions: Vec::new(),
         edited: false,
         editable: false,
+        deletable: false,
         attachment: None,
     };
     let (ada, ada_again, grace) = (said("Ada"), said("Ada"), said("Grace"));
@@ -1987,6 +1989,139 @@ fn only_own_sent_text_can_be_edited() {
     assert_eq!(
         rows.iter().map(|row| row.editable).collect::<Vec<_>>(),
         vec![true, false, false]
+    );
+}
+
+fn ask_to_delete(app: &mut App, event_id: &str) {
+    app.world_mut().write_message(DeleteRequested {
+        event_id: event_id.to_owned(),
+    });
+    app.update();
+    app.update();
+}
+
+fn pending_delete(app: &App) -> Option<Delete> {
+    app.world().resource::<PendingDelete>().0.clone()
+}
+
+fn first_body(app: &App) -> String {
+    app.world().resource::<TimelineView>().rows[0].body.clone()
+}
+
+#[test]
+fn deleting_asks_first_and_enter_deletes_the_message() {
+    let mut app = signed_in_app(&chatty());
+    open(&mut app, "!a:example.org");
+
+    ask_to_delete(&mut app, "$1");
+
+    assert_eq!(
+        pending_delete(&app),
+        Some(Delete {
+            room_id: "!a:example.org".to_owned(),
+            event_id: "$1".to_owned(),
+            preview: "hello".to_owned(),
+        })
+    );
+    assert!(app.world().resource::<OpenPanels>().delete_confirm);
+    assert_eq!(stop(&app), FocusStop::DeleteConfirm);
+    assert_eq!(first_body(&app), "hello");
+
+    tap(&mut app, &[KeyCode::Enter]);
+
+    assert!(run_until(&mut app, |w| w.resource::<TimelineView>().rows
+        [0]
+    .body
+        == "Message deleted."));
+    assert_eq!(pending_delete(&app), None);
+    assert!(!app.world().resource::<OpenPanels>().delete_confirm);
+    assert_eq!(stop(&app), FocusStop::Timeline);
+    assert!(!app.world().resource::<TimelineView>().rows[0].deletable);
+}
+
+#[test]
+fn escape_or_cancel_keeps_the_message() {
+    let mut app = signed_in_app(&chatty());
+    open(&mut app, "!a:example.org");
+    ask_to_delete(&mut app, "$1");
+
+    tap(&mut app, &[KeyCode::Escape]);
+
+    assert_eq!(pending_delete(&app), None);
+    assert!(!app.world().resource::<OpenPanels>().delete_confirm);
+    assert_eq!(stop(&app), FocusStop::Timeline);
+
+    ask_to_delete(&mut app, "$1");
+    app.world_mut().write_message(CancelDelete);
+    app.update();
+    assert_eq!(pending_delete(&app), None);
+
+    for _ in 0..10 {
+        app.update();
+    }
+    assert_eq!(first_body(&app), "hello");
+}
+
+#[test]
+fn moving_to_another_room_closes_the_delete_card() {
+    let mut app = signed_in_app(&chatty());
+    open(&mut app, "!a:example.org");
+    ask_to_delete(&mut app, "$1");
+
+    open(&mut app, "!b:example.org");
+
+    assert_eq!(pending_delete(&app), None);
+    assert!(!app.world().resource::<OpenPanels>().delete_confirm);
+}
+
+#[test]
+fn someone_elses_message_opens_no_delete_card() {
+    let mut theirs = message("2", "bob", "hi");
+    if let ItemBody::Event(event) = &mut theirs.body {
+        event.send_state = None;
+    }
+    let client = FakeClient::new()
+        .with_account(USER, PASSWORD)
+        .with_room(room("!a:example.org", "General", 0), vec![theirs]);
+    let mut app = signed_in_app(&client);
+    open(&mut app, "!a:example.org");
+
+    ask_to_delete(&mut app, "$2");
+
+    assert_eq!(pending_delete(&app), None);
+    assert_ne!(stop(&app), FocusStop::DeleteConfirm);
+}
+
+#[test]
+fn only_own_sent_messages_that_are_not_deleted_can_be_deleted() {
+    let mut theirs = message("9", "bob", "hi");
+    if let ItemBody::Event(event) = &mut theirs.body {
+        event.send_state = None;
+    }
+    let mut echo = message("10", "alice", "on its way");
+    if let ItemBody::Event(event) = &mut echo.body {
+        event.event_ref = EventRef::LocalEcho {
+            transaction_id: "t1".to_owned(),
+        };
+    }
+    let mut gone = message("11", "alice", "x");
+    if let ItemBody::Event(event) = &mut gone.body {
+        event.content = ItemContent::Unsupported {
+            event_type: "redacted".to_owned(),
+        };
+    }
+    let mut picture = message("12", "alice", "x");
+    if let ItemBody::Event(event) = &mut picture.body {
+        event.content = ItemContent::File {
+            name: "notes.pdf".to_owned(),
+            size: None,
+            media: Media::plain("mxc://example.org/file"),
+        };
+    }
+    let rows = timeline::rows(&[message("8", "alice", "mine"), theirs, echo, gone, picture]);
+    assert_eq!(
+        rows.iter().map(|row| row.deletable).collect::<Vec<_>>(),
+        vec![true, false, false, false, true]
     );
 }
 
