@@ -659,6 +659,34 @@ impl TimelineSender {
                 source,
             })
     }
+
+    /// Add this account's `key` reaction, such as "👍", to the event `event_id`, or take it
+    /// back when it is already there. The change shows at once in
+    /// [`EventItem::reactions`].
+    ///
+    /// # Errors
+    /// [`TimelineError::InvalidEventId`] when `event_id` is not an event id;
+    /// [`TimelineError::React`] when the event is not in the timeline or the reaction cannot
+    /// be queued.
+    #[tracing::instrument(name = "timeline.toggle_reaction", skip_all, fields(room_id = %self.room_id, session_id = %self.session_id))]
+    pub async fn toggle_reaction(&self, event_id: &str, key: &str) -> Result<(), TimelineError> {
+        let parsed = EventId::parse(event_id).map_err(|source| TimelineError::InvalidEventId {
+            event_id: event_id.to_owned(),
+            source,
+        })?;
+        let added = self
+            .timeline
+            .toggle_reaction(&TimelineEventItemId::EventId(parsed), key)
+            .await
+            .map_err(|source| TimelineError::React {
+                room_id: self.room_id.clone(),
+                event_id: event_id.to_owned(),
+                key: key.to_owned(),
+                source,
+            })?;
+        tracing::debug!(added, "reaction toggled");
+        Ok(())
+    }
 }
 
 /// Loads older events into one room's timeline. Independent of the [`TimelineHandle`] it came
