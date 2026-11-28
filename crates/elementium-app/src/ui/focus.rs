@@ -65,6 +65,9 @@ pub enum FocusStop {
     StartDmCancel,
     /// The room switcher, while it is open: arrows pick a room and Enter opens it.
     RoomSwitcher,
+    /// The device picker, while it is open: arrows pick a microphone or camera and Enter
+    /// switches to it.
+    DevicePicker,
 }
 
 impl FocusStop {
@@ -150,7 +153,8 @@ impl FocusStop {
             | Self::StartDmUserId
             | Self::StartDmSubmit
             | Self::StartDmCancel
-            | Self::RoomSwitcher => None,
+            | Self::RoomSwitcher
+            | Self::DevicePicker => None,
         }
     }
 
@@ -220,6 +224,8 @@ pub struct OpenPanels {
     pub start_dm: bool,
     /// The room switcher. While it is open it is the only thing that takes keys.
     pub room_switcher: bool,
+    /// The call's device picker. While it is open it is the only thing that takes keys.
+    pub device_picker: bool,
     /// A call has taken the room list's side of the screen, so Tab and Escape pass it by.
     pub room_list_hidden: bool,
     pub gate: GateStops,
@@ -284,6 +290,9 @@ pub fn stops_with(signed_in: bool, room_open: bool, panels: OpenPanels) -> Vec<F
     }
     if signed_in && panels.room_switcher {
         return vec![FocusStop::RoomSwitcher];
+    }
+    if signed_in && panels.device_picker {
+        return vec![FocusStop::DevicePicker];
     }
     let mut all = stops(signed_in, room_open).to_vec();
     if panels.room_list_hidden {
