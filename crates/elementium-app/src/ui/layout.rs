@@ -85,16 +85,11 @@ pub const STACKED_CALL_BAR: PanelSpec = PanelSpec {
 };
 
 /// Over the foot of the stacked room list, as [`PARTICIPANTS`] sits on the side-by-side one.
-pub const STACKED_PARTICIPANTS: PanelSpec = PanelSpec {
-    transform: Transform::from_xyz(0.0, 0.14, STAGE_Z),
-    ..PARTICIPANTS
-};
+pub const STACKED_PARTICIPANTS: PanelSpec =
+    seen_as(PARTICIPANTS_PIXELS, 0.0, 0.155, PARTICIPANTS_SEEN);
 
 /// Over the top of the stacked timeline, as [`STAGE`] sits on the side-by-side one.
-pub const STACKED_STAGE: PanelSpec = PanelSpec {
-    transform: Transform::from_xyz(0.0, -0.276, STAGE_Z),
-    ..STAGE
-};
+pub const STACKED_STAGE: PanelSpec = seen_as(STAGE_PIXELS, 0.0, -0.355, STAGE_SEEN);
 
 /// A panel that follows the chat's shape: the chat panels and the call's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,20 +251,39 @@ pub const CALL_BAR: PanelSpec = PanelSpec {
 /// The plane the call stage sits on: in front of the chat, behind the overlays.
 pub const STAGE_Z: f32 = 0.2;
 
-/// Where the call's video tiles go, over the top of the timeline while in a call. Only the
-/// position and `world` size are used: the tiles are quads, not a panel.
-pub const STAGE: PanelSpec = PanelSpec {
-    pixels: UVec2::new(1050, 500),
-    world: Vec2::new(1.05, 0.5),
-    transform: Transform::from_xyz(0.62, 0.28, STAGE_Z),
-};
+/// The stage's size as seen on the chat's plane: inset 0.025 from the timeline's sides.
+const STAGE_SEEN: Vec2 = Vec2::new(1.05, 0.5);
+const STAGE_PIXELS: UVec2 = UVec2::new(1050, 500);
 
-/// Who is in the call, over the foot of the room list while in a call.
-pub const PARTICIPANTS: PanelSpec = PanelSpec {
-    pixels: UVec2::new(720, 240),
-    world: Vec2::new(0.9, 0.3),
-    transform: Transform::from_xyz(-0.55, -0.37, STAGE_Z),
-};
+/// Where the call's video tiles go, over the top of the timeline while in a call, 0.03 below
+/// its top edge. Only the position and `world` size are used: the tiles are quads, not a
+/// panel.
+pub const STAGE: PanelSpec = seen_as(STAGE_PIXELS, 0.65, 0.27, STAGE_SEEN);
+
+/// The participant card's size as seen on the chat's plane: inset 0.03 from the room list's
+/// sides, so its edge never lies on top of the room list's.
+const PARTICIPANTS_SEEN: Vec2 = Vec2::new(0.84, 0.3);
+const PARTICIPANTS_PIXELS: UVec2 = UVec2::new(672, 240);
+
+/// Who is in the call, over the foot of the room list while in a call, 0.03 above its bottom
+/// edge.
+pub const PARTICIPANTS: PanelSpec = seen_as(PARTICIPANTS_PIXELS, -0.55, -0.42, PARTICIPANTS_SEEN);
+
+/// A panel on the [`STAGE_Z`] plane that the camera sees with centre (`x`, `y`) and size
+/// `seen` on the chat's plane, so it lines up with the chat panel under it instead of
+/// looking larger and further out.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+const fn seen_as(pixels: UVec2, x: f32, y: f32, seen: Vec2) -> PanelSpec {
+    let near = (CAMERA_Z - STAGE_Z) / CAMERA_Z;
+    PanelSpec {
+        pixels,
+        world: Vec2::new(seen.x * near, seen.y * near),
+        transform: Transform::from_xyz(x * near, y * near, STAGE_Z),
+    }
+}
 
 /// Whether two panels' rectangles share any area when seen from the camera. Panels facing
 /// the camera are axis-aligned, so this is a rectangle test on x and y.
@@ -290,8 +304,13 @@ pub fn fits_in_view(spec: &PanelSpec, aspect: f32) -> bool {
     min.x >= -half_width && max.x <= half_width && min.y >= -half_height && max.y <= half_height
 }
 
+/// How far below `under`'s top edge `over` may start and still count as covering it from the
+/// top: the stage is inset 0.03 so its tiles do not touch the timeline's edge.
+const TOP_INSET_SLACK: f32 = 0.05;
+
 /// How much of `under`'s height, from its top and as a fraction, `over` hides when seen
-/// from the camera. Zero when they do not overlap.
+/// from the camera. Zero when they do not overlap, or when `over` starts lower than a small
+/// inset below `under`'s top.
 #[must_use]
 #[allow(
     clippy::arithmetic_side_effects,
@@ -304,7 +323,7 @@ pub fn covered_from_top(under: &PanelSpec, over: &PanelSpec) -> f32 {
         || over_min.x >= under_max.x
         || over_max.y <= under_min.y
         || over_min.y >= under_max.y;
-    if apart || over_max.y < under_max.y {
+    if apart || over_max.y < under_max.y - TOP_INSET_SLACK {
         return 0.0;
     }
     ((under_max.y - over_min.y) / (under_max.y - under_min.y)).clamp(0.0, 1.0)
@@ -361,6 +380,13 @@ fn bounds(spec: &PanelSpec) -> (Vec2, Vec2) {
     let centre = spec.transform.translation.truncate();
     let half = spec.world / 2.0;
     (centre - half, centre + half)
+}
+
+/// The panel's rectangle as the camera sees it, projected onto the chat's plane.
+#[must_use]
+pub fn seen_rect(spec: &PanelSpec) -> Rect {
+    let (min, max) = seen_bounds(spec);
+    Rect::from_corners(min, max)
 }
 
 /// The panel's rectangle as the camera sees it, projected onto the chat's plane: a panel

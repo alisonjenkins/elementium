@@ -3,7 +3,7 @@
 use elementium_app::ui::layout::{
     CALL_BAR, LOGO, OVERLAY_Z, PARTICIPANTS, PASSPHRASE, RECOVERY, ROOM_LIST, SIGN_IN, SIGNED_IN,
     SIGNED_OUT, STACKED, STAGE, TIMELINE, VERIFICATION, chat_layout, chat_layout_in_call,
-    covered_from_top, fit_scale, fits_in_view, fitted, overlaps,
+    covered_from_top, fit_scale, fits_in_view, fitted, overlaps, seen_rect,
 };
 use elementium_app::ui::panel::PanelSpec;
 
@@ -96,6 +96,27 @@ fn the_stage_hides_the_top_of_the_timeline_and_nothing_of_the_room_list() {
     let hidden = covered_from_top(&TIMELINE, &STAGE);
     assert!((0.3..0.6).contains(&hidden), "{hidden}");
     assert!(covered_from_top(&ROOM_LIST, &STAGE).abs() < f32::EPSILON);
+}
+
+#[test]
+fn the_call_cards_are_seen_inside_the_chat_panels_they_cover() {
+    for aspect in [2.0, 0.5] {
+        let layout = chat_layout_in_call(aspect, true);
+        for (over, under) in [
+            (layout.participants, layout.room_list),
+            (layout.stage, layout.timeline),
+        ] {
+            let (over, under) = (seen_rect(&over), seen_rect(&under));
+            assert!(
+                under.contains(over.min) && under.contains(over.max),
+                "{over:?} spills out of {under:?} at aspect {aspect}"
+            );
+            assert!(
+                over.width() < under.width(),
+                "edges coincide at aspect {aspect}"
+            );
+        }
+    }
 }
 
 #[test]
