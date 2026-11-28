@@ -131,6 +131,9 @@ fn spawn_view(
             root.spawn(Node {
                 flex_grow: 1.0,
                 min_width: px(0),
+                // Without this the column is at least as tall as all its rows, so a long list
+                // pushes the card past the foot of its panel instead of scrolling.
+                min_height: px(0),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(14),
                 ..default()

@@ -13,7 +13,7 @@
 //! `PREVIEW_EMOJI=1` it opens the emoji picker on one message. With
 //! `PREVIEW_MEDIA=1` the room ends with a picture and a file. With
 //! `PREVIEW_CALL=1 PREVIEW_SHARE=1` the call also carries our own share of a tab's audio,
-//! followed.
+//! followed. With `PREVIEW_MANY_ROOMS=1` the space holds more rooms than its list can show.
 
 use std::sync::Arc;
 
@@ -274,8 +274,37 @@ fn picture_bytes() -> Vec<u8> {
     bytes
 }
 
+/// The extra rooms `PREVIEW_MANY_ROOMS` puts in the space, more than the list has room for.
+const MANY_ROOMS: [&str; 10] = [
+    "Gaming",
+    "Art",
+    "Hermes",
+    "Music",
+    "Videos",
+    "Food",
+    "Watching Stuff",
+    "Funny",
+    "Advocacy",
+    "Last room",
+];
+
+fn many_room_id(name: &str) -> String {
+    format!("!{}:example.org", name.to_lowercase().replace(' ', "-"))
+}
+
 fn client() -> FakeClient {
-    FakeClient::new()
+    let many = std::env::var_os("PREVIEW_MANY_ROOMS").is_some();
+    let extra: &[&str] = if many { &MANY_ROOMS } else { &[] };
+    let mut children = vec![
+        "!general:example.org".to_owned(),
+        "!design:example.org".to_owned(),
+        "!releases:example.org".to_owned(),
+    ];
+    children.extend(extra.iter().map(|name| many_room_id(name)));
+    let client = extra.iter().fold(FakeClient::new(), |client, name| {
+        client.with_room(room(&many_room_id(name), name, 0), vec![])
+    });
+    client
         .with_account(USER, PASSWORD)
         .with_room(room("!general:example.org", "General", 0), conversation())
         .with_room(room("!design:example.org", "Design", 4), vec![])
@@ -285,13 +314,7 @@ fn client() -> FakeClient {
         .with_room(
             with_kind(
                 room(SPACE, "Photon", 0),
-                elementium_client::RoomKind::Space {
-                    children: vec![
-                        "!general:example.org".to_owned(),
-                        "!design:example.org".to_owned(),
-                        "!releases:example.org".to_owned(),
-                    ],
-                },
+                elementium_client::RoomKind::Space { children },
             ),
             vec![],
         )

@@ -36,12 +36,17 @@ const AVATAR_COLORS: [Color; 6] = [
 const BADGE_MAX: u64 = 99;
 
 /// Round a card's corners and edge it, for a root node filling a glass panel.
+///
+/// The card may be shorter than what it holds. A root node is otherwise at least as tall as
+/// its content, so a long list grows the card past the foot of its panel's texture, where it
+/// is cut off, instead of scrolling inside it.
 #[must_use]
 pub fn card(node: Node) -> (Node, BackgroundColor, BorderColor) {
     (
         Node {
             border: px(2).all(),
             border_radius: BorderRadius::all(px(36)),
+            min_height: px(0),
             ..node
         },
         BackgroundColor(CARD_BACKGROUND),
@@ -141,6 +146,16 @@ mod tests {
         assert_eq!(node.width, Val::Px(10.0));
         assert_eq!(background, BackgroundColor(CARD_BACKGROUND));
         assert_eq!(border, BorderColor::all(EDGE_COLOR));
+    }
+
+    #[test]
+    fn a_card_may_be_shorter_than_what_it_holds() {
+        let (node, _, _) = card(Node {
+            height: percent(100),
+            ..default()
+        });
+        assert_eq!(node.min_height, px(0));
+        assert_eq!(node.height, percent(100));
     }
 
     #[test]
