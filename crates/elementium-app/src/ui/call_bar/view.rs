@@ -1,4 +1,5 @@
-//! The view: draws the call bar on a texture-backed quad. Needs the render plugins.
+//! The view: draws the call bar on a texture-backed quad, as a glass pill of rounded buttons
+//! over the scene. Needs the render plugins.
 
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, UiGlobalTransform, UiTargetCamera};
@@ -15,17 +16,23 @@ use crate::client_bridge::RoomOpenState;
 use crate::share::indicator::{ShareIndicator, ShareIndicatorState};
 use crate::ui::layout;
 use crate::ui::panel::{
-    Panel, PanelQuad, PanelSpec, ensure_scene_camera, panel_pixel, spawn_panel,
+    Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, panel_pixel, spawn_panel_with,
 };
+use crate::ui::style::{MUTED_TEXT, SECONDARY_BUTTON, card, rounded};
 
 const PANEL: PanelSpec = layout::CALL_BAR;
 
-// 20 px lets five buttons and their shortcuts fit the 1280 px bar.
+// 20 px labels with 14 px shortcuts let five buttons fit the 1280 px bar.
 const BUTTON_FONT: f32 = 20.0;
-const LINE_FONT: f32 = 20.0;
-const OFF: Color = Color::srgb(0.2, 0.2, 0.28);
-const ON: Color = Color::srgb(0.18, 0.45, 0.3);
-const LEAVE: Color = Color::srgb(0.6, 0.2, 0.2);
+const SHORTCUT_FONT: f32 = 14.0;
+const LINE_FONT: f32 = 18.0;
+/// Half the bar's height, so its ends are round.
+const BAR_RADIUS: f32 = 56.0;
+const BUTTON_RADIUS: f32 = 22.0;
+const OFF: Color = SECONDARY_BUTTON;
+/// A lit control: a green frost, so on and off read apart at a glance.
+const ON: Color = Color::srgba(0.2, 0.78, 0.55, 0.38);
+const LEAVE: Color = Color::srgb(0.86, 0.26, 0.32);
 const SHARE_LINE: Color = Color::srgb(0.6, 0.72, 1.0);
 const JOIN_LINE: Color = Color::srgb(0.7, 0.9, 0.75);
 const NOTICE_LINE: Color = Color::srgb(1.0, 0.6, 0.5);
@@ -35,6 +42,14 @@ struct CallBarQuad;
 
 #[derive(Component)]
 struct BarButton(CallBarAction);
+
+/// The button's state, such as "Mic on".
+#[derive(Component)]
+struct LabelText;
+
+/// The button's shortcut, quieter than its label.
+#[derive(Component)]
+struct ShortcutText;
 
 #[derive(Component)]
 struct IndicatorText;
@@ -79,27 +94,35 @@ fn spawn_view(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let Panel { ui_camera, quad } = spawn_panel(
+    let Panel { ui_camera, quad } = spawn_panel_with(
         &mut commands,
         &mut images,
         &mut meshes,
         &mut materials,
         PANEL,
         5,
+        PanelLook::Glass,
     );
     commands
         .entity(quad)
         .insert((CallBarQuad, Visibility::Hidden));
+    let (bar, fill, edge) = card(Node {
+        width: percent(100),
+        height: percent(100),
+        flex_direction: FlexDirection::Column,
+        justify_content: JustifyContent::Center,
+        padding: UiRect::axes(px(40), px(8)),
+        row_gap: px(4),
+        ..default()
+    });
     let root = commands
         .spawn((
             Node {
-                width: percent(100),
-                height: percent(100),
-                flex_direction: FlexDirection::Column,
-                padding: px(8).all(),
-                row_gap: px(6),
-                ..default()
+                border_radius: BorderRadius::all(px(BAR_RADIUS)),
+                ..bar
             },
+            fill,
+            edge,
             UiTargetCamera(ui_camera),
         ))
         .id();
@@ -107,6 +130,7 @@ fn spawn_view(
         .spawn((
             Node {
                 column_gap: px(10),
+                align_items: AlignItems::Center,
                 ..default()
             },
             ChildOf(root),
@@ -114,20 +138,34 @@ fn spawn_view(
         .id();
     for action in CallBarAction::ALL {
         commands.spawn((
-            Node {
-                padding: px(6).all(),
-                display: Display::None,
-                ..default()
-            },
+            rounded(
+                Node {
+                    padding: UiRect::axes(px(16), px(7)),
+                    column_gap: px(8),
+                    align_items: AlignItems::Baseline,
+                    display: Display::None,
+                    ..default()
+                },
+                BUTTON_RADIUS,
+            ),
             BackgroundColor(OFF),
             BarButton(action),
             ChildOf(buttons),
-            children![(Text::new(""), font(BUTTON_FONT))],
+            children![
+                (Text::new(""), font(BUTTON_FONT), LabelText),
+                (
+                    Text::new(action.shortcut()),
+                    font(SHORTCUT_FONT),
+                    TextColor(MUTED_TEXT),
+                    ShortcutText
+                ),
+            ],
         ));
     }
     commands.spawn((
         Node {
             column_gap: px(20),
+            padding: UiRect::left(px(6)),
             ..default()
         },
         ChildOf(root),
@@ -160,7 +198,7 @@ fn show_buttons(
     call: Res<CallStatus>,
     controls: Res<ControlsStatus>,
     mut buttons: Query<(&BarButton, &mut Node, &mut BackgroundColor, &Children)>,
-    mut texts: Query<&mut Text>,
+    mut labels: Query<&mut Text, With<LabelText>>,
 ) {
     if !(call.is_changed() || controls.is_changed()) {
         return;
@@ -184,8 +222,8 @@ fn show_buttons(
             (_, false) => OFF,
         };
         for child in children {
-            if let Ok(mut text) = texts.get_mut(*child) {
-                text.0 = format!("{} ({})", shown.label, shown.action.shortcut());
+            if let Ok(mut text) = labels.get_mut(*child) {
+                shown.label.clone_into(&mut text.0);
             }
         }
     }
