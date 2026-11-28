@@ -22,6 +22,7 @@ use crate::client_bridge::{
     LoadOlderRequested, OpenRoomRequested, OpenThreadRequested, OutgoingState, RoomOpenState,
     RoomsState, TimelineState, ToggleReactionRequested,
 };
+use crate::ui::attach::OpenAttachRequested;
 use crate::ui::avatars::{AvatarImage, picture_layer};
 use crate::ui::call_bar::{back_to_call_request, join_label, join_request, view_model};
 use crate::ui::composer::{
@@ -263,7 +264,17 @@ fn spawn_view(
                     ),
                     invite_card(),
                     reply_pill(),
-                    (composer::input_bundle(font(BODY_FONT)), ComposerBox),
+                    (
+                        Node {
+                            width: percent(100),
+                            align_items: AlignItems::Center,
+                            column_gap: px(8),
+                            flex_shrink: 0.0,
+                            ..default()
+                        },
+                        ComposerBox,
+                        children![attach_button(), composer::input_bundle(font(BODY_FONT))],
+                    ),
                     (
                         Text::new(""),
                         font(NOTE_FONT),
@@ -280,6 +291,32 @@ fn spawn_view(
             ),
         ],
     ));
+}
+
+/// "Attach" to the composer's left: opens the file chooser, as Ctrl+Shift+U does.
+fn attach_button() -> impl Bundle {
+    (
+        rounded(
+            Node {
+                padding: UiRect::axes(px(14), px(8)),
+                flex_shrink: 0.0,
+                ..default()
+            },
+            999.0,
+        ),
+        BackgroundColor(SECONDARY_BUTTON),
+        children![(
+            Text::new("Attach"),
+            font(NOTE_FONT),
+            TextColor(EDGE_COLOR.with_alpha(1.0)),
+            Pickable::IGNORE,
+        )],
+        bevy::ui_widgets::observe(
+            |_: On<PointerClick>, mut open: MessageWriter<OpenAttachRequested>| {
+                open.write(OpenAttachRequested);
+            },
+        ),
+    )
 }
 
 /// The room's avatar and name over a thin rule.
