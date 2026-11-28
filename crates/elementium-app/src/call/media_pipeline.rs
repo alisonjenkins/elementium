@@ -32,6 +32,11 @@
 //! last picture again, kept already converted, which also answers any pending keyframe request
 //! within one interval.
 //!
+//! Decided 2026-11-28 (T173): a camera that stops delivering (a stalled feed) still answers
+//! keyframe requests. Its worker wakes once per frame interval while it has a picture and,
+//! only when a request is waiting and [`MIN_KEYFRAME_GAP`] allows, encodes the last picture
+//! again as a keyframe. Unasked, a stalled camera sends nothing, as before.
+//!
 //! Decided overnight, review: a video track's announced size is the size its encoder sends.
 //! Pictures are shrunk to fit the profile's cap with the aspect ratio kept, and every sent
 //! size is even. The worker reports the sent size to the writer before the first packet of
@@ -115,6 +120,16 @@ impl VideoProfile {
             return None;
         }
         sent.checked_add(self.frame_interval())
+    }
+
+    /// When the worker next looks for a keyframe request with no new picture, so a source
+    /// that has stopped still answers one. `None` while there is no picture to send.
+    fn next_wake(&self, sent: Instant, has_picture: bool) -> Option<Instant> {
+        if self.repeat_when_still || has_picture {
+            sent.checked_add(self.frame_interval())
+        } else {
+            None
+        }
     }
 }
 
@@ -563,12 +578,8 @@ impl VideoStage {
     /// Whether the picture at `now` must be a keyframe: the timer is due, or a receiver asked
     /// and [`MIN_KEYFRAME_GAP`] has passed. Records the answer.
     fn keyframe_wanted(&mut self, now: Instant) -> bool {
-        let since = |gap| {
-            self.last_keyframe
-                .is_none_or(|at| now.saturating_duration_since(at) >= gap)
-        };
-        let due = since(KEYFRAME_INTERVAL);
-        let forced = self.keyframe_pending && since(MIN_KEYFRAME_GAP);
+        let due = self.keyframe_gap_passed(now, KEYFRAME_INTERVAL);
+        let forced = self.keyframe_answerable(now);
         if !(due || forced) {
             return false;
         }
@@ -585,6 +596,16 @@ impl VideoStage {
             );
         }
         true
+    }
+
+    fn keyframe_gap_passed(&self, now: Instant, gap: Duration) -> bool {
+        self.last_keyframe
+            .is_none_or(|at| now.saturating_duration_since(at) >= gap)
+    }
+
+    /// A receiver is waiting and [`MIN_KEYFRAME_GAP`] allows answering it now.
+    fn keyframe_answerable(&self, now: Instant) -> bool {
+        self.keyframe_pending && self.keyframe_gap_passed(now, MIN_KEYFRAME_GAP)
     }
 
     /// `asked`: a receiver wants a keyframe since the last picture. Recorded even when this
@@ -660,6 +681,24 @@ impl VideoStage {
             return out;
         }
         self.encode_last(now, out)
+    }
+
+    /// Encodes the last picture again only if that answers a waiting keyframe request: what a
+    /// stalled camera sends, so a receiver that lost its picture is not left frozen until the
+    /// source resumes.
+    fn answer(&mut self, now: Instant, asked: bool) -> Encoded<(PlaintextMedia, bool)> {
+        self.note_ask(asked);
+        if !self.keyframe_answerable(now) {
+            return Encoded {
+                packets: Vec::new(),
+                failed: 0,
+            };
+        }
+        self.repeat(now, false)
+    }
+
+    const fn has_picture(&self) -> bool {
+        self.picture.is_some()
     }
 
     /// Drops the last picture, so nothing is repeated until a new one arrives.
@@ -761,12 +800,13 @@ fn run_video(
         let asked = writer.take_keyframe_request(stage.profile.track);
         let out = match unsent.take() {
             Some(frame) => stage.push(&frame, started, asked),
-            None => stage.repeat(started, asked),
+            None if profile.repeat_when_still => stage.repeat(started, asked),
+            None => stage.answer(started, asked),
         };
         // From when this picture started, so encode time does not slow the rate; never in the
         // past, so a slow encode cannot queue a burst of catch-up repeats.
         repeat_at = profile
-            .next_repeat(started)
+            .next_wake(started, stage.has_picture())
             .map(|at| at.max(Instant::now()));
         counters
             .encode_failures
@@ -1394,6 +1434,31 @@ mod tests {
                 break asked.elapsed();
             }
             assert!(asked.elapsed() < Duration::from_secs(5), "never answered");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert!(
+            answered < Duration::from_millis(200),
+            "answered after {answered:?}"
+        );
+    }
+
+    #[test]
+    fn a_stalled_camera_still_answers_a_keyframe_request() {
+        let (_pipeline, recorder) = one_picture(TrackKind::Camera);
+        std::thread::sleep(MIN_KEYFRAME_GAP + Duration::from_millis(100));
+        let before = lock(&recorder.written).len();
+        recorder.keyframe_wanted.store(true, Ordering::Relaxed);
+        let asked = Instant::now();
+        let answered = loop {
+            let written = lock(&recorder.written).clone();
+            if written
+                .iter()
+                .skip(before)
+                .any(|(_, packet)| keyframe_size(packet).is_some())
+            {
+                break asked.elapsed();
+            }
+            assert!(asked.elapsed() < Duration::from_secs(2), "never answered");
             std::thread::sleep(Duration::from_millis(2));
         };
         assert!(
