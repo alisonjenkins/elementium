@@ -213,6 +213,38 @@ required-features = ["fake"]
 name = "share_follow_tab"
 required-features = ["fake"]
 
+[[test]]
+name = "call_remote_media"
+required-features = ["fake"]
+
+[[test]]
+name = "call_speakers"
+required-features = ["fake"]
+
+[[test]]
+name = "ui_create_room"
+required-features = ["fake"]
+
+[[test]]
+name = "ui_device_picker"
+required-features = ["fake"]
+
+[[test]]
+name = "ui_dm"
+required-features = ["fake"]
+
+[[test]]
+name = "ui_invites"
+required-features = ["fake"]
+
+[[test]]
+name = "ui_room_switcher"
+required-features = ["fake"]
+
+[[test]]
+name = "ui_start_dm"
+required-features = ["fake"]
+
 [[example]]
 name = "preview_chat"
 required-features = ["fake"]
