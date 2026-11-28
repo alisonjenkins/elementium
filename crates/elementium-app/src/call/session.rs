@@ -20,6 +20,7 @@ use elementium_types::CorrelationId;
 use thiserror::Error;
 use tracing::Instrument as _;
 
+use super::remote::{RemotePlayback, gain_of};
 use super::state::{
     CallAction, CallError, CallEvent, CallMachine, CallState, InvalidTransition, JoinStep,
     LeaveStep, ReconnectPolicy,
@@ -196,6 +197,8 @@ pub struct CallSession<M, G, S> {
     /// Where our own captured pictures are shown, per published kind. The transport only has
     /// slots for what it decodes, so without one our tracks have no picture.
     local_previews: Vec<(TrackKind, FrameSlot)>,
+    /// How the others play, kept so a later media session can be given it.
+    playback: RemotePlayback,
 }
 
 impl<M, G, S> CallSession<M, G, S>
@@ -224,6 +227,7 @@ where
             frame_keys: Mutex::new(Vec::new()),
             leave_failures: Vec::new(),
             local_previews: Vec::new(),
+            playback: RemotePlayback::default(),
         }
     }
 
@@ -301,6 +305,95 @@ where
             return Vec::new();
         };
         media.active_speakers()
+    }
+
+    /// How the others are set to play.
+    #[must_use]
+    pub const fn playback(&self) -> &RemotePlayback {
+        &self.playback
+    }
+
+    /// The devices sharing a screen now, as the media reports them; empty without a media
+    /// session. May include our own.
+    #[must_use]
+    pub fn screen_sharers(&self) -> Vec<ParticipantId> {
+        let Some(media) = self.media.as_ref() else {
+            return Vec::new();
+        };
+        media.screen_sharers()
+    }
+
+    /// Plays `user_id` at `percent` of their level, up to
+    /// [`super::remote::MAX_VOLUME_PERCENT`].
+    pub fn set_volume(&mut self, user_id: &str, percent: u16) {
+        let percent = self.playback.set_volume(user_id, percent);
+        tracing::info!(call_id = %self.call_id, user_id, percent, "remote volume set");
+        if let Some(media) = self.media.as_ref() {
+            media.set_volume(user_id, gain_of(percent));
+        }
+    }
+
+    /// Starts or stops watching `user_id`'s screen share: its tile and its audio. Watching
+    /// subscribes to the share of each of their devices sharing now.
+    pub async fn watch_share(&mut self, user_id: &str, watched: bool) {
+        if !self.playback.set_watching(user_id, watched) {
+            return;
+        }
+        tracing::info!(call_id = %self.call_id, user_id, watched, "remote share watch changed");
+        let Some(media) = self.media.as_ref() else {
+            return;
+        };
+        media.set_share_audio_heard(user_id, watched);
+        if !watched {
+            return;
+        }
+        let devices: Vec<ParticipantId> = media
+            .screen_sharers()
+            .into_iter()
+            .filter(|sharer| sharer.user_id == user_id)
+            .filter(|sharer| {
+                !self
+                    .subscribed
+                    .iter()
+                    .any(|(who, kind, _)| who == sharer && *kind == TrackKind::Screen)
+            })
+            .collect();
+        for device in devices {
+            if let Err(error) = self.subscribe(device.clone(), TrackKind::Screen).await {
+                tracing::warn!(participant = ?device, %error, "subscribing to a screen share failed");
+            }
+        }
+    }
+
+    /// Stops watching the shares that ended, so the next share of theirs is opt in again.
+    /// Returns whether anything was forgotten.
+    pub fn forget_ended_shares(&mut self) -> bool {
+        let sharing: Vec<String> = self
+            .screen_sharers()
+            .into_iter()
+            .map(|sharer| sharer.user_id)
+            .collect();
+        let ended = self.playback.forget_ended(&sharing);
+        for user_id in &ended {
+            tracing::info!(call_id = %self.call_id, user_id, "watched remote share ended");
+            if let Some(media) = self.media.as_ref() {
+                media.set_share_audio_heard(user_id, false);
+            }
+        }
+        !ended.is_empty()
+    }
+
+    /// Gives the current media session the stored playback settings.
+    fn restore_playback(&self) {
+        let Some(media) = self.media.as_ref() else {
+            return;
+        };
+        for (user_id, percent) in self.playback.volumes() {
+            media.set_volume(user_id, gain_of(percent));
+        }
+        for user_id in self.playback.watching() {
+            media.set_share_audio_heard(user_id, true);
+        }
     }
 
     /// Joins: sends membership, gets a grant, connects, then publishes the configured tracks.
@@ -638,6 +731,7 @@ where
         match self.backend.connect(grant).instrument(span).await {
             Ok(session) => {
                 self.media = Some(session);
+                self.restore_playback();
                 CallEvent::StepDone(JoinStep::Sfu)
             }
             Err(error) => step_failed(JoinStep::Sfu, &error),

@@ -52,6 +52,16 @@ pub enum CallControlRequest {
     /// Switch what the live share's audio carries to one of
     /// [`ControlsStatus::screen_audio_choices`].
     SetShareAudio(AudioScope),
+    /// Play every device of `user_id` at `percent` of its level; 100 is as sent.
+    SetVolume {
+        user_id: String,
+        percent: u16,
+    },
+    /// Show and hear `user_id`'s screen share, or stop. A share is hidden until watched.
+    WatchShare {
+        user_id: String,
+        watched: bool,
+    },
     Leave,
 }
 
@@ -667,6 +677,14 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             CallControlRequest::StopScreenShare => {
                 self.screen_error = None;
                 self.stop_screen_share(session).await;
+                Ok(())
+            }
+            CallControlRequest::SetVolume { user_id, percent } => {
+                session.set_volume(&user_id, percent);
+                Ok(())
+            }
+            CallControlRequest::WatchShare { user_id, watched } => {
+                session.watch_share(&user_id, watched).await;
                 Ok(())
             }
             CallControlRequest::Leave => return self.leave(session, now).await.map(Some),

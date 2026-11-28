@@ -40,6 +40,7 @@ use super::controls::{CallControlRequest, CallControls, ControlsPlugin, Controls
 use super::diagnostics::DiagnosticsReporter;
 use super::keys::{KeyExchange, KeyState};
 use super::members::{CallMembers, Speaking};
+use super::remote::{RemoteMedia, visible_tiles};
 use super::session::{CallSession, MembershipPort};
 use super::state::{CallError, CallState, JoiningProgress, ReconnectPhase};
 use super::tiles::{TileRoster, TileTrack, tracks_of};
@@ -51,8 +52,8 @@ use crate::runtime::AsyncBridge;
 /// counter read.
 const TRANSPORT_POLL: Duration = Duration::from_secs(1);
 
-/// Remote tracks the owner subscribes to for each participant it learns of. Decided overnight,
-/// review: screen shares are not subscribed to until the share receive path exists.
+/// Remote tracks the owner subscribes to for each participant it learns of. A screen share is
+/// subscribed to only once the user chooses to watch it (see [`super::remote`]).
 const SUBSCRIBED_TRACKS: [TrackKind; 2] = [TrackKind::Camera, TrackKind::Microphone];
 
 /// What a running call reports to the Bevy side.
@@ -64,6 +65,7 @@ pub struct CallSnapshot {
     pub tiles: Vec<TileTrack>,
     pub members: CallMembers,
     pub speaking: Speaking,
+    pub remote: RemoteMedia,
 }
 
 #[derive(Debug, Default)]
@@ -162,9 +164,10 @@ pub async fn run_call<M, G, S, A, C, P, T>(
                 participants: distinct_participants(session),
             },
             controls: controls.status(),
-            tiles: tracks_of(session),
+            tiles: visible_tiles(tracks_of(session), session.playback()),
             members: members_of(session, &own),
             speaking: Speaking::new(session.active_speakers()),
+            remote: RemoteMedia::new(others_sharing(session, &own), session.playback()),
         });
     };
     status.set(joining(&room_id));
@@ -175,6 +178,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
     let (mut known, mut diagnostics) =
         (Vec::<ParticipantId>::new(), DiagnosticsReporter::default());
     let mut speaking = Speaking::default();
+    let mut sharing = Vec::<String>::new();
     loop {
         let waiting_until = match session.state() {
             CallState::Reconnecting {
@@ -218,6 +222,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
                     tick_media(&session, &controls, &mut keys, &mut diagnostics);
                     let mut changed = speakers_changed(&session, &mut speaking);
                     changed |= controls.end_share_if_gone(&mut session).await;
+                    changed |= sharers_changed(&mut session, &own, &mut sharing);
                     if changed {
                         report(&session, &controls);
                     }
@@ -282,6 +287,47 @@ fn tick_media<M, G, S, A, C, T>(
 
 /// What the call's diagnostics line reports: the transport's counters and the media
 /// pipeline's own.
+/// The other people sharing a screen now, by user id, sorted. Our own device is left out;
+/// another device of ours sharing is someone to watch like anyone else.
+fn others_sharing<M, G, S>(session: &CallSession<M, G, S>, own: &ParticipantId) -> Vec<String>
+where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+{
+    let mut users: Vec<String> = session
+        .screen_sharers()
+        .into_iter()
+        .filter(|sharer| sharer != own)
+        .map(|sharer| sharer.user_id)
+        .collect();
+    users.sort();
+    users.dedup();
+    users
+}
+
+/// Refreshes `last` from the media, forgets watched shares that ended, and says whether who
+/// is sharing differs.
+fn sharers_changed<M, G, S>(
+    session: &mut CallSession<M, G, S>,
+    own: &ParticipantId,
+    last: &mut Vec<String>,
+) -> bool
+where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+{
+    let forgot = session.forget_ended_shares();
+    let now = others_sharing(session, own);
+    if now == *last {
+        return forgot;
+    }
+    tracing::info!(sharing = ?now, "remote screen sharers changed");
+    *last = now;
+    true
+}
+
 /// Refreshes `last` from the media and says whether it differs, logging each change once.
 fn speakers_changed<M, G, S>(session: &CallSession<M, G, S>, last: &mut Speaking) -> bool
 where
@@ -432,6 +478,7 @@ fn joining(room_id: &str) -> CallSnapshot {
         tiles: Vec::new(),
         members: CallMembers::default(),
         speaking: Speaking::default(),
+        remote: RemoteMedia::default(),
     }
 }
 
@@ -546,6 +593,7 @@ pub(crate) async fn fail_until_left(
         tiles: Vec::new(),
         members: CallMembers::default(),
         speaking: Speaking::default(),
+        remote: RemoteMedia::default(),
     });
     while let Some(request) = requests.next().await {
         if request == CallControlRequest::Leave {
@@ -561,6 +609,7 @@ pub(crate) async fn fail_until_left(
         tiles: Vec::new(),
         members: CallMembers::default(),
         speaking: Speaking::default(),
+        remote: RemoteMedia::default(),
     });
 }
 
@@ -617,6 +666,7 @@ impl Plugin for CallOwnerPlugin {
         app.init_resource::<TileRoster>()
             .init_resource::<CallMembers>()
             .init_resource::<Speaking>()
+            .init_resource::<RemoteMedia>()
             .insert_resource(CallOwner::new(Arc::clone(&self.builder)))
             .add_systems(
                 Update,
@@ -677,7 +727,7 @@ fn forward_requests(mut requests: MessageReader<CallControlRequest>, owner: Res<
     }
 }
 
-#[allow(clippy::needless_pass_by_value)]
+#[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)]
 fn publish_status(
     owner: Res<CallOwner>,
     mut call: ResMut<CallStatus>,
@@ -685,6 +735,7 @@ fn publish_status(
     mut roster: ResMut<TileRoster>,
     mut members: ResMut<CallMembers>,
     mut speaking: ResMut<Speaking>,
+    mut remote: ResMut<RemoteMedia>,
     mut seen: Local<u64>,
 ) {
     let (revision, snapshot) = owner.status.read();
@@ -699,6 +750,9 @@ fn publish_status(
     }
     if *speaking != snapshot.speaking {
         *speaking = snapshot.speaking;
+    }
+    if *remote != snapshot.remote {
+        *remote = snapshot.remote;
     }
     // `set` marks the roster changed, so it runs only when the tracks differ.
     if !roster.matches(&snapshot.tiles) {
@@ -722,7 +776,7 @@ pub mod fake {
         CallMediaBackend, CallMediaCaps, CallState, ConnectError, FrameKey, FrameSlot,
         MediaSession, SessionError, SfuGrant, TrackId, TransportStats,
     };
-    use elementium_platform::fake::{FakeAudioDevices, FakeCallMedia, FakeCamera};
+    use elementium_platform::fake::{FakeAudioDevices, FakeCallMedia, FakeCamera, PlaybackChange};
     use futures_channel::mpsc::{UnboundedSender, unbounded};
 
     use super::{
@@ -792,6 +846,12 @@ pub mod fake {
         refuse_connects: u32,
         /// Who the media sessions report as speaking.
         speakers: Vec<ParticipantId>,
+        /// Who the media sessions report as sharing a screen.
+        sharers: Vec<ParticipantId>,
+        /// Every volume and share-audio change a media session was asked for, in order.
+        playback: Vec<PlaybackChange>,
+        /// Every remote track a media session was asked to subscribe to, in order.
+        subscribed: Vec<(ParticipantId, TrackKind)>,
         feed: Option<UnboundedSender<ReceivedToDevice>>,
     }
 
@@ -887,6 +947,9 @@ pub mod fake {
             participant: ParticipantId,
             track: TrackKind,
         ) -> BoxFuture<'_, Result<TrackId, SessionError>> {
+            lock(&self.state)
+                .subscribed
+                .push((participant.clone(), track));
             self.inner.subscribe(participant, track)
         }
 
@@ -920,6 +983,28 @@ pub mod fake {
 
         fn active_speakers(&self) -> Vec<ParticipantId> {
             lock(&self.state).speakers.clone()
+        }
+
+        fn screen_sharers(&self) -> Vec<ParticipantId> {
+            lock(&self.state).sharers.clone()
+        }
+
+        fn set_volume(&self, user_id: &str, gain: f32) {
+            lock(&self.state).playback.push(PlaybackChange::Volume {
+                user_id: user_id.to_owned(),
+                gain,
+            });
+            self.inner.set_volume(user_id, gain);
+        }
+
+        fn set_share_audio_heard(&self, user_id: &str, heard: bool) {
+            lock(&self.state)
+                .playback
+                .push(PlaybackChange::ShareAudioHeard {
+                    user_id: user_id.to_owned(),
+                    heard,
+                });
+            self.inner.set_share_audio_heard(user_id, heard);
         }
     }
 
@@ -1005,6 +1090,23 @@ pub mod fake {
         /// Replaces who the call's media reports as speaking.
         pub fn set_speakers(&self, speakers: Vec<ParticipantId>) {
             lock(&self.state).speakers = speakers;
+        }
+
+        /// Replaces who the call's media reports as sharing a screen.
+        pub fn set_sharers(&self, sharers: Vec<ParticipantId>) {
+            lock(&self.state).sharers = sharers;
+        }
+
+        /// Every volume and share-audio change the call's media was asked for, in order.
+        #[must_use]
+        pub fn playback_changes(&self) -> Vec<PlaybackChange> {
+            lock(&self.state).playback.clone()
+        }
+
+        /// Every remote track the call's media was asked to subscribe to, in order.
+        #[must_use]
+        pub fn subscribed(&self) -> Vec<(ParticipantId, TrackKind)> {
+            lock(&self.state).subscribed.clone()
         }
 
         /// Every key message the call sent, in order.

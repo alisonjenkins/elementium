@@ -16,6 +16,7 @@ pub mod presence;
 pub mod presence_feed;
 #[cfg(target_os = "linux")]
 pub mod real;
+pub mod remote;
 #[cfg(target_os = "linux")]
 pub mod screen;
 pub mod session;
