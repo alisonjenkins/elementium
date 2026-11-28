@@ -41,7 +41,7 @@ elementium-observability-test = { workspace = true }
 # R1 criterion 4: the headset spike. The released bevy_mod_openxr 0.6.0 requires Bevy 0.19, so
 # this is PR #212 (Bevy 0.20, openxr 0.22) at its head commit, unreviewed and unreleased.
 # Dev-only: no shipped crate depends on it. T016 decides what the real build pins.
-bevy_mod_openxr = { git = "https://github.com/MaximilianHausen/bevy_oxr", rev = "e33b525269a7bdb7016c7607d99839f94bac8ba7" }
+bevy_mod_openxr = { git = "https://github.com/MaximilianHausen/bevy_oxr", rev = "18b64bec26f343931f1b439d2e4a4013f6a095e8" }
 openxr = "0.22"
 bevy_mod_xr = { git = "https://github.com/MaximilianHausen/bevy_oxr", rev = "e33b525269a7bdb7016c7607d99839f94bac8ba7" }
 
