@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use elementium_client::{RoomSummary, TimelineItem, apply_diffs};
+use elementium_client::{Membership, RoomSummary, TimelineItem, apply_diffs};
 
 use crate::client_port::{
     AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, SsoSignIn,
@@ -22,6 +22,7 @@ use crate::runtime::AsyncBridge;
 mod create_room;
 mod encryption;
 mod history;
+mod invites;
 
 pub use create_room::{CreateRoomBridgePlugin, CreateRoomFlow, CreateRoomRequested};
 pub use encryption::{
@@ -30,6 +31,7 @@ pub use encryption::{
     VerificationCommandRequested, VerificationFlow, VerificationSession,
 };
 pub use history::{HistoryBridgePlugin, HistoryState, LoadOlderRequested};
+pub use invites::{AnswerInviteRequested, InviteBridgePlugin, InviteFlow};
 
 /// The port the app talks to. `Send + Sync` because Bevy stores resources across threads.
 #[derive(Resource, Clone)]
@@ -130,6 +132,10 @@ pub enum RoomOpenState {
     Failed {
         room_id: String,
         error: ClientPortError,
+    },
+    /// The account is invited to the room and has not answered: it has no timeline to show.
+    Invited {
+        room_id: String,
     },
 }
 
@@ -381,6 +387,7 @@ fn handle_open_room(
     mut state: ResMut<RoomOpenState>,
     mut timeline: ResMut<TimelineState>,
     mut thread: ResMut<ThreadState>,
+    rooms: Res<RoomsState>,
     client: Res<ClientHandle>,
     bridge: Res<AsyncBridge>,
 ) {
@@ -389,6 +396,10 @@ fn handle_open_room(
         return;
     };
     let room_id = request.room_id.clone();
+    let invited = rooms
+        .rooms
+        .iter()
+        .any(|room| room.room_id == room_id && room.membership == Membership::Invited);
     // A thread belongs to the room it was opened in.
     client.0.close_thread();
     *thread = ThreadState::default();
@@ -397,6 +408,10 @@ fn handle_open_room(
         room_id: Some(room_id.clone()),
         ..TimelineState::default()
     };
+    if invited {
+        *state = RoomOpenState::Invited { room_id };
+        return;
+    }
     *state = RoomOpenState::Opening {
         room_id: room_id.clone(),
     };

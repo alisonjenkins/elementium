@@ -28,6 +28,7 @@ pub mod wheel_scroll;
 
 use crate::client_bridge::{
     ClientBridgePlugin, CreateRoomBridgePlugin, EncryptionBridgePlugin, HistoryBridgePlugin,
+    InviteBridgePlugin,
 };
 use backdrop::BackdropViewPlugin;
 use call_bar::{CallBarPlugin, CallBarViewPlugin};
@@ -70,6 +71,7 @@ impl Plugin for ChatLogicPlugin {
             VerificationPlugin,
             RecoveryPlugin,
             CallBarPlugin,
+            InviteBridgePlugin,
         ));
     }
 }

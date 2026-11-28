@@ -65,6 +65,8 @@ pub struct TimelineView {
     pub notice: Option<String>,
     /// The rows are one thread of the room, not the room's own timeline.
     pub in_thread: bool,
+    /// The room is an invite: the panel offers to accept or decline it instead of rows.
+    pub invite: bool,
 }
 
 /// The panel's heading: the room's name, or "Thread" while a thread is open.
@@ -230,6 +232,9 @@ pub fn rows(items: &[TimelineItem]) -> Vec<TimelineRow> {
         .collect()
 }
 
+/// What an invited room says in place of its timeline.
+pub const INVITE_NOTICE: &str = "You are invited to join this room.";
+
 /// What to show for the room the user is opening or has open, or for its open thread.
 #[must_use]
 pub fn view_model(
@@ -247,7 +252,8 @@ pub fn view_model(
         }
         RoomOpenState::Opening { room_id }
         | RoomOpenState::Open(crate::client_port::OpenedRoom { room_id })
-        | RoomOpenState::Failed { room_id, .. } => room_id,
+        | RoomOpenState::Failed { room_id, .. }
+        | RoomOpenState::Invited { room_id } => room_id,
     };
     let title = rooms
         .rooms
@@ -257,9 +263,16 @@ pub fn view_model(
     if let RoomOpenState::Failed { error, .. } = open {
         return TimelineView {
             title,
-            rows: Vec::new(),
             notice: Some(error.to_string()),
-            in_thread: false,
+            ..TimelineView::default()
+        };
+    }
+    if matches!(open, RoomOpenState::Invited { .. }) {
+        return TimelineView {
+            title,
+            notice: Some(INVITE_NOTICE.to_owned()),
+            invite: true,
+            ..TimelineView::default()
         };
     }
     if thread
@@ -287,6 +300,7 @@ pub fn view_model(
         rows,
         notice,
         in_thread: false,
+        invite: false,
     }
 }
 
@@ -306,6 +320,7 @@ fn thread_view(title: String, thread: &ThreadState) -> TimelineView {
         rows,
         notice,
         in_thread: true,
+        invite: false,
     }
 }
 
