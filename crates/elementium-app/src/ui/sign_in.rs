@@ -181,7 +181,8 @@ fn submit_sign_in(
     mut requests: MessageWriter<SignInRequested>,
     mut form_error: ResMut<SignInFormError>,
 ) {
-    if submits.read().count() == 0 || matches!(*auth, AuthState::SigningIn) {
+    if submits.read().count() == 0 || matches!(*auth, AuthState::SigningIn | AuthState::SigningOut)
+    {
         return;
     }
     let mut homeserver = String::new();
@@ -219,7 +220,8 @@ fn submit_sso(
     mut requests: MessageWriter<SsoSignInRequested>,
     mut form_error: ResMut<SignInFormError>,
 ) {
-    if submits.read().count() == 0 || matches!(*auth, AuthState::SigningIn) {
+    if submits.read().count() == 0 || matches!(*auth, AuthState::SigningIn | AuthState::SigningOut)
+    {
         return;
     }
     let homeserver = fields

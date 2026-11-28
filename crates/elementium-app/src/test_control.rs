@@ -456,7 +456,7 @@ pub struct EncryptionEntry {
 pub struct StateSnapshot {
     pub signed_in: bool,
     pub user_id: Option<String>,
-    /// `signed_out`, `signing_in` or `signed_in`.
+    /// `signed_out`, `signing_in`, `signed_in` or `signing_out`.
     pub auth: &'static str,
     pub sign_in_error: Option<String>,
     /// The room list: `not_started`, `loading`, `ready` or `error`.
@@ -538,6 +538,7 @@ pub fn snapshot(world: &World) -> StateSnapshot {
         AuthState::SignedOut => (false, None, "signed_out"),
         AuthState::SigningIn => (false, None, "signing_in"),
         AuthState::SignedIn(info) => (true, Some(info.user_id.clone()), "signed_in"),
+        AuthState::SigningOut => (false, None, "signing_out"),
     };
     let sync = if !signed_in {
         "not_started"
@@ -877,12 +878,12 @@ fn stop_screen_share(world: &mut World) -> Result<Started, ControlError> {
 }
 
 fn start(world: &mut World, command: Command) -> Result<Started, ControlError> {
-    let (signed_out, signing_in) = match world.resource::<AuthState>() {
+    let (signed_out, busy) = match world.resource::<AuthState>() {
         AuthState::SignedOut => (true, false),
-        AuthState::SigningIn => (false, true),
+        AuthState::SigningIn | AuthState::SigningOut => (false, true),
         AuthState::SignedIn(_) => (false, false),
     };
-    let signed_in = !signed_out && !signing_in;
+    let signed_in = !signed_out && !busy;
     match command {
         Command::State => Ok(Started::Done(
             serde_json::to_value(snapshot(world)).unwrap_or(Value::Null),
@@ -938,7 +939,7 @@ fn start(world: &mut World, command: Command) -> Result<Started, ControlError> {
             Ok(Started::Wait(Wait::RestoreRecovery { restored_before }))
         }
         Command::SignIn(request) => {
-            if signing_in {
+            if busy {
                 return Err(ControlError::AlreadySigningIn);
             }
             if signed_in {
@@ -1039,7 +1040,7 @@ fn poll_waiter(world: &World, waiter: &mut Waiter) -> Option<Reply> {
                     ToString::to_string,
                 ),
             ))),
-            AuthState::SignedOut => None,
+            AuthState::SignedOut | AuthState::SigningOut => None,
         },
         Wait::SetupRecovery => {
             let flow = world.resource::<RecoveryFlow>();

@@ -95,6 +95,10 @@ pub struct OpenThreadRequested {
 #[derive(Message, Debug, Clone, Copy, Default)]
 pub struct CloseThreadRequested;
 
+/// Ask to sign the account out of the homeserver and forget it on this device.
+#[derive(Message, Debug, Clone, Copy, Default)]
+pub struct SignOutRequested;
+
 /// Internal: sign-in finished, load the room list.
 #[derive(Message, Debug, Clone, Copy)]
 struct LoadRoomList;
@@ -107,6 +111,8 @@ pub enum AuthState {
     SignedOut,
     SigningIn,
     SignedIn(AccountInfo),
+    /// Signing out is under way; nothing may sign in until it ends.
+    SigningOut,
 }
 
 /// The text to show under the sign-in form, if the latest attempt failed.
@@ -196,6 +202,7 @@ impl Plugin for ClientBridgePlugin {
             .add_message::<SendMessageRequested>()
             .add_message::<OpenThreadRequested>()
             .add_message::<CloseThreadRequested>()
+            .add_message::<SignOutRequested>()
             .add_message::<LoadRoomList>()
             .init_resource::<AuthState>()
             .init_resource::<SignInError>()
@@ -207,6 +214,7 @@ impl Plugin for ClientBridgePlugin {
             .add_systems(
                 Update,
                 (
+                    handle_sign_out,
                     handle_sign_in,
                     handle_sso_sign_in,
                     handle_restore,
@@ -254,7 +262,7 @@ fn handle_sign_in(
     // Taking the requests out of the queue gives this system their one ownership; the
     // password is moved, never cloned.
     for SignInRequested(request) in requests.drain() {
-        if matches!(*auth, AuthState::SigningIn) {
+        if matches!(*auth, AuthState::SigningIn | AuthState::SigningOut) {
             // One attempt at a time; `request` drops here and its password is zeroed.
             continue;
         }
@@ -274,7 +282,7 @@ fn handle_sso_sign_in(
 ) {
     for SsoSignInRequested(request) in requests.read() {
         // One attempt at a time: the first browser window is the one the user is in.
-        if matches!(*auth, AuthState::SigningIn) {
+        if matches!(*auth, AuthState::SigningIn | AuthState::SigningOut) {
             continue;
         }
         *auth = AuthState::SigningIn;
@@ -355,11 +363,41 @@ fn poll_session_ended(
     tracing::warn!("session ended by the homeserver; signed out");
     *auth = AuthState::SignedOut;
     sign_in_error.0 = Some(ClientPortError::SessionEnded);
-    commands.insert_resource(RoomsState::default());
-    commands.insert_resource(RoomOpenState::default());
-    commands.insert_resource(TimelineState::default());
-    commands.insert_resource(ThreadState::default());
-    commands.insert_resource(OutgoingState::default());
+    commands.queue(forget_signed_in_state);
+}
+
+/// Empty everything the signed-in screens showed, so the next account starts clean.
+fn forget_signed_in_state(world: &mut World) {
+    world.insert_resource(RoomsState::default());
+    world.insert_resource(RoomOpenState::default());
+    world.insert_resource(TimelineState::default());
+    world.insert_resource(ThreadState::default());
+    world.insert_resource(OutgoingState::default());
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+#[tracing::instrument(name = "client_bridge.sign_out", skip_all)]
+fn handle_sign_out(
+    mut requests: MessageReader<SignOutRequested>,
+    mut auth: ResMut<AuthState>,
+    client: Res<ClientHandle>,
+    bridge: Res<AsyncBridge>,
+) {
+    if requests.read().count() == 0 || !matches!(*auth, AuthState::SignedIn(_)) {
+        return;
+    }
+    *auth = AuthState::SigningOut;
+    bridge.spawn(client.0.sign_out(), |result, world: &mut World| {
+        // The device forgets the session either way; a failure is only reported.
+        let error = result.err();
+        if let Some(error) = &error {
+            tracing::warn!(%error, cause = ?std::error::Error::source(error), "sign-out failed");
+        }
+        *world.resource_mut::<AuthState>() = AuthState::SignedOut;
+        world.resource_mut::<SignInError>().0 = error;
+        forget_signed_in_state(world);
+    });
 }
 
 // Bevy systems take their parameters by value.
