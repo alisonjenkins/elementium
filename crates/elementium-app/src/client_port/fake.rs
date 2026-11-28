@@ -81,6 +81,26 @@ fn push_own_echo(timeline: &Mutex<OpenTimeline>, room_id: &str, echo: Option<Tim
     }
 }
 
+/// Report the event `event_id` again, as the real timeline does when its reactions change.
+fn push_changed_event(
+    timeline: &Mutex<OpenTimeline>,
+    room_id: &str,
+    items: Vec<TimelineItem>,
+    event_id: &str,
+) {
+    let mut open = timeline.lock().unwrap_or_else(PoisonError::into_inner);
+    if open.room_id.as_deref() != Some(room_id) {
+        return;
+    }
+    let changed = items.into_iter().enumerate().find(|(_, item)| {
+        matches!(&item.body, ItemBody::Event(event)
+            if matches!(&event.event_ref, EventRef::Remote { event_id: id } if id == event_id))
+    });
+    if let Some((index, value)) = changed {
+        open.diffs.push_back(vec![ListDiff::Set { index, value }]);
+    }
+}
+
 fn map_error(operation: &'static str, error: FakeError) -> ClientPortError {
     match error {
         FakeError::Rejected => ClientPortError::BadCredentials,
@@ -275,6 +295,29 @@ impl ClientPort for FakePort {
                 .await
                 .map_err(|error| map_error(OPERATION, error))?;
             push_own_echo(&timeline, &room_id, items.last().cloned());
+            Ok(())
+        })
+    }
+
+    fn toggle_reaction(
+        &self,
+        room_id: String,
+        event_id: String,
+        key: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        const OPERATION: &str = "Reacting to a message";
+        let client = self.client.clone();
+        let timeline = Arc::clone(&self.timeline);
+        Box::pin(async move {
+            client
+                .toggle_reaction(&room_id, &event_id, &key)
+                .await
+                .map_err(|error| map_error(OPERATION, error))?;
+            let items = client
+                .open_timeline(&room_id)
+                .await
+                .map_err(|error| map_error(OPERATION, error))?;
+            push_changed_event(&timeline, &room_id, items, &event_id);
             Ok(())
         })
     }

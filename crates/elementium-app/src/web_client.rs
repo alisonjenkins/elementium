@@ -178,6 +178,17 @@ impl ClientPort for WebClientPort {
         })
     }
 
+    fn toggle_reaction(
+        &self,
+        room_id: String,
+        event_id: String,
+        key: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        self.forward("Reacting to a message", move |port| {
+            port.toggle_reaction(room_id, event_id, key)
+        })
+    }
+
     fn paginate_back(&self, room_id: String) -> BoxFuture<'static, Result<bool, ClientPortError>> {
         self.forward("Loading older messages", move |port| {
             port.paginate_back(room_id)

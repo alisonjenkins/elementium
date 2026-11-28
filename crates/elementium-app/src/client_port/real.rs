@@ -602,6 +602,32 @@ impl ClientPort for RealPort {
         })
     }
 
+    fn toggle_reaction(
+        &self,
+        room_id: String,
+        event_id: String,
+        key: String,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let sender = inner
+                .live()
+                .as_ref()
+                .ok_or(ClientPortError::NotSignedIn)?
+                .timeline
+                .as_ref()
+                .filter(|open| open.room_id == room_id)
+                .map(|open| open.sender.clone());
+            let sender = sender.ok_or_else(|| ClientPortError::UnknownRoom {
+                room_id: room_id.clone(),
+            })?;
+            sender
+                .toggle_reaction(&event_id, &key)
+                .await
+                .map_err(|error| map_timeline("Reacting to a message", &room_id, &error))
+        })
+    }
+
     fn paginate_back(&self, room_id: String) -> BoxFuture<'static, Result<bool, ClientPortError>> {
         let inner = Arc::clone(&self.inner);
         Box::pin(async move {
