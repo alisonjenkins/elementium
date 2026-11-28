@@ -13,6 +13,7 @@ use crate::ui::layout::{self, ChatPanel};
 use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
 };
+use crate::ui::participants::own_marks;
 use crate::ui::style::{FIELD_BACKGROUND, MUTED_TEXT, avatar_color, card, initial, rounded};
 
 const PANEL: PanelSpec = layout::PARTICIPANTS;
@@ -22,6 +23,11 @@ const NAME_FONT: f32 = 24.0;
 const AVATAR_FONT: f32 = 20.0;
 const AVATAR_SIZE: f32 = 38.0;
 const CHIP_RADIUS: f32 = 24.0;
+const MARK_FONT: f32 = 16.0;
+/// A mark that warns: the microphone is off.
+const MUTED_MARK: Color = Color::srgba(0.93, 0.36, 0.42, 0.85);
+/// A mark that says something is being sent.
+const LIVE_MARK: Color = Color::srgba(0.2, 0.7, 0.5, 0.85);
 /// Near opaque: the card sits over the foot of the room list, whose rows would show through
 /// the usual glass.
 const BACKGROUND: Color = Color::srgba(0.03, 0.05, 0.14, 0.94);
@@ -105,6 +111,24 @@ fn spawn_view(
     ));
 }
 
+/// A small pill on a chip, after the name.
+fn mark(label: &'static str) -> impl Bundle {
+    let fill = if label == "Muted" {
+        MUTED_MARK
+    } else {
+        LIVE_MARK
+    };
+    (
+        Node {
+            padding: UiRect::axes(px(8), px(2)),
+            border_radius: BorderRadius::all(px(10)),
+            ..default()
+        },
+        BackgroundColor(fill),
+        children![(Text::new(label), font(MARK_FONT))],
+    )
+}
+
 /// One person: an avatar circle in their colour, then the line naming them.
 fn chip(line: &str) -> impl Bundle {
     // The colour follows the user id, so "(you)" does not change it.
@@ -144,15 +168,24 @@ fn chip(line: &str) -> impl Bundle {
 fn show_names(
     mut commands: Commands,
     members: Res<CallMembers>,
+    controls: Res<ControlsStatus>,
     chips: Single<Entity, With<NameChips>>,
 ) {
-    if !members.is_changed() {
+    if !members.is_changed() && !controls.is_changed() {
         return;
     }
+    let marks = own_marks(&controls);
     commands.entity(*chips).despawn_children();
     commands.entity(*chips).with_children(|chips| {
         for line in members.lines() {
-            chips.spawn(chip(&line));
+            let mut person = chips.spawn(chip(&line));
+            if members.own.is_some() && line.ends_with(" (you)") {
+                person.with_children(|person| {
+                    for label in &marks {
+                        person.spawn(mark(label));
+                    }
+                });
+            }
         }
     });
 }
