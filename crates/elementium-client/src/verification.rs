@@ -12,7 +12,7 @@ use matrix_sdk::encryption::verification::{
 };
 use matrix_sdk::ruma::events::key::verification::request::ToDeviceKeyVerificationRequestEvent;
 use matrix_sdk::ruma::events::room::message::{MessageType, OriginalSyncRoomMessageEvent};
-use matrix_sdk::ruma::{OwnedDeviceId, OwnedUserId};
+use matrix_sdk::ruma::{OwnedDeviceId, OwnedUserId, RoomId};
 use tokio::sync::mpsc;
 
 /// Requests the other side starts, as they arrive.
@@ -179,6 +179,27 @@ fn boxed<T>(s: impl Stream<Item = T> + 'static) -> Boxed<T> {
 pub struct VerificationHandle {
     request: VerificationRequest,
     session_id: CorrelationId,
+}
+
+/// The one other person in the direct message `room_id`, the one to verify from it.
+///
+/// # Errors
+/// [`VerificationError::NotDirect`] unless the room is known and is a direct message with
+/// exactly one other user.
+pub fn direct_target(client: &Client, room_id: &str) -> Result<OwnedUserId, VerificationError> {
+    let not_direct = || VerificationError::NotDirect {
+        room_id: room_id.to_owned(),
+    };
+    let id = RoomId::parse(room_id).map_err(|_| not_direct())?;
+    let room = client.get_room(&id).ok_or_else(not_direct)?;
+    let mut targets = room
+        .direct_targets()
+        .into_iter()
+        .filter_map(|target| target.as_user_id().map(ToOwned::to_owned));
+    match (targets.next(), targets.next()) {
+        (Some(user), None) => Ok(user),
+        _ => Err(not_direct()),
+    }
 }
 
 impl VerificationHandle {

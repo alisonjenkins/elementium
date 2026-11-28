@@ -62,7 +62,9 @@ pub use timeline::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use to_device::{CallKeyFeed, ClientToDevice, FeedGuard};
-pub use verification::{IncomingRequests, StateStream, VerificationHandle, VerificationState};
+pub use verification::{
+    IncomingRequests, StateStream, VerificationHandle, VerificationState, direct_target,
+};
 
 /// Where the client keeps its state.
 #[cfg(not(target_arch = "wasm32"))]

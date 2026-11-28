@@ -223,6 +223,9 @@ pub enum VerificationError {
     /// No keys are known for the user or device.
     #[error("no known keys for {target}, cannot verify")]
     UnknownTarget { target: String },
+    /// The room is not a direct message with exactly one other person.
+    #[error("{room_id} is not a direct message with one other person")]
+    NotDirect { room_id: String },
     #[error("looking up the verification request {flow_id} from {user_id}")]
     Lookup {
         user_id: String,
