@@ -25,6 +25,7 @@ use elementium_app::client_port::{ClientPortError, FakePort, Password, PasswordS
 use elementium_app::runtime::RuntimePlugin;
 use elementium_app::ui::ChatLogicPlugin;
 use elementium_app::ui::composer::{ComposerInput, compose, composer_notice, placeholder};
+use elementium_app::ui::edit::{CancelEdit, Edit, EditDraft, EditRequested};
 use elementium_app::ui::focus::{FocusStop, UiFocus};
 use elementium_app::ui::focus_ring::{FocusRingViewPlugin, ring};
 use elementium_app::ui::reply::{CancelReply, Reply, ReplyDraft, ReplyRequested};
@@ -1893,4 +1894,97 @@ fn a_reply_to_a_message_not_shown_is_ignored() {
     ask_to_reply(&mut app, "$missing");
 
     assert_eq!(draft(&app), None);
+}
+
+fn ask_to_edit(app: &mut App, event_id: &str) {
+    app.world_mut().write_message(EditRequested {
+        event_id: event_id.to_owned(),
+    });
+    app.update();
+    app.update();
+}
+
+fn editing(app: &App) -> Option<Edit> {
+    app.world().resource::<EditDraft>().0.clone()
+}
+
+#[test]
+fn editing_fills_the_composer_and_sends_the_new_text_as_an_edit() {
+    let (mut app, composer) = app_with_composer_focused(&chatty(), "");
+    ask_to_reply(&mut app, "$2");
+
+    ask_to_edit(&mut app, "$1");
+
+    assert_eq!(
+        editing(&app),
+        Some(Edit {
+            room_id: "!a:example.org".to_owned(),
+            event_id: "$1".to_owned(),
+            label: "Editing: hello".to_owned(),
+        })
+    );
+    assert_eq!(draft(&app), None);
+    assert_eq!(composer_text(&mut app), "hello");
+    assert_eq!(
+        (stop(&app), focused(&app)),
+        (FocusStop::Composer, Some(composer))
+    );
+
+    app.world_mut()
+        .entity_mut(composer)
+        .insert(EditableText::new("hello there"));
+    tap(&mut app, &[KeyCode::Enter]);
+    assert!(run_until(&mut app, |w| w
+        .resource::<TimelineView>()
+        .rows
+        .first()
+        .is_some_and(|row| row.edited)));
+
+    let view = app.world().resource::<TimelineView>();
+    assert_eq!(view.rows[0].body, "hello there");
+    assert_eq!(timeline::note(&view.rows[0]).as_deref(), Some("(edited)"));
+    assert_eq!(editing(&app), None);
+    assert_eq!(composer_text(&mut app), "");
+    assert_eq!(app.world().resource::<OutgoingState>().sent, 0);
+}
+
+#[test]
+fn escape_or_the_close_button_drops_the_edit_and_empties_the_composer() {
+    let (mut app, composer) = app_with_composer_focused(&chatty(), "");
+    ask_to_edit(&mut app, "$1");
+    assert!(editing(&app).is_some());
+
+    tap(&mut app, &[KeyCode::Escape]);
+
+    assert_eq!(editing(&app), None);
+    assert_eq!(composer_text(&mut app), "");
+    assert_eq!(
+        (stop(&app), focused(&app)),
+        (FocusStop::Composer, Some(composer))
+    );
+
+    ask_to_edit(&mut app, "$1");
+    app.world_mut().write_message(CancelEdit);
+    app.update();
+    assert_eq!(editing(&app), None);
+    assert_eq!(composer_text(&mut app), "");
+}
+
+#[test]
+fn only_own_sent_text_can_be_edited() {
+    let mut theirs = message("9", "bob", "hi");
+    if let ItemBody::Event(event) = &mut theirs.body {
+        event.send_state = None;
+    }
+    let mut echo = message("10", "alice", "on its way");
+    if let ItemBody::Event(event) = &mut echo.body {
+        event.event_ref = EventRef::LocalEcho {
+            transaction_id: "t1".to_owned(),
+        };
+    }
+    let rows = timeline::rows(&[message("8", "alice", "mine"), theirs, echo]);
+    assert_eq!(
+        rows.iter().map(|row| row.editable).collect::<Vec<_>>(),
+        vec![true, false, false]
+    );
 }

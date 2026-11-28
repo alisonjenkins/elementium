@@ -7,6 +7,7 @@ pub mod call_bar;
 pub mod composer;
 pub mod create_room;
 pub mod device_picker;
+pub mod edit;
 pub mod fit;
 pub mod focus;
 pub mod focus_ring;
@@ -42,6 +43,7 @@ use call_bar::{CallBarPlugin, CallBarViewPlugin};
 use composer::ComposerPlugin;
 use create_room::{CreateRoomPlugin, CreateRoomViewPlugin};
 use device_picker::{DevicePickerPlugin, DevicePickerViewPlugin};
+use edit::EditPlugin;
 use fit::FitPlugin;
 use focus::FocusPlugin;
 use focus_ring::FocusRingViewPlugin;
@@ -95,6 +97,7 @@ impl Plugin for ChatLogicPlugin {
                 SignOutPlugin,
                 SyncBannerPlugin,
                 ReplyPlugin,
+                EditPlugin,
             ),
         ));
     }

@@ -22,6 +22,7 @@ use crate::ui::call_bar::{back_to_call_request, join_label, join_request, view_m
 use crate::ui::composer::{
     self, ComposerInput, ComposerPlaceholder, composer_notice, placeholder, thread_placeholder,
 };
+use crate::ui::edit::{CancelEdit, EditDraft, EditRequested};
 use crate::ui::fit::{FitChat, PlacedChat};
 use crate::ui::focus::{FocusStop, UiFocus};
 use crate::ui::focus_ring::{focus_on, ring};
@@ -639,7 +640,7 @@ fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool
     offer_actions(&mut message, row, can_reply);
 }
 
-/// Marks a message's hover bar: the quick reactions and the Reply button.
+/// Marks a message's hover bar: the quick reactions, Reply, and Edit on own messages.
 #[derive(Component)]
 pub struct MessageActions;
 
@@ -647,12 +648,13 @@ pub struct MessageActions;
 const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
 
 /// A bar at the message's top right, shown while the pointer is over the message: a quick
-/// reaction for each of [`QUICK_REACTIONS`], then "Reply". Only a sent message of the room's
-/// own timeline can be reacted to or replied to.
+/// reaction for each of [`QUICK_REACTIONS`], then "Reply", then "Edit" on this account's own
+/// text. Only a sent message of the room's own timeline can be acted on.
 fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool) {
     let Some(event_id) = row.event_id.clone().filter(|_| can_act) else {
         return;
     };
+    let editable = row.editable;
     let mut bar = Entity::PLACEHOLDER;
     message.with_children(|message| {
         bar = message
@@ -678,14 +680,23 @@ fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool)
                         },
                     );
                 }
-                let event_id = event_id.clone();
+                let reply_to = event_id.clone();
                 action_pill(bar, "Reply").observe(
                     move |_: On<PointerClick>, mut replies: MessageWriter<ReplyRequested>| {
                         replies.write(ReplyRequested {
-                            event_id: event_id.clone(),
+                            event_id: reply_to.clone(),
                         });
                     },
                 );
+                if editable {
+                    action_pill(bar, "Edit").observe(
+                        move |_: On<PointerClick>, mut edits: MessageWriter<EditRequested>| {
+                            edits.write(EditRequested {
+                                event_id: event_id.clone(),
+                            });
+                        },
+                    );
+                }
             })
             .id();
     });
@@ -801,7 +812,7 @@ fn spawn_reactions(parent: &mut ChildSpawnerCommands, row: &TimelineRow, can_rea
         });
 }
 
-/// Marks the "Replying to ..." pill above the composer.
+/// Marks the "Replying to ..." or "Editing: ..." pill above the composer.
 #[derive(Component)]
 struct ReplyPill;
 
@@ -817,15 +828,18 @@ struct ReplyPillClose;
 fn cancel_from_the_pill(mut commands: Commands, added: Query<Entity, Added<ReplyPillClose>>) {
     for button in &added {
         commands.entity(button).observe(
-            |_: On<PointerClick>, mut cancels: MessageWriter<CancelReply>| {
-                cancels.write(CancelReply);
+            |_: On<PointerClick>,
+             mut replies: MessageWriter<CancelReply>,
+             mut edits: MessageWriter<CancelEdit>| {
+                replies.write(CancelReply);
+                edits.write(CancelEdit);
             },
         );
     }
 }
 
-/// "Replying to Alice: lunch?" with a close button, over the composer while a reply is
-/// being written.
+/// "Replying to Alice: lunch?" or "Editing: lunch?" with a close button, over the composer
+/// while a reply or an edit is being written.
 fn reply_pill() -> impl Bundle {
     (
         rounded(
@@ -867,18 +881,21 @@ fn reply_pill() -> impl Bundle {
 #[allow(clippy::needless_pass_by_value)]
 fn show_reply_pill(
     draft: Res<ReplyDraft>,
+    editing: Res<EditDraft>,
     mut pill: Single<&mut Node, With<ReplyPill>>,
     mut text: Single<&mut Text, With<ReplyPillText>>,
 ) {
-    if !draft.is_changed() {
+    if !draft.is_changed() && !editing.is_changed() {
         return;
     }
-    let (display, label) = draft
+    let label = editing
         .0
         .as_ref()
-        .map_or((Display::None, String::new()), |reply| {
-            (Display::Flex, reply.label.clone())
-        });
+        .map(|edit| &edit.label)
+        .or_else(|| draft.0.as_ref().map(|reply| &reply.label));
+    let (display, label) = label.map_or((Display::None, String::new()), |label| {
+        (Display::Flex, label.clone())
+    });
     pill.display = display;
     text.0 = label;
 }

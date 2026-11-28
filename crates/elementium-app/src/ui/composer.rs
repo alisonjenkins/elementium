@@ -12,7 +12,10 @@ use bevy::prelude::*;
 use bevy::text::{EditableText, TextCursorStyle, TextEdit};
 use bevy::ui_widgets::TextInput;
 
-use crate::client_bridge::{OutgoingState, RoomOpenState, SendMessageRequested, ThreadState};
+use crate::client_bridge::{
+    EditMessageRequested, OutgoingState, RoomOpenState, SendMessageRequested, ThreadState,
+};
+use crate::ui::edit::EditDraft;
 use crate::ui::focus::{FocusSet, FocusStop, UiFocus};
 use crate::ui::reply::ReplyDraft;
 use crate::ui::style::{FIELD_BACKGROUND, MUTED_TEXT, rounded};
@@ -180,13 +183,15 @@ fn enter_submits(
 #[tracing::instrument(name = "composer.submit", skip_all)]
 fn submit_composer(
     mut submits: MessageReader<SubmitComposer>,
-    inputs: Query<&EditableText, With<ComposerInput>>,
+    mut inputs: Query<&mut EditableText, With<ComposerInput>>,
     open: Res<RoomOpenState>,
     thread: Res<ThreadState>,
     outgoing: Res<OutgoingState>,
     draft: Res<ReplyDraft>,
+    mut editing: ResMut<EditDraft>,
     mut sent: ResMut<SentText>,
     mut requests: MessageWriter<SendMessageRequested>,
+    mut edits: MessageWriter<EditMessageRequested>,
 ) {
     if submits.read().count() == 0 || outgoing.in_flight {
         return;
@@ -194,13 +199,22 @@ fn submit_composer(
     let RoomOpenState::Open(room) = &*open else {
         return;
     };
-    let Some(input) = inputs.iter().next() else {
+    let Some(mut input) = inputs.iter_mut().next() else {
         return;
     };
     let text = input.value().to_string();
     let Some(body) = compose(&text) else {
         return;
     };
+    if let Some(edit) = editing.0.take_if(|edit| edit.room_id == room.room_id) {
+        input.clear();
+        edits.write(EditMessageRequested {
+            room_id: edit.room_id,
+            event_id: edit.event_id,
+            body,
+        });
+        return;
+    }
     let thread_root = thread
         .open
         .as_ref()
