@@ -14,6 +14,7 @@ use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
 use crate::client_bridge::{AuthState, OpenRoomRequested, RoomsState};
 use crate::ui::call_bar::view_model;
+use crate::ui::create_room::OpenCreateRoomRequested;
 use crate::ui::fit::FitChat;
 use crate::ui::focus::{FocusStop, UiFocus};
 use crate::ui::layout::{self, ChatPanel};
@@ -351,7 +352,33 @@ fn rebuild_rail(
         for entry in rail_entries(&rooms.rooms) {
             spawn_rail_icon(icons, &rooms.rooms, &entry, entry == rail.entry);
         }
+        spawn_create_room_icon(icons);
     });
+}
+
+/// The "+" at the foot of the rail opens the create-room dialog, as Ctrl+Shift+N does.
+fn spawn_create_room_icon(rail: &mut ChildSpawnerCommands) {
+    rail.spawn((
+        Node {
+            width: px(RAIL_ICON),
+            height: px(RAIL_ICON),
+            flex_shrink: 0.0,
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            border: px(2).all(),
+            border_radius: BorderRadius::all(px(26.0)),
+            ..default()
+        },
+        BackgroundColor(SECONDARY_BUTTON),
+        BorderColor::all(EDGE_COLOR.with_alpha(0.25)),
+        children![(Text::new("+"), font(RAIL_FONT))],
+    ))
+    .observe(open_create_room);
+}
+
+/// A click on the rail's "+" asks for the create-room dialog.
+fn open_create_room(_: On<PointerClick>, mut open: MessageWriter<OpenCreateRoomRequested>) {
+    open.write(OpenCreateRoomRequested);
 }
 
 /// The heading names the rail entry: People, Home, or the space.
