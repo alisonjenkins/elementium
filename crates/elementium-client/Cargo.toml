@@ -18,6 +18,8 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 futures-util = { workspace = true }
 futures-channel = "0.3"
+# Names the media type `send_attachment` takes; the SDK already builds this version.
+mime = "0.3"
 url = { workspace = true }
 zeroize = { version = "1", features = ["derive"] }
 # Channels only: the `full` feature set the workspace asks for does not build for the browser.

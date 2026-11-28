@@ -352,6 +352,13 @@ pub enum TimelineError {
         #[source]
         source: matrix_sdk_ui::timeline::Error,
     },
+    #[error("sending the file {name} to {room_id}")]
+    SendFile {
+        room_id: String,
+        name: String,
+        #[source]
+        source: matrix_sdk_ui::timeline::Error,
+    },
     #[error("reacting with {key} to {event_id} in {room_id}")]
     React {
         room_id: String,
