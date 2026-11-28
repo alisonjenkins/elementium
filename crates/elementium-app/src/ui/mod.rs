@@ -27,6 +27,7 @@ pub mod stage_avatars;
 pub mod start_dm;
 pub mod startup_error;
 pub mod style;
+pub mod sync_banner;
 pub mod timeline;
 pub mod verification;
 pub mod wheel_scroll;
@@ -54,6 +55,7 @@ use sign_in::{SignInPlugin, SignInViewPlugin};
 use sign_out::{SignOutPlugin, SignOutViewPlugin};
 use stage_avatars::StageAvatarsViewPlugin;
 use start_dm::{StartDmPlugin, StartDmViewPlugin};
+use sync_banner::SyncBannerPlugin;
 use timeline::{TimelineLogicPlugin, TimelineViewPlugin};
 use verification::{VerificationPlugin, VerificationViewPlugin};
 
@@ -89,6 +91,7 @@ impl Plugin for ChatLogicPlugin {
                 RoomSwitcherPlugin,
                 DevicePickerPlugin,
                 SignOutPlugin,
+                SyncBannerPlugin,
             ),
         ));
     }
