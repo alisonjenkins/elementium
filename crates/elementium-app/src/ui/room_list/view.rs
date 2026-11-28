@@ -21,6 +21,7 @@ use crate::ui::layout::{self, ChatPanel};
 use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
 };
+use crate::ui::start_dm::OpenStartDmRequested;
 use crate::ui::style::{
     BADGE, EDGE_COLOR, MENTION_BADGE, MUTED_TEXT, SECONDARY_BUTTON, SELECTED_GLOW, SELECTED_ROW,
     avatar_color, badge_text, card, initial, rounded,
@@ -356,7 +357,8 @@ fn rebuild_rail(
     });
 }
 
-/// The "+" at the foot of the rail opens the create-room dialog, as Ctrl+Shift+N does.
+/// The "+" at the foot of the rail opens the start-chat dialog under People, as Ctrl+Shift+P
+/// does, and the create-room dialog elsewhere, as Ctrl+Shift+N does.
 fn spawn_create_room_icon(rail: &mut ChildSpawnerCommands) {
     rail.spawn((
         Node {
@@ -376,9 +378,21 @@ fn spawn_create_room_icon(rail: &mut ChildSpawnerCommands) {
     .observe(open_create_room);
 }
 
-/// A click on the rail's "+" asks for the create-room dialog.
-fn open_create_room(_: On<PointerClick>, mut open: MessageWriter<OpenCreateRoomRequested>) {
-    open.write(OpenCreateRoomRequested);
+/// A click on the rail's "+" asks for the start-chat dialog under People, else the create-room
+/// dialog.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn open_create_room(
+    _: On<PointerClick>,
+    rail: Res<RailSelection>,
+    mut start_dm: MessageWriter<OpenStartDmRequested>,
+    mut create_room: MessageWriter<OpenCreateRoomRequested>,
+) {
+    if rail.entry == RailEntry::People {
+        start_dm.write(OpenStartDmRequested);
+    } else {
+        create_room.write(OpenCreateRoomRequested);
+    }
 }
 
 /// The heading names the rail entry: People, Home, or the space.
