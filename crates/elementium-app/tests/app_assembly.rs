@@ -156,3 +156,39 @@ fn without_a_secret_store_the_real_client_is_not_built() {
     let result = real_port_from(None, Some(std::env::temp_dir()), None);
     assert_eq!(result.err(), Some(SetupError::NoSecretStore));
 }
+
+/// Every view spawns its panels at start-up, so a bad bundle (two of one component) panics on
+/// the first update. This runs start-up with the real plugin set, minus the window and the GPU.
+#[test]
+fn start_up_spawns_every_panel_without_panicking() {
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: None,
+                exit_condition: bevy::window::ExitCondition::DontExit,
+                ..default()
+            })
+            .set(bevy::render::RenderPlugin {
+                render_creation: bevy::render::settings::WgpuSettings {
+                    backends: None,
+                    ..default()
+                }
+                .into(),
+                ..default()
+            })
+            .disable::<bevy::winit::WinitPlugin>(),
+    );
+    build(
+        &mut app,
+        handle(&client()),
+        None,
+        CallDiagnosticsLines::default(),
+    );
+
+    app.update();
+    app.update();
+
+    let world = app.world_mut();
+    assert!(world.query::<&Node>().iter(world).count() > 0);
+}

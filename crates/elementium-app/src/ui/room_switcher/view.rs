@@ -117,7 +117,6 @@ fn spawn_view(
                     12.0,
                 ),
                 BackgroundColor(Color::NONE),
-                BorderColor::all(Color::NONE),
                 Row(slot),
                 children![(Text::new(""), TextLayout::no_wrap(), font(ROW_FONT))],
             ));
