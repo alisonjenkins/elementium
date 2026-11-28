@@ -16,8 +16,9 @@ use bevy::input_focus::{FocusCause, InputFocus};
 use bevy::prelude::*;
 use bevy::text::EditableText;
 use elementium_app::client_bridge::{
-    AuthState, ClientHandle, OpenRoomRequested, OutgoingState, RestoreRequested, RoomOpenState,
-    RoomsState, SendMessageRequested, SignInError, SignInRequested, TimelineState,
+    AuthState, ClientHandle, CloseThreadRequested, OpenRoomRequested, OpenThreadRequested,
+    OutgoingState, RestoreRequested, RoomOpenState, RoomsState, SendMessageRequested, SignInError,
+    SignInRequested, ThreadRef, ThreadState, TimelineState,
 };
 use elementium_app::client_port::{ClientPortError, FakePort, Password, PasswordSignIn};
 use elementium_app::runtime::RuntimePlugin;
@@ -511,6 +512,7 @@ fn a_sent_message_reaches_the_client_and_joins_the_timeline() {
     app.world_mut().write_message(SendMessageRequested {
         room_id: "!a:example.org".to_owned(),
         body: "on my way".to_owned(),
+        thread_root: None,
     });
 
     assert!(run_until(&mut app, |w| {
@@ -529,6 +531,7 @@ fn a_failed_send_is_shown_as_text_and_counts_as_not_sent() {
     app.world_mut().write_message(SendMessageRequested {
         room_id: "!a:example.org".to_owned(),
         body: "lost".to_owned(),
+        thread_root: None,
     });
 
     assert!(run_until(&mut app, |w| w
@@ -543,6 +546,181 @@ fn a_failed_send_is_shown_as_text_and_counts_as_not_sent() {
         Some("Sending the message failed. The log has details.")
     );
     assert_eq!(bodies(&app), ["hello", "hi"]);
+}
+
+// ---- threads ---------------------------------------------------------------------------
+
+fn reply(id: &str, from: &str, body: &str, root: &str) -> TimelineItem {
+    let mut item = message(id, from, body);
+    if let ItemBody::Event(event) = &mut item.body {
+        event.thread_root = Some(root.to_owned());
+    }
+    item
+}
+
+fn threaded() -> FakeClient {
+    let mut root = message("1", "alice", "plans?");
+    if let ItemBody::Event(event) = &mut root.body {
+        event.thread_replies = 1;
+    }
+    FakeClient::new()
+        .with_account(USER, PASSWORD)
+        .with_room(
+            room("!a:example.org", "General", 0),
+            vec![
+                root,
+                message("2", "bob", "lunch"),
+                reply("3", "carol", "friday", "$1"),
+            ],
+        )
+        .with_room(
+            room("!b:example.org", "Releases", 0),
+            vec![message("4", "dave", "shipped")],
+        )
+}
+
+fn open_thread(app: &mut App, room_id: &str, root: &str) {
+    app.world_mut().write_message(OpenThreadRequested {
+        room_id: room_id.to_owned(),
+        root: root.to_owned(),
+    });
+    assert!(run_until(app, |w| !w
+        .resource::<ThreadState>()
+        .items
+        .is_empty()));
+}
+
+fn thread_bodies(app: &App) -> Vec<String> {
+    app.world()
+        .resource::<ThreadState>()
+        .items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ItemBody::Event(event) => match &event.content {
+                ItemContent::Text { body } => Some(body.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+fn root_replies(app: &App) -> u32 {
+    app.world()
+        .resource::<TimelineState>()
+        .items
+        .iter()
+        .find_map(|item| match &item.body {
+            ItemBody::Event(event)
+                if event.event_ref
+                    == (EventRef::Remote {
+                        event_id: "$1".into(),
+                    }) =>
+            {
+                Some(event.thread_replies)
+            }
+            _ => None,
+        })
+        .expect("the root is in the timeline")
+}
+
+#[test]
+fn opening_a_thread_shows_its_root_then_its_replies() {
+    let mut app = signed_in_app(&threaded());
+    open(&mut app, "!a:example.org");
+
+    open_thread(&mut app, "!a:example.org", "$1");
+
+    assert_eq!(thread_bodies(&app), ["plans?", "friday"]);
+    assert_eq!(
+        app.world().resource::<ThreadState>().open,
+        Some(ThreadRef {
+            room_id: "!a:example.org".to_owned(),
+            root: "$1".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn a_thread_reply_joins_the_thread_and_counts_on_the_root() {
+    let mut app = signed_in_app(&threaded());
+    open(&mut app, "!a:example.org");
+    open_thread(&mut app, "!a:example.org", "$1");
+
+    app.world_mut().write_message(SendMessageRequested {
+        room_id: "!a:example.org".to_owned(),
+        body: "works for me".to_owned(),
+        thread_root: Some("$1".to_owned()),
+    });
+
+    assert!(run_until(&mut app, |w| w
+        .resource::<ThreadState>()
+        .items
+        .len()
+        == 3));
+    assert_eq!(thread_bodies(&app), ["plans?", "friday", "works for me"]);
+    assert!(run_until(&mut app, |w| w.resource::<OutgoingState>().sent == 1));
+    assert!(run_until(&mut app, |w| {
+        w.resource::<TimelineState>()
+            .items
+            .iter()
+            .any(|item| matches!(&item.body, ItemBody::Event(event) if event.thread_replies == 2))
+    }));
+    assert_eq!(root_replies(&app), 2);
+}
+
+#[test]
+fn closing_the_thread_returns_to_the_room() {
+    let mut app = signed_in_app(&threaded());
+    open(&mut app, "!a:example.org");
+    open_thread(&mut app, "!a:example.org", "$1");
+
+    app.world_mut().write_message(CloseThreadRequested);
+    app.update();
+
+    let thread = app.world().resource::<ThreadState>();
+    assert_eq!(thread.open, None);
+    assert!(thread.items.is_empty());
+}
+
+#[test]
+fn opening_another_room_closes_the_thread() {
+    let mut app = signed_in_app(&threaded());
+    open(&mut app, "!a:example.org");
+    open_thread(&mut app, "!a:example.org", "$1");
+
+    open(&mut app, "!b:example.org");
+
+    let thread = app.world().resource::<ThreadState>();
+    assert_eq!(thread.open, None);
+    assert!(thread.items.is_empty());
+}
+
+#[test]
+fn a_thread_the_client_refuses_to_open_is_shown_as_text() {
+    let client = threaded();
+    let mut app = signed_in_app(&client);
+    open(&mut app, "!a:example.org");
+    client.fail_next(Operation::OpenTimeline, "secret-internal-detail");
+
+    app.world_mut().write_message(OpenThreadRequested {
+        room_id: "!a:example.org".to_owned(),
+        root: "$1".to_owned(),
+    });
+
+    assert!(run_until(&mut app, |w| w
+        .resource::<ThreadState>()
+        .error
+        .is_some()));
+    assert_eq!(
+        app.world()
+            .resource::<ThreadState>()
+            .error
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("Opening the thread failed. The log has details.")
+    );
 }
 
 // ---- the timeline panel's rows ----------------------------------------------------------

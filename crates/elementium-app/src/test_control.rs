@@ -973,7 +973,11 @@ fn start(world: &mut World, command: Command) -> Result<Started, ControlError> {
                 return Err(ControlError::SendInFlight);
             }
             let sent_before = outgoing.sent;
-            world.write_message(SendMessageRequested { room_id, body });
+            world.write_message(SendMessageRequested {
+                room_id,
+                body,
+                thread_root: None,
+            });
             Ok(Started::Wait(Wait::Send { sent_before }))
         }
     }

@@ -74,7 +74,20 @@ pub struct OpenRoomRequested {
 pub struct SendMessageRequested {
     pub room_id: String,
     pub body: String,
+    /// The root event id of the open thread to reply in, or `None` for the room itself.
+    pub thread_root: Option<String>,
 }
+
+/// Ask to open the thread at the event `root` in the open room, replacing any open thread.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct OpenThreadRequested {
+    pub room_id: String,
+    pub root: String,
+}
+
+/// Ask to close the open thread and go back to the room's timeline.
+#[derive(Message, Debug, Clone, Copy, Default)]
+pub struct CloseThreadRequested;
 
 /// Internal: sign-in finished, load the room list.
 #[derive(Message, Debug, Clone, Copy)]
@@ -127,6 +140,22 @@ pub struct TimelineState {
     pub error: Option<ClientPortError>,
 }
 
+/// A thread: its room and the event id of its root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadRef {
+    pub room_id: String,
+    pub root: String,
+}
+
+/// The open thread as the UI sees it: its root, then its replies.
+#[derive(Resource, Debug, Default)]
+pub struct ThreadState {
+    /// The thread the items belong to; `None` while the room's own timeline is shown.
+    pub open: Option<ThreadRef>,
+    pub items: Vec<TimelineItem>,
+    pub error: Option<ClientPortError>,
+}
+
 /// Where sending a message stands. The composer clears its input when `sent` goes up and
 /// shows `error` otherwise.
 #[derive(Resource, Debug, Default)]
@@ -155,12 +184,15 @@ impl Plugin for ClientBridgePlugin {
             .add_message::<AutoRestoreRequested>()
             .add_message::<OpenRoomRequested>()
             .add_message::<SendMessageRequested>()
+            .add_message::<OpenThreadRequested>()
+            .add_message::<CloseThreadRequested>()
             .add_message::<LoadRoomList>()
             .init_resource::<AuthState>()
             .init_resource::<SignInError>()
             .init_resource::<RoomsState>()
             .init_resource::<RoomOpenState>()
             .init_resource::<TimelineState>()
+            .init_resource::<ThreadState>()
             .init_resource::<OutgoingState>()
             .add_systems(
                 Update,
@@ -173,6 +205,9 @@ impl Plugin for ClientBridgePlugin {
                     poll_session_ended,
                     handle_open_room,
                     poll_timeline,
+                    handle_close_thread,
+                    handle_open_thread,
+                    poll_thread,
                     handle_send_message,
                 )
                     .chain()
@@ -313,6 +348,7 @@ fn poll_session_ended(
     commands.insert_resource(RoomsState::default());
     commands.insert_resource(RoomOpenState::default());
     commands.insert_resource(TimelineState::default());
+    commands.insert_resource(ThreadState::default());
     commands.insert_resource(OutgoingState::default());
 }
 
@@ -342,6 +378,7 @@ fn handle_open_room(
     mut requests: MessageReader<OpenRoomRequested>,
     mut state: ResMut<RoomOpenState>,
     mut timeline: ResMut<TimelineState>,
+    mut thread: ResMut<ThreadState>,
     client: Res<ClientHandle>,
     bridge: Res<AsyncBridge>,
 ) {
@@ -350,6 +387,9 @@ fn handle_open_room(
         return;
     };
     let room_id = request.room_id.clone();
+    // A thread belongs to the room it was opened in.
+    client.0.close_thread();
+    *thread = ThreadState::default();
     // The old room's items must not show under the new room's name.
     *timeline = TimelineState {
         room_id: Some(room_id.clone()),
@@ -407,6 +447,82 @@ fn poll_timeline(
 
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
+fn handle_close_thread(
+    mut requests: MessageReader<CloseThreadRequested>,
+    mut thread: ResMut<ThreadState>,
+    client: Res<ClientHandle>,
+) {
+    if requests.read().last().is_none() {
+        return;
+    }
+    client.0.close_thread();
+    *thread = ThreadState::default();
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn handle_open_thread(
+    mut requests: MessageReader<OpenThreadRequested>,
+    mut thread: ResMut<ThreadState>,
+    client: Res<ClientHandle>,
+    bridge: Res<AsyncBridge>,
+) {
+    // Only the latest request matters; opening is cheap to redo.
+    let Some(request) = requests.read().last() else {
+        return;
+    };
+    let wanted = ThreadRef {
+        room_id: request.room_id.clone(),
+        root: request.root.clone(),
+    };
+    *thread = ThreadState {
+        open: Some(wanted.clone()),
+        ..ThreadState::default()
+    };
+    bridge.spawn(
+        client
+            .0
+            .open_thread(wanted.room_id.clone(), wanted.root.clone()),
+        move |result, world: &mut World| {
+            let mut thread = world.resource_mut::<ThreadState>();
+            // The user may have closed it, or opened another, while it ran.
+            if thread.open.as_ref() != Some(&wanted) {
+                return;
+            }
+            if let Err(error) = result {
+                tracing::warn!(%error, room_id = %wanted.room_id, root = %wanted.root, "thread not opened");
+                thread.error = Some(error);
+            }
+        },
+    );
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn poll_thread(auth: Res<AuthState>, client: Res<ClientHandle>, mut thread: ResMut<ThreadState>) {
+    if !matches!(*auth, AuthState::SignedIn(_)) {
+        return;
+    }
+    while let Some(update) = client.0.poll_thread() {
+        let current = thread
+            .open
+            .as_ref()
+            .is_some_and(|open| open.room_id == update.room_id && open.root == update.root);
+        if !current {
+            continue;
+        }
+        if let Err(error) = apply_diffs(&mut thread.items, update.diffs) {
+            tracing::warn!(%error, room_id = %update.room_id, root = %update.root, "thread diff did not fit; the thread may be stale");
+            thread.error = Some(ClientPortError::Failed {
+                operation: "Updating the thread",
+                source: Box::new(error),
+            });
+        }
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
 #[tracing::instrument(name = "client_bridge.send_message", skip_all)]
 fn handle_send_message(
     mut requests: MessageReader<SendMessageRequested>,
@@ -421,10 +537,14 @@ fn handle_send_message(
         }
         outgoing.in_flight = true;
         outgoing.error = None;
+        let room_id = request.room_id.clone();
+        let body = request.body.clone();
+        let send = match request.thread_root.clone() {
+            Some(root) => client.0.send_thread_text(room_id, root, body),
+            None => client.0.send_text(room_id, body),
+        };
         bridge.spawn(
-            client
-                .0
-                .send_text(request.room_id.clone(), request.body.clone()),
+            send,
             |result, world: &mut World| {
                 let mut outgoing = world.resource_mut::<OutgoingState>();
                 outgoing.in_flight = false;

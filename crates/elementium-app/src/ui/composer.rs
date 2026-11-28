@@ -189,6 +189,7 @@ fn submit_composer(
     requests.write(SendMessageRequested {
         room_id: room.room_id.clone(),
         body,
+        thread_root: None,
     });
 }
 
