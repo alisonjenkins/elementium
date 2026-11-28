@@ -157,6 +157,14 @@ type Parts = CallParts<
     elementium_client::ClientToDevice,
 >;
 
+/// `encode`, with each frame also left in `preview` for this user's own tile.
+fn with_preview(encode: VideoFrameSink, preview: FrameSlot) -> VideoFrameSink {
+    Arc::new(move |frame: VideoFrame| {
+        preview.put(frame.clone());
+        encode(frame);
+    })
+}
+
 /// Everything one call runs on. Opens no device and no socket: the session and controls do that
 /// when the call starts.
 // One list of the call's parts; splitting it would only move lines between helpers.
@@ -236,14 +244,9 @@ fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> O
     };
     let audio_sink: AudioFrameSink = pipeline.audio_sink();
     let camera_preview = FrameSlot::default();
-    let video_sink: VideoFrameSink = {
-        let (encode, preview) = (pipeline.video_sink(), camera_preview.clone());
-        Arc::new(move |frame: VideoFrame| {
-            preview.put(frame.clone());
-            encode(frame);
-        })
-    };
-    let screen_sink: VideoFrameSink = pipeline.screen_sink();
+    let video_sink = with_preview(pipeline.video_sink(), camera_preview.clone());
+    let screen_preview = FrameSlot::default();
+    let screen_sink = with_preview(pipeline.screen_sink(), screen_preview.clone());
     let screen_audio_sink: AudioFrameSink = pipeline.screen_audio_sink();
     let screen_backends = screen::backends(&id);
     Some(CallParts {
@@ -260,7 +263,8 @@ fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> O
                 reconnect: ReconnectPolicy::default(),
             },
         )
-        .with_local_preview(TrackKind::Camera, camera_preview),
+        .with_local_preview(TrackKind::Camera, camera_preview)
+        .with_local_preview(TrackKind::Screen, screen_preview),
         controls: CallControls::new(
             Traced::new(CallAudio::from_env(), id.clone()),
             Traced::new(CallCamera::from_env(), id),
@@ -273,4 +277,39 @@ fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> O
         participants,
         keys,
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    fn frame(timestamp_us: u64) -> VideoFrame {
+        VideoFrame {
+            width: 1,
+            height: 1,
+            data: vec![0; 4],
+            timestamp_us,
+        }
+    }
+
+    #[test]
+    fn a_previewed_sink_encodes_every_frame_and_previews_the_latest() {
+        let encoded = Arc::new(Mutex::new(Vec::new()));
+        let encode: VideoFrameSink = {
+            let encoded = Arc::clone(&encoded);
+            Arc::new(move |frame: VideoFrame| {
+                encoded.lock().unwrap().push(frame.timestamp_us);
+            })
+        };
+        let preview = FrameSlot::default();
+        let sink = with_preview(encode, preview.clone());
+        sink(frame(1));
+        sink(frame(2));
+        assert_eq!(*encoded.lock().unwrap(), [1, 2]);
+        assert_eq!(preview.take().map(|f| f.timestamp_us), Some(2));
+        assert!(preview.take().is_none());
+    }
 }
