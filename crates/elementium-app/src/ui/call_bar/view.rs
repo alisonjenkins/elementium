@@ -112,12 +112,26 @@ fn spawn_view(
     commands
         .entity(quad)
         .insert((CallBarQuad, FitChat(ChatPanel::CallBar), Visibility::Hidden));
+    // The pill hugs its buttons, centred in a clear image, so a narrow window's column is not
+    // outgrown by an empty stretch of bar.
+    let frame = commands
+        .spawn((
+            Node {
+                width: percent(100),
+                height: percent(100),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            UiTargetCamera(ui_camera),
+        ))
+        .id();
     let (bar, fill, edge) = card(Node {
-        width: percent(100),
+        max_width: percent(100),
         height: percent(100),
         flex_direction: FlexDirection::Column,
         justify_content: JustifyContent::Center,
-        padding: UiRect::axes(px(40), px(8)),
+        align_items: AlignItems::Center,
+        padding: UiRect::axes(px(24), px(8)),
         row_gap: px(4),
         ..default()
     });
@@ -129,7 +143,7 @@ fn spawn_view(
             },
             fill,
             edge,
-            UiTargetCamera(ui_camera),
+            ChildOf(frame),
         ))
         .id();
     let buttons = commands
