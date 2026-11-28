@@ -4,16 +4,21 @@
 //! [`layout::fit_scale`] for the window's aspect, so the logo and the panel under it shrink
 //! together in a narrow window and stay at full size in a wide one. Each quad marked
 //! [`FitChat`] goes where [`layout::chat_layout`] puts it: side by side in a wide window,
-//! stacked in a tall one. A headset has no primary window, so there the quads keep their
-//! place in the world.
+//! stacked in a tall one, with the call's panels following them. While a call is held the
+//! call's panels join the group being fitted. [`PlacedChat`] says where the panels went, for
+//! what is placed by hand, such as the video tiles. A headset has no primary window, so there
+//! the quads keep their place in the world.
 //!
 //! The pointer finds a panel by its [`PanelSurface`], so that moves with the quad.
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
-use super::layout::{self, ChatPanel, SIGNED_OUT};
+use super::layout::{self, ChatLayout, ChatPanel, SIGNED_OUT};
 use super::panel::{PanelSpec, PanelSurface};
+use crate::call::CallStatus;
+use crate::call::controls::ControlsStatus;
+use crate::ui::call_bar::view_model;
 
 /// Scale this quad with the signed-out group; the spec is where it sits at full size.
 #[derive(Component, Debug, Clone, Copy)]
@@ -23,13 +28,24 @@ pub struct FitToView(pub PanelSpec);
 #[derive(Component, Debug, Clone, Copy)]
 pub struct FitChat(pub ChatPanel);
 
+/// Where the chat and call panels were last placed; at design size until a window says
+/// otherwise.
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+pub struct PlacedChat(pub ChatLayout);
+
+impl Default for PlacedChat {
+    fn default() -> Self {
+        Self(ChatLayout::design())
+    }
+}
+
 /// Runs [`fit_to_window`] every frame. Needs a window to have any effect.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FitPlugin;
 
 impl Plugin for FitPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
+        app.init_resource::<PlacedChat>().add_systems(
             PostUpdate,
             (fit_to_window, fit_chat_to_window).before(TransformSystems::Propagate),
         );
@@ -81,14 +97,25 @@ fn fit_to_window(
     }
 }
 
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
 fn fit_chat_to_window(
     window: Option<Single<&Window, With<PrimaryWindow>>>,
+    call: Option<Res<CallStatus>>,
+    controls: Option<Res<ControlsStatus>>,
+    mut placed: ResMut<PlacedChat>,
     mut quads: Query<(&FitChat, &mut Transform, Option<&mut PanelSurface>)>,
 ) {
     let Some(aspect) = window_aspect(window) else {
         return;
     };
-    let chat = layout::chat_layout(aspect);
+    let in_call = call
+        .zip(controls)
+        .is_some_and(|(call, controls)| view_model(&call, &controls).is_some());
+    let chat = layout::chat_layout_in_call(aspect, in_call);
+    if placed.0 != chat {
+        placed.0 = chat;
+    }
     for (fit, transform, surface) in &mut quads {
         let wanted = layout::fitted(&chat.spec(fit.0), chat.scale);
         if place(transform, surface, wanted) {
