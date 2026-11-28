@@ -9,6 +9,7 @@
 //! `PREVIEW_THREAD=1` it opens the room's thread. With `PREVIEW_REPLY=1` it starts a reply
 //! to one message, so the composer shows its "Replying to" pill. With `PREVIEW_EDIT=1` it starts
 //! editing one message, so the composer holds its text under an "Editing" pill. With
+//! `PREVIEW_MEDIA=1` the room ends with a picture and a file. With
 //! `PREVIEW_CALL=1 PREVIEW_SHARE=1` the call also carries our own share of a tab's audio,
 //! followed.
 
@@ -37,8 +38,8 @@ use elementium_app::ui::timeline::TimelineView;
 use elementium_app::{assembly, platform};
 use elementium_client::fake::FakeClient;
 use elementium_client::{
-    Decryption, EventItem, EventRef, ItemBody, ItemContent, Membership, QuotedEvent, Reaction,
-    ReplyQuote, RoomSummary, SendState, Sender, TimelineItem, UnreadCounts,
+    Decryption, EventItem, EventRef, ItemBody, ItemContent, Media, Membership, QuotedEvent,
+    Reaction, ReplyQuote, RoomSummary, SendState, Sender, TimelineItem, UnreadCounts,
 };
 use elementium_platform::AudioScope;
 use elementium_platform::call_media::{FrameSlot, ParticipantId, TrackId, TrackKind};
@@ -204,7 +205,64 @@ fn conversation() -> Vec<TimelineItem> {
     std::iter::once(day)
         .chain(messages)
         .chain(replies)
+        .chain(media_messages())
         .collect()
+}
+
+/// The picture `PREVIEW_MEDIA` shows, drawn here so the preview carries no real media.
+const PICTURE: &str = "mxc://example.org/preview-picture";
+
+fn media_messages() -> Vec<TimelineItem> {
+    if std::env::var_os("PREVIEW_MEDIA").is_none() {
+        return Vec::new();
+    }
+    let mut picture = message(8, "Grace", "");
+    let mut file = message(9, "Grace", "");
+    for (item, content) in [
+        (
+            &mut picture,
+            ItemContent::Image {
+                body: "gradient.png".to_owned(),
+                media: Media::plain(PICTURE),
+                width: Some(640),
+                height: Some(400),
+            },
+        ),
+        (
+            &mut file,
+            ItemContent::File {
+                name: "build-notes.pdf".to_owned(),
+                size: Some(2_400_000),
+                media: Media::plain("mxc://example.org/preview-file"),
+            },
+        ),
+    ] {
+        if let ItemBody::Event(event) = &mut item.body {
+            event.content = content;
+        }
+    }
+    vec![picture, file]
+}
+
+/// A blue-to-violet gradient as PNG bytes.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "x and y are below 640, so no step overflows"
+)]
+fn picture_bytes() -> Vec<u8> {
+    let image = image::RgbaImage::from_fn(640, 400, |x, y| {
+        let across = u8::try_from(x * 255 / 640).unwrap_or(u8::MAX);
+        let down = u8::try_from(y * 255 / 400).unwrap_or(u8::MAX);
+        image::Rgba([across / 2 + 60, 90, 255 - down / 2, 255])
+    });
+    let mut bytes = Vec::new();
+    if let Err(error) = image.write_to(
+        &mut std::io::Cursor::new(&mut bytes),
+        image::ImageFormat::Png,
+    ) {
+        tracing::warn!(%error, "preview picture not encoded");
+    }
+    bytes
 }
 
 fn client() -> FakeClient {
@@ -505,7 +563,11 @@ fn main() -> AppExit {
     assembly::add_call_plugins(&mut app);
     assembly::build(
         &mut app,
-        ClientHandle::new(Arc::new(FakePort::new(client()))),
+        ClientHandle::new(Arc::new(FakePort::new({
+            let client = client();
+            client.set_media(PICTURE, picture_bytes());
+            client
+        }))),
         logging.diagnostics(),
         logging.call_lines(),
     );
