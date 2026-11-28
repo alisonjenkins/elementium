@@ -326,9 +326,9 @@ clean-merged *args:
 # and the release build in check-release-static.
 ci: check-crate-boundaries lint
 
-# Run clippy lints
+# Run clippy lints over every target, tests included; most UI tests need the client fake
 lint:
-    cargo clippy --workspace -- -D warnings
+    cargo clippy --workspace --all-targets --features elementium-app/fake -- -D warnings
 
 # Clippy on elementium-app for wasm32, without the `dev` feature (not a default); any warning fails
 # future_not_send and arc_with_non_send_sync are allowed here, not in the source: matrix-sdk's types
