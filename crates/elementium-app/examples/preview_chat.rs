@@ -2,10 +2,16 @@
 //! homeserver: signs in, opens the first room and stays there.
 //!
 //! `cargo run -p elementium-app --example preview_chat --features fake`
+//!
+//! With `PREVIEW_CALL=1` it also shows a held call with a peer, for the call bar's look.
 
 use std::sync::Arc;
 
 use bevy::prelude::*;
+use elementium_app::call::CallStatus;
+use elementium_app::call::controls::ControlsStatus;
+use elementium_app::call::members::CallMembers;
+use elementium_app::call::state::CallState;
 use elementium_app::client_bridge::{
     AuthState, ClientHandle, OpenRoomRequested, RoomsState, SignInRequested,
 };
@@ -17,6 +23,7 @@ use elementium_client::{
     Decryption, EventItem, EventRef, ItemBody, ItemContent, Membership, RoomSummary, SendState,
     Sender, TimelineItem, UnreadCounts,
 };
+use elementium_platform::call_media::ParticipantId;
 
 const USER: &str = "@preview:example.org";
 const PASSWORD: &str = "preview";
@@ -119,6 +126,42 @@ fn open_first_room(
     *opened = true;
 }
 
+/// Shows a held call in the open room, without a media backend, once it is open.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn fake_call(
+    selection: Res<RoomSelection>,
+    mut shown: Local<bool>,
+    mut call: ResMut<CallStatus>,
+    mut controls: ResMut<ControlsStatus>,
+    mut members: ResMut<CallMembers>,
+) {
+    let Some(room_id) = selection.room_id.clone() else {
+        return;
+    };
+    if *shown {
+        return;
+    }
+    let participant = |user: &str| ParticipantId {
+        user_id: user.to_owned(),
+        device_id: "PREVIEW".to_owned(),
+    };
+    *call = CallStatus {
+        room_id: Some(room_id),
+        state: CallState::Connected,
+        participants: 2,
+    };
+    controls.microphone_live = true;
+    *members = CallMembers {
+        own: Some(participant(USER)),
+        others: vec![
+            participant("@alex:example.org"),
+            participant("@sam:example.org"),
+        ],
+    };
+    *shown = true;
+}
+
 fn main() -> AppExit {
     let logging = platform::init_logging();
     let mut app = App::new();
@@ -132,6 +175,9 @@ fn main() -> AppExit {
     );
     app.add_systems(Startup, sign_in)
         .add_systems(Update, open_first_room);
+    if std::env::var_os("PREVIEW_CALL").is_some() {
+        app.add_systems(Update, fake_call.after(open_first_room));
+    }
     let exit = app.run();
     drop(logging);
     exit
