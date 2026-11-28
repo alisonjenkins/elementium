@@ -17,9 +17,9 @@ use bevy::prelude::*;
 use bevy::text::EditableText;
 use elementium_app::client_bridge::{
     AuthState, ClientHandle, CloseThreadRequested, HistoryState, LoadOlderRequested,
-    OpenRoomRequested, OpenThreadRequested, OutgoingState, RestoreRequested, RoomOpenState,
-    RoomsState, SendMessageRequested, SignInError, SignInRequested, ThreadRef, ThreadState,
-    TimelineState,
+    OpenRoomRequested, OpenThreadRequested, OutgoingState, ReactionState, RestoreRequested,
+    RoomOpenState, RoomsState, SendMessageRequested, SignInError, SignInRequested, ThreadRef,
+    ThreadState, TimelineState, ToggleReactionRequested,
 };
 use elementium_app::client_port::{ClientPortError, FakePort, Password, PasswordSignIn};
 use elementium_app::runtime::RuntimePlugin;
@@ -36,8 +36,8 @@ use elementium_app::ui::sign_in::{
 use elementium_app::ui::timeline::{self, TimelineView};
 use elementium_client::fake::{FakeClient, Operation};
 use elementium_client::{
-    Decryption, EventItem, EventRef, ItemBody, ItemContent, Membership, RoomSummary, SendState,
-    Sender, TimelineItem, UnreadCounts,
+    Decryption, EventItem, EventRef, ItemBody, ItemContent, Membership, Reaction, RoomSummary,
+    SendState, Sender, TimelineItem, UnreadCounts,
 };
 
 const USER: &str = "@tester1:example.org";
@@ -525,6 +525,38 @@ fn a_sent_message_reaches_the_client_and_joins_the_timeline() {
         w.resource::<OutgoingState>().sent == 1 && w.resource::<TimelineState>().items.len() == 3
     }));
     assert_eq!(bodies(&app), ["hello", "hi", "on my way"]);
+}
+
+#[test]
+fn a_toggled_reaction_shows_on_the_message_and_goes_again() {
+    let mut app = signed_in_app(&chatty());
+    open(&mut app, "!a:example.org");
+    let toggle = |app: &mut App| {
+        app.world_mut().write_message(ToggleReactionRequested {
+            room_id: "!a:example.org".to_owned(),
+            event_id: "$1".to_owned(),
+            key: "🎉".to_owned(),
+        });
+    };
+    let reactions = |w: &World| match &w.resource::<TimelineState>().items[0].body {
+        ItemBody::Event(event) => event.reactions.clone(),
+        _ => Vec::new(),
+    };
+
+    toggle(&mut app);
+    assert!(run_until(&mut app, |w| !reactions(w).is_empty()));
+    assert_eq!(
+        reactions(app.world()),
+        [Reaction {
+            key: "🎉".to_owned(),
+            count: 1,
+            mine: true
+        }]
+    );
+
+    toggle(&mut app);
+    assert!(run_until(&mut app, |w| reactions(w).is_empty()));
+    assert!(app.world().resource::<ReactionState>().error.is_none());
 }
 
 #[test]

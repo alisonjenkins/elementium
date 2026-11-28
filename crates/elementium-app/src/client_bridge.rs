@@ -87,6 +87,14 @@ pub struct SendMessageRequested {
     pub in_reply_to: Option<String>,
 }
 
+/// Ask to add this account's `key` reaction to an event of the open room, or take it back.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct ToggleReactionRequested {
+    pub room_id: String,
+    pub event_id: String,
+    pub key: String,
+}
+
 /// Ask to open the thread at the event `root` in the open room, replacing any open thread.
 #[derive(Message, Debug, Clone, PartialEq, Eq)]
 pub struct OpenThreadRequested {
@@ -186,6 +194,12 @@ pub struct OutgoingState {
     pub error: Option<ClientPortError>,
 }
 
+/// Why the latest reaction did not go through; cleared when the next one starts.
+#[derive(Resource, Debug, Default)]
+pub struct ReactionState {
+    pub error: Option<ClientPortError>,
+}
+
 /// The bridge's systems. Anything that reads the state they write runs after this set.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct BridgeSet;
@@ -203,6 +217,7 @@ impl Plugin for ClientBridgePlugin {
             .add_message::<AutoRestoreRequested>()
             .add_message::<OpenRoomRequested>()
             .add_message::<SendMessageRequested>()
+            .add_message::<ToggleReactionRequested>()
             .add_message::<OpenThreadRequested>()
             .add_message::<CloseThreadRequested>()
             .add_message::<SignOutRequested>()
@@ -214,6 +229,7 @@ impl Plugin for ClientBridgePlugin {
             .init_resource::<TimelineState>()
             .init_resource::<ThreadState>()
             .init_resource::<OutgoingState>()
+            .init_resource::<ReactionState>()
             .add_systems(
                 Update,
                 (
@@ -230,6 +246,7 @@ impl Plugin for ClientBridgePlugin {
                     handle_open_thread,
                     poll_thread,
                     handle_send_message,
+                    handle_toggle_reaction,
                 )
                     .chain()
                     .in_set(BridgeSet),
@@ -618,5 +635,30 @@ fn handle_send_message(
                 }
             },
         );
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+#[tracing::instrument(name = "client_bridge.toggle_reaction", skip_all)]
+fn handle_toggle_reaction(
+    mut requests: MessageReader<ToggleReactionRequested>,
+    mut reactions: ResMut<ReactionState>,
+    client: Res<ClientHandle>,
+    bridge: Res<AsyncBridge>,
+) {
+    for request in requests.read() {
+        reactions.error = None;
+        let toggle = client.0.toggle_reaction(
+            request.room_id.clone(),
+            request.event_id.clone(),
+            request.key.clone(),
+        );
+        bridge.spawn(toggle, |result, world: &mut World| {
+            if let Err(error) = result {
+                tracing::warn!(%error, cause = ?std::error::Error::source(&error), "reaction not changed");
+                world.resource_mut::<ReactionState>().error = Some(error);
+            }
+        });
     }
 }
