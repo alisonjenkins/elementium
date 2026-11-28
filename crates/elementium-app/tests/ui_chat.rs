@@ -19,7 +19,7 @@ use elementium_app::client_bridge::{
     AuthState, ClientHandle, CloseThreadRequested, HistoryState, LoadOlderRequested,
     OpenRoomRequested, OpenThreadRequested, OutgoingState, ReactionState, RestoreRequested,
     RoomOpenState, RoomsState, SendMessageRequested, SignInError, SignInRequested, ThreadRef,
-    ThreadState, TimelineState, ToggleReactionRequested,
+    ThreadState, TimelineState, ToggleReactionRequested, TypingState,
 };
 use elementium_app::client_port::{ClientPortError, FakePort, Password, PasswordSignIn};
 use elementium_app::runtime::RuntimePlugin;
@@ -39,6 +39,7 @@ use elementium_app::ui::sign_in::{
     FormError, SignInField, SignInFormError, SubmitSignIn, SubmitSso,
 };
 use elementium_app::ui::timeline::{self, TimelineView};
+use elementium_app::ui::typing::typing_line;
 use elementium_client::fake::{FakeClient, Operation};
 use elementium_client::{
     CallMember, Decryption, EventItem, EventRef, ItemBody, ItemContent, Media, Membership,
@@ -2412,4 +2413,86 @@ fn the_picker_does_not_open_over_the_delete_card() {
 
     assert!(!app.world().resource::<OpenPanels>().emoji_picker);
     assert_eq!(stop(&app), FocusStop::DeleteConfirm);
+}
+
+fn set_composer(app: &mut App, composer: Entity, text: &str) {
+    let mut input = app
+        .world_mut()
+        .get_mut::<EditableText>(composer)
+        .expect("a composer");
+    input.clear();
+    input.editor_mut().set_text(text);
+}
+
+#[test]
+fn typing_in_the_composer_tells_the_room_and_clearing_it_stops() {
+    let client = chatty();
+    let mut app = signed_in_app(&client);
+    open(&mut app, "!a:example.org");
+    let composer = spawn_composer(&mut app, "");
+    for _ in 0..5 {
+        app.update();
+    }
+    assert_eq!(
+        client.typing_sent("!a:example.org"),
+        None,
+        "an empty composer says nothing"
+    );
+
+    set_composer(&mut app, composer, "hel");
+    assert!(run_until(&mut app, |_| client
+        .typing_sent("!a:example.org")
+        == Some(true)));
+
+    set_composer(&mut app, composer, "");
+    assert!(run_until(&mut app, |_| client
+        .typing_sent("!a:example.org")
+        == Some(false)));
+}
+
+#[test]
+fn others_typing_in_the_open_room_shows_and_other_rooms_do_not() {
+    let client = chatty();
+    let mut app = signed_in_app(&client);
+    open(&mut app, "!a:example.org");
+
+    client.set_others_typing("!a:example.org", &["Alice"]);
+    assert!(run_until(&mut app, |w| w.resource::<TypingState>().others
+        == ["Alice"]));
+
+    open(&mut app, "!b:example.org");
+    assert!(run_until(&mut app, |w| w
+        .resource::<TypingState>()
+        .others
+        .is_empty()));
+    client.set_others_typing("!a:example.org", &["Bob"]);
+    for _ in 0..5 {
+        app.update();
+    }
+    assert!(
+        app.world().resource::<TypingState>().others.is_empty(),
+        "a room that is not open does not show"
+    );
+}
+
+#[test]
+fn typing_line_names_up_to_three_people() {
+    let names = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+    assert_eq!(typing_line(&[]), None);
+    assert_eq!(
+        typing_line(&names(&["Alice"])).as_deref(),
+        Some("Alice is typing…")
+    );
+    assert_eq!(
+        typing_line(&names(&["Alice", "Bob"])).as_deref(),
+        Some("Alice and Bob are typing…")
+    );
+    assert_eq!(
+        typing_line(&names(&["Alice", "Bob", "Carol"])).as_deref(),
+        Some("Alice, Bob and Carol are typing…")
+    );
+    assert_eq!(
+        typing_line(&names(&["Alice", "Bob", "Carol", "Dan", "Eve"])).as_deref(),
+        Some("Alice, Bob and 3 others are typing…")
+    );
 }
