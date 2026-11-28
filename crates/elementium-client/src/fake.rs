@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::{
     AuthKind, BackupStatus, CorrelationId, Decryption, EncryptionStatus, EventItem, EventRef,
-    ItemBody, ItemContent, OlderHistory, RecoveryStatus, RoomSummary, SendState, Sender,
-    TimelineItem, VerificationState,
+    ItemBody, ItemContent, Membership, NewRoom, OlderHistory, RecoveryStatus, RoomPrivacy,
+    RoomSummary, SendState, Sender, TimelineItem, UnreadCounts, VerificationState,
 };
 
 /// An operation of [`FakeClient`] that can be scripted to fail.
@@ -29,6 +29,7 @@ pub enum Operation {
     RoomList,
     OpenTimeline,
     SendMessage,
+    CreateRoom,
     EncryptionStatus,
     VerificationState,
     Recover,
@@ -367,6 +368,34 @@ impl FakeClient {
             })?
             .push(item);
         Ok(())
+    }
+
+    /// Add `room` to the room list, joined and with an empty timeline, and return its row.
+    ///
+    /// # Errors
+    /// [`FakeError::SignedOut`] when nobody is signed in.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn create_room(&self, room: &NewRoom) -> Result<RoomSummary, FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::CreateRoom)?;
+        Self::signed_in(&state, Operation::CreateRoom)?;
+        state.next_local = state.next_local.saturating_add(1);
+        let room_id = format!("!created-{}:fake.invalid", state.next_local);
+        let name = room.name.trim();
+        let summary = RoomSummary {
+            display_name: if name.is_empty() {
+                room_id.clone()
+            } else {
+                name.to_owned()
+            },
+            room_id,
+            encrypted: room.privacy == RoomPrivacy::Private,
+            unread: UnreadCounts::default(),
+            membership: Membership::Joined,
+        };
+        state.timelines.insert(summary.room_id.clone(), Vec::new());
+        state.rooms.push(summary.clone());
+        Ok(summary)
     }
 
     /// # Errors

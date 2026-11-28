@@ -6,8 +6,9 @@
 
 use elementium_client::fake::{FakeClient, FakeError, Operation};
 use elementium_client::{
-    AuthKind, BackupStatus, EncryptionStatus, ItemBody, ItemContent, Membership, OlderHistory,
-    RecoveryStatus, RoomSummary, SendState, TimelineItem, UnreadCounts, VerificationState,
+    AuthKind, BackupStatus, EncryptionStatus, ItemBody, ItemContent, Membership, NewRoom,
+    OlderHistory, RecoveryStatus, RoomPrivacy, RoomSummary, SendState, TimelineItem, UnreadCounts,
+    VerificationState,
 };
 
 const ROOM: &str = "!room:example.org";
@@ -111,6 +112,47 @@ async fn rooms_timeline_and_send() {
             room_id: "!nope:example.org".into()
         }
     );
+}
+
+#[tokio::test]
+async fn a_created_room_joins_the_list_with_an_empty_timeline() {
+    let fake = client();
+    let room = NewRoom {
+        name: "Plans".into(),
+        ..NewRoom::default()
+    };
+    assert!(matches!(
+        fake.create_room(&room).await,
+        Err(FakeError::SignedOut {
+            operation: Operation::CreateRoom
+        })
+    ));
+    fake.sign_in_with_oauth().await.expect("sign in");
+
+    let created = fake.create_room(&room).await.expect("created");
+
+    assert_eq!(created.display_name, "Plans");
+    assert!(created.encrypted, "a private room is encrypted");
+    assert_eq!(created.membership, Membership::Joined);
+    let rooms = fake.room_list().await.expect("rooms");
+    assert_eq!(rooms.last(), Some(&created));
+    assert!(
+        fake.open_timeline(&created.room_id)
+            .await
+            .expect("timeline")
+            .is_empty()
+    );
+    let public = NewRoom {
+        name: "Lobby".into(),
+        privacy: RoomPrivacy::Public,
+        ..NewRoom::default()
+    };
+    let lobby = fake.create_room(&public).await.expect("created");
+    assert!(!lobby.encrypted);
+    assert_ne!(lobby.room_id, created.room_id);
+
+    fake.fail_next(Operation::CreateRoom, "no");
+    assert!(fake.create_room(&room).await.is_err());
 }
 
 #[tokio::test]
