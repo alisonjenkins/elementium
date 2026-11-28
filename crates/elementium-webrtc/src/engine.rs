@@ -1072,6 +1072,7 @@ struct SessionState {
     events: mpsc::UnboundedReceiver<crate::livekit::RoomEvent>,
     /// `LiveKit` identities currently in the room, from the room's own events.
     participants: std::collections::HashSet<String>,
+    speakers: Speakers,
     published: HashMap<platform::TrackId, MediaTrackKey>,
     /// The room reported its signalling connection as gone. `stats` then says `Ended`, which
     /// is how the call layer learns it must reconnect.
@@ -1084,18 +1085,70 @@ impl SessionState {
         use crate::livekit::RoomEvent;
         while let Ok(event) = self.events.try_recv() {
             match event {
-                RoomEvent::ParticipantJoined { identity, .. } => {
+                RoomEvent::ParticipantJoined { identity, sid, .. } => {
+                    self.speakers.joined(sid, identity.clone());
                     self.participants.insert(identity);
                 }
-                RoomEvent::ParticipantLeft { identity, .. } => {
+                RoomEvent::ParticipantLeft { identity, sid, .. } => {
+                    self.speakers.left(&sid);
                     self.participants.remove(&identity);
                 }
+                RoomEvent::ActiveSpeakersChanged { speakers, .. } => {
+                    self.speakers.changed(&speakers);
+                }
                 RoomEvent::ConnectionStateChanged { state, .. } if state == "disconnected" => {
+                    self.speakers.silence();
                     self.connection_lost = true;
                 }
                 _ => {}
             }
         }
+    }
+}
+
+/// Who is speaking, by participant sid, folded from the SFU's speaker changes. The sids are
+/// mapped to identities through the joins seen, this device's own included.
+#[derive(Debug, Default)]
+struct Speakers {
+    identities: HashMap<String, String>,
+    speaking: std::collections::HashSet<String>,
+}
+
+impl Speakers {
+    fn joined(&mut self, sid: String, identity: String) {
+        self.identities.insert(sid, identity);
+    }
+
+    fn left(&mut self, sid: &str) {
+        self.identities.remove(sid);
+        self.speaking.remove(sid);
+    }
+
+    fn changed(&mut self, changes: &[crate::livekit::SpeakerChange]) {
+        for change in changes {
+            if !self.identities.contains_key(&change.sid) {
+                tracing::debug!(sid = %change.sid, "a speaker change names a sid with no join");
+            }
+            if change.active {
+                self.speaking.insert(change.sid.clone());
+            } else {
+                self.speaking.remove(&change.sid);
+            }
+        }
+    }
+
+    fn silence(&mut self) {
+        self.speaking.clear();
+    }
+
+    /// The speaking devices whose sid has a known identity; a sid with none is left out,
+    /// never guessed.
+    fn now(&self) -> Vec<platform::ParticipantId> {
+        self.speaking
+            .iter()
+            .filter_map(|sid| self.identities.get(sid))
+            .map(|identity| participant_of(identity))
+            .collect()
     }
 }
 
@@ -1154,6 +1207,16 @@ fn identity_of(participant: &platform::ParticipantId) -> String {
     format!("{}:{}", participant.user_id, participant.device_id)
 }
 
+/// The participant an [`identity_of`] names. A Matrix user id holds a `:` itself, so the
+/// device is what follows the last one.
+fn participant_of(identity: &str) -> platform::ParticipantId {
+    let (user_id, device_id) = identity.rsplit_once(':').unwrap_or((identity, ""));
+    platform::ParticipantId {
+        user_id: user_id.to_owned(),
+        device_id: device_id.to_owned(),
+    }
+}
+
 /// Whether `key` is sent as a video track, which needs a codec and a size, rather than audio.
 fn publishes_video(key: MediaTrackKey) -> bool {
     key.kind() == elementium_types::TrackKind::Video
@@ -1210,12 +1273,18 @@ impl LiveKitMediaSession {
             keyframes: room.keyframe_requests(),
             sizes: room.video_size_announcer(),
         });
+        let mut speakers = Speakers::default();
+        speakers.joined(room.local_sid.clone(), room.local_identity.clone());
+        for p in room.participants() {
+            speakers.joined(p.sid.clone(), p.identity.clone());
+        }
         let mut state = SessionState {
             participants: room
                 .participants()
                 .into_iter()
                 .map(|p| p.identity.clone())
                 .collect(),
+            speakers,
             room: Some(room),
             events,
             published: HashMap::new(),
@@ -1339,6 +1408,17 @@ impl platform::MediaSession for LiveKitMediaSession {
         Some(writer)
     }
 
+    fn active_speakers(&self) -> Vec<platform::ParticipantId> {
+        // A poisoned lock is reported by every other call; here it reads as nobody speaking.
+        self.state.lock().map_or_else(
+            |_| Vec::new(),
+            |mut state| {
+                state.drain_events();
+                state.speakers.now()
+            },
+        )
+    }
+
     fn stats(&self) -> platform::TransportStats {
         // Inbound counts come from the subscriber loop; outbound ones from the app's
         // media pipeline. Fields nobody measures stay `None` or zero rather than guessed.
@@ -1380,13 +1460,7 @@ fn inbound_stats(track: &crate::livekit::InboundTrack) -> platform::InboundTrack
             user_id: "unresolved".to_owned(),
             device_id: track.mid.clone(),
         },
-        |identity| {
-            let (user_id, device_id) = identity.rsplit_once(':').unwrap_or((identity, ""));
-            platform::ParticipantId {
-                user_id: user_id.to_owned(),
-                device_id: device_id.to_owned(),
-            }
-        },
+        participant_of,
     );
     platform::InboundTrackStats {
         participant,
@@ -1824,8 +1898,8 @@ mod socket_setup_tests {
 mod livekit_session_tests {
     use super::platform::CallMediaBackend;
     use super::{
-        LiveKitCallMedia, LiveKitMediaSession, LiveKitWriter, SessionState, identity_of,
-        map_connect_error, platform, publishes_video, subscribed_track,
+        LiveKitCallMedia, LiveKitMediaSession, LiveKitWriter, SessionState, Speakers, identity_of,
+        map_connect_error, participant_of, platform, publishes_video, subscribed_track,
     };
     use crate::error::{SignalingError, SignalingOperation, WebRtcError};
     use crate::livekit::{RoomEvent, SignalError};
@@ -1871,6 +1945,7 @@ mod livekit_session_tests {
                 room: None,
                 events,
                 participants: participants.iter().map(|p| (*p).to_owned()).collect(),
+                speakers: Speakers::default(),
                 published: HashMap::new(),
                 connection_lost: false,
             }),
@@ -1967,6 +2042,7 @@ mod livekit_session_tests {
             room: None,
             events,
             participants: HashSet::new(),
+            speakers: Speakers::default(),
             published: HashMap::new(),
             connection_lost: false,
         };
@@ -1994,6 +2070,7 @@ mod livekit_session_tests {
             room: None,
             events,
             participants: HashSet::new(),
+            speakers: Speakers::default(),
             published: HashMap::new(),
             connection_lost: false,
         };
@@ -2017,6 +2094,114 @@ mod livekit_session_tests {
             state.participants,
             HashSet::from(["bob:DEV2".to_owned()]),
             "a leave removes its participant and other events change nothing"
+        );
+    }
+
+    fn speaking(sids: &[(&str, bool)]) -> RoomEvent {
+        RoomEvent::ActiveSpeakersChanged {
+            room_id: "room".to_owned(),
+            speakers: sids
+                .iter()
+                .map(|(sid, active)| crate::livekit::SpeakerChange {
+                    sid: (*sid).to_owned(),
+                    active: *active,
+                })
+                .collect(),
+        }
+    }
+
+    fn sorted(mut speakers: Vec<platform::ParticipantId>) -> Vec<platform::ParticipantId> {
+        speakers.sort_by(|a, b| (&a.user_id, &a.device_id).cmp(&(&b.user_id, &b.device_id)));
+        speakers
+    }
+
+    fn empty_state() -> (mpsc::UnboundedSender<RoomEvent>, SessionState) {
+        let (tx, events) = mpsc::unbounded_channel();
+        let state = SessionState {
+            room: None,
+            events,
+            participants: HashSet::new(),
+            speakers: Speakers::default(),
+            published: HashMap::new(),
+            connection_lost: false,
+        };
+        (tx, state)
+    }
+
+    #[test]
+    fn speaker_changes_fold_into_who_is_speaking_now() {
+        let (tx, mut state) = empty_state();
+        state
+            .speakers
+            .joined("PA_me".to_owned(), "@me:x.test:OWN".to_owned());
+        tx.send(joined("@a:x.test:A1")).expect("receiver is open");
+        tx.send(joined("@b:x.test:B1")).expect("receiver is open");
+        tx.send(speaking(&[("PA_@a:x.test:A1", true), ("PA_me", true)]))
+            .expect("receiver is open");
+        state.drain_events();
+        assert_eq!(
+            sorted(state.speakers.now()),
+            [
+                participant("@a:x.test", "A1"),
+                participant("@me:x.test", "OWN")
+            ],
+            "this device is mapped through its own sid"
+        );
+
+        tx.send(speaking(&[("PA_@b:x.test:B1", true), ("PA_me", false)]))
+            .expect("receiver is open");
+        state.drain_events();
+        assert_eq!(
+            sorted(state.speakers.now()),
+            [
+                participant("@a:x.test", "A1"),
+                participant("@b:x.test", "B1")
+            ],
+            "a change names only who changed; the others keep speaking"
+        );
+    }
+
+    #[test]
+    fn a_speaker_with_no_join_is_left_out() {
+        let (tx, mut state) = empty_state();
+        tx.send(speaking(&[("PA_stranger", true)]))
+            .expect("receiver is open");
+        state.drain_events();
+        assert!(state.speakers.now().is_empty());
+    }
+
+    #[test]
+    fn leaving_or_losing_the_room_stops_the_speaking() {
+        let (tx, mut state) = empty_state();
+        tx.send(joined("@a:x.test:A1")).expect("receiver is open");
+        tx.send(joined("@b:x.test:B1")).expect("receiver is open");
+        tx.send(speaking(&[
+            ("PA_@a:x.test:A1", true),
+            ("PA_@b:x.test:B1", true),
+        ]))
+        .expect("receiver is open");
+        tx.send(left("@a:x.test:A1")).expect("receiver is open");
+        state.drain_events();
+        assert_eq!(state.speakers.now(), [participant("@b:x.test", "B1")]);
+
+        tx.send(RoomEvent::ConnectionStateChanged {
+            room_id: "room".to_owned(),
+            state: "disconnected".to_owned(),
+        })
+        .expect("receiver is open");
+        state.drain_events();
+        assert!(state.speakers.now().is_empty());
+    }
+
+    #[test]
+    fn an_identity_names_its_participant_by_the_last_colon() {
+        assert_eq!(
+            participant_of("@a:x.test:DEV1"),
+            participant("@a:x.test", "DEV1")
+        );
+        assert_eq!(
+            participant_of(&identity_of(&participant("@a:x.test", "D"))),
+            participant("@a:x.test", "D")
         );
     }
 
