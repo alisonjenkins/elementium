@@ -46,7 +46,7 @@ use participants::ParticipantsViewPlugin;
 use passphrase::{PassphrasePlugin, PassphraseViewPlugin};
 use recovery::{RecoveryPlugin, RecoveryViewPlugin};
 use room_list::{RoomListPlugin, RoomListViewPlugin};
-use room_switcher::RoomSwitcherPlugin;
+use room_switcher::{RoomSwitcherPlugin, RoomSwitcherViewPlugin};
 use sign_in::{SignInPlugin, SignInViewPlugin};
 use stage_avatars::StageAvatarsViewPlugin;
 use start_dm::{StartDmPlugin, StartDmViewPlugin};
@@ -105,7 +105,7 @@ impl Plugin for ChatViewPlugin {
             VerificationViewPlugin,
             RecoveryViewPlugin,
             CreateRoomViewPlugin,
-            StartDmViewPlugin,
+            (StartDmViewPlugin, RoomSwitcherViewPlugin),
             CallBarViewPlugin,
             ParticipantsViewPlugin,
             StageAvatarsViewPlugin,

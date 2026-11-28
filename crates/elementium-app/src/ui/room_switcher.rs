@@ -6,6 +6,8 @@
 //! highlighted room and closes the card, and Escape closes it without switching. Opening a room
 //! leaves any call where it is; the call bar's Ctrl+Shift+J goes back to the call's room.
 
+mod view;
+
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use elementium_client::RoomSummary;
@@ -15,6 +17,8 @@ use crate::client_bridge::{AuthState, OpenRoomRequested, RoomOpenState, RoomsSta
 use crate::ui::call_bar::{held_call_room, open_room_id};
 use crate::ui::focus::{FocusSet, FocusStop, GateStops, OpenPanels, UiFocus};
 use crate::ui::room_list::{RoomNav, moved_to, row_label};
+
+pub use view::RoomSwitcherViewPlugin;
 
 /// The letter after Ctrl+Shift that opens and closes the switcher.
 pub const SWITCHER_KEY: KeyCode = KeyCode::KeyR;
