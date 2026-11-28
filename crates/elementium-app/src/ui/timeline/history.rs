@@ -44,6 +44,7 @@ mod tests {
             thread: None,
             event_id: None,
             quote: None,
+            reactions: Vec::new(),
         }
     }
 

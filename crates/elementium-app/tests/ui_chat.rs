@@ -553,6 +553,13 @@ fn a_toggled_reaction_shows_on_the_message_and_goes_again() {
             mine: true
         }]
     );
+    app.update();
+    let chips: Vec<_> = app.world().resource::<TimelineView>().rows[0]
+        .reactions
+        .iter()
+        .map(|chip| (chip.label.clone(), chip.mine))
+        .collect();
+    assert_eq!(chips, [("🎉 1".to_owned(), true)]);
 
     toggle(&mut app);
     assert!(run_until(&mut app, |w| reactions(w).is_empty()));
@@ -1182,6 +1189,7 @@ fn messages_in_a_row_from_one_sender_share_one_header() {
         thread: None,
         event_id: None,
         quote: None,
+        reactions: Vec::new(),
     };
     let (ada, ada_again, grace) = (said("Ada"), said("Ada"), said("Grace"));
     assert!(timeline::starts_group(None, &ada));

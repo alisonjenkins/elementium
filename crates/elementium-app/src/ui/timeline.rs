@@ -10,8 +10,8 @@ mod view;
 
 use bevy::prelude::*;
 use elementium_client::{
-    Decryption, EventItem, EventRef, ItemBody, ItemContent, ReplyQuote, SendState, Sender,
-    TimelineItem,
+    Decryption, EventItem, EventRef, ItemBody, ItemContent, Reaction, ReplyQuote, SendState,
+    Sender, TimelineItem,
 };
 
 use crate::client_bridge::{BridgeSet, RoomOpenState, RoomsState, ThreadState, TimelineState};
@@ -39,6 +39,28 @@ pub struct TimelineRow {
     pub event_id: Option<String>,
     /// The message this one answers, such as "Alice: lunch?"; `None` when it is not a reply.
     pub quote: Option<String>,
+    /// The reactions under the message, such as "👍 2", in the order each was first used.
+    pub reactions: Vec<ReactionChip>,
+}
+
+/// One reaction key under a message, and how many people used it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReactionChip {
+    pub key: String,
+    /// Such as "👍 2".
+    pub label: String,
+    /// This account is one of them, so pressing the chip takes the reaction back.
+    pub mine: bool,
+}
+
+impl From<&Reaction> for ReactionChip {
+    fn from(reaction: &Reaction) -> Self {
+        Self {
+            key: reaction.key.clone(),
+            label: format!("{} {}", reaction.key, reaction.count),
+            mine: reaction.mine,
+        }
+    }
 }
 
 /// The way into a thread from its root: the root's event id and how many replies wait.
@@ -269,6 +291,7 @@ pub fn rows(items: &[TimelineItem]) -> Vec<TimelineRow> {
                     thread: thread_link(event),
                     event_id: remote_id(event),
                     quote: event.in_reply_to.as_ref().map(quote_text),
+                    reactions: event.reactions.iter().map(ReactionChip::from).collect(),
                     sender,
                     day: day.take(),
                 })
