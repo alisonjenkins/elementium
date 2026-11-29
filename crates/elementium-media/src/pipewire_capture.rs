@@ -224,6 +224,37 @@ pub fn to_rgba(
     Some(out)
 }
 
+/// Convert one raw, row-padded source buffer to I420.
+///
+/// The 4-byte layouts convert in one pass straight from `src`; the 3-byte and YUY2 layouts
+/// go through [`to_rgba`] first. `stride` 0 means rows are tightly packed. `None` when the
+/// buffer does not hold the claimed geometry.
+#[must_use]
+pub fn raw_to_i420(
+    src: &[u8],
+    width: u32,
+    height: u32,
+    stride: usize,
+    format: SourceFormat,
+) -> Option<I420Frame> {
+    let (w, h) = (usize::try_from(width).ok()?, usize::try_from(height).ok()?);
+    let stride = if stride == 0 {
+        w.checked_mul(format.bytes_per_pixel())?
+    } else {
+        stride
+    };
+    let packed = match format {
+        SourceFormat::Bgrx => Some(elementium_codec::PackedLayout::Bgrx),
+        SourceFormat::Rgbx => Some(elementium_codec::PackedLayout::Rgbx),
+        SourceFormat::Rgb | SourceFormat::Bgr | SourceFormat::Yuy2 => None,
+    };
+    if let Some(layout) = packed {
+        return elementium_codec::packed_to_i420(width, height, src, stride, layout);
+    }
+    to_rgba(src, w, h, stride, format)
+        .map(|rgba| elementium_codec::rgba_to_i420(width, height, rgba.as_slice()))
+}
+
 /// Convert one packed YUY2 row (`Y0 U Y1 V`, two pixels per four bytes) to RGBA.
 ///
 /// BT.601 full-range coefficients, which is what `V4L2` webcams emit. Chroma is shared
@@ -1201,22 +1232,24 @@ fn attach_and_connect(
             // has been observed to lose. The copy is a few hundred KB for MJPEG against a
             // multi-millisecond decode, so it costs nothing worth measuring.
             //
-            // The planar layouts are the exception, and deliberately so. Their conversion
+            // Uncompressed layouts are the exception, and deliberately so. Their conversion
             // is itself a single sequential pass that reads each byte once and then owns
             // the result -- exactly what the snapshot does -- so taking a snapshot first
-            // would copy a megabyte and a half in order to copy it again, for a race
-            // window of precisely the same shape. They read the mapped buffer directly.
+            // would copy the frame (8 MB for a 1080p screencast) in order to copy it again,
+            // for a race window of precisely the same shape. They read the mapped buffer
+            // directly. Only MJPEG, whose decode reads the buffer over milliseconds, is
+            // snapshotted.
             let copy_len = if size > 0 {
                 size.min(mapped.len())
             } else {
                 mapped.len()
             };
-            let source: &[u8] = if matches!(n.encoding, Encoding::Planar(_)) {
-                mapped.get(..copy_len).unwrap_or(mapped)
-            } else {
+            let source: &[u8] = if n.encoding == Encoding::Mjpeg {
                 snapshot.clear();
                 snapshot.extend_from_slice(mapped.get(..copy_len).unwrap_or(mapped));
                 &snapshot
+            } else {
+                mapped.get(..copy_len).unwrap_or(mapped)
             };
             let bytes: &[u8] = source;
 
@@ -1235,8 +1268,9 @@ fn attach_and_connect(
             if n.encoding == Encoding::Mjpeg
                 && (request.target.gpu_jpeg_decode || request.deliver_mjpeg)
             {
+                // `bytes` is the snapshot here, so hand it over rather than copying it.
                 let frame = CapturedFrame::Mjpeg {
-                    data: bytes.to_vec(),
+                    data: std::mem::take(&mut snapshot),
                     width: n.width,
                     height: n.height,
                 };
@@ -1255,18 +1289,11 @@ fn attach_and_connect(
                     planar_to_i420(bytes, width, height, stride, format)
                 }
                 Encoding::Raw(format) => {
-                    let stride = if stride == 0 {
-                        width.saturating_mul(format.bytes_per_pixel())
-                    } else {
-                        stride
-                    };
-                    // Raw sources are the minority path (a camera offering uncompressed
-                    // frames, and the screen-capture portal). They convert via RGBA
-                    // because that is what the layout converters produce; the cost is
-                    // paid only where MJPEG is not on offer.
-                    to_rgba(bytes, width, height, stride, format).map(|rgba| {
-                        elementium_codec::rgba_to_i420(n.width, n.height, rgba.as_slice())
-                    })
+                    // The 4-byte layouts -- every screencast -- convert straight from the
+                    // mapped buffer to I420 in one pass. The rest (3-byte RGB and packed
+                    // YUY2, from the odd camera) still go through RGBA, which is what their
+                    // converters produce.
+                    raw_to_i420(bytes, n.width, n.height, stride, format)
                 }
                 Encoding::Unsupported => None,
             };
@@ -1955,7 +1982,7 @@ fn serialize(obj: libspa::pod::Object) -> Vec<u8> {
 mod tests {
     use super::{
         DmaBufMapError, DmaBufMapping, PlanarFormat, SourceFormat, dropped_connection,
-        planar_to_i420, to_rgba,
+        planar_to_i420, raw_to_i420, to_rgba,
     };
 
     #[test]
@@ -2133,6 +2160,39 @@ mod tests {
         assert_eq!(SourceFormat::Bgrx.bytes_per_pixel(), 4);
         assert_eq!(SourceFormat::Rgb.bytes_per_pixel(), 3);
         assert_eq!(SourceFormat::Bgr.bytes_per_pixel(), 3);
+    }
+
+    /// A padded `BGRx` screencast frame converts straight to I420 and matches the old route
+    /// through RGBA, so skipping the intermediate changes no pixel.
+    #[test]
+    #[allow(clippy::indexing_slicing)]
+    fn a_padded_bgrx_frame_converts_to_i420_without_the_rgba_step() {
+        let (w, h, stride) = (6_usize, 4_usize, 32_usize);
+        let mut src = vec![0xEE_u8; stride * h];
+        for y in 0..h {
+            for x in 0..w {
+                let at = y * stride + x * 4;
+                src[at..at + 4].copy_from_slice(&[10, 120, 230, 0]);
+            }
+        }
+        let via_rgba = to_rgba(&src, w, h, stride, SourceFormat::Bgrx)
+            .map(|rgba| elementium_codec::rgba_to_i420(6, 4, &rgba))
+            .expect("old route converts");
+
+        let direct = raw_to_i420(&src, 6, 4, stride, SourceFormat::Bgrx).expect("converts");
+
+        assert_eq!(direct.y(), via_rgba.y());
+        assert_eq!(direct.u(), via_rgba.u());
+        assert_eq!(direct.v(), via_rgba.v());
+    }
+
+    /// Layouts without a direct converter still arrive, through RGBA; stride 0 means packed.
+    #[test]
+    fn a_three_byte_frame_still_converts_and_stride_zero_means_packed() {
+        let src = vec![200_u8; 4 * 2 * 3];
+        let frame = raw_to_i420(&src, 4, 2, 0, SourceFormat::Rgb).expect("converts");
+        assert_eq!((frame.width(), frame.height()), (4, 2));
+        assert!(raw_to_i420(&src[..10], 4, 2, 0, SourceFormat::Rgb).is_none());
     }
 
     #[test]

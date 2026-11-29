@@ -77,6 +77,18 @@ impl CapturedFrame {
         }
     }
 
+    /// The frame as pixels, consuming it: decoded pixels are handed over, not copied.
+    ///
+    /// Prefer this to [`Self::to_planar`] whenever the frame is not needed afterwards; that
+    /// one clones a planar frame, which is a full I420 copy.
+    #[must_use]
+    pub fn into_planar(self) -> Option<I420Frame> {
+        match self {
+            Self::Planar(frame) => Some(frame),
+            Self::Mjpeg { data, .. } => crate::pipewire_capture::decode_mjpeg_to_i420(&data),
+        }
+    }
+
     /// The frame as RGBA, decoding a JPEG straight to it.
     ///
     /// For a consumer that wants RGBA: one decode, with no I420 in between to convert.
@@ -146,6 +158,27 @@ mod tests {
         assert_eq!(rgba.data.len(), 64 * 48 * 4);
         let px = &rgba.data[(24 * 64 + 32) * 4..][..4];
         assert!(px[0] > 180 && px[1] < 70 && px[2] < 70 && px[3] == 255, "{px:?}");
+    }
+
+    /// Consuming a planar frame hands over its buffer: no pixel is copied.
+    #[test]
+    fn into_planar_hands_over_the_decoded_buffer() {
+        let pixels =
+            elementium_types::I420Frame::from_planes(2, 2, &[1; 4], &[2], &[3], 0).expect("frame");
+        let before = pixels.y().as_ptr();
+        let out = CapturedFrame::Planar(pixels).into_planar().expect("planar");
+        assert_eq!(out.y().as_ptr(), before);
+    }
+
+    #[test]
+    fn into_planar_decodes_a_jpeg() {
+        let frame = CapturedFrame::Mjpeg {
+            data: red_jpeg(64, 48),
+            width: 64,
+            height: 48,
+        };
+        let out = frame.into_planar().expect("decodes");
+        assert_eq!((out.width(), out.height()), (64, 48));
     }
 
     #[test]
