@@ -220,6 +220,7 @@ fn start_screencast_capture(
             target_size: DEFAULT_CAPTURE_SIZE,
             target: elementium_codec::EncodeTarget::software(),
             profile: SourceProfile::Screencast,
+            deliver_mjpeg: false,
         },
     )
 }
