@@ -1,14 +1,19 @@
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic, clippy::arithmetic_side_effects)]
 //! The room-state participants feed: who it reports and how it polls.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use elementium_app::call::owner::ParticipantsPort;
-use elementium_app::call::participants::{RoomStateParticipants, StateReadError, participants_in};
+use elementium_app::call::participants::{
+    CallMemberSource, RoomStateParticipants, StateReadError, SyncParticipants, participants_from,
+    participants_in,
+};
 use elementium_matrixrtc::http::{HttpError, HttpPort, HttpRequest, HttpResponse, Method};
 use elementium_matrixrtc::membership_send::{JoinParams, join_content};
+use elementium_platform::BoxFuture;
 use elementium_platform::call_media::ParticipantId;
 use serde_json::{Value, json};
 
@@ -187,4 +192,139 @@ async fn changed_reports_a_leaver() {
         .expect("the feed reports the leaver");
 
     assert!(found.is_empty());
+}
+
+#[test]
+fn the_next_expiry_is_the_soonest_among_the_others_not_this_device() {
+    let own = id("@me:example.test", "MINE");
+    let events = [
+        member("@amy:example.test", "A1", 60_000),
+        member("@me:example.test", "MINE", 1_000),
+        member("@zed:example.test", "Z1", 30_000),
+    ];
+    let now = now_ms();
+
+    let in_call = participants_from(&events, now, &own);
+
+    assert_eq!(
+        in_call.others,
+        [id("@amy:example.test", "A1"), id("@zed:example.test", "Z1")]
+    );
+    let soonest = in_call.next_expiry_ms.expect("both expire");
+    assert!(
+        soonest >= now + 29_000 && soonest <= now + 31_000,
+        "{soonest} from {now}"
+    );
+}
+
+/// Membership events a test sets, and a wake it sends, as sync would.
+#[derive(Default)]
+struct ScriptedSource {
+    events: Mutex<Vec<Value>>,
+    reads: AtomicUsize,
+    wake: tokio::sync::Notify,
+    closed: bool,
+}
+
+impl ScriptedSource {
+    fn set(&self, events: Vec<Value>) {
+        *self.events.lock().expect("lock") = events;
+        self.wake.notify_one();
+    }
+}
+
+impl CallMemberSource for ScriptedSource {
+    fn events(&self) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        let events = self.events.lock().expect("lock").clone();
+        Box::pin(async move { Ok(events) })
+    }
+
+    fn changed(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async move {
+            if self.closed {
+                return false;
+            }
+            self.wake.notified().await;
+            true
+        })
+    }
+}
+
+fn sync_feed(source: &ScriptedSource) -> SyncParticipants<&ScriptedSource> {
+    SyncParticipants {
+        source,
+        own: id("@me:example.test", "MINE"),
+    }
+}
+
+impl CallMemberSource for &ScriptedSource {
+    fn events(&self) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+        (**self).events()
+    }
+
+    fn changed(&self) -> BoxFuture<'_, bool> {
+        (**self).changed()
+    }
+}
+
+#[tokio::test]
+async fn a_membership_event_wakes_the_feed_and_nothing_else_reads() {
+    let source = ScriptedSource::default();
+    let feed = sync_feed(&source);
+
+    let (found, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(feed.changed(&[]), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            source.set(vec![member("@amy:example.test", "A1", 14_400_000)]);
+        })
+    })
+    .await
+    .expect("the feed reports the joiner");
+
+    assert_eq!(found, [id("@amy:example.test", "A1")]);
+    assert_eq!(
+        source.reads.load(Ordering::SeqCst),
+        2,
+        "one read, then one per wake"
+    );
+}
+
+#[tokio::test]
+async fn a_membership_that_lapses_drops_out_with_no_event() {
+    let source = ScriptedSource::default();
+    *source.events.lock().expect("lock") = vec![member("@amy:example.test", "A1", 200)];
+    let feed = sync_feed(&source);
+
+    let found = tokio::time::timeout(
+        Duration::from_secs(5),
+        feed.changed(&[id("@amy:example.test", "A1")]),
+    )
+    .await
+    .expect("the expiry is a deadline");
+
+    assert!(found.is_empty());
+    assert_eq!(source.reads.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_source_that_closed_with_nothing_to_expire_waits_without_reading() {
+    let source = ScriptedSource {
+        closed: true,
+        ..ScriptedSource::default()
+    };
+    let feed = sync_feed(&source);
+
+    let waited = tokio::time::timeout(Duration::from_millis(200), feed.changed(&[])).await;
+
+    assert!(waited.is_err(), "{waited:?}");
+    assert_eq!(source.reads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn the_first_read_answers_without_a_known_set() {
+    let source = ScriptedSource::default();
+    let feed = sync_feed(&source);
+
+    assert_eq!(feed.next(None).await, Vec::<ParticipantId>::new());
 }
