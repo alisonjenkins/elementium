@@ -177,7 +177,8 @@ impl Plugin for TimelineViewPlugin {
                     show_message_images,
                 ),
             )
-            .add_systems(PostUpdate, keep_from_bottom.after(UiSystems::Layout));
+            .add_systems(PostUpdate, keep_from_bottom.after(UiSystems::Layout))
+            .add_plugins(crate::redraw::DrawWhile::<KeepFromBottom>::default());
     }
 }
 

@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use futures_util::{FutureExt, StreamExt};
+use futures_util::StreamExt;
 
 use elementium_client::{
     CreateRoomError, EncryptionStatus, IncomingRequests, InviteError, ListDiff, Media, MediaSize,
@@ -17,7 +17,7 @@ use elementium_client::{
     VerificationHandle, accept_invite, create_room, decline_invite, fetch_media, recovery,
     sign_in_with_oauth, sign_in_with_password, sign_out, start_dm, verification,
 };
-use elementium_platform::{BoxFuture, SecretStore};
+use elementium_platform::{BoxFuture, SecretStore, ui_wake};
 
 use super::{
     AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, SsoSignIn, ThreadUpdate,
@@ -964,7 +964,9 @@ impl ClientPort for RealPort {
         if let Some(update) = live.pending.pop_front() {
             return Some(update);
         }
-        if let Ok(handle) = live.incoming.try_recv() {
+        // Polled with the UI's waker, so a request or state change that arrives later wakes the
+        // UI instead of waiting for it to poll.
+        if let Some(Some(handle)) = ui_wake::poll_once(|cx| live.incoming.poll_recv(cx)) {
             // A flow that is still running keeps the screen; the newer request is dropped.
             if live.verification.is_some() {
                 tracing::info!("verification request ignored: another flow is running");
@@ -982,7 +984,7 @@ impl ClientPort for RealPort {
             }
         }
         let active = live.verification.as_mut()?;
-        match active.states.next().now_or_never() {
+        match ui_wake::poll_once(|cx| active.states.poll_next_unpin(cx)) {
             Some(Some(state)) => {
                 if state.is_terminal() {
                     live.verification = None;

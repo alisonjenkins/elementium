@@ -12,6 +12,7 @@ pub mod notifications;
 #[cfg(all(feature = "otlp", not(target_arch = "wasm32")))]
 pub mod otlp;
 pub mod platform;
+pub mod redraw;
 pub mod runtime;
 pub mod session_meta;
 pub mod share;

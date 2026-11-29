@@ -9,7 +9,7 @@
 
 use bevy::camera::{NormalizedRenderTarget, RenderTarget};
 use bevy::prelude::*;
-use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::{TextureFormat, TextureUsages};
 
 /// Where a panel is and how large.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -74,6 +74,24 @@ impl PanelLook {
     }
 }
 
+/// The image a panel's camera draws into, with no CPU-side pixels.
+///
+/// The camera fills it on the GPU; Bevy's zero-filled copy would sit in RAM for nothing, and
+/// be cloned again into the render world on every change.
+#[must_use]
+pub fn target_image(pixels: UVec2) -> Image {
+    let mut image = Image::new_target_texture(
+        pixels.x,
+        pixels.y,
+        TextureFormat::Rgba8Unorm,
+        Some(TextureFormat::Rgba8UnormSrgb),
+    );
+    image.data = None;
+    // Without CPU pixels, Bevy keeps the picture across a resize by copying the old texture.
+    image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+    image
+}
+
 /// Create an opaque panel. `order` ranks its camera among the others; each panel needs its own.
 pub fn spawn_panel(
     commands: &mut Commands,
@@ -104,12 +122,7 @@ pub fn spawn_panel_with(
     order: isize,
     look: PanelLook,
 ) -> Panel {
-    let image = images.add(Image::new_target_texture(
-        spec.pixels.x,
-        spec.pixels.y,
-        TextureFormat::Rgba8Unorm,
-        Some(TextureFormat::Rgba8UnormSrgb),
-    ));
+    let image = images.add(target_image(spec.pixels));
     let ui_camera = commands
         .spawn((
             Camera2d,
@@ -118,6 +131,9 @@ pub fn spawn_panel_with(
                 clear_color: look.clear_color().into(),
                 ..default()
             },
+            // UI draws its own smooth edges; 4x MSAA would only add a multisampled copy of
+            // the panel in GPU memory and four times the fill.
+            Msaa::Off,
             RenderTarget::Image(image.clone().into()),
         ))
         .id();
@@ -132,6 +148,7 @@ pub fn spawn_panel_with(
             })),
             spec.transform,
             PanelQuad,
+            PanelCamera(ui_camera),
             PanelSurface {
                 spec,
                 target: NormalizedRenderTarget::Image(image.into()),
@@ -139,6 +156,28 @@ pub fn spawn_panel_with(
         ))
         .id();
     Panel { ui_camera, quad }
+}
+
+/// The camera that draws a panel's quad's image.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PanelCamera(pub Entity);
+
+/// A hidden panel's camera stops drawing, so a closed dialog costs no GPU time, and Bevy
+/// frees the textures only that camera used.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+pub fn sleep_hidden_panels(
+    quads: Query<(&PanelCamera, &InheritedVisibility), Changed<InheritedVisibility>>,
+    mut cameras: Query<&mut Camera>,
+) {
+    for (owner, shown) in &quads {
+        if let Ok(mut camera) = cameras.get_mut(owner.0) {
+            let active = shown.get();
+            if camera.is_active != active {
+                camera.is_active = active;
+            }
+        }
+    }
 }
 
 /// Add a camera looking at the panels if the scene has none.
@@ -150,6 +189,7 @@ pub fn ensure_scene_camera(world: &mut World) {
     if !has_camera {
         world.spawn((
             Camera3d::default(),
+            Msaa::Off,
             Transform::from_xyz(0.0, 0.0, super::layout::CAMERA_Z).looking_at(Vec3::ZERO, Vec3::Y),
         ));
     }
@@ -188,6 +228,7 @@ pub fn panel_hit(spec: &PanelSpec, ray: Ray3d) -> Option<(Vec2, f32)> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used)]
     use super::*;
 
     const SPEC: PanelSpec = PanelSpec {
@@ -198,6 +239,41 @@ mod tests {
 
     fn from_front(x: f32, y: f32) -> Ray3d {
         Ray3d::new(Vec3::new(x, y, 2.0), Dir3::NEG_Z)
+    }
+
+    #[test]
+    fn a_panel_image_holds_no_pixels_in_ram() {
+        let image = target_image(UVec2::new(640, 480));
+        assert_eq!(image.size(), UVec2::new(640, 480));
+        assert!(
+            image.data.is_none(),
+            "the GPU fills it; a CPU copy is waste"
+        );
+        assert!(
+            image
+                .texture_descriptor
+                .usage
+                .contains(TextureUsages::COPY_SRC),
+            "a resize copies the old texture into the new one"
+        );
+    }
+
+    #[test]
+    fn a_hidden_panel_stops_its_camera_and_a_shown_one_starts_it() {
+        let mut app = App::new();
+        app.add_systems(Update, sleep_hidden_panels);
+        let camera = app.world_mut().spawn(Camera::default()).id();
+        let quad = app
+            .world_mut()
+            .spawn((PanelCamera(camera), InheritedVisibility::HIDDEN))
+            .id();
+        app.update();
+        assert!(!app.world().get::<Camera>(camera).expect("camera").is_active);
+        *app.world_mut()
+            .get_mut::<InheritedVisibility>(quad)
+            .expect("quad") = InheritedVisibility::VISIBLE;
+        app.update();
+        assert!(app.world().get::<Camera>(camera).expect("camera").is_active);
     }
 
     #[test]
