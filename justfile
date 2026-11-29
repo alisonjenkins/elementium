@@ -391,7 +391,7 @@ web-build features="":
 web-build-test:
     just web-build test-control
 
-# T153 US1: the browser build signs in, sends to Element Web and decrypts its reply (Chromium).
+# T153: the browser build chats with Element Web (US1) and calls Element Call (US2), in Chromium.
 test-web-client:
     just web-build-test
     cd frontend && ELEMENTIUM_WEB_CLIENT=1 ELEMENTIUM_SKIP_PUBLISHER_BUILD=1 pnpm exec playwright test \
