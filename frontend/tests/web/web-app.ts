@@ -37,9 +37,20 @@ const TYPES: Record<string, string> = {
 export interface WebApp {
   control: TestControl;
   page: Page;
+  /** Inbound RTP streams across every peer connection the page has made. */
+  inbound: () => Promise<InboundStream[]>;
   /** Console errors and uncaught exceptions so far, for a failure message. */
   errors: string[];
   stop: () => Promise<void>;
+}
+
+/** One `inbound-rtp` entry of the page's own peer connections. */
+export interface InboundStream {
+  kind: "audio" | "video";
+  ssrc: number;
+  packetsReceived: number;
+  /** Video only; 0 for audio. */
+  framesDecoded: number;
 }
 
 /** Serve `target/web` on a free loopback port. */
@@ -100,6 +111,8 @@ async function launchBrowser(wavPath: string | undefined): Promise<Browser> {
       "--ignore-gpu-blocklist",
       "--use-fake-ui-for-media-stream",
       "--use-fake-device-for-media-stream",
+      // The build falls back to insertable streams where RTCRtpScriptTransform is missing.
+      "--enable-blink-features=RTCInsertableStreams",
       ...(wavPath ? [`--use-file-for-fake-audio-capture=${wavPath}`] : []),
       "--mute-audio",
     ],
@@ -122,6 +135,19 @@ export async function startWebApp(options: { wavPath?: string } = {}): Promise<W
       if (m.type() === "error") errors.push(m.text().slice(0, 300));
     });
     page.on("pageerror", (e) => errors.push(`uncaught: ${e.message.slice(0, 300)}`));
+    // The application's media is its own business; recording its connections is the only
+    // way to see from outside what it actually received.
+    await page.addInitScript(() => {
+      const store = window as unknown as { __pcs?: RTCPeerConnection[] };
+      store.__pcs = [];
+      const Native = window.RTCPeerConnection;
+      window.RTCPeerConnection = class extends Native {
+        constructor(config?: RTCConfiguration) {
+          super(config);
+          store.__pcs!.push(this);
+        }
+      } as typeof RTCPeerConnection;
+    });
 
     // Per run, and never printed: the token is the only lock on the page's account.
     const token = randomBytes(16).toString("hex");
@@ -163,9 +189,27 @@ export async function startWebApp(options: { wavPath?: string } = {}): Promise<W
       token,
       () => undefined,
     );
+    const inbound = () =>
+      page.evaluate(async () => {
+        const store = window as unknown as { __pcs?: RTCPeerConnection[] };
+        const out: InboundStream[] = [];
+        for (const pc of store.__pcs ?? []) {
+          (await pc.getStats()).forEach((r: Record<string, unknown>) => {
+            if (r["type"] !== "inbound-rtp") return;
+            out.push({
+              kind: r["kind"] === "video" ? "video" : "audio",
+              ssrc: Number(r["ssrc"] ?? 0),
+              packetsReceived: Number(r["packetsReceived"] ?? 0),
+              framesDecoded: Number(r["framesDecoded"] ?? 0),
+            });
+          });
+        }
+        return out;
+      });
     return {
       control,
       page,
+      inbound,
       errors,
       stop: async () => {
         await browser.close();
