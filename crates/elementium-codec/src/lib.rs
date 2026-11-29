@@ -5,10 +5,13 @@ pub mod hardware;
 pub mod opus_codec;
 pub mod pixel_convert;
 #[cfg(all(target_os = "linux", feature = "vaapi"))]
+#[allow(unsafe_code, reason = "VAAPI FFI; every block carries a SAFETY comment")]
 pub mod vaapi;
 #[cfg(all(target_os = "linux", feature = "vaapi"))]
+#[allow(unsafe_code, reason = "VAAPI FFI; every block carries a SAFETY comment")]
 pub mod vaapi_probe;
 pub mod video;
+#[allow(unsafe_code, reason = "libvpx FFI; every block carries a SAFETY comment")]
 pub mod vpx_codec;
 
 pub use capture_format::{CaptureFormat, ConversionCost, EncodeTarget};

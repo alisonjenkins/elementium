@@ -200,8 +200,8 @@ impl JpegDecoder {
         let handle = self.display.handle();
         let context = self.context.id().raw();
 
-        // SAFETY: the surface belongs to this decoder's pool and the context is live.
         check(
+            // SAFETY: the surface belongs to this decoder's pool and the context is live.
             unsafe { va::vaBeginPicture(handle, context, surface.raw()) },
             "vaBeginPicture",
         )?;
@@ -230,8 +230,8 @@ impl JpegDecoder {
         check(unsafe { va::vaEndPicture(handle, context) }, "vaEndPicture")?;
         // Waited for here rather than by the caller: the surface is handed on immediately,
         // and a consumer reading it before the decode lands sees the previous frame.
-        // SAFETY: the surface was just submitted.
         check(
+            // SAFETY: the surface was just submitted.
             unsafe { va::vaSyncSurface(handle, surface.raw()) },
             "vaSyncSurface",
         )
