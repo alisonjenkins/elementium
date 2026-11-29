@@ -203,7 +203,49 @@ and phase 1 doesn't depend on which one is picked:
   data.
 - **(c)** Use software decode only, and disable VAAPI decode while sandboxing is on.
 
-Recommendation: (c) for phase 1, then (a) behind a setting once it's measured.
+**Decided (Alison, 2026-11-29): (a)**, with clear feedback whenever the policy kills the
+child, so we know exactly what to add.
+
+#### Knowing why the VAAPI child died
+
+A driver update that needs a new ioctl or syscall must show up as a precise, actionable
+report, never as an unexplained crash:
+
+- **Trap, don't just kill.** Rules that a driver might newly need (`ioctl` on the render
+  fd, `openat`, `mmap` flags, and any syscall not on the list) return `SECCOMP_RET_TRAP`
+  instead of `KILL_PROCESS`. The child's `SIGSYS` handler reads `si_syscall`, `si_arch` and
+  the first argument (for `ioctl`, the request number) from `siginfo`. It writes one
+  fixed-size `PolicyViolation` message to the IPC socket with async-signal-safe `write`,
+  then `_exit`s. `KILL_PROCESS` stays the backstop if the handler itself can't run.
+- **Landlock denials** come back as `EACCES` to the driver. The child logs each denied path
+  it sees through libva's error and info callbacks (`vaSetErrorCallback`,
+  `vaSetInfoCallback`), which are forwarded to the parent as bounded log messages.
+- **The parent names it.** The parent turns the report into
+  `DecoderChildExited { cause: PolicyViolation { syscall, ioctl, layer } }`. A table in
+  safe Rust maps syscall numbers and DRM/i915/amdgpu/VA ioctl numbers to names (for
+  example `ioctl DRM_IOCTL_I915_GEM_CREATE_EXT (0xc018645b)`). The report also carries
+  the driver name and version (`vaQueryVendorString`), the libva version and the kernel
+  version.
+- **Where it shows up:**
+  - an `error` log line;
+  - a `decoder_child.policy_violation` span event and a counter tagged by syscall/ioctl,
+    over OTLP to the LGTM stack;
+  - the call diagnostics overlay, with a "Copy report" button that copies one line ready to
+    paste into an issue.
+  The report is still untrusted input: numbers only, bounded, never a free-form string
+  from the child.
+- **The call keeps going.** After a policy violation, the host restarts that track's
+  decoding with openh264 in the same sandboxed child (option (c)) for the rest of the call,
+  and requests a keyframe. That is still sandboxed, so it doesn't break the
+  no-in-process rule. It doesn't retry VAAPI until the next call, so a missing rule can't
+  cause a crash loop.
+- **A test proves it.** A test-only command makes the VAAPI child call an ioctl outside the
+  allowlist. The test checks that the parent reports the correct name and number, and that
+  the track continues on software decode.
+- **Finding the list in the first place:** a developer command
+  (`just vaapi-syscall-trace`) runs one decode session under `strace -f -e trace=ioctl,%file`
+  per driver (Mesa radeonsi, iHD), and turns the output into the allowlist so it can be
+  reviewed.
 
 ### Observability (constitution II)
 
@@ -236,11 +278,12 @@ Recommendation: (c) for phase 1, then (a) behind a setting once it's measured.
 
 ## Phases
 
-1. The `DecoderSandbox` and `DecoderTransport` traits, then Linux: software decoders (libvpx, openh264, libopus) in two sandboxed children; VAAPI
-   decode disabled while sandboxed. Confinement, equivalence, hostile-child and recovery
-   tests.
+1. The `DecoderSandbox` and `DecoderTransport` traits, then Linux: software decoders
+   (libvpx, openh264, libopus) in two sandboxed children. Confinement, equivalence,
+   hostile-child and recovery tests.
 2. Fuzz targets running in CI on a schedule (nightly, time-boxed).
-3. VAAPI in the sandbox, option (a), behind a setting, if the measurements justify it.
+3. VAAPI inside the video child, option (a), with the policy-violation reporting above and
+   automatic sandboxed software fallback. Until this phase lands, H.264 decodes in software.
 4. The other OSes, in this order (Alison, 2026-11-29): Windows, macOS, OpenBSD, FreeBSD.
    Each gets its own `DecoderSandbox` and `DecoderTransport`, and the same confinement,
    equivalence, hostile-child and recovery tests run in CI on that OS. An OS isn't released
@@ -257,7 +300,7 @@ Recommendation: (c) for phase 1, then (a) behind a setting once it's measured.
 
 ## Open questions for Alison
 
-1. VAAPI decode: (a), (b) or (c) above? The recommendation is (c) for phase 1.
+1. ~~VAAPI decode?~~ (a), with clear reporting of policy violations.
 2. Is it acceptable never to fall back to in-process decoding silently? After repeated
    crashes the person's tile shows an error instead.
 3. Should the sandbox be on by default from the first release, or opt-in for one release
