@@ -1623,9 +1623,9 @@ fn decode_and_show_subscriber_video(
         Some(Ok(frames)) => {
             for i420_frame in frames {
                 tally.0 = tally.0.saturating_add(1);
-                // Moved, not cloned: the router's slot is the frame's only reader. A copy
-                // kept beside it was a full RGBA frame per decoded frame that nothing read.
-                video_router.route(mid, elementium_codec::i420_to_rgba(&i420_frame));
+                // Moved as I420: the tile converts it to RGB on the GPU, so no CPU colour
+                // conversion and no copy sits between the decoder and the screen.
+                video_router.route(mid, i420_frame);
             }
         }
         // No decoder for this codec, or a packet this decoder could not use. Both are

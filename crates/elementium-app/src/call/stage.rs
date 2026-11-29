@@ -8,11 +8,11 @@
 //! A person with no camera in the call still gets a cell: [`StageSlots`] lists the video tiles
 //! first, then one avatar per such person, and the UI draws the avatars in their cells.
 
-use bevy::math::Affine2;
 use bevy::prelude::*;
 use elementium_platform::call_media::{ParticipantId, TrackId, TrackKind};
 
 use super::members::CallMembers;
+use super::picture::{PictureLayout, TileMaterial, TilePicture};
 use super::tiles::{TileRoster, TileTrack, VideoTile};
 use crate::ui::fit::PlacedChat;
 use crate::ui::layout;
@@ -269,12 +269,6 @@ pub fn cell_in_pixels(cell: Rect, world: Vec2, pixels: UVec2) -> Rect {
     Rect::from_corners(flip(cell.min), flip(cell.max))
 }
 
-/// The material transform that flips a texture left to right.
-const MIRROR: Affine2 = Affine2 {
-    matrix2: bevy::math::Mat2::from_cols(Vec2::new(-1.0, 0.0), Vec2::new(0.0, 1.0)),
-    translation: Vec2::new(1.0, 0.0),
-};
-
 /// Whether a tile is drawn flipped left to right: only this user's own camera.
 #[must_use]
 pub fn mirrored(kind: TrackKind, participant: Option<&ParticipantId>) -> bool {
@@ -287,7 +281,7 @@ pub fn mirrored(kind: TrackKind, participant: Option<&ParticipantId>) -> bool {
 fn add_quads(
     tiles: Query<(Entity, &VideoTile), Without<Mesh3d>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<TileMaterial>>,
     mut unit: Local<Option<Handle<Mesh>>>,
     mut commands: Commands,
 ) {
@@ -295,15 +289,15 @@ fn add_quads(
         let mesh = unit
             .get_or_insert_with(|| meshes.add(Rectangle::new(1.0, 1.0)))
             .clone();
-        let material = materials.add(StandardMaterial {
-            base_color_texture: Some(tile.image.clone()),
-            unlit: true,
-            uv_transform: if mirrored(tile.kind, tile.participant.as_ref()) {
-                MIRROR
-            } else {
-                Affine2::IDENTITY
+        let material = materials.add(TileMaterial {
+            base: StandardMaterial {
+                unlit: true,
+                ..default()
             },
-            ..default()
+            extension: TilePicture {
+                layout: shown_layout(tile),
+                pixels: tile.image.clone(),
+            },
         });
         commands.entity(entity).insert((
             Mesh3d(mesh),
@@ -313,6 +307,12 @@ fn add_quads(
             ShownSize::default(),
         ));
     }
+}
+
+/// The layout a tile's material draws with: the picture's, mirrored for the local camera.
+fn shown_layout(tile: &VideoTile) -> PictureLayout {
+    tile.layout
+        .mirrored(mirrored(tile.kind, tile.participant.as_ref()))
 }
 
 /// Puts each tile's quad in its cell, at the shape of its picture.
@@ -325,7 +325,6 @@ fn add_quads(
 fn lay_out(
     slots: Res<StageSlots>,
     focus: Res<StageFocus>,
-    images: Res<Assets<Image>>,
     placed: Option<Res<PlacedChat>>,
     mut tiles: Query<(&VideoTile, &mut Transform), With<Mesh3d>>,
 ) {
@@ -340,12 +339,7 @@ fn lay_out(
         else {
             continue;
         };
-        let aspect = images
-            .get(&tile.image)
-            .map(Image::size_f32)
-            .filter(|size| size.x > 0.0 && size.y > 0.0)
-            .map_or(1.0, |size| size.x / size.y);
-        let size = fit(aspect, cell.size()) * chat.scale;
+        let size = fit(tile.aspect(), cell.size()) * chat.scale;
         let wanted = Transform {
             translation: centre + (cell.center() * chat.scale).extend(0.0),
             scale: size.extend(1.0),
@@ -357,46 +351,50 @@ fn lay_out(
     }
 }
 
-/// The picture size a tile's material was last refreshed for, and whether it owes one more
-/// refresh.
+/// The picture layout and texture size a tile's material was last refreshed for, and
+/// whether it owes one more refresh.
 #[derive(Component, Debug, Default)]
 struct ShownSize {
-    size: UVec2,
+    layout: PictureLayout,
+    texture: UVec2,
     again: bool,
 }
 
-/// Marks a tile's material changed when its picture changes size.
+/// Updates a tile's material when its picture changes shape.
 ///
 /// A resized image gets a new GPU texture, but a material's bind group keeps the texture it was
 /// built with until the material itself changes, so the quad would stay on the black
 /// placeholder. The render world may prepare the material before the image in the same frame,
-/// so the material is touched again the frame after.
+/// so the material is touched again the frame after. A new layout (size, strides, RGBA or
+/// I420) is written into the material at the same time, so the shader reads the new picture
+/// the way it is laid out.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 fn refresh_resized(
     mut next: Option<ResMut<crate::redraw::NextFrame>>,
     images: Res<Assets<Image>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut tiles: Query<(
-        &VideoTile,
-        &MeshMaterial3d<StandardMaterial>,
-        &mut ShownSize,
-    )>,
+    mut materials: ResMut<Assets<TileMaterial>>,
+    mut tiles: Query<(&VideoTile, &MeshMaterial3d<TileMaterial>, &mut ShownSize)>,
 ) {
     for (tile, material, mut shown) in &mut tiles {
-        let size = images.get(&tile.image).map_or(UVec2::ZERO, Image::size);
-        let resized = shown.size != size;
-        if resized || shown.again {
+        let texture = images.get(&tile.image).map_or(UVec2::ZERO, Image::size);
+        let layout = shown_layout(tile);
+        let changed = shown.texture != texture || shown.layout != layout;
+        if changed || shown.again {
             // Only a mutable borrow of the asset counts as a change.
-            if let Some(touched) = materials.get_mut(&material.0) {
+            if let Some(mut touched) = materials.get_mut(&material.0) {
+                if touched.extension.layout != layout {
+                    touched.extension.layout = layout;
+                }
                 touched.into_inner();
             }
         }
-        if resized {
-            shown.size = size;
+        if changed {
+            shown.texture = texture;
+            shown.layout = layout;
         }
-        shown.again = resized;
-        if resized && let Some(next) = next.as_mut() {
+        shown.again = changed;
+        if changed && let Some(next) = next.as_mut() {
             // The material is touched again next frame, so there must be one.
             next.asap();
         }
@@ -418,12 +416,13 @@ fn drop_stale_focus(slots: Res<StageSlots>, mut focus: ResMut<StageFocus>) {
     }
 }
 
-/// Shows the tiles in the scene. Needs `Assets<Mesh>` and `Assets<StandardMaterial>`.
+/// Shows the tiles in the scene. Needs `Assets<Mesh>`; registers the tile material.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct StagePlugin;
 
 impl Plugin for StagePlugin {
     fn build(&self, app: &mut App) {
+        super::picture::add_material(app);
         app.init_resource::<CallMembers>()
             .init_resource::<StageSlots>()
             .init_resource::<StageFocus>()
