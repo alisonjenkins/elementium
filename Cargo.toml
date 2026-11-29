@@ -81,7 +81,7 @@ str0m = "0.26"
 
 # Audio
 cpal = "0.15"
-opus = "0.3"
+opus = "0.4"
 
 # Video
 vpx-encode = "0.6"
