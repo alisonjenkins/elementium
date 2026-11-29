@@ -128,6 +128,11 @@ smoke:
 lint:
     cargo clippy --workspace --all-targets --features elementium-app/fake -- -D warnings
 
+# The keyring tests that talk to a real Secret Service, in a throwaway D-Bus session with a fresh,
+# unlocked gnome-keyring, so your own keyring is never touched. Needs gnome-keyring and dbus.
+keyring-live:
+    dbus-run-session -- sh -c 'export HOME="$(mktemp -d)"; printf "test" | gnome-keyring-daemon --unlock --components=secrets >/dev/null && cargo test -p elementium-keyring --test secret_service_live -- --ignored'
+
 # Clippy on elementium-app for wasm32, without the `dev` feature (not a default); any warning fails
 # future_not_send and arc_with_non_send_sync are allowed here, not in the source: matrix-sdk's types
 # are !Send on wasm32 where everything runs on the one browser thread, and the platform cfg rule
