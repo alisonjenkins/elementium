@@ -99,8 +99,10 @@ fn start_camera_thread(
                 || capturer.try_recv(),
                 || capturer.failed(),
                 |frame| {
-                    if let Some(rgba) = frame.to_rgba() {
-                        (*sink)(rgba);
+                    // I420, not RGBA: MJPEG decodes straight to planes, raw formats are
+                    // converted once, and the encoder and the self-view both take I420.
+                    if let Some(planar) = frame.into_planar() {
+                        (*sink)(planar.into());
                     }
                 },
             );

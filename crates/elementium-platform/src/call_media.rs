@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use elementium_types::{PlaintextMedia, VideoPicture};
 
-use crate::codec::CodecImpl;
+use crate::codec::{CodecImpl, VideoCodec};
 use crate::share_audio::AudioScope;
 use crate::{BoxError, BoxFuture, MaybeSend, MaybeSync};
 
@@ -306,6 +306,14 @@ pub trait MediaWriter: MaybeSend + MaybeSync {
     ///
     /// Transports with nothing to announce keep the default, which does nothing.
     fn announce_video_size(&self, _track: TrackKind, _width: u32, _height: u32) {}
+
+    /// The codec `track` was published with, which every frame written to it must be in.
+    /// The encoder asks before it starts, so it can only produce what the far end expects.
+    ///
+    /// Transports that publish only VP8 keep the default.
+    fn video_codec(&self, _track: TrackKind) -> VideoCodec {
+        VideoCodec::Vp8
+    }
 }
 
 /// Keyframe asks from receivers (RTCP PLI/FIR), one latch per published video track.

@@ -358,7 +358,7 @@ impl elementium_platform::ScreenCaptureBackend for WaylandScreenBackend {
                         }
                         if let Some(frame) = capture.try_recv().and_then(CapturedFrame::into_planar)
                         {
-                            sink(elementium_codec::i420_to_rgba(&frame));
+                            sink(frame.into());
                         } else {
                             std::thread::sleep(std::time::Duration::from_millis(2));
                         }

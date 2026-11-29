@@ -255,6 +255,9 @@ pub struct LiveKitRoom {
     /// the payload is plaintext -- they hand ciphertext straight to Opus or VP8 and get
     /// noise or nothing, with no error anywhere to say why.
     track_encryption: encryption::Type,
+    /// The video codecs the SFU lets us publish, from its join response. Empty when it did
+    /// not say, which means any.
+    publish_codecs: Vec<elementium_codec::VideoCodec>,
 }
 
 /// What the publisher has announced, and whether an offer is outstanding.
@@ -631,6 +634,7 @@ impl LiveKitRoom {
             shutdown: false,
             correlation_id,
             track_encryption,
+            publish_codecs: server_codecs,
         };
 
         // Spawn signal processing loop, instrumented with the ambient session
@@ -696,6 +700,12 @@ impl LiveKitRoom {
         height: u32,
     ) -> Result<(), crate::error::WebRtcError> {
         self.publish_track_inner(key, Some((codec, width, height)))
+    }
+
+    /// The video codecs the SFU lets us publish. Empty when it did not say, which means any.
+    #[must_use]
+    pub fn publish_codecs(&self) -> &[elementium_codec::VideoCodec] {
+        &self.publish_codecs
     }
 
     /// Publish a track by kind, without declaring a codec.

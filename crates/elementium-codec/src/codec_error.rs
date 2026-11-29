@@ -29,7 +29,7 @@ use crate::vaapi::Status;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
     Vp8,
-    /// The openh264-backed decoder. There is no software H.264 *encoder* in this crate.
+    /// The openh264-backed decoder, and the software encoder H.264 falls back to.
     H264Software,
     /// The VAAPI-backed encoder and decoder.
     H264Vaapi,
