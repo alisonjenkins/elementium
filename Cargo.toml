@@ -88,7 +88,7 @@ uuid = { version = "1", features = ["v4"] }
 str0m = "0.26"
 
 # Audio
-cpal = "0.15"
+cpal = "0.18"
 opus = "0.4"
 
 # Video
@@ -113,12 +113,12 @@ nokhwa = { version = "0.10", default-features = false, features = ["input-native
 xcap = "0.4"
 
 # LiveKit signaling
-livekit-protocol = "0.7"
+livekit-protocol = "0.9"
 # rustls, not native-tls: native-tls is OpenSSL on Linux, a C TLS stack parsing bytes off the
 # network. Native roots keep trusting the same system CA store native-tls did.
-tokio-tungstenite = { version = "0.24", features = ["rustls-tls-native-roots"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 futures-util = "0.3"
-prost = "0.12"
+prost = "0.14"
 url = "2"
 
 # LiveKit access token minting (test-only, for the local-server integration test)
