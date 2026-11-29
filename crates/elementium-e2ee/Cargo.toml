@@ -11,7 +11,7 @@ elementium-types = { workspace = true }
 # backend, and nothing here draws randomness (IVs are counters).
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
 hkdf = "0.12"
-sha2 = "0.10"
+sha2 = "0.11"
 zeroize = "1"
 web-time = "1"
 serde = { workspace = true }

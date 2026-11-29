@@ -18,7 +18,7 @@ livekit-protocol = { workspace = true }
 prost = { workspace = true }
 regex = "1"
 serde = { workspace = true }
-sha2 = "0.10"
+sha2 = "0.11"
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
