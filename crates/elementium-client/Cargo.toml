@@ -34,9 +34,9 @@ elementium-matrixrtc = { workspace = true }
 reqwest = { version = "=0.13.5", default-features = false }
 # `automatic-room-key-forwarding` is a default feature: without it a missing room key is never
 # requested from the user's other devices, and never shared with them (tests/missing_keys.rs).
-matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "qrcode", "sqlite", "bundled-sqlite", "rustls-aws-lc-rs", "experimental-send-custom-to-device"] }
-matrix-sdk-ui = { version = "=0.19.1", default-features = false, features = ["rustls-aws-lc-rs"] }
-matrix-sdk-base = { version = "=0.19.1", default-features = false, features = ["e2e-encryption"] }
+matrix-sdk = { version = "=0.20.0", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "qrcode", "sqlite", "bundled-sqlite", "rustls-aws-lc-rs", "experimental-send-custom-to-device"] }
+matrix-sdk-ui = { version = "=0.20.0", default-features = false, features = ["rustls-aws-lc-rs"] }
+matrix-sdk-base = { version = "=0.20.0", default-features = false, features = ["e2e-encryption"] }
 # Native adds the runtime pieces the loopback listener and bounded logout need.
 tokio = { workspace = true }
 
@@ -44,9 +44,9 @@ tokio = { workspace = true }
 getrandom = { version = "0.2", features = ["js"] }
 # `automatic-room-key-forwarding` is a default feature: without it a missing room key is never
 # requested from the user's other devices, and never shared with them (tests/missing_keys.rs).
-matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "qrcode", "indexeddb", "js"] }
-matrix-sdk-ui = { version = "=0.19.1", default-features = false, features = ["js"] }
-matrix-sdk-base = { version = "=0.19.1", default-features = false, features = ["e2e-encryption"] }
+matrix-sdk = { version = "=0.20.0", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "qrcode", "indexeddb", "js"] }
+matrix-sdk-ui = { version = "=0.20.0", default-features = false, features = ["js"] }
+matrix-sdk-base = { version = "=0.20.0", default-features = false, features = ["e2e-encryption"] }
 
 [dev-dependencies]
 elementium-observability-test = { workspace = true }
@@ -57,8 +57,8 @@ wiremock = "=0.6.5"
 
 # The SDK's own mock homeserver and OAuth server (wiremock). Native only: the tests do not run in a browser.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "qrcode", "sqlite", "bundled-sqlite", "rustls-aws-lc-rs", "testing"] }
-matrix-sdk-test = "=0.19.1"
+matrix-sdk = { version = "=0.20.0", default-features = false, features = ["e2e-encryption", "qrcode", "sqlite", "bundled-sqlite", "rustls-aws-lc-rs", "testing"] }
+matrix-sdk-test = "=0.20.0"
 
 [lints]
 workspace = true
