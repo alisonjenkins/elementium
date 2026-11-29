@@ -348,6 +348,22 @@ mod tests {
     }
 
     #[test]
+    fn default_cost_is_owasp_second_argon2id_profile() {
+        assert_eq!(KdfParams::DEFAULT, KdfParams::new(19 * 1024, 2, 1).unwrap());
+        assert_eq!(KdfParams::DEFAULT.memory_kib, 19_456);
+    }
+
+    #[test]
+    fn verifier_that_opens_to_other_bytes_does_not_unlock() {
+        let (mut header, key) = VaultHeader::create(b"p", cheap()).unwrap();
+        header.verifier = key
+            .seal_with_aad(VERIFIER_AAD, b"not the verifier")
+            .unwrap();
+        let err = header.unlock(b"p").unwrap_err();
+        assert!(matches!(err, UnlockFailure::WrongPassphrase), "{err:?}");
+    }
+
+    #[test]
     fn wrong_passphrase_is_reported_as_wrong_passphrase() {
         let (header, _) = VaultHeader::create(b"correct horse", cheap()).unwrap();
         let err = header.unlock(b"battery staple").unwrap_err();
