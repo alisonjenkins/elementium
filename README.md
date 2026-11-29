@@ -6,6 +6,10 @@ sharing (video and audio) over a LiveKit SFU.
 It runs as a desktop app. A browser build is in progress (`just web-build`), and XR
 headsets are the target after that.
 
+The browser build of `main` is hosted at <https://alisonjenkins.github.io/photon/>
+(`.github/workflows/web-pages.yml`). It needs WebGPU, so use a current Chrome or Edge;
+calls also need WebRTC encoded transforms.
+
 ## Running it
 
 ```sh

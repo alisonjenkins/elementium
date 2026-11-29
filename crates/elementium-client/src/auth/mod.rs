@@ -171,6 +171,22 @@ impl SetAside {
     }
 }
 
+/// Browser build: the store is a set of `IndexedDB` databases, not a directory, so there is
+/// nothing to move aside and a fresh sign-in starts from an empty store.
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct SetAside;
+
+#[cfg(target_arch = "wasm32")]
+impl SetAside {
+    #[allow(clippy::unnecessary_wraps, reason = "same signature as the native build")]
+    pub(crate) const fn existing(_store: &crate::StoreLocation) -> Option<Self> {
+        None
+    }
+
+    #[allow(clippy::unused_self, reason = "same signature as the native build")]
+    pub(crate) const fn put_back(self) {}
+}
+
 /// `<store>.replaced-<unix seconds>`, with a counter on the end if that is taken.
 #[cfg(not(target_arch = "wasm32"))]
 fn aside_path(store: &crate::StoreLocation) -> std::path::PathBuf {
