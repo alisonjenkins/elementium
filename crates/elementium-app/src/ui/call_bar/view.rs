@@ -8,8 +8,8 @@ use bevy::ui::{ComputedNode, UiGlobalTransform, UiTargetCamera};
 use bevy::window::PrimaryWindow;
 
 use super::{
-    ButtonTone, CallBarAction, CallBarClick, CallIcon, CallBarHitAreas, CallBarNotice, CallBarTarget, join_hint,
-    view_model,
+    ButtonTone, CallBarAction, CallBarClick, CallBarHitAreas, CallBarNotice, CallBarTarget,
+    CallIcon, join_hint, view_model,
 };
 use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
@@ -77,16 +77,46 @@ impl CallIcons {
 /// The icons are Lucide's (ISC licence, see `assets/icons/LICENSE-lucide`), drawn white at
 /// 48 px so they can be tinted and stay sharp at twice their size.
 const ICON_PNGS: [(CallIcon, &[u8]); 10] = [
-    (CallIcon::Mic, include_bytes!("../../../assets/icons/mic.png")),
-    (CallIcon::MicOff, include_bytes!("../../../assets/icons/mic-off.png")),
-    (CallIcon::Video, include_bytes!("../../../assets/icons/video.png")),
-    (CallIcon::VideoOff, include_bytes!("../../../assets/icons/video-off.png")),
-    (CallIcon::ScreenShare, include_bytes!("../../../assets/icons/screen-share.png")),
-    (CallIcon::StopShare, include_bytes!("../../../assets/icons/screen-share-off.png")),
-    (CallIcon::Volume, include_bytes!("../../../assets/icons/volume-2.png")),
-    (CallIcon::VolumeOff, include_bytes!("../../../assets/icons/volume-x.png")),
-    (CallIcon::FollowTab, include_bytes!("../../../assets/icons/scan-eye.png")),
-    (CallIcon::Leave, include_bytes!("../../../assets/icons/phone-off.png")),
+    (
+        CallIcon::Mic,
+        include_bytes!("../../../assets/icons/mic.png"),
+    ),
+    (
+        CallIcon::MicOff,
+        include_bytes!("../../../assets/icons/mic-off.png"),
+    ),
+    (
+        CallIcon::Video,
+        include_bytes!("../../../assets/icons/video.png"),
+    ),
+    (
+        CallIcon::VideoOff,
+        include_bytes!("../../../assets/icons/video-off.png"),
+    ),
+    (
+        CallIcon::ScreenShare,
+        include_bytes!("../../../assets/icons/screen-share.png"),
+    ),
+    (
+        CallIcon::StopShare,
+        include_bytes!("../../../assets/icons/screen-share-off.png"),
+    ),
+    (
+        CallIcon::Volume,
+        include_bytes!("../../../assets/icons/volume-2.png"),
+    ),
+    (
+        CallIcon::VolumeOff,
+        include_bytes!("../../../assets/icons/volume-x.png"),
+    ),
+    (
+        CallIcon::FollowTab,
+        include_bytes!("../../../assets/icons/scan-eye.png"),
+    ),
+    (
+        CallIcon::Leave,
+        include_bytes!("../../../assets/icons/phone-off.png"),
+    ),
 ];
 
 fn decode_icons(images: &mut Assets<Image>) -> CallIcons {

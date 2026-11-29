@@ -32,8 +32,6 @@
 //! because this binary is a harness proving the path works at all, not a device picker --
 //! that UI is what feeds the real `list_audio_sources()` call.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use elementium_types::{CorrelationId, MediaTrackKey};
@@ -326,12 +324,9 @@ async fn main() {
         EncryptionPolicy::Encrypted,
     );
 
-    let video_frames: elementium_webrtc::engine::VideoFrameBuffer =
-        Arc::new(Mutex::new(HashMap::new()));
     let (mut room_conn, _events) = LiveKitRoom::connect(
         &sfu,
         &mint_token(&identity, &room),
-        video_frames,
         CorrelationId::new(),
         policy,
     )

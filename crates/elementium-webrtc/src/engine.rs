@@ -1031,7 +1031,6 @@ impl platform::CallMediaBackend for LiveKitCallMedia {
             let attempt = LiveKitRoom::connect(
                 &sfu.url,
                 &sfu.token,
-                VideoFrameBuffer::default(),
                 elementium_types::CorrelationId::new(),
                 EncryptionPolicy::Encrypted(ctx.clone()),
             );
@@ -1993,7 +1992,7 @@ mod livekit_session_tests {
             .expect("a valid response");
         WebRtcError::Signaling(SignalingError {
             operation: SignalingOperation::Connect,
-            source: SignalError::Handshake(Box::new(WsError::Http(resp))),
+            source: SignalError::Handshake(Box::new(WsError::Http(Box::new(resp)))),
         })
     }
 

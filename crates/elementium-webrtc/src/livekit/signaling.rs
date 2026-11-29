@@ -317,7 +317,7 @@ async fn ws_writer_loop(mut rx: mpsc::UnboundedReceiver<SignalRequest>, mut ws_w
             tracing::error!(reason = %e, "encoding SignalRequest failed");
             continue;
         }
-        if let Err(e) = ws_write.send(WsMessage::Binary(buf)).await {
+        if let Err(e) = ws_write.send(WsMessage::Binary(buf.into())).await {
             tracing::error!(reason = %e, "websocket send failed");
             break;
         }
@@ -571,6 +571,9 @@ mod tests {
                 .is_some_and(|inner| inner.downcast_ref::<rustls::Error>().is_some()),
             _ => false,
         };
-        assert!(from_rustls, "the TLS handshake must fail inside rustls, got {source:?}");
+        assert!(
+            from_rustls,
+            "the TLS handshake must fail inside rustls, got {source:?}"
+        );
     }
 }

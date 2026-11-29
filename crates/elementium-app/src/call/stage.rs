@@ -424,7 +424,13 @@ impl Plugin for StagePlugin {
             .init_resource::<StageFocus>()
             .add_systems(
                 Update,
-                (update_slots, drop_stale_focus, add_quads, lay_out, refresh_resized)
+                (
+                    update_slots,
+                    drop_stale_focus,
+                    add_quads,
+                    lay_out,
+                    refresh_resized,
+                )
                     .chain()
                     .after(super::tiles::upload_frames),
             );
@@ -464,7 +470,10 @@ mod tests {
         let (main, strip) = (shown[1], [shown[0], shown[2]]);
         assert!(main.height() > 0.7 * AREA.y, "{main:?}");
         for small in strip {
-            assert!(small.max.y <= main.min.y + 1e-5, "below the focus: {small:?}");
+            assert!(
+                small.max.y <= main.min.y + 1e-5,
+                "below the focus: {small:?}"
+            );
             assert!(small.height() < 0.3 * AREA.y);
             assert!(small.min.y >= -AREA.y / 2.0 - 1e-5);
         }
@@ -508,7 +517,10 @@ mod tests {
         assert_eq!(two[1].center(), Vec2::new(0.5, 0.0));
         let four = cells(4, AREA);
         assert!(four[0].center().x < 0.0 && four[0].center().y > 0.0);
-        assert!(four[3].center().abs_diff_eq(-four[0].center(), 1e-5), "{four:?}");
+        assert!(
+            four[3].center().abs_diff_eq(-four[0].center(), 1e-5),
+            "{four:?}"
+        );
         assert!((four[0].center().y - 0.25).abs() < 1e-5);
     }
 
@@ -519,7 +531,10 @@ mod tests {
         let four = cells(4, Vec2::new(1.0, 1.0));
         let gap = four[0].min.y - four[2].max.y;
         assert!(gap.abs() < 1e-5, "rows touch: {four:?}");
-        assert!((four[0].max.y + four[2].min.y).abs() < 1e-5, "centred: {four:?}");
+        assert!(
+            (four[0].max.y + four[2].min.y).abs() < 1e-5,
+            "centred: {four:?}"
+        );
         assert!(four[0].height() < 0.5 - 0.1);
     }
 
@@ -529,7 +544,10 @@ mod tests {
         assert_eq!(three.len(), 3);
         assert!(three[0].center().x < 0.0);
         assert!((three[1].center().x + three[0].center().x).abs() < 1e-5);
-        assert!(three[2].center().abs_diff_eq(Vec2::new(0.0, -0.25), 1e-5), "{three:?}");
+        assert!(
+            three[2].center().abs_diff_eq(Vec2::new(0.0, -0.25), 1e-5),
+            "{three:?}"
+        );
     }
 
     #[test]
@@ -538,10 +556,16 @@ mod tests {
         // one column than in a two by two grid.
         let tall = Vec2::new(1.0, 1.4);
         let three = cells(3, tall);
-        assert!(three.iter().all(|cell| cell.center().x.abs() < 1e-5), "{three:?}");
+        assert!(
+            three.iter().all(|cell| cell.center().x.abs() < 1e-5),
+            "{three:?}"
+        );
         // A very wide one puts them in a row.
         let row = cells(3, Vec2::new(3.0, 0.5));
-        assert!(row.iter().all(|cell| cell.center().y.abs() < 1e-5), "{row:?}");
+        assert!(
+            row.iter().all(|cell| cell.center().y.abs() < 1e-5),
+            "{row:?}"
+        );
         // Close to square, the squarer grid stays.
         let near_square = cells(3, Vec2::new(1.0, 0.92));
         assert!((near_square[0].center().y - near_square[1].center().y).abs() < 1e-5);

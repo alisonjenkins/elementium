@@ -19,8 +19,6 @@
 //! `--key-hex` only decides whether this client announces itself as encrypted; the dump
 //! happens before any decryption, which is the point -- it is the depacketiser's view.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use elementium_types::CorrelationId;
@@ -130,12 +128,9 @@ async fn main() {
         EncryptionPolicy::Encrypted,
     );
 
-    let video_frames: elementium_webrtc::engine::VideoFrameBuffer =
-        Arc::new(Mutex::new(HashMap::new()));
     let (mut room_conn, _events) = LiveKitRoom::connect(
         &sfu,
         &mint_token(&identity, &room),
-        video_frames,
         CorrelationId::new(),
         policy,
     )
