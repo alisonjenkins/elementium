@@ -1,12 +1,14 @@
 //! The view: draws the stage card on a texture-backed quad, a glass island the call's tiles are
 //! drawn over, with the call's controls in a pill at its foot. Needs the render plugins.
 
+use bevy::asset::RenderAssetUsages;
+use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
 use bevy::prelude::*;
 use bevy::ui::{ComputedNode, UiGlobalTransform, UiTargetCamera};
 use bevy::window::PrimaryWindow;
 
 use super::{
-    CallBarAction, CallBarClick, CallBarHitAreas, CallBarNotice, CallBarTarget, join_hint,
+    ButtonTone, CallBarAction, CallBarClick, CallIcon, CallBarHitAreas, CallBarNotice, CallBarTarget, join_hint,
     view_model,
 };
 use crate::call::CallStatus;
@@ -23,21 +25,26 @@ use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, PanelSurface, ensure_scene_camera, panel_pixel,
     spawn_panel_with,
 };
-use crate::ui::style::{MUTED_TEXT, SECONDARY_BUTTON, card, rounded};
+use crate::ui::style::{ACCENT, card};
 
 const PANEL: PanelSpec = layout::CALL_BAR;
 
-const BUTTON_FONT: f32 = 14.0;
-const SHORTCUT_FONT: f32 = 10.5;
 const LINE_FONT: f32 = 12.0;
+const HINT_FONT: f32 = 13.5;
 /// The pill's ends are round.
-const BAR_RADIUS: f32 = 26.0;
-const BUTTON_RADIUS: f32 = 16.0;
+const BAR_RADIUS: f32 = 30.0;
 /// The pill's distance from the card's foot.
 const BAR_FOOT: f32 = 12.0;
-const OFF: Color = SECONDARY_BUTTON;
-/// A lit control: a green frost, so on and off read apart at a glance.
-const ON: Color = Color::srgba(0.2, 0.78, 0.55, 0.38);
+/// A round button's diameter, and the icon in it.
+const BUTTON_SIZE: f32 = 44.0;
+const ICON_SIZE: f32 = 22.0;
+/// Leave is wider, so it is not hit by mistake for its neighbour and reads as the way out.
+const LEAVE_WIDTH: f32 = 64.0;
+const PLAIN: Color = Color::srgba(1.0, 1.0, 1.0, 0.10);
+/// A microphone or camera that is off: a light button with a dark icon, as other call apps
+/// show it.
+const OFF: Color = Color::srgba(0.93, 0.94, 0.97, 0.92);
+const OFF_ICON: Color = Color::srgb(0.08, 0.09, 0.13);
 const LEAVE: Color = Color::srgb(0.86, 0.26, 0.32);
 const SHARE_LINE: Color = Color::srgb(0.6, 0.72, 1.0);
 const JOIN_LINE: Color = Color::srgb(0.7, 0.9, 0.75);
@@ -49,13 +56,69 @@ struct CallBarQuad;
 #[derive(Component)]
 struct BarButton(CallBarAction);
 
-/// The button's state, such as "Mic on".
+/// The icon in a button.
 #[derive(Component)]
-struct LabelText;
+struct ButtonIcon;
 
-/// The button's shortcut, quieter than its label.
-#[derive(Component)]
-struct ShortcutText;
+/// Every button picture, decoded once.
+#[derive(Resource)]
+struct CallIcons(Vec<(CallIcon, Handle<Image>)>);
+
+impl CallIcons {
+    fn get(&self, icon: CallIcon) -> Handle<Image> {
+        self.0
+            .iter()
+            .find(|(each, _)| *each == icon)
+            .map(|(_, handle)| handle.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// The icons are Lucide's (ISC licence, see `assets/icons/LICENSE-lucide`), drawn white at
+/// 48 px so they can be tinted and stay sharp at twice their size.
+const ICON_PNGS: [(CallIcon, &[u8]); 10] = [
+    (CallIcon::Mic, include_bytes!("../../../assets/icons/mic.png")),
+    (CallIcon::MicOff, include_bytes!("../../../assets/icons/mic-off.png")),
+    (CallIcon::Video, include_bytes!("../../../assets/icons/video.png")),
+    (CallIcon::VideoOff, include_bytes!("../../../assets/icons/video-off.png")),
+    (CallIcon::ScreenShare, include_bytes!("../../../assets/icons/screen-share.png")),
+    (CallIcon::StopShare, include_bytes!("../../../assets/icons/screen-share-off.png")),
+    (CallIcon::Volume, include_bytes!("../../../assets/icons/volume-2.png")),
+    (CallIcon::VolumeOff, include_bytes!("../../../assets/icons/volume-x.png")),
+    (CallIcon::FollowTab, include_bytes!("../../../assets/icons/scan-eye.png")),
+    (CallIcon::Leave, include_bytes!("../../../assets/icons/phone-off.png")),
+];
+
+fn decode_icons(images: &mut Assets<Image>) -> CallIcons {
+    CallIcons(
+        ICON_PNGS
+            .iter()
+            .filter_map(|(icon, png)| {
+                let image = Image::from_buffer(
+                    png,
+                    ImageType::Extension("png"),
+                    CompressedImageFormats::NONE,
+                    true,
+                    ImageSampler::linear(),
+                    RenderAssetUsages::RENDER_WORLD,
+                )
+                .inspect_err(|error| tracing::warn!(?icon, %error, "call icon did not decode"))
+                .ok()?;
+                Some((*icon, images.add(image)))
+            })
+            .collect(),
+    )
+}
+
+/// A button's fill and its icon's tint.
+const fn colours(tone: ButtonTone) -> (Color, Color) {
+    match tone {
+        ButtonTone::Plain => (PLAIN, Color::WHITE),
+        ButtonTone::Off => (OFF, OFF_ICON),
+        ButtonTone::Lit => (ACCENT, Color::WHITE),
+        ButtonTone::Danger => (LEAVE, Color::WHITE),
+    }
+}
 
 #[derive(Component)]
 struct IndicatorText;
@@ -159,35 +222,41 @@ fn spawn_view(
             ChildOf(root),
         ))
         .id();
+    let icons = decode_icons(&mut images);
     for action in CallBarAction::ALL {
+        let width = if action == CallBarAction::Leave {
+            LEAVE_WIDTH
+        } else {
+            BUTTON_SIZE
+        };
         let mut button = commands.spawn((
-            rounded(
-                Node {
-                    padding: UiRect::axes(px(12), px(6)),
-                    column_gap: px(6),
-                    align_items: AlignItems::Baseline,
-                    display: Display::None,
-                    ..default()
-                },
-                BUTTON_RADIUS,
-            ),
-            BackgroundColor(OFF),
+            Node {
+                width: px(width),
+                height: px(BUTTON_SIZE),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                border_radius: BorderRadius::all(px(BUTTON_SIZE / 2.0)),
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(PLAIN),
             BarButton(action),
             ChildOf(buttons),
-            children![
-                (Text::new(""), font(BUTTON_FONT), LabelText),
-                (
-                    Text::new(action.shortcut()),
-                    font(SHORTCUT_FONT),
-                    TextColor(MUTED_TEXT),
-                    ShortcutText
-                ),
-            ],
+            children![(
+                ImageNode::new(icons.get(CallIcon::Mic)),
+                Node {
+                    width: px(ICON_SIZE),
+                    height: px(ICON_SIZE),
+                    ..default()
+                },
+                ButtonIcon,
+            )],
         ));
         if action == CallBarAction::FollowTab {
             button.insert(ring(FocusStop::FollowTab));
         }
     }
+    commands.insert_resource(icons);
     spawn_lines(&mut commands, root);
 }
 
@@ -205,7 +274,7 @@ fn spawn_lines(commands: &mut Commands, root: Entity) {
         children![
             (
                 Text::new(""),
-                font(BUTTON_FONT),
+                font(HINT_FONT),
                 TextColor(JOIN_LINE),
                 JoinHintText
             ),
@@ -230,8 +299,9 @@ fn spawn_lines(commands: &mut Commands, root: Entity) {
 fn show_buttons(
     call: Res<CallStatus>,
     controls: Res<ControlsStatus>,
+    icons: Res<CallIcons>,
     mut buttons: Query<(&BarButton, &mut Node, &mut BackgroundColor, &Children)>,
-    mut labels: Query<&mut Text, With<LabelText>>,
+    mut pictures: Query<&mut ImageNode, With<ButtonIcon>>,
 ) {
     if !(call.is_changed() || controls.is_changed()) {
         return;
@@ -249,14 +319,17 @@ fn show_buttons(
         let Some(shown) = shown else {
             continue;
         };
-        background.0 = match (shown.action, shown.active) {
-            (CallBarAction::Leave, _) => LEAVE,
-            (_, true) => ON,
-            (_, false) => OFF,
-        };
+        let (fill, tint) = colours(shown.tone);
+        background.set_if_neq(BackgroundColor(fill));
         for child in children {
-            if let Ok(mut text) = labels.get_mut(*child) {
-                shown.label.clone_into(&mut text.0);
+            if let Ok(mut picture) = pictures.get_mut(*child) {
+                let image = icons.get(shown.icon);
+                if picture.image != image {
+                    picture.image = image;
+                }
+                if picture.color != tint {
+                    picture.color = tint;
+                }
             }
         }
     }
