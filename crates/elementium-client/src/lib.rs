@@ -21,7 +21,6 @@ mod dm;
 mod error;
 #[cfg(feature = "fake")]
 pub mod fake;
-#[cfg(not(target_arch = "wasm32"))]
 mod http;
 mod invites;
 mod media;
@@ -30,7 +29,6 @@ mod rooms;
 mod session;
 mod session_watch;
 mod timeline;
-#[cfg(not(target_arch = "wasm32"))]
 mod to_device;
 pub mod verification;
 
@@ -46,7 +44,6 @@ pub use error::{
     RecoveryRestoreError, RecoverySetupError, SessionRestoreError, SessionSaveError,
     SessionSignOutError, SignOutError, SyncError, TimelineError, VerificationError,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub use http::{CallAccount, CallAccountError, ClientHttp};
 pub use invites::{InviteError, accept_invite, decline_invite};
 pub use media::{Media, MediaError, MediaSize, fetch_media};
@@ -62,7 +59,6 @@ pub use timeline::{
     SendState, Sender, TimelineHandle, TimelineItem, TimelinePager, TimelineSender, Trust,
     UtdReason, map_content, map_send_state, map_timeline_item, map_trust, map_utd_reason,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub use to_device::{CallKeyFeed, CallKeyInbox, ClientToDevice, FeedGuard};
 pub use verification::{
     IncomingRequests, StateStream, VerificationHandle, VerificationState, direct_target,
