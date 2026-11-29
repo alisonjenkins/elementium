@@ -195,6 +195,7 @@ type FittedQuad = (
     Option<&'static FitInFront>,
     &'static mut Transform,
     Option<&'static mut PanelSurface>,
+    Option<&'static InheritedVisibility>,
 );
 
 // Bevy systems take their parameters by value.
@@ -222,7 +223,7 @@ fn fit_chat_to_window(
     if placed.0 != chat {
         placed.0 = chat;
     }
-    for (entity, fit, in_front, transform, surface) in &mut quads {
+    for (entity, fit, in_front, transform, surface, shown) in &mut quads {
         let spec = chat.spec(fit.0);
         let mut wanted = stretched(fit.0, &spec, chat.scale);
         if let Some(FitInFront(nearer)) = in_front {
@@ -234,7 +235,10 @@ fn fit_chat_to_window(
         {
             surface.spec.pixels = spec.pixels;
         }
+        // A hidden panel keeps its one-pixel image until it is shown (panel::sleep_hidden_panels).
+        let asleep = shown.is_some_and(|shown| !shown.get());
         if let (Some(images), Some(surface)) = (images.as_mut(), surface.as_ref())
+            && !asleep
             && resize_image(images, surface, spec.pixels)
         {
             commands.entity(entity).insert(RefreshMaterial(2));
