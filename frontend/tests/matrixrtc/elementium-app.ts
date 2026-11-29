@@ -310,6 +310,33 @@ export interface MediaState {
   participants: number;
 }
 
+/** One message of the open room's timeline (`TimelineEntry` in test_control.rs). */
+export interface TimelineEntry {
+  /** Absent for a local echo the server has not accepted yet. */
+  event_id?: string;
+  sender: string;
+  body: string;
+  /** `plain`, `decrypted` or `utd` (unable to decrypt). */
+  decryption: "plain" | "decrypted" | "utd";
+}
+
+/**
+ * The part of a `state` reply the tests read (`StateSnapshot` in test_control.rs), in the
+ * application's own field names.
+ */
+export interface AppState {
+  signed_in: boolean;
+  user_id: string | null;
+  auth: string;
+  /** The room list: `not_started`, `loading`, `ready` or `error`. */
+  sync: string;
+  rooms: { id: string; name: string; unread: number }[];
+  open_room: string | null;
+  open_state: string;
+  open_error: string | null;
+  timeline: TimelineEntry[];
+}
+
 /** The raw shape of a `media_state` reply, as the application writes it. */
 interface MediaStateReply {
   joined: boolean;
@@ -326,8 +353,7 @@ interface MediaStateReply {
  * A client for the application's test control socket (`test_control.rs`, built with the
  * `test-control` feature): one JSON object per line, one reply line per request.
  *
- * Only the call commands live here; signing in and opening a room are the application's
- * business to expose to whoever needs them. The token goes on every request and is never
+ * The token goes on every request and is never
  * printed, including in an error.
  */
 export interface TestControl {
@@ -335,6 +361,10 @@ export interface TestControl {
   signIn: (homeserver: string, user: string, password: string) => Promise<string>;
   /** Open `roomId` in the timeline; resolves once the room is open. */
   openRoom: (roomId: string) => Promise<void>;
+  /** Send `body` to the open room `roomId`; resolves once the client accepted it. */
+  sendText: (roomId: string, body: string) => Promise<void>;
+  /** The account, room list and open room's timeline now. */
+  state: () => Promise<AppState>;
   /** Join the call in `roomId`; resolves once the application reports it connected. */
   join: (roomId: string) => Promise<void>;
   /** Leave the current call; resolves once it has ended. */
@@ -411,11 +441,40 @@ export async function connectTestControl(options: {
     }
   };
 
+  return testControlOver(
+    async (line, command) => {
+      socket.write(`${line}\n`);
+      return nextLine(command);
+    },
+    options.token,
+    () => socket.destroy(),
+  );
+}
+
+/**
+ * Send one request line and resolve with its reply line; `command` names it in errors.
+ *
+ * The socket and the browser page function both answer one line per line, so the commands
+ * are written once, over this.
+ */
+export type ControlTransport = (line: string, command: string) => Promise<string>;
+
+/**
+ * The test control commands over `send`, authorising with `token`.
+ *
+ * Requests are queued, never sent together: the socket answers in order on one connection,
+ * and two joins in flight would be two replies to match up by position.
+ */
+export function testControlOver(
+  send: ControlTransport,
+  token: string,
+  close: () => void,
+): TestControl {
   let queue: Promise<unknown> = Promise.resolve();
   const request = <T>(command: string, fields: Record<string, unknown> = {}): Promise<T> => {
     const run = async (): Promise<T> => {
-      socket.write(`${JSON.stringify({ token: options.token, cmd: command, ...fields })}\n`);
-      const reply = JSON.parse(await nextLine(command)) as { ok: boolean; error?: string } & T;
+      const line = await send(JSON.stringify({ token, cmd: command, ...fields }), command);
+      const reply = JSON.parse(line) as { ok: boolean; error?: string } & T;
       if (!reply.ok) throw new Error(`test control "${command}" failed: ${reply.error ?? "no reason given"}`);
       return reply;
     };
@@ -432,6 +491,10 @@ export async function connectTestControl(options: {
     openRoom: async (roomId) => {
       await request("open_room", { room_id: roomId });
     },
+    sendText: async (roomId, body) => {
+      await request("send_text", { room_id: roomId, body });
+    },
+    state: async () => request<AppState>("state"),
     join: async (roomId) => {
       await request("join", { room_id: roomId });
     },
@@ -457,8 +520,6 @@ export async function connectTestControl(options: {
         participants: reply.participants,
       };
     },
-    close: () => {
-      socket.destroy();
-    },
+    close,
   };
 }
