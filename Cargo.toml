@@ -110,7 +110,7 @@ livekit-protocol = "0.7"
 # network. Native roots keep trusting the same system CA store native-tls did.
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-native-roots"] }
 futures-util = "0.3"
-prost = "0.12"
+prost = "0.14"
 url = "2"
 
 # LiveKit access token minting (test-only, for the local-server integration test)
