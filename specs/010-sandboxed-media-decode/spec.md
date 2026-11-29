@@ -93,7 +93,7 @@ layers in the call diagnostics.
 | macOS | `sandbox_init` with a deny-default SBPL profile | same profile | same profile; no `process-exec`, no Mach lookups except the bootstrap pipe | `setrlimit` | thin FFI to libsystem; no maintained crate |
 | Windows | AppContainer with no capabilities (lowbox token) | AppContainer with no network capability | restricted token, untrusted integrity level, mitigation policies: no dynamic code, no child processes, Win32k lockdown, signed images only | job object: memory cap, one active process, kill on close | `windows` crate |
 | OpenBSD | `unveil(NULL, NULL)` with nothing unveiled | `pledge("stdio")` | `pledge("stdio")` | `setrlimit` | `pledge`/`unveil` are two libc calls |
-| FreeBSD (if wanted) | Capsicum `cap_enter` | Capsicum | Capsicum | `setrlimit` | `capsicum` crate |
+| FreeBSD | Capsicum `cap_enter` | Capsicum | Capsicum | `setrlimit` | `capsicum` crate |
 
 Notes:
 
@@ -111,8 +111,8 @@ Notes:
 - **Unsupported or failed setup:** if an OS has no implementation yet, or a required layer
   fails, Photon does *not* decode in-process silently. It shows the same "couldn't be
   decoded safely" tile as a crash loop. The `PHOTON_IN_PROCESS_DECODE=1` developer setting
-  is the only way to decode in-process (see open question 4 for whether a release may ship
-  on an OS before its sandbox exists).
+  is the only way to decode in-process. **Decided (Alison, 2026-11-29):** no release ships
+  on an OS until its sandbox is implemented. Security comes before reach.
 
 ### Confinement detail (Linux)
 
@@ -241,9 +241,10 @@ Recommendation: (c) for phase 1, then (a) behind a setting once it's measured.
    tests.
 2. Fuzz targets running in CI on a schedule (nightly, time-boxed).
 3. VAAPI in the sandbox, option (a), behind a setting, if the measurements justify it.
-4. macOS, Windows and OpenBSD, each with its own `DecoderSandbox` and `DecoderTransport`,
-   and the same confinement, equivalence, hostile-child and recovery tests running in CI on
-   that OS. Their order is open question 5.
+4. The other OSes, in this order (Alison, 2026-11-29): Windows, macOS, OpenBSD, FreeBSD.
+   Each gets its own `DecoderSandbox` and `DecoderTransport`, and the same confinement,
+   equivalence, hostile-child and recovery tests run in CI on that OS. An OS isn't released
+   until its sandbox lands.
 
 ## Out of scope
 
@@ -261,6 +262,5 @@ Recommendation: (c) for phase 1, then (a) behind a setting once it's measured.
    crashes the person's tile shows an error instead.
 3. Should the sandbox be on by default from the first release, or opt-in for one release
    while the performance is measured on real calls?
-4. Until an OS has its sandbox, may a release ship there with in-process decoding (logged
-   and shown in diagnostics), or should that OS wait for its sandbox?
-5. After Linux, which order: macOS, Windows, OpenBSD? Is FreeBSD wanted too?
+4. ~~May an OS ship before its sandbox?~~ No. Each OS waits for its sandbox.
+5. ~~Order after Linux?~~ Windows, macOS, OpenBSD, then FreeBSD.
