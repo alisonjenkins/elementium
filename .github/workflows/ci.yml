@@ -65,14 +65,16 @@ jobs:
     # and this `if:` is the backstop. A fork PR's change lands through a
     # same-repo branch instead.
     runs-on: photon-nix-builder-amd64
-    # Full CI uses a home runner only for pushes to main and for same-repo PRs
-    # labelled `queue:ready`, which the merge queue adds when a PR is next to
-    # land. Fork PRs never get here, whatever their labels.
+    # Full CI uses a home runner only for pushes to main, for the merge train's
+    # PR (head branch queue/train), and for same-repo PRs labelled
+    # `queue:ready` by the old merge queue. Fork PRs never get here, whatever
+    # their labels or branch names.
     if: >-
       github.event_name == 'push' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
-       contains(github.event.pull_request.labels.*.name, 'queue:ready') &&
-       (github.event.action != 'labeled' || github.event.label.name == 'queue:ready'))
+       (github.event.pull_request.head.ref == 'queue/train' ||
+        (contains(github.event.pull_request.labels.*.name, 'queue:ready') &&
+         (github.event.action != 'labeled' || github.event.label.name == 'queue:ready'))))
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
