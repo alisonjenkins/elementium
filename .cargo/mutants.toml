@@ -131,6 +131,9 @@ exclude_re = [
     "elementium-web/src/e2ee\\.rs:[0-9:]+: .*\\b(glue::|process_js_frame\\b)",
     "elementium-web/src/stats\\.rs:[0-9:]+: .*\\b(read_report|read_record|js_get)\\b",
     "elementium-web/src/constraints\\.rs:[0-9:]+: .*\\bjs::",
+    # Equivalent: `BackupCodecPolicy::PreferRegression` is the proto enum's 0, which is also
+    # what `..Default::default()` fills in. The field is set to say the choice out loud.
+    "elementium-web/src/call_media\\.rs:[0-9:]+: delete field backup_codec_policy from struct lk::AddTrackRequest expression in add_track_request",
 ]
 
 # Files that are never mutated.
