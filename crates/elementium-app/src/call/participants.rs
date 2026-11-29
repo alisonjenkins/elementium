@@ -109,7 +109,7 @@ impl<P: HttpPort> RoomStateParticipants<P> {
     }
 }
 
-impl<P: HttpPort + Send> ParticipantsPort for RoomStateParticipants<P> {
+impl<P: HttpPort + elementium_platform::MaybeSend> ParticipantsPort for RoomStateParticipants<P> {
     fn changed<'a>(&'a self, known: &'a [ParticipantId]) -> BoxFuture<'a, Vec<ParticipantId>> {
         Box::pin(async move {
             let mut warned = false;
