@@ -68,8 +68,9 @@ tracing-opentelemetry = { version = "0.34", optional = true, default-features = 
 # wgpu so no second copy is built; features come from Bevy's own selection.
 wgpu = { version = "=30.0.2", default-features = false }
 # Named fonts such as "sans-serif" resolve through the system. Chat needs the system's CJK
-# and emoji fallbacks, which Bevy's one bundled font lacks.
-bevy = { version = "=0.20.1", features = ["system_font_discovery"] }
+# and emoji fallbacks, which Bevy's one bundled font lacks. `system_clipboard` lets the text
+# fields paste from, and copy to, other apps; without it they only see an in-app buffer.
+bevy = { version = "=0.20.1", features = ["system_font_discovery", "system_clipboard"] }
 
 # The only platform back-ends that exist today. `platform.rs` builds them; other targets get
 # none until their back-end is written. Only this table names the back-end crates.
