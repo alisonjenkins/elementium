@@ -1031,7 +1031,6 @@ impl platform::CallMediaBackend for LiveKitCallMedia {
             let attempt = LiveKitRoom::connect(
                 &sfu.url,
                 &sfu.token,
-                VideoFrameBuffer::default(),
                 elementium_types::CorrelationId::new(),
                 EncryptionPolicy::Encrypted(ctx.clone()),
             );
