@@ -11,8 +11,10 @@
 //! The microphone and camera are opened before the join with one permission prompt, so the
 //! join can publish them; the controls' capture then takes those same tracks.
 //!
-//! Not wired yet: remote media and this user's own camera tile (no frames are read from the
-//! tracks), and screen sharing.
+//! This user's own camera tile is read from the camera track (the capture's video sink); the
+//! others' tiles come from the media backend's frame slots, as on the desktop.
+//!
+//! Not wired yet: screen sharing.
 
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,11 +28,11 @@ use elementium_matrixrtc::sfu_grant::delegated::DelegatedGrant;
 use elementium_matrixrtc::sfu_grant::legacy::LegacyGrant;
 use elementium_matrixrtc::sfu_grant::select::SelectingGrant;
 use elementium_matrixrtc::transports;
-use elementium_platform::call_media::{ParticipantId, TrackKind};
+use elementium_platform::call_media::{FrameSlot, ParticipantId, TrackKind};
 use elementium_platform::capture::{AudioFrameSink, VideoFrameSink};
 use elementium_platform::local_actor::LocalActor;
 use elementium_platform::{BoxFuture, Traced};
-use elementium_types::CorrelationId;
+use elementium_types::{CorrelationId, VideoFrame};
 use elementium_web::call_capture::CallCapture;
 use elementium_web::call_media::WebCallMedia;
 use elementium_web::e2ee::E2eeOptions;
@@ -241,9 +243,14 @@ fn assemble(
         source: members,
         own,
     };
-    // The browser sends the tracks itself; nothing reads their frames yet.
+    // The browser sends the tracks itself: the microphone's frames go nowhere, the camera's
+    // only to this user's own tile.
     let audio_sink: AudioFrameSink = Rc::new(|_| {});
-    let video_sink: VideoFrameSink = Rc::new(|_| {});
+    let camera_preview = FrameSlot::default();
+    let video_sink: VideoFrameSink = {
+        let preview = camera_preview.clone();
+        Rc::new(move |frame: VideoFrame| preview.put(frame))
+    };
     let media = WebCallMedia::new(capture.track_provider(), E2eeOptions::default());
     CallParts {
         session: CallSession::new(
@@ -258,7 +265,8 @@ fn assemble(
                 publish: vec![TrackKind::Camera, TrackKind::Microphone],
                 reconnect: ReconnectPolicy::default(),
             },
-        ),
+        )
+        .with_local_preview(TrackKind::Camera, camera_preview),
         controls: CallControls::new(
             Traced::new(capture.clone(), id.clone()),
             Traced::new(capture.clone(), id),
