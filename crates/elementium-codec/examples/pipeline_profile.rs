@@ -31,7 +31,6 @@
 )]
 
 use elementium_codec::{Vp8Encoder, halve_i420, i420_to_rgba};
-use elementium_types::I420Frame;
 
 const W: u32 = 1280;
 const H: u32 = 720;
@@ -85,11 +84,13 @@ fn main() {
         .unwrap_or_else(std::time::Instant::now);
 
     while std::time::Instant::now() < deadline {
-        let yuv = turbojpeg::decompress_to_yuv(&jpeg).expect("decode");
-        let (w, h) = (yuv.width as u32, yuv.height as u32);
-        let (y_stride, uv_stride) = (yuv.y_size().0, yuv.uv_size().0);
-        let frame = I420Frame::from_padded(w, h, yuv.pixels, y_stride, uv_stride, 0)
-            .expect("adopt decoder buffer");
+        let mut decoder = zune_jpeg::JpegDecoder::new_with_options(
+            zune_core::bytestream::ZCursor::new(jpeg.as_slice()),
+            zune_core::options::DecoderOptions::default()
+                .jpeg_set_out_colorspace(zune_core::colorspace::ColorSpace::RGBA),
+        );
+        let rgba = decoder.decode().expect("decode");
+        let frame = elementium_codec::rgba_to_i420(W, H, &rgba);
 
         if last_preview.elapsed() >= preview_gap {
             last_preview = std::time::Instant::now();

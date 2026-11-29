@@ -9,6 +9,7 @@ pub mod device_enumeration;
 pub mod device_holders;
 pub mod fake_camera;
 pub mod fake_mic;
+pub mod mjpeg;
 pub mod pipewire_audio;
 pub mod pipewire_capture;
 pub mod pipewire_nodes;

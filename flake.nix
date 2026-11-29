@@ -188,6 +188,8 @@
           # that the tests can fail (constitution III): `just mutants-diff`.
           packages = [
             pkgs.cargo-mutants
+            # Advisories, licences, banned crates and allowed sources: `just deny` (deny.toml).
+            pkgs.cargo-deny
             # Runs the app with live code patching: `just dev-hot`. Its version must match the
             # `subsecond` crate in Cargo.lock, or patches are refused.
             pkgs.dioxus-cli
@@ -236,6 +238,14 @@
           inherit nativeBuildInputs buildInputs;
           # Same profile and features as `just lint` and `just smoke`.
           CARGO_PROFILE = "dev";
+          # No debuginfo in CI: clippy and the smoke test never read it, and it is most of
+          # the size of a dev target dir. Smaller artifacts mean less to store and unpack.
+          CARGO_PROFILE_DEV_DEBUG = "0";
+          # Keep the compiled dependencies as a plain directory and have each check
+          # symlink its rlibs from the store, instead of unpacking a full zstd copy of the
+          # target dir into every build. Several checks across up to 4 runners unpacking
+          # at once filled the builder's disk ("No space left on device", 2026-11-29).
+          installCargoArtifactsMode = "use-symlink";
           cargoExtraArgs = "--locked --features elementium-app/fake";
           # .cargo/config.toml names scripts/cc-lld.sh as the linker, and crane's dummy
           # source for the dependency build leaves scripts/ out, so point cargo at the
@@ -249,6 +259,8 @@
         ciClippy = craneLib.cargoClippy (ciArgs // {
           cargoArtifacts = ciDeps;
           cargoClippyExtraArgs = "--workspace --all-targets -- -D warnings";
+          # The check's pass/fail is all CI needs; storing its target dir is waste.
+          doInstallCargoArtifacts = false;
         });
         # `just smoke`: start the app once, headless, over the client fake.
         ciSmoke = craneLib.cargoTest (ciArgs // {
@@ -256,6 +268,7 @@
           cargoExtraArgs = "--locked";
           cargoTestExtraArgs = "-p elementium-app --features fake --test app_assembly";
           DBUS_SESSION_BUS_ADDRESS = "unix:path=/nonexistent";
+          doInstallCargoArtifacts = false;
         });
 
       in {
