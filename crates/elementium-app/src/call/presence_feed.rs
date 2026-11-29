@@ -173,7 +173,7 @@ async fn poll(
             }
             Err(_) => {}
         }
-        tokio::time::sleep(interval).await;
+        crate::platform::sleep(interval).await;
     }
 }
 

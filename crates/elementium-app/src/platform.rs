@@ -939,6 +939,29 @@ pub fn default_session_meta_path() -> Option<std::path::PathBuf> {
     }
 }
 
+/// Waits `duration` on this target's timer: tokio natively, `setTimeout` in the browser.
+pub async fn sleep(duration: std::time::Duration) {
+    #[cfg(not(target_arch = "wasm32"))]
+    tokio::time::sleep(duration).await;
+    #[cfg(target_arch = "wasm32")]
+    elementium_web::time::sleep_ms(u32::try_from(duration.as_millis()).unwrap_or(u32::MAX)).await;
+}
+
+/// Milliseconds since the Unix epoch. `SystemTime::now` panics in the browser.
+#[must_use]
+pub fn unix_now_ms() -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        whole_ms(elementium_web::time::unix_ms())
+    }
+}
+
 /// The clock a call's key exchange stamps rotations with and waits on.
 #[must_use]
 pub fn call_clock() -> Arc<dyn crate::call::keys::KeyClock> {
@@ -964,7 +987,7 @@ impl crate::call::keys::KeyClock for BrowserClock {
     }
 
     fn sleep(&self, ms: u64) -> elementium_platform::BoxFuture<'static, ()> {
-        Box::pin(elementium_web::time::sleep_ms(u32::try_from(ms).unwrap_or(u32::MAX)))
+        Box::pin(sleep(std::time::Duration::from_millis(ms)))
     }
 }
 

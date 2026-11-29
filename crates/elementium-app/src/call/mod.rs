@@ -9,10 +9,8 @@ pub mod keys;
 pub mod media_pipeline;
 pub mod members;
 pub mod owner;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod participants;
 pub mod presence;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod presence_feed;
 #[cfg(target_os = "linux")]
 pub mod real;

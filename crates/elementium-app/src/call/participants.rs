@@ -6,7 +6,7 @@
 //! port. The cost is up to [`POLL_INTERVAL`] of delay before a joiner is subscribed to, and one
 //! full-state request per poll. A sync-driven feed can replace it behind [`ParticipantsPort`].
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use elementium_matrixrtc::http::{HttpPort, HttpResponse};
 use elementium_matrixrtc::membership::{StateEvent, active_members};
@@ -72,13 +72,6 @@ fn state_event(event: &Value) -> Option<StateEvent<'_>> {
     })
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| {
-            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-        })
-}
 
 /// [`ParticipantsPort`] over the room state, read through an [`HttpPort`].
 #[derive(Debug, Clone)]
@@ -105,7 +98,7 @@ impl<P: HttpPort> RoomStateParticipants<P> {
         if !(200..300).contains(&status) {
             return Err(StateReadError::Status(status));
         }
-        participants_in(&body, now_ms(), &self.own)
+        participants_in(&body, crate::platform::unix_now_ms(), &self.own)
     }
 }
 
@@ -124,7 +117,7 @@ impl<P: HttpPort + elementium_platform::MaybeSend> ParticipantsPort for RoomStat
                     }
                     Err(_) => {}
                 }
-                tokio::time::sleep(self.poll_interval).await;
+                crate::platform::sleep(self.poll_interval).await;
             }
         })
     }
