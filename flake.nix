@@ -188,6 +188,8 @@
           # that the tests can fail (constitution III): `just mutants-diff`.
           packages = [
             pkgs.cargo-mutants
+            # Advisories, licences, banned crates and allowed sources: `just deny` (deny.toml).
+            pkgs.cargo-deny
             # Runs the app with live code patching: `just dev-hot`. Its version must match the
             # `subsecond` crate in Cargo.lock, or patches are refused.
             pkgs.dioxus-cli

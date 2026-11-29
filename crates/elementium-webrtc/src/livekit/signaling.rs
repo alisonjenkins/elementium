@@ -530,4 +530,47 @@ mod tests {
             other => panic!("expected Handshake, got {other:?}"),
         }
     }
+
+    /// `wss://` must be spoken by rustls, not by the system's OpenSSL.
+    ///
+    /// The signalling socket is the one TLS connection in the app that did not go through
+    /// rustls: `native-tls` pulled in OpenSSL, a C TLS stack parsing bytes straight off the
+    /// network. This serves a peer that answers the TLS handshake with garbage and asserts
+    /// that the error came out of rustls. Under `native-tls` the same handshake fails as a
+    /// `tungstenite::Error::Tls(Native)`, so this fails if the OpenSSL path ever comes back
+    /// -- and it also fails if TLS is dropped altogether, which would surface as
+    /// `TlsFeatureNotEnabled` instead of a handshake error.
+    #[tokio::test]
+    async fn wss_handshakes_go_through_rustls() {
+        use tokio::io::AsyncWriteExt;
+        use tokio_tungstenite::tungstenite::Error as WsError;
+
+        let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:0").await else {
+            panic!("could not bind a loopback listener");
+        };
+        let Ok(addr) = listener.local_addr() else {
+            panic!("a bound listener has an address");
+        };
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                // Not a TLS ServerHello: any TLS client must reject this record.
+                let _ = sock.write_all(b"HTTP/1.1 400 not tls\r\n\r\n").await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let Err(err) = SignalClient::connect(&format!("https://{addr}"), "tok").await else {
+            panic!("a garbage TLS peer must not complete a handshake");
+        };
+        let SignalError::Handshake(source) = err else {
+            panic!("expected Handshake, got {err:?}");
+        };
+        let from_rustls = match source.as_ref() {
+            WsError::Io(io) => io
+                .get_ref()
+                .is_some_and(|inner| inner.downcast_ref::<rustls::Error>().is_some()),
+            _ => false,
+        };
+        assert!(from_rustls, "the TLS handshake must fail inside rustls, got {source:?}");
+    }
 }
