@@ -1,5 +1,8 @@
-//! Turns what the capture sinks deliver into what the transport sends: Opus for the
-//! microphone, VP8 for the camera, written to the session's [`MediaWriter`].
+//! Turns what the capture sinks deliver into what the transport sends, written to the
+//! session's [`MediaWriter`].
+//!
+//! The microphone is Opus. Video is in the codec its track was published with
+//! ([`MediaWriter::video_codec`]): H.264 where this machine encodes it in hardware, else VP8.
 //!
 //! Decided overnight, review: one worker thread per track, fed by a bounded queue that drops
 //! its oldest item when full. A capture callback must never wait on an encoder, and a stale
@@ -50,8 +53,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use elementium_codec::{
-    EncoderConfig, NegotiatedEncoder, OpusEncoder, OpusEncoderConfig, VideoCodec, VideoEncoder,
-    rgba_to_i420, scale_i420, scaled_dimensions,
+    EncoderConfig, EncoderKind, NegotiatedEncoder, OpusEncoder, OpusEncoderConfig, VideoCodec,
+    VideoEncoder, rgba_to_i420, scale_i420, scaled_dimensions,
 };
 use elementium_media::audio_capture::{downmix_to_mono, downmix_to_stereo};
 use elementium_media::audio_playback::resample_interleaved;
@@ -327,6 +330,8 @@ struct TrackCounters {
     keyframe_asks: AtomicU64,
     keyframe_answers: AtomicU64,
     first_encoded: OnceLock<Instant>,
+    /// What the video encoder is, once one has started.
+    encoder_kind: Mutex<Option<EncoderKind>>,
     /// Pictures the capture handed over, and frames sent, over the last second.
     capture_rate: RateMeter,
     send_rate: RateMeter,
@@ -522,9 +527,11 @@ impl AudioStage {
     }
 }
 
-/// Encodes captured pictures to VP8.
+/// Encodes captured pictures in the track's codec.
 struct VideoStage {
     profile: VideoProfile,
+    /// What the encoder must produce: the codec the track was published with.
+    codec: VideoCodec,
     encoder: Option<NegotiatedEncoder>,
     size: (u32, u32),
     /// The last picture, converted and scaled, kept so a repeat skips the conversion.
@@ -550,9 +557,23 @@ fn fit(max: (u32, u32), width: u32, height: u32) -> (u32, u32) {
 }
 
 impl VideoStage {
+    /// Encode in `codec` from the next picture on. A change drops the encoder, so the next
+    /// picture starts one in the new codec, with a keyframe.
+    fn use_codec(&mut self, codec: VideoCodec) {
+        if self.codec != codec {
+            self.codec = codec;
+            self.encoder = None;
+        }
+    }
+
+    fn encoder_kind(&self) -> Option<EncoderKind> {
+        self.encoder.as_ref().map(NegotiatedEncoder::kind)
+    }
+
     const fn new(profile: VideoProfile) -> Self {
         Self {
             profile,
+            codec: VideoCodec::Vp8,
             encoder: None,
             size: (0, 0),
             picture: None,
@@ -682,20 +703,27 @@ impl VideoStage {
                 bitrate_kbps: self.profile.bitrate_kbps,
                 max_framerate: self.profile.max_framerate,
             };
-            match NegotiatedEncoder::new(VideoCodec::Vp8, config) {
+            match NegotiatedEncoder::new(self.codec, config) {
                 Ok(encoder) => {
                     tracing::info!(
                         track = self.profile.label,
                         width = size.0,
                         height = size.1,
-                        "VP8 encoder started"
+                        codec = self.codec.sdp_name(),
+                        encoder = %encoder.kind(),
+                        "video encoder started"
                     );
                     self.encoder = Some(encoder);
                     self.size = size;
                     self.last_keyframe = None;
                 }
                 Err(error) => {
-                    tracing::error!(%error, track = self.profile.label, "cannot create the VP8 encoder");
+                    tracing::error!(
+                        %error,
+                        track = self.profile.label,
+                        codec = self.codec.sdp_name(),
+                        "cannot create the video encoder"
+                    );
                     self.encoder = None;
                     out.failed = 1;
                     return out;
@@ -761,7 +789,7 @@ impl VideoStage {
             }
             Err(error) => {
                 out.failed = 1;
-                tracing::warn!(%error, "a VP8 frame failed to encode");
+                tracing::warn!(%error, codec = self.codec.sdp_name(), "a video frame failed to encode");
             }
         }
         out
@@ -792,6 +820,17 @@ fn run_audio(
             counters.record_encoded(packet.len(), false);
             shared.write(counters, stage.profile.track, packet);
         }
+    }
+}
+
+/// The codec the app encodes for a track published as `codec`. The transports publish only
+/// VP8 and H.264, which are the two the app's encoders make; anything else is VP8.
+const fn encodable(codec: elementium_platform::codec::VideoCodec) -> VideoCodec {
+    match codec {
+        elementium_platform::codec::VideoCodec::H264 => VideoCodec::H264,
+        elementium_platform::codec::VideoCodec::Vp8
+        | elementium_platform::codec::VideoCodec::Vp9
+        | elementium_platform::codec::VideoCodec::Av1 => VideoCodec::Vp8,
     }
 }
 
@@ -843,6 +882,7 @@ fn run_video(
             repeat_at = profile.next_repeat(started);
             continue;
         };
+        stage.use_codec(encodable(writer.video_codec(stage.profile.track)));
         let asked = writer.take_keyframe_request(stage.profile.track);
         let out = match unsent.take() {
             Some(frame) => stage.push(frame, started, asked, preview),
@@ -863,6 +903,9 @@ fn run_video(
         counters
             .keyframe_answers
             .store(stage.keyframe_answers, Ordering::Relaxed);
+        if let Some(kind) = stage.encoder_kind() {
+            lock(&counters.encoder_kind).replace(kind);
+        }
         if !out.packets.is_empty() {
             // Before the first packet of a size, so the far end is told what is coming.
             let (width, height) = stage.size;
@@ -1059,6 +1102,7 @@ fn video_stats(
         return None;
     }
     let now = Instant::now();
+    let kind = *lock(&counters.encoder_kind);
     Some(OutboundVideoStats {
         track: source,
         frames_captured: counters.captured.load(Ordering::Relaxed),
@@ -1071,8 +1115,16 @@ fn video_stats(
         bitrate_actual_kbps: counters.kbps(),
         encrypt_failures: 0,
         write_failures: counters.write_failures.load(Ordering::Relaxed),
-        encoder_kind: CodecImpl::Software {
-            codec: "vp8".to_owned(),
+        encoder_kind: match kind {
+            Some(EncoderKind::Hardware(api)) => CodecImpl::Hardware {
+                api: api.to_owned(),
+            },
+            Some(EncoderKind::Software(codec)) => CodecImpl::Software {
+                codec: codec.to_owned(),
+            },
+            None => CodecImpl::Software {
+                codec: "vp8".to_owned(),
+            },
         },
         fps_sent: counters.send_rate.rate(now),
         fps_captured: counters.capture_rate.rate(now),
@@ -1384,6 +1436,8 @@ mod tests {
         written: Mutex<Vec<(TrackKind, Vec<u8>)>>,
         announced: Mutex<Vec<(TrackKind, (u32, u32))>>,
         keyframe_wanted: std::sync::atomic::AtomicBool,
+        /// Set: every video track is published as H.264.
+        h264: std::sync::atomic::AtomicBool,
     }
 
     impl MediaWriter for Recorder {
@@ -1402,6 +1456,14 @@ mod tests {
 
         fn take_keyframe_request(&self, _track: TrackKind) -> bool {
             self.keyframe_wanted.swap(false, Ordering::Relaxed)
+        }
+
+        fn video_codec(&self, _track: TrackKind) -> elementium_platform::codec::VideoCodec {
+            if self.h264.load(Ordering::Relaxed) {
+                elementium_platform::codec::VideoCodec::H264
+            } else {
+                elementium_platform::codec::VideoCodec::Vp8
+            }
         }
     }
 
@@ -1518,6 +1580,37 @@ mod tests {
         assert!(wait_for_packets(&recorder, 1), "no first packet");
         let shown = preview.take();
         assert!(matches!(shown, Some(VideoPicture::I420(ref f)) if f.width() == 320));
+    }
+
+    /// A track published as H.264 is sent as H.264 (an Annex B stream that decodes), never
+    /// as VP8, whichever encoder this machine has.
+    #[test]
+    fn a_track_published_as_h264_is_sent_as_h264() {
+        let pipeline = MediaPipeline::start().unwrap();
+        let recorder = Arc::new(Recorder::default());
+        recorder.h264.store(true, Ordering::Relaxed);
+        let writer: Arc<dyn MediaWriter> = Arc::<Recorder>::clone(&recorder);
+        pipeline.bind(Some(writer));
+        pipeline.video_sink()(planes(320, 240).into());
+        assert!(wait_for_packets(&recorder, 1), "no first packet");
+        let first = lock(&recorder.written)
+            .first()
+            .map(|(_, p)| p.clone())
+            .unwrap();
+        assert!(
+            first.starts_with(&[0, 0, 0, 1]) || first.starts_with(&[0, 0, 1]),
+            "not an Annex B stream"
+        );
+        let mut decoder = elementium_codec::h264_codec::H264Decoder::new().unwrap();
+        let pictures = elementium_codec::VideoDecoder::decode(
+            &mut decoder,
+            &PlaintextMedia::from_decrypted(first),
+        )
+        .unwrap();
+        assert_eq!(
+            pictures.first().map(|p| (p.width(), p.height())),
+            Some((320, 240))
+        );
     }
 
     /// Before a transport is bound nothing is encoded, but the self-view still shows the
