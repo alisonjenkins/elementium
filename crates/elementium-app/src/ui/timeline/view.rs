@@ -9,6 +9,7 @@ use bevy::ui::{UiSystems, UiTargetCamera};
 use bevy::ui_widgets::{Activate, Button};
 use elementium_client::Media;
 
+use super::arrive::{Arrive, ArrivePlugin, RowsArrival, wave};
 use super::history::{kept_from_bottom, near_top, prepended};
 use super::{
     Attachment, ThreadLink, TimelineRow, TimelineView, format_size, heading, image_box, note,
@@ -148,7 +149,8 @@ pub struct TimelineViewPlugin;
 
 impl Plugin for TimelineViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
+        app.add_plugins(ArrivePlugin)
+            .add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
             .add_systems(
                 Update,
                 (
@@ -659,7 +661,12 @@ fn circle(size: f32) -> Node {
     clippy::arithmetic_side_effects,
     reason = "f32 layout has no overflow to guard"
 )]
-fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool, can_reply: bool) {
+fn spawn_message(
+    rows: &mut ChildSpawnerCommands,
+    row: &TimelineRow,
+    first: bool,
+    can_reply: bool,
+) -> Entity {
     let status = note(row).map(|note| (Text::new(note), font(NOTE_FONT), TextColor(MUTED_TEXT)));
     if !first {
         let mut line = rows.spawn(Node {
@@ -680,7 +687,7 @@ fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool
             spawn_reactions(line, row, can_reply);
         });
         offer_actions(&mut line, row, can_reply);
-        return;
+        return line.id();
     }
     let colour = avatar_color(&row.sender);
     let mut message = rows.spawn(Node {
@@ -740,6 +747,7 @@ fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool
             });
     });
     offer_actions(&mut message, row, can_reply);
+    message.id()
 }
 
 /// A message's content: its picture, its file card, or its text.
@@ -1236,7 +1244,7 @@ fn spawn_thread_link(parent: &mut ChildSpawnerCommands, link: &ThreadLink) {
 }
 
 /// A day's name between two faint rules, above its first message.
-fn spawn_day_divider(rows: &mut ChildSpawnerCommands, day: &str) {
+fn spawn_day_divider(rows: &mut ChildSpawnerCommands, day: &str) -> Entity {
     let rule = || {
         (
             Node {
@@ -1263,7 +1271,8 @@ fn spawn_day_divider(rows: &mut ChildSpawnerCommands, day: &str) {
             TextLayout::no_wrap(),
         ));
         divider.spawn(rule());
-    });
+    })
+    .id()
 }
 
 /// The rows node is spawned inside `children!`, where it cannot be given an observer.
@@ -1353,6 +1362,7 @@ fn rebuild_rows(
     mut commands: Commands,
     view: Res<TimelineView>,
     container: Single<(Entity, &mut ScrollPosition, &ComputedNode), With<TimelineRows>>,
+    mut arrival: ResMut<RowsArrival>,
     mut shown: Local<(String, bool, Option<String>)>,
 ) {
     if !view.is_changed() {
@@ -1378,11 +1388,14 @@ fn rebuild_rows(
         commands.entity(container).remove::<KeepFromBottom>();
         shown.0.clone_from(&view.title);
         shown.1 = view.in_thread;
+        arrival.open();
     }
+    let arriving = arrival.drawing(!view.rows.is_empty());
     shown.2 = view.rows.first().map(|row| row.id.clone());
     let container = &container;
     // Rebuilt whole: a timeline holds the loaded window, a few hundred rows at most.
     commands.entity(*container).despawn_children();
+    let mut drawn = Vec::new();
     commands.entity(*container).with_children(|rows| {
         rows.spawn(Node {
             flex_grow: 1.0,
@@ -1391,12 +1404,23 @@ fn rebuild_rows(
         let mut previous = None;
         for row in &view.rows {
             if let Some(day) = &row.day {
-                spawn_day_divider(rows, day);
+                drawn.push(spawn_day_divider(rows, day));
             }
-            spawn_message(rows, row, starts_group(previous, row), !view.in_thread);
+            drawn.push(spawn_message(
+                rows,
+                row,
+                starts_group(previous, row),
+                !view.in_thread,
+            ));
             previous = Some(row);
         }
     });
+    if arriving {
+        // Newest first: the wave runs up from the bottom of the list.
+        for (from_bottom, row) in drawn.into_iter().rev().enumerate() {
+            commands.entity(row).insert(Arrive::new(wave(from_bottom)));
+        }
+    }
 }
 
 // Bevy systems take their parameters by value.
