@@ -6,7 +6,46 @@ license.workspace = true
 description = "Standalone 3D Matrix client on Bevy (spec 009)"
 
 [dependencies]
-bevy = "=0.20.1"
+# Only the parts of Bevy the app uses. The default set adds audio, gamepads (two threads polling
+# for controllers), glTF, animation, sprites, scenes and gizmos: code and memory a chat client
+# never touches. Keep this list to what the app uses.
+bevy = { version = "=0.20.1", default-features = false, features = [
+    "std",
+    "async_executor",
+    "multi_threaded",
+    "bevy_asset",
+    "bevy_log",
+    "bevy_state",
+    "reflect_auto_register",
+    "bevy_winit",
+    "bevy_clipboard",
+    "custom_cursor",
+    "default_font",
+    "bevy_window",
+    "bevy_camera",
+    "bevy_color",
+    "bevy_image",
+    "bevy_mesh",
+    "bevy_shader",
+    "bevy_material",
+    "bevy_text",
+    "bevy_light",
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_pbr",
+    "bevy_post_process",
+    "bevy_ui",
+    "bevy_ui_render",
+    "bevy_ui_widgets",
+    "bevy_input_focus",
+    "bevy_picking",
+    "ui_picking",
+    "mesh_picking",
+    "hdr",
+    "png",
+    "tonemapping_luts",
+    "zstd_rust",
+] }
 elementium-client = { path = "../elementium-client" }
 elementium-matrixrtc = { workspace = true }
 elementium-platform = { workspace = true }
@@ -70,7 +109,7 @@ wgpu = { version = "=30.0.2", default-features = false }
 # Named fonts such as "sans-serif" resolve through the system. Chat needs the system's CJK
 # and emoji fallbacks, which Bevy's one bundled font lacks. `system_clipboard` lets the text
 # fields paste from, and copy to, other apps; without it they only see an in-app buffer.
-bevy = { version = "=0.20.1", features = ["system_font_discovery", "system_clipboard"] }
+bevy = { version = "=0.20.1", default-features = false, features = ["system_font_discovery", "system_clipboard", "x11", "wayland"] }
 
 # The only platform back-ends that exist today. `platform.rs` builds them; other targets get
 # none until their back-end is written. Only this table names the back-end crates.
@@ -89,7 +128,7 @@ elementium-webrtc = { workspace = true }
 # The browser build renders through WebGPU only, with no WebGL2 fallback (R1 criterion 3).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures = "0.4"
-bevy = { version = "=0.20.1", features = ["webgpu"] }
+bevy = { version = "=0.20.1", default-features = false, features = ["webgpu"] }
 # The browser's secret store (IndexedDB sealed under a passphrase); `platform.rs` wires it in.
 elementium-web = { path = "../elementium-web" }
 
@@ -108,6 +147,10 @@ hot = ["bevy/hotpatching"]
 # The in-memory client stand-in (`elementium-client`'s `fake`) and the app-side port over it,
 # for headless UI tests. Never on by default, so none of it ships in a release.
 fake = ["elementium-client/fake", "elementium-platform/fake"]
+# The headset build (Steam Frame and other OpenXR devices). Turns back on the parts of Bevy
+# the desktop build leaves out but a headset needs: gizmos (bevy_oxr draws with them), glTF
+# and animation for controller and hand models, and gamepads.
+xr = ["bevy/bevy_gizmos", "bevy/bevy_gizmos_render", "bevy/bevy_gltf", "bevy/bevy_animation", "bevy/gltf_animation", "bevy/bevy_gilrs"]
 # A TCP control interface for an external test harness (test_control.rs). Off unless this
 # feature is built in and ELEMENTIUM_TEST_CONTROL_ADDR is set; never in a release build.
 test-control = []
