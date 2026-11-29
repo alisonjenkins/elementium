@@ -79,7 +79,6 @@ struct Live {
     incoming: IncomingRequests,
     pending: VecDeque<VerificationUpdate>,
     /// Call keys from the first sync on, for calls joined later.
-    #[cfg(not(target_arch = "wasm32"))]
     call_keys: elementium_client::CallKeyInbox,
     /// The runtime the session went live on, entered again when the session is dropped.
     #[cfg(not(target_arch = "wasm32"))]
@@ -146,7 +145,6 @@ async fn end_live(inner: &Inner, live: Live) -> Result<(), ClientPortError> {
         verification,
         incoming,
         pending,
-        #[cfg(not(target_arch = "wasm32"))]
             call_keys: _,
         #[cfg(not(target_arch = "wasm32"))]
             runtime: _,
@@ -237,7 +235,6 @@ impl Inner {
             session_id: signed_in.session_id.clone(),
         };
         // Before the first sync: a peer can send its key in that sync, before any call is open.
-        #[cfg(not(target_arch = "wasm32"))]
         let call_keys = elementium_client::CallKeyInbox::start(&signed_in.client);
         let sync = SyncHandle::new(signed_in.client.clone(), &signed_in.session_id)
             .await
@@ -262,7 +259,6 @@ impl Inner {
             pending: VecDeque::new(),
             timeline: None,
             thread: None,
-            #[cfg(not(target_arch = "wasm32"))]
             call_keys,
             #[cfg(not(target_arch = "wasm32"))]
             runtime: tokio::runtime::Handle::try_current().ok(),
@@ -335,7 +331,6 @@ fn map_restore(error: &SessionRestoreError) -> ClientPortError {
 }
 
 impl ClientPort for RealPort {
-    #[cfg(not(target_arch = "wasm32"))]
     fn call_account(&self) -> Result<elementium_client::CallAccount, ClientPortError> {
         let (client, call_keys) = self
             .inner

@@ -11,7 +11,6 @@
 
 use std::fmt;
 
-#[cfg(not(target_arch = "wasm32"))]
 use elementium_client::CallAccount;
 use elementium_client::{
     CorrelationId, EncryptionStatus, ListDiff, Media, MediaSize, NewRoom, RecoveryKey, RoomSummary,
@@ -497,12 +496,11 @@ pub trait ClientPort: MaybeSend + MaybeSync {
     -> BoxFuture<'static, Result<(), ClientPortError>>;
 
     /// The signed-in account as a call needs it: homeserver, user id, device id and the HTTP
-    /// adapter that sends as it. Native only: the adapter's futures are `Send`.
+    /// adapter that sends as it.
     ///
     /// # Errors
     /// [`ClientPortError::NotSignedIn`] before sign-in; [`ClientPortError::Unsupported`] from a
     /// port with no homeserver behind it.
-    #[cfg(not(target_arch = "wasm32"))]
     fn call_account(&self) -> Result<CallAccount, ClientPortError> {
         Err(ClientPortError::Unsupported {
             operation: "Calling",
