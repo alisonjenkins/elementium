@@ -43,7 +43,6 @@ allow = [
     "BSL-1.0",
     "CC0-1.0",
     "CDLA-Permissive-2.0",
-    "IJG",
     "ISC",
     "MIT",
     "MIT-0",
@@ -64,6 +63,10 @@ deny = [
     # LiveKit signalling websocket).
     { crate = "openssl-sys", reason = "C TLS stack; use rustls" },
     { crate = "native-tls", reason = "OpenSSL on Linux; use rustls" },
+    # JPEG: camera frames decode through zune-jpeg (pure Rust). PR #103 showed
+    # turbojpeg's safe API overflowing a Rust buffer.
+    { crate = "turbojpeg-sys", reason = "C JPEG codec; use zune-jpeg" },
+    { crate = "mozjpeg-sys", reason = "C JPEG codec; use zune-jpeg" },
 ]
 
 [sources]
