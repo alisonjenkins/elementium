@@ -14,7 +14,7 @@ use elementium_client::Media;
 
 use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
-use crate::call::stage::{StageSlots, cell_in_pixels, cells, fit};
+use crate::call::stage::{StageFocus, StageSlots, cell_in_pixels, fit, stage_cells};
 use crate::client_bridge::RoomsState;
 use crate::ui::avatars::picture_layer;
 use crate::ui::call_bar::view_model;
@@ -48,8 +48,8 @@ pub struct AvatarCard {
 
 /// The avatar cards for these stage cells, each the size of a video tile in its cell.
 #[must_use]
-pub fn avatar_cards(stage: &PanelSpec, slots: &StageSlots) -> Vec<AvatarCard> {
-    let grid = cells(slots.0.len(), stage.world);
+pub fn avatar_cards(stage: &PanelSpec, slots: &StageSlots, focus: &StageFocus) -> Vec<AvatarCard> {
+    let grid = stage_cells(slots, focus, stage.world);
     slots
         .avatars()
         .filter_map(|(index, user)| {
@@ -78,6 +78,7 @@ pub struct StageAvatarsViewPlugin;
 impl Plugin for StageAvatarsViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<StageSlots>()
+            .init_resource::<StageFocus>()
             .init_resource::<RoomsState>()
             .init_resource::<PlacedChat>()
             .add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
@@ -179,10 +180,11 @@ fn show_cards(
     mut commands: Commands,
     slots: Res<StageSlots>,
     rooms: Res<RoomsState>,
-    placed: Res<PlacedChat>,
+    (placed, focus): (Res<PlacedChat>, Res<StageFocus>),
     root: Single<Entity, With<AvatarCards>>,
 ) {
-    if !slots.is_changed() && !rooms.is_changed() && !placed.is_changed() {
+    if !slots.is_changed() && !rooms.is_changed() && !placed.is_changed() && !focus.is_changed()
+    {
         return;
     }
     let pictures: HashMap<&str, &Media> = rooms
@@ -191,7 +193,7 @@ fn show_cards(
         .flat_map(|room| &room.call)
         .filter_map(|member| Some((member.user_id.as_str(), member.avatar.as_ref()?)))
         .collect();
-    let cards = avatar_cards(&placed.0.stage, &slots);
+    let cards = avatar_cards(&placed.0.stage, &slots, &focus);
     tracing::debug!(count = cards.len(), "avatar tiles rebuilt");
     commands.entity(*root).despawn_children();
     commands.entity(*root).with_children(|root| {
@@ -236,12 +238,16 @@ mod tests {
     #[test]
     fn no_avatars_no_cards() {
         let slots = StageSlots(vec![StageSlot::Video(TrackId("cam".to_owned()))]);
-        assert!(avatar_cards(&layout::STAGE, &slots).is_empty());
+        assert!(avatar_cards(&layout::STAGE, &slots, &StageFocus(None)).is_empty());
     }
 
     #[test]
     fn a_lone_avatar_fills_the_stage_at_video_shape() {
-        let cards = avatar_cards(&layout::STAGE, &StageSlots(vec![avatar("@a:x")]));
+        let cards = avatar_cards(
+            &layout::STAGE,
+            &StageSlots(vec![avatar("@a:x")]),
+            &StageFocus(None),
+        );
         assert_eq!(cards.len(), 1);
         let size = cards[0].rect.size();
         assert!((size.x / size.y - TILE_ASPECT).abs() < 1e-3, "{size:?}");
@@ -258,7 +264,7 @@ mod tests {
             avatar("@a:x"),
             avatar("@b:x"),
         ]);
-        let cards = avatar_cards(&layout::STAGE, &slots);
+        let cards = avatar_cards(&layout::STAGE, &slots, &StageFocus(None));
         assert_eq!(
             cards.iter().map(|c| c.user.as_str()).collect::<Vec<_>>(),
             ["@a:x", "@b:x"]

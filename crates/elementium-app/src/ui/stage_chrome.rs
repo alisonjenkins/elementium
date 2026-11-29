@@ -20,7 +20,7 @@ use crate::call::CallStatus;
 use crate::call::controls::{CallControlRequest, ControlsStatus};
 use crate::call::members::{CallMembers, Speaking};
 use crate::call::remote::RemoteMedia;
-use crate::call::stage::{StageSlot, StageSlots, cell_in_pixels, cells, fit};
+use crate::call::stage::{StageFocus, StageSlot, StageSlots, cell_in_pixels, fit, stage_cells};
 use crate::call::tiles::VideoTile;
 use crate::client_bridge::RoomsState;
 use crate::ui::call_bar::view_model;
@@ -60,6 +60,8 @@ const GLOW_RINGS: [(f32, f32); 3] = [(3.0, 0.40), (6.0, 0.18), (10.0, 0.07)];
 /// What one tile shows: whose it is, the pill's words, and where it is on the stage image.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TileChrome {
+    /// The stage cell it is for; a click focuses it.
+    pub slot: StageSlot,
     /// The user whose speaking lights the edge.
     pub user: String,
     pub label: String,
@@ -95,10 +97,11 @@ pub fn display_name<S: BuildHasher>(user: &str, names: &HashMap<String, String, 
 pub fn tile_chrome<S: BuildHasher>(
     stage: &PanelSpec,
     slots: &StageSlots,
+    focus: &StageFocus,
     videos: &[ShownVideo],
     names: &HashMap<String, String, S>,
 ) -> Vec<TileChrome> {
-    let grid = cells(slots.0.len(), stage.world);
+    let grid = stage_cells(slots, focus, stage.world);
     slots
         .0
         .iter()
@@ -121,6 +124,7 @@ pub fn tile_chrome<S: BuildHasher>(
             };
             let tile = Rect::from_center_size(cell.center(), fit(aspect, cell.size()));
             Some(TileChrome {
+                slot: slot.clone(),
                 user,
                 label,
                 rect: cell_in_pixels(tile, stage.world, stage.pixels),
@@ -268,6 +272,21 @@ fn open_menu_on_right_click(
     }
 }
 
+/// A left click on a tile focuses it, or lets go when it is already focused. With the menu
+/// open the click only closes the menu, as a click anywhere else does.
+fn focus_on_click(
+    slot: StageSlot,
+) -> impl FnMut(On<PointerClick>, Res<TileMenu>, ResMut<StageFocus>) {
+    move |click, menu, mut focus| {
+        if click.button != PointerButton::Primary || menu.open.is_some() {
+            return;
+        }
+        let toggled = focus.toggled(&slot);
+        tracing::debug!(focused = toggled.0.is_some(), "stage focus changed");
+        *focus = toggled;
+    }
+}
+
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "f32 geometry has no overflow to guard"
@@ -294,6 +313,7 @@ fn spawn_tile(root: &mut ChildSpawnerCommands, chrome: &TileChrome) {
         BorderColor::all(LINE_2),
     ))
     .observe(open_menu_on_right_click(chrome.user.clone()))
+    .observe(focus_on_click(chrome.slot.clone()))
     .with_children(|tile| {
         let mut inner = 0.0;
         for (outset, alpha) in GLOW_RINGS {
@@ -357,10 +377,10 @@ fn spawn_tile(root: &mut ChildSpawnerCommands, chrome: &TileChrome) {
 #[allow(clippy::needless_pass_by_value)]
 fn rebuild_chrome(
     mut commands: Commands,
-    slots: Res<StageSlots>,
-    members: Res<CallMembers>,
-    rooms: Res<RoomsState>,
-    (images, tiles, placed): (Res<Assets<Image>>, Query<&VideoTile>, Res<PlacedChat>),
+    (slots, focus): (Res<StageSlots>, Res<StageFocus>),
+    (members, rooms): (Res<CallMembers>, Res<RoomsState>),
+    (images, tiles): (Res<Assets<Image>>, Query<&VideoTile>),
+    placed: Res<PlacedChat>,
     root: Single<Entity, With<ChromeRoot>>,
     mut shown: Local<Vec<TileChrome>>,
 ) {
@@ -386,7 +406,13 @@ fn rebuild_chrome(
             })
         })
         .collect();
-    let wanted = tile_chrome(&placed.0.stage, &slots, &videos, &call_names(&rooms));
+    let wanted = tile_chrome(
+        &placed.0.stage,
+        &slots,
+        &focus,
+        &videos,
+        &call_names(&rooms),
+    );
     if *shown == wanted {
         return;
     }
@@ -747,7 +773,7 @@ mod tests {
             video("cam", "@a:x", TrackKind::Camera, 16.0 / 9.0),
             video("screen", "@a:x", TrackKind::Screen, 4.0 / 3.0),
         ];
-        let chrome = tile_chrome(&layout::STAGE, &slots, &videos, &HashMap::new());
+        let chrome = tile_chrome(&layout::STAGE, &slots, &StageFocus(None), &videos, &HashMap::new());
         let labels: Vec<&str> = chrome.iter().map(|c| c.label.as_str()).collect();
         assert_eq!(labels, ["a", "a \u{b7} screen", "b"]);
         assert_eq!(
@@ -767,7 +793,7 @@ mod tests {
     #[test]
     fn a_video_with_no_tile_yet_gets_no_chrome() {
         let slots = StageSlots(vec![StageSlot::Video(TrackId("cam".to_owned()))]);
-        assert!(tile_chrome(&layout::STAGE, &slots, &[], &HashMap::new()).is_empty());
+        assert!(tile_chrome(&layout::STAGE, &slots, &StageFocus(None), &[], &HashMap::new()).is_empty());
     }
 
     #[test]
