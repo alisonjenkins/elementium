@@ -1,47 +1,26 @@
-//! How a room's messages arrive when it is opened: they rise a little and fade in, newest
-//! first, in a quick wave up the list, like a Pharos library's cards. The animation runs only
-//! while a room's first rows are arriving; the rest of the time no system here does any work.
+//! How messages arrive: a row the reader has not seen in this list yet rises a little and
+//! fades in, like a Pharos library's cards. Opening a room fades its visible rows in together,
+//! whether they came from the homeserver or were already loaded; after that, each message
+//! fades in as it is received. Only rows in view animate: the rest are simply there.
 //!
-//! The clock starts when the opened room's first rows are drawn, not when it is clicked, so a
-//! slow homeserver does not use up the wave on an empty list. It counts frames' time, but at
-//! most [`MAX_STEP_MS`] a frame, so the hitch of building a long room's rows does not skip
-//! the start of the wave. Rows rebuilt while the wave is
-//! still running pick it up where it is, so a second batch of history does not flash in at
-//! full strength.
+//! The systems here run only while some row is arriving; the rest of the time they do no work.
 
 use bevy::prelude::*;
-use bevy::ui::Val2;
+use bevy::ui::{UiSystems, Val2};
 use bevy::window::RequestRedraw;
 
-/// How long one row takes to arrive, in milliseconds.
+/// How long a row takes to arrive, in milliseconds.
 pub const ARRIVE_MS: f32 = 380.0;
-/// How much later each row up the list starts than the one below it, in milliseconds.
-pub const STAGGER_MS: f32 = 45.0;
-/// Rows further up than this all start together. A view holds about this many, and the rows
-/// above it are out of sight, so the wave stays short however long the room's history is.
-pub const MAX_WAVE: u16 = 12;
 /// How far below its place a row starts, in panel pixels.
 pub const RISE_PX: f32 = 20.0;
-
-/// The most one frame moves the wave on, in milliseconds: a slow frame still moves it, a
-/// hitch does not jump it.
+/// The most one frame moves an arrival on, in milliseconds: a slow frame still moves it, the
+/// hitch of building a long room's rows does not jump it.
 pub const MAX_STEP_MS: f32 = 100.0;
 
-/// How long the whole wave runs, in milliseconds.
-pub const WAVE_MS: f32 = ARRIVE_MS + STAGGER_MS * 12.0;
-
-/// When a row starts arriving: the newest (`from_bottom` 0) first.
+/// How far a row has arrived `elapsed_ms` after it started: 0 to 1, eased out.
 #[must_use]
-pub fn wave(from_bottom: usize) -> u16 {
-    u16::try_from(from_bottom).map_or(MAX_WAVE, |index| index.min(MAX_WAVE))
-}
-
-/// How far a row in `wave` has arrived, `elapsed_ms` after the wave started: 0 before it
-/// starts, 1 once it is in place, eased out in between.
-#[must_use]
-pub fn progress(elapsed_ms: f32, wave: u16) -> f32 {
-    let linear = (f32::from(wave).mul_add(-STAGGER_MS, elapsed_ms) / ARRIVE_MS).clamp(0.0, 1.0);
-    ease_out(linear)
+pub fn progress(elapsed_ms: f32) -> f32 {
+    ease_out((elapsed_ms / ARRIVE_MS).clamp(0.0, 1.0))
 }
 
 /// A cubic ease out: quick to start, gentle to land.
@@ -57,60 +36,41 @@ pub fn offset(progress: f32) -> f32 {
     RISE_PX * (1.0 - progress)
 }
 
-/// The arrival in progress, if any.
-#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
-pub struct RowsArrival {
-    /// A room or thread was opened and its first rows have not been drawn yet.
-    pub waiting: bool,
-    /// How far the wave has run, in milliseconds, once the first rows are drawn.
-    pub elapsed_ms: Option<f32>,
+/// Whether a row spanning `row` (top, bottom) shows in a view spanning `view`, in the same
+/// units.
+#[must_use]
+pub fn in_view(row: (f32, f32), view: (f32, f32)) -> bool {
+    row.1 > view.0 && row.0 < view.1
 }
 
-impl RowsArrival {
-    /// A new list was opened: its rows arrive once there are some.
-    pub const fn open(&mut self) {
-        self.waiting = true;
-        self.elapsed_ms = None;
-    }
-
-    /// Rows are about to be drawn. Whether they should arrive.
-    pub const fn drawing(&mut self, any_rows: bool) -> bool {
-        if self.waiting && any_rows {
-            self.waiting = false;
-            self.elapsed_ms = Some(0.0);
-        }
-        self.elapsed_ms.is_some()
-    }
-
-    /// Moves the wave on by a frame of `delta_ms`, and returns how far it has run.
-    pub fn step(&mut self, delta_ms: f32) -> Option<f32> {
-        let elapsed = self.elapsed_ms.as_mut()?;
-        let now = *elapsed;
-        *elapsed += delta_ms.clamp(0.0, MAX_STEP_MS);
-        Some(now)
-    }
-
-    /// Whether the wave is running.
-    #[must_use]
-    pub const fn running(&self) -> bool {
-        self.elapsed_ms.is_some()
-    }
-}
-
-/// A row that is arriving, and its place in the wave.
+/// A row that is arriving.
 #[derive(Component, Debug, Clone, PartialEq)]
 pub struct Arrive {
-    pub wave: u16,
-    /// The colours drawn in the row and their full alphas, read before the row's first frame.
+    /// The row's key in its list, so a rebuild can carry the arrival on.
+    pub key: String,
+    /// How long it has been arriving, in milliseconds.
+    pub elapsed_ms: f32,
+    /// The colours drawn in the row and their full alphas, read before its first frame.
     colours: Option<Vec<(Entity, Paint, f32)>>,
+    /// Whether it has been laid out and found in view.
+    seen: bool,
 }
 
 impl Arrive {
+    /// A row that starts arriving now.
     #[must_use]
-    pub const fn new(wave: u16) -> Self {
+    pub const fn new(key: String) -> Self {
+        Self::resumed(key, 0.0)
+    }
+
+    /// A row rebuilt `elapsed_ms` into its arrival: it carries on from there.
+    #[must_use]
+    pub const fn resumed(key: String, elapsed_ms: f32) -> Self {
         Self {
-            wave,
+            key,
+            elapsed_ms,
             colours: None,
+            seen: false,
         }
     }
 }
@@ -124,16 +84,21 @@ enum Paint {
     Image,
 }
 
-/// Moves and fades the arriving rows, and ends the wave once every row is in place.
+/// Moves and fades the arriving rows.
 pub struct ArrivePlugin;
 
 impl Plugin for ArrivePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<RowsArrival>().add_systems(
+        app.add_systems(
             PostUpdate,
-            animate_arrivals
-                .run_if(|arrival: Res<RowsArrival>| arrival.running())
-                .before(bevy::ui::UiSystems::Prepare),
+            (
+                // Before layout, so a new row's first frame is already faded and lowered.
+                start_arrivals.before(UiSystems::Prepare),
+                // After layout, to know which rows are in view.
+                animate_arrivals.after(UiSystems::Layout),
+            )
+                .chain()
+                .run_if(any_with_component::<Arrive>),
         );
     }
 }
@@ -150,47 +115,68 @@ type Paints<'w, 's> = Query<
     ),
 >;
 
+/// Fades and lowers each new row to where its arrival is.
+fn start_arrivals(
+    mut commands: Commands,
+    mut rows: Query<(Entity, &mut Arrive), Added<Arrive>>,
+    children: Query<&Children>,
+    mut paints: Paints,
+) {
+    for (row, mut arrive) in &mut rows {
+        let progress = progress(arrive.elapsed_ms);
+        let colours = full_colours(row, &children, &paints);
+        paint(&mut paints, &colours, progress);
+        arrive.colours = Some(colours);
+        commands.entity(row).insert(UiTransform {
+            translation: Val2::px(0.0, offset(progress)),
+            ..default()
+        });
+        // Colour emoji ignore their text colour, and the new row has not been laid out yet:
+        // it stays hidden for this one frame rather than show its emoji in the wrong place.
+        if progress <= 0.0 {
+            commands.entity(row).insert(Visibility::Hidden);
+        }
+    }
+}
+
+/// The rows' places on screen and the views they scroll in.
+type Placed<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ComputedNode,
+        &'static UiGlobalTransform,
+        Option<&'static ChildOf>,
+    ),
+>;
+
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 fn animate_arrivals(
     mut commands: Commands,
     time: Res<Time>,
-    mut arrival: ResMut<RowsArrival>,
-    mut rows: Query<(
-        Entity,
-        &mut Arrive,
-        Option<&mut UiTransform>,
-        Option<&mut Visibility>,
-    )>,
-    children: Query<&Children>,
+    mut rows: Query<(Entity, &mut Arrive, Option<&mut UiTransform>)>,
+    placed: Placed,
     mut paints: Paints,
     mut redraw: MessageWriter<RequestRedraw>,
 ) {
-    let Some(elapsed_ms) = arrival.step(time.delta_secs() * 1000.0) else {
-        return;
-    };
-    let done = elapsed_ms >= WAVE_MS;
-    for (row, mut arrive, transform, visibility) in &mut rows {
-        let progress = if done {
-            1.0
-        } else {
-            progress(elapsed_ms, arrive.wave)
-        };
-        let colours = arrive
-            .colours
-            .get_or_insert_with(|| full_colours(row, &children, &paints));
-        for &(entity, paint, alpha) in colours.iter() {
-            fade(&mut paints, entity, paint, alpha * progress);
+    let step = (time.delta_secs() * 1000.0).clamp(0.0, MAX_STEP_MS);
+    let mut moving = false;
+    for (row, mut arrive, transform) in &mut rows {
+        if !arrive.seen {
+            arrive.seen = true;
+            commands.entity(row).insert(Visibility::Inherited);
+            // Out of view, it is simply there: nothing animates where no one is looking.
+            if !shows(row, &placed) {
+                arrive.elapsed_ms = ARRIVE_MS;
+            }
         }
-        // Colour emoji ignore their text colour, so a row is hidden outright until its turn.
-        if let Some(mut visibility) = visibility {
-            visibility.set_if_neq(if progress > 0.0 {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            });
+        let progress = progress(arrive.elapsed_ms);
+        if let Some(colours) = &arrive.colours {
+            paint(&mut paints, colours, progress);
         }
         let translation = Val2::px(0.0, offset(progress));
+        // The transform `start_arrivals` gives a new row lands only after this frame's commands.
         match transform {
             Some(mut transform) => transform.translation = translation,
             None => {
@@ -200,15 +186,40 @@ fn animate_arrivals(
                 });
             }
         }
-        if done {
+        if arrive.elapsed_ms >= ARRIVE_MS {
             commands.entity(row).remove::<Arrive>();
+        } else {
+            arrive.elapsed_ms += step;
+            moving = true;
         }
     }
-    if done {
-        tracing::debug!(rows = rows.iter().len(), "timeline rows arrived");
-        arrival.elapsed_ms = None;
-    } else {
+    if moving {
         redraw.write(RequestRedraw);
+    }
+}
+
+/// Whether `row` shows in the view of the list it is in. A row with no list shows.
+fn shows(row: Entity, placed: &Placed) -> bool {
+    let Ok((node, transform, parent)) = placed.get(row) else {
+        return true;
+    };
+    let Some(Ok((view, view_transform, _))) = parent.map(|parent| placed.get(parent.parent()))
+    else {
+        return true;
+    };
+    in_view(span(node, transform), span(view, view_transform))
+}
+
+/// A node's top and bottom on screen, in physical pixels.
+fn span(node: &ComputedNode, transform: &UiGlobalTransform) -> (f32, f32) {
+    let half = node.size.y / 2.0;
+    let centre = transform.translation.y;
+    (centre - half, centre + half)
+}
+
+fn paint(paints: &mut Paints, colours: &[(Entity, Paint, f32)], progress: f32) {
+    for &(entity, paint, alpha) in colours {
+        fade(paints, entity, paint, alpha * progress);
     }
 }
 
@@ -273,54 +284,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_newest_row_goes_first_and_the_wave_stops_growing_past_a_view() {
-        assert_eq!(wave(0), 0);
-        assert_eq!(wave(3), 3);
-        assert_eq!(wave(usize::from(MAX_WAVE) + 40), MAX_WAVE);
-    }
-
-    #[test]
-    fn a_row_waits_for_its_turn_then_lands_in_place() {
-        assert!(progress(STAGGER_MS * 2.0, 2).abs() < f32::EPSILON);
-        let midway = progress(STAGGER_MS.mul_add(2.0, ARRIVE_MS / 2.0), 2);
+    fn a_row_rises_from_below_and_lands_in_place() {
+        assert!(progress(0.0).abs() < f32::EPSILON);
+        let midway = progress(ARRIVE_MS / 2.0);
         assert!(midway > 0.5 && midway < 1.0, "{midway}");
-        assert!((progress(STAGGER_MS.mul_add(2.0, ARRIVE_MS), 2) - 1.0).abs() < f32::EPSILON);
+        assert!((progress(ARRIVE_MS) - 1.0).abs() < f32::EPSILON);
+        assert!((progress(ARRIVE_MS * 3.0) - 1.0).abs() < f32::EPSILON);
         assert!((offset(0.0) - RISE_PX).abs() < f32::EPSILON);
         assert!(offset(1.0).abs() < f32::EPSILON);
     }
 
     #[test]
-    fn every_row_is_in_place_once_the_wave_has_run() {
-        assert!(
-            (WAVE_MS - STAGGER_MS.mul_add(f32::from(MAX_WAVE), ARRIVE_MS)).abs() < f32::EPSILON
-        );
-        assert!((progress(WAVE_MS, MAX_WAVE) - 1.0).abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn the_wave_starts_with_the_first_rows_not_the_click() {
-        let mut arrival = RowsArrival::default();
-        assert!(!arrival.drawing(true), "no room was opened");
-        arrival.open();
-        assert!(!arrival.drawing(false), "still loading");
-        assert!(arrival.drawing(true));
-        assert_eq!(
-            arrival.step(10.0),
-            Some(0.0),
-            "the first frame shows the wave's start"
-        );
-        assert!(arrival.drawing(true), "a second batch joins the wave");
-        assert_eq!(arrival.elapsed_ms, Some(10.0));
-    }
-
-    #[test]
-    fn a_slow_frame_moves_the_wave_on_no_more_than_a_quick_one() {
-        let mut arrival = RowsArrival {
-            elapsed_ms: Some(0.0),
-            ..RowsArrival::default()
-        };
-        arrival.step(2_000.0);
-        assert_eq!(arrival.elapsed_ms, Some(MAX_STEP_MS));
+    fn a_row_shows_when_any_of_it_is_in_the_view() {
+        let view = (100.0, 500.0);
+        assert!(in_view((450.0, 550.0), view), "half in at the bottom");
+        assert!(in_view((50.0, 150.0), view), "half in at the top");
+        assert!(!in_view((500.0, 560.0), view), "just below");
+        assert!(!in_view((0.0, 100.0), view), "just above");
     }
 
     fn app() -> App {
@@ -343,46 +323,93 @@ mod tests {
             .map(|transform| transform.translation)
     }
 
-    #[test]
-    fn an_arriving_row_starts_hidden_and_ends_at_its_own_colours() {
-        let mut app = app();
+    /// A row of text at `top`, 40 high, in a list showing 0 to 400.
+    fn spawn_row(app: &mut App, top: f32, arrive: Arrive) -> (Entity, Entity) {
+        let list = app
+            .world_mut()
+            .spawn((
+                ComputedNode {
+                    size: Vec2::new(800.0, 400.0),
+                    ..default()
+                },
+                UiGlobalTransform::from_translation(Vec2::new(400.0, 200.0)),
+            ))
+            .id();
         let text = app
             .world_mut()
             .spawn(TextColor(Color::WHITE.with_alpha(0.8)))
             .id();
         let row = app
             .world_mut()
-            .spawn((Arrive::new(0), Visibility::Inherited))
+            .spawn((
+                arrive,
+                ComputedNode {
+                    size: Vec2::new(800.0, 40.0),
+                    ..default()
+                },
+                UiGlobalTransform::from_translation(Vec2::new(400.0, top + 20.0)),
+                ChildOf(list),
+            ))
             .add_child(text)
             .id();
-        app.world_mut().resource_mut::<RowsArrival>().elapsed_ms = Some(0.0);
+        (row, text)
+    }
+
+    #[test]
+    fn a_row_in_view_starts_hidden_and_lowered_then_ends_at_its_own_colours() {
+        let mut app = app();
+        let (row, text) = spawn_row(&mut app, 300.0, Arrive::new("a".to_owned()));
         app.update();
         assert!(alpha(&app, text) < 0.1, "faded on its first frame");
-        assert_eq!(app.world().get(row), Some(&Visibility::Hidden), "emoji too");
-        let offset = translation(&app, row);
-        assert!(
-            offset.is_some_and(|offset| offset.y != Val::Px(0.0)),
-            "{offset:?}"
+        assert_eq!(
+            app.world().get(row),
+            Some(&Visibility::Inherited),
+            "shown from its next"
         );
+        let lowered = translation(&app, row);
+        assert!(
+            lowered.is_some_and(|offset| offset.y != Val::Px(0.0)),
+            "{lowered:?}"
+        );
+        assert!(app.world().get::<Arrive>(row).is_some(), "still arriving");
 
-        app.world_mut().resource_mut::<RowsArrival>().elapsed_ms = Some(WAVE_MS);
+        if let Some(mut arrive) = app.world_mut().get_mut::<Arrive>(row) {
+            arrive.elapsed_ms = ARRIVE_MS;
+        }
         app.update();
         assert!((alpha(&app, text) - 0.8).abs() < 1e-5);
         assert_eq!(translation(&app, row), Some(Val2::px(0.0, 0.0)));
         assert!(app.world().get::<Arrive>(row).is_none());
-        assert_eq!(app.world().get(row), Some(&Visibility::Inherited));
-        assert!(!app.world().resource::<RowsArrival>().running());
     }
 
     #[test]
-    fn nothing_runs_once_the_wave_is_over() {
+    fn a_row_out_of_view_is_simply_there() {
+        let mut app = app();
+        let (row, text) = spawn_row(&mut app, 900.0, Arrive::new("old".to_owned()));
+        app.update();
+        assert!((alpha(&app, text) - 0.8).abs() < 1e-5);
+        assert_eq!(translation(&app, row), Some(Val2::px(0.0, 0.0)));
+        assert!(app.world().get::<Arrive>(row).is_none());
+    }
+
+    #[test]
+    fn a_rebuilt_row_carries_on_where_it_was() {
+        let mut app = app();
+        let (_, text) = spawn_row(
+            &mut app,
+            300.0,
+            Arrive::resumed("a".to_owned(), ARRIVE_MS / 2.0),
+        );
+        app.update();
+        let alpha = alpha(&app, text);
+        assert!(alpha > 0.4 && alpha < 0.8, "{alpha}");
+    }
+
+    #[test]
+    fn rows_that_are_not_arriving_are_left_alone() {
         let mut app = app();
         let text = app.world_mut().spawn(TextColor(Color::WHITE)).id();
-        app.world_mut().spawn(Arrive::new(0)).add_child(text);
         app.update();
-        assert!(
-            (alpha(&app, text) - 1.0).abs() < f32::EPSILON,
-            "no wave, no fade"
-        );
+        assert!((alpha(&app, text) - 1.0).abs() < f32::EPSILON);
     }
 }
