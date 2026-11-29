@@ -2338,8 +2338,8 @@ mod livekit_session_tests {
 
         assert!(before.is_same_slot(&after));
         assert!(!before.is_same_slot(&bobs));
-        assert_eq!(after.take().map(|f| f.timestamp_us), Some(1));
-        assert_eq!(bobs.take().map(|f| f.timestamp_us), Some(2));
+        assert_eq!(after.take().map(|f| f.timestamp_us()), Some(1));
+        assert_eq!(bobs.take().map(|f| f.timestamp_us()), Some(2));
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use elementium_types::{PlaintextMedia, VideoFrame};
+use elementium_types::{PlaintextMedia, VideoPicture};
 
 use crate::codec::CodecImpl;
 use crate::share_audio::AudioScope;
@@ -227,12 +227,12 @@ pub struct TransportStats {
 /// instead of queueing them, and neither side waits on the other for longer than a swap.
 /// Clones share the slot.
 #[derive(Debug, Clone, Default)]
-pub struct FrameSlot(Arc<Mutex<Option<VideoFrame>>>);
+pub struct FrameSlot(Arc<Mutex<Option<VideoPicture>>>);
 
 impl FrameSlot {
     /// Replace whatever frame is waiting.
-    pub fn put(&self, frame: VideoFrame) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame);
+    pub fn put(&self, frame: impl Into<VideoPicture>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame.into());
         // The UI draws only when something changed; a new picture is a change.
         crate::ui_wake::request();
     }
@@ -245,7 +245,7 @@ impl FrameSlot {
 
     /// Take the waiting frame, if a new one arrived since the last take.
     #[must_use]
-    pub fn take(&self) -> Option<VideoFrame> {
+    pub fn take(&self) -> Option<VideoPicture> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }

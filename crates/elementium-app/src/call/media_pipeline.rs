@@ -57,7 +57,7 @@ use elementium_media::audio_capture::{downmix_to_mono, downmix_to_stereo};
 use elementium_media::audio_playback::resample_interleaved;
 use elementium_platform::CodecImpl;
 use elementium_platform::call_media::{
-    AudioTrackSource, MediaWriter, OutboundAudioStats, OutboundVideoStats, TrackKind,
+    AudioTrackSource, FrameSlot, MediaWriter, OutboundAudioStats, OutboundVideoStats, TrackKind,
     TransportStats, VideoTrackSource,
 };
 use elementium_platform::capture::{AudioFrameSink, VideoFrameSink};
@@ -610,12 +610,22 @@ impl VideoStage {
 
     /// `asked`: a receiver wants a keyframe since the last picture. Recorded even when this
     /// picture fails, so the ask is answered by the next one.
+    ///
+    /// `frame` goes on to `preview` as soon as it has been converted, before the encode: the
+    /// self-view gets the captured buffer itself rather than a copy, and does not wait for
+    /// the encoder.
     fn push(
         &mut self,
-        frame: &VideoFrame,
+        frame: VideoFrame,
         now: Instant,
         asked: bool,
+        preview: Option<&FrameSlot>,
     ) -> Encoded<(PlaintextMedia, bool)> {
+        let release = |frame: VideoFrame| {
+            if let Some(preview) = preview {
+                preview.put(frame);
+            }
+        };
         self.note_ask(asked);
         let mut out = Encoded {
             packets: Vec::new(),
@@ -627,12 +637,15 @@ impl VideoStage {
             .saturating_mul(4);
         if frame.width == 0 || frame.height == 0 || frame.data.len() < wanted {
             out.failed = 1;
+            release(frame);
             return out;
         }
         let mut picture = rgba_to_i420(frame.width, frame.height, &frame.data);
+        let captured = (frame.width, frame.height);
         let size = fit(self.profile.max_size, frame.width, frame.height);
+        release(frame);
         self.picture = None;
-        if size != (frame.width, frame.height) {
+        if size != captured {
             let Some(scaled) = scale_i420(&picture, size.0, size.1) else {
                 out.failed = 1;
                 return out;
@@ -764,6 +777,7 @@ fn run_video(
     shared: &Shared,
     profile: VideoProfile,
     counters: CountersOf,
+    preview: Option<&FrameSlot>,
 ) {
     let counters = counters(shared);
     let mut stage = VideoStage::new(profile);
@@ -777,8 +791,12 @@ fn run_video(
             || queue.pop().map_or(Popped::Closed, Popped::Item),
             |at| queue.pop_within(at.saturating_duration_since(Instant::now())),
         );
+        let mut arrived = false;
         match fresh {
-            Popped::Item(frame) => unsent = Some(frame),
+            Popped::Item(frame) => {
+                unsent = Some(frame);
+                arrived = true;
+            }
             Popped::Idle => {}
             Popped::Flushed => {
                 unsent = None;
@@ -790,8 +808,13 @@ fn run_video(
         }
         let started = Instant::now();
         let Some(writer) = shared.writer() else {
-            if unsent.is_some() {
+            if let Some(frame) = unsent.as_ref() {
                 bump(&counters.skipped_unbound);
+                // Kept to send once a transport is bound, so the self-view gets a copy. Only
+                // until then: once bound, the picture itself goes to the preview.
+                if arrived && let Some(preview) = preview {
+                    preview.put(frame.clone());
+                }
             }
             // Wake on the next picture, or on the next interval to look for a transport.
             repeat_at = profile.next_repeat(started);
@@ -799,7 +822,7 @@ fn run_video(
         };
         let asked = writer.take_keyframe_request(stage.profile.track);
         let out = match unsent.take() {
-            Some(frame) => stage.push(&frame, started, asked),
+            Some(frame) => stage.push(frame, started, asked, preview),
             None if profile.repeat_when_still => stage.repeat(started, asked),
             None => stage.answer(started, asked),
         };
@@ -846,6 +869,19 @@ impl MediaPipeline {
     /// # Errors
     /// The OS refused to start a worker thread.
     pub fn start() -> std::io::Result<Self> {
+        Self::start_with_previews(None, None)
+    }
+
+    /// [`Self::start`], with this user's own camera and screen pictures also left in
+    /// `camera` and `screen` for the self-view tiles. Each picture is handed over once the
+    /// encoder has converted it, not copied.
+    ///
+    /// # Errors
+    /// As [`Self::start`].
+    pub fn start_with_previews(
+        camera: Option<FrameSlot>,
+        screen: Option<FrameSlot>,
+    ) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             writer: Mutex::new(None),
             audio: TrackCounters::default(),
@@ -862,7 +898,7 @@ impl MediaPipeline {
             workers: Vec::new(),
         };
         let (audio, video) = (Arc::clone(&pipeline.audio), Arc::clone(&pipeline.video));
-        let (screen, screen_audio) = (
+        let (screen_queue, screen_audio) = (
             Arc::clone(&pipeline.screen),
             Arc::clone(&pipeline.screen_audio),
         );
@@ -879,12 +915,17 @@ impl MediaPipeline {
         let video_shared = Arc::clone(&shared);
         pipeline.workers.push(worker(
             "call-video-encode",
-            Box::new(move || run_video(&video, &video_shared, CAMERA_VIDEO, |s| &s.video)),
+            Box::new(move || {
+                run_video(&video, &video_shared, CAMERA_VIDEO, |s| &s.video, camera.as_ref());
+            }),
         )?);
         let screen_shared = Arc::clone(&shared);
         pipeline.workers.push(worker(
             "call-screen-encode",
-            Box::new(move || run_video(&screen, &screen_shared, SCREEN_VIDEO, |s| &s.screen)),
+            Box::new(move || {
+                let screen_preview = screen.as_ref();
+                run_video(&screen_queue, &screen_shared, SCREEN_VIDEO, |s| &s.screen, screen_preview);
+            }),
         )?);
         pipeline.workers.push(worker(
             "call-screen-audio-encode",
@@ -1203,7 +1244,7 @@ mod tests {
             let start = Instant::now();
             for frame in 0..10_u64 {
                 let at = start + Duration::from_millis(16 * frame);
-                let out = stage.push(&picture(64, 48), at, false);
+                let out = stage.push(picture(64, 48), at, false, None);
                 assert!(
                     !out.packets.is_empty(),
                     "{}: picture {frame} was not sent",
@@ -1216,7 +1257,7 @@ mod tests {
     /// Whether the 64x48 picture pushed at `at`, with `asked`, came out a keyframe.
     fn sent_keyframe(stage: &mut VideoStage, at: Instant, asked: bool) -> bool {
         stage
-            .push(&picture(64, 48), at, asked)
+            .push(picture(64, 48), at, asked, None)
             .packets
             .iter()
             .any(|(_, keyframe)| *keyframe)
@@ -1379,6 +1420,55 @@ mod tests {
         );
     }
 
+    /// A pipeline started with a preview slot hands the captured picture itself to the
+    /// self-view once the encoder has converted it: the same buffer, not a copy. A copy was a
+    /// full RGBA frame per captured frame per local track.
+    #[test]
+    fn the_preview_gets_the_captured_buffer_itself_once_converted() {
+        let preview = FrameSlot::default();
+        let pipeline = MediaPipeline::start_with_previews(Some(preview.clone()), None).unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let writer: Arc<dyn MediaWriter> = Arc::<Recorder>::clone(&recorder);
+        pipeline.bind(Some(writer));
+        let frame = picture(320, 240);
+        let sent = frame.data.as_ptr();
+        pipeline.video_sink()(frame);
+        assert!(wait_for_packets(&recorder, 1), "no first packet");
+        let shown = preview.take();
+        assert_eq!(
+            shown.as_ref().map(|f| (f.width(), f.height())),
+            Some((320, 240))
+        );
+        assert_eq!(
+            shown.and_then(|f| match f {
+                elementium_types::VideoPicture::Rgba(f) => Some(f.data.as_ptr()),
+                elementium_types::VideoPicture::I420(_) => None,
+            }),
+            Some(sent),
+            "the captured buffer, not a copy"
+        );
+    }
+
+    /// Before a transport is bound nothing is encoded, but the self-view still shows the
+    /// camera.
+    #[test]
+    fn the_preview_shows_pictures_while_no_transport_is_bound() {
+        let preview = FrameSlot::default();
+        let pipeline = MediaPipeline::start_with_previews(None, Some(preview.clone())).unwrap();
+        pipeline.screen_sink()(picture(64, 48));
+        let started = Instant::now();
+        let shown = loop {
+            if let Some(frame) = preview.take() {
+                break Some(frame);
+            }
+            if started.elapsed() > Duration::from_secs(5) {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(shown.map(|f| (f.width(), f.height())), Some((64, 48)));
+    }
+
     /// Starts a bound pipeline, gives `track` one picture, and waits for its first packet.
     fn one_picture(track: TrackKind) -> (MediaPipeline, Arc<Recorder>) {
         let pipeline = MediaPipeline::start().unwrap();
@@ -1528,7 +1618,7 @@ mod tests {
         let mut stage = VideoStage::new(SCREEN_VIDEO);
         let start = Instant::now();
         assert!(stage.repeat(start, false).packets.is_empty());
-        stage.push(&picture(64, 48), start, false);
+        stage.push(picture(64, 48), start, false, None);
         let again = stage.repeat(start + Duration::from_millis(33), false);
         assert!(
             !again.packets.is_empty(),

@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use bevy::asset::{AssetPlugin, RenderAssetUsages};
 use bevy::prelude::*;
+use bevy::render::render_resource::TextureFormat;
 use elementium_app::call::session::{CallSession, CallSessionConfig, MembershipPort};
 use elementium_app::call::state::ReconnectPolicy;
 use elementium_app::call::tiles::{TileRoster, TilesPlugin, VideoTile, tracks_of};
@@ -293,6 +294,41 @@ async fn a_frame_replaces_the_tiles_image_data_and_size() {
         "a new picture size resizes the image"
     );
     assert_eq!(data, vec![0x10; 16]);
+}
+
+/// A decoded I420 picture reaches the tile as the decoder made it: the tile's image holds
+/// the planes themselves (a single-channel texture as wide as the luma stride), and the
+/// layout tells the material where the chroma planes are. No RGBA conversion on the way.
+#[tokio::test]
+async fn an_i420_picture_is_shown_without_converting_it() {
+    let fake = Arc::new(FakeCallMedia::default());
+    let (session, camera) = joined(&fake).await;
+    let mut app = app();
+    show(&mut app, &session);
+
+    let (w, h, stride, uv_stride) = (6_u32, 4_u32, 8_usize, 4_usize);
+    let len = stride * 4 + uv_stride * 2 * 2;
+    let planes: Vec<u8> = (0..len).map(|i| u8::try_from(i).unwrap()).collect();
+    let picture =
+        elementium_types::I420Frame::from_padded(w, h, planes.clone(), stride, uv_stride, 5)
+            .unwrap();
+    assert!(fake.push_frame(&camera, picture));
+    app.update();
+
+    let world = app.world_mut();
+    let tile = world
+        .query::<&VideoTile>()
+        .iter(world)
+        .find(|tile| tile.track_id == camera)
+        .unwrap();
+    assert_eq!(tile.size(), UVec2::new(w, h));
+    assert!(tile.layout.is_i420());
+    assert_eq!(tile.layout.u_offset, 8 * 4);
+    assert_eq!(tile.layout.v_offset, 8 * 4 + 4 * 2);
+    let image = world.resource::<Assets<Image>>().get(&tile.image).unwrap();
+    assert_eq!(image.texture_descriptor.format, TextureFormat::R8Unorm);
+    assert_eq!((image.width(), image.height()), (8, 6));
+    assert_eq!(image.data.as_deref(), Some(planes.as_slice()));
 }
 
 /// A tile's picture is handed to the renderer, not kept in the main world as well. With the
