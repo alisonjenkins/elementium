@@ -60,14 +60,18 @@ The pipelines already decode through traits. `video_pipeline.rs` and `room.rs` u
   ask a factory for a decoder rather than calling `NegotiatedDecoder::new` directly.
 - `SandboxedVideoDecoder` / `SandboxedOpusDecoder` implement the existing traits by forwarding
   to a `DecoderHost`. The pipelines can't tell the sandboxed and in-process decoders apart.
-- `trait DecoderSandbox` (elementium-platform) spawns and confines the child. The Linux
-  implementation comes first. Other OSes get theirs later (macOS `sandbox_init` / App
-  Sandbox, Windows AppContainer). Until then they use the in-process factory and say so
-  once in the log.
+- `trait DecoderSandbox` (elementium-platform) spawns and confines the child. Each OS has
+  its own implementation, chosen at compile time in `platform.rs` (constitution VI keeps
+  target cfgs there), and each one reports at runtime which layers it actually applied. See
+  "Confinement per OS".
+- `trait DecoderTransport` (elementium-platform) carries messages and frame slots between
+  parent and child, so the host and the child's loop never touch an OS primitive directly.
+  See "IPC".
 
 ### Process model
 
-- **One binary.** The child is `/proc/self/exe --media-decoder <kind>`, so there's no second
+- **One binary.** The child is Photon's own executable (`std::env::current_exe()`, resolved
+  once at startup) run as `--media-decoder <kind>`, so there's no second
   executable to package or keep in sync. `main` checks for this argument before Bevy or
   anything else starts.
 - **Two children per session:** one for video and one for audio. A video decoder crash then
@@ -76,7 +80,41 @@ The pipelines already decode through traits. `video_pipeline.rs` and `room.rs` u
 - The child has only safe-Rust glue around the C decoders. It links no Matrix, network or
   UI code, and the crate boundary check (`just check-crate-boundaries`) enforces that.
 
-### Confinement (Linux)
+### Confinement per OS
+
+The outcome (outcome 2) is the same everywhere. The mechanism is each OS's own. Every
+implementation applies its layers before the child reads an untrusted byte, then reports
+`Ready { layers }`. The parent refuses to send packets until then, and shows the reported
+layers in the call diagnostics.
+
+| OS | Filesystem | Network | Syscalls / other processes | Resource caps | Rust support |
+| --- | --- | --- | --- | --- | --- |
+| Linux | Landlock (deny all) | Landlock ABI ≥ 4, seccomp | seccomp-bpf allowlist, `NO_NEW_PRIVS`, `DUMPABLE=0` | `setrlimit` | `landlock`, `seccompiler` (pure Rust) |
+| macOS | `sandbox_init` with a deny-default SBPL profile | same profile | same profile; no `process-exec`, no Mach lookups except the bootstrap pipe | `setrlimit` | thin FFI to libsystem; no maintained crate |
+| Windows | AppContainer with no capabilities (lowbox token) | AppContainer with no network capability | restricted token, untrusted integrity level, mitigation policies: no dynamic code, no child processes, Win32k lockdown, signed images only | job object: memory cap, one active process, kill on close | `windows` crate |
+| OpenBSD | `unveil(NULL, NULL)` with nothing unveiled | `pledge("stdio")` | `pledge("stdio")` | `setrlimit` | `pledge`/`unveil` are two libc calls |
+| FreeBSD (if wanted) | Capsicum `cap_enter` | Capsicum | Capsicum | `setrlimit` | `capsicum` crate |
+
+Notes:
+
+- **macOS:** `sandbox_init` is marked deprecated but is still what Chromium, Firefox and
+  Safari's WebContent use for their renderers. The App Sandbox entitlement alone can't be
+  tighter than the parent app's, so it isn't enough by itself. Hardened runtime without the
+  JIT entitlement already blocks `PROT_EXEC` on new pages.
+- **Windows:** the child is spawned already confined (`CreateProcessW` with
+  `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` and the mitigation attribute) rather than
+  confining itself, so there is no window where it runs unconfined. The other OSes confine
+  from inside the child before `Ready`, which is equivalent because the child reads no
+  untrusted input until then.
+- **OpenBSD** is the simplest: after setup, `pledge("stdio")` leaves only read, write,
+  memory and time calls, which is all the decoder loop needs.
+- **Unsupported or failed setup:** if an OS has no implementation yet, or a required layer
+  fails, Photon does *not* decode in-process silently. It shows the same "couldn't be
+  decoded safely" tile as a crash loop. The `PHOTON_IN_PROCESS_DECODE=1` developer setting
+  is the only way to decode in-process (see open question 4 for whether a release may ship
+  on an OS before its sandbox exists).
+
+### Confinement detail (Linux)
 
 The child applies all of this to itself before it reads any untrusted byte. It reports
 `Ready` only after the last step succeeds, and the parent refuses to send it packets until
@@ -106,11 +144,23 @@ layers are active and shows them in the call diagnostics.
 
 ### IPC
 
-- **Control and packets:** a `socketpair(AF_UNIX, SOCK_SEQPACKET)`. Each message is one
-  datagram, encoded with a small fixed-layout format (`postcard`, or a hand-written codec)
+`DecoderTransport` gives both sides two things: a message channel with whole-message
+framing, and a ring of fixed-size frame slots that only the child can write. The
+implementations are:
+
+| OS | Messages | Frame ring |
+| --- | --- | --- |
+| Linux | `socketpair(AF_UNIX, SOCK_SEQPACKET)` | sealed `memfd` |
+| macOS, OpenBSD, FreeBSD | `socketpair(AF_UNIX, SOCK_STREAM)` with a length prefix (macOS has no `SOCK_SEQPACKET`) | `shm_open` + immediate `shm_unlink`, passed as an fd |
+| Windows | anonymous duplex named pipe in message mode, handle inherited explicitly | unnamed file-mapping section, handle duplicated into the child; parent maps it read-only |
+
+Everything above the transport, the wire format and the bounds checks below, is shared
+code and is identical on every OS.
+
+- **Control and packets:** one channel message per message. Each is encoded with a small fixed-layout format (`postcard`, or a hand-written codec)
   that's decoded in safe Rust with explicit length limits. An encoded packet is at most a few
   hundred KB, which is cheap to copy.
-- **Decoded frames:** a sealed `memfd` ring of N slots, each sized for the largest frame the
+- **Decoded frames:** a ring of N slots, each sized for the largest frame the
   track negotiated. The child writes a frame into a free slot and sends
   `Frame { track, slot, width, height, strides }`. The parent maps the ring read-only and
   checks that the slot index and geometry fit inside the slot before it builds an
@@ -186,12 +236,14 @@ Recommendation: (c) for phase 1, then (a) behind a setting once it's measured.
 
 ## Phases
 
-1. Linux, software decoders (libvpx, openh264, libopus) in two sandboxed children; VAAPI
+1. The `DecoderSandbox` and `DecoderTransport` traits, then Linux: software decoders (libvpx, openh264, libopus) in two sandboxed children; VAAPI
    decode disabled while sandboxed. Confinement, equivalence, hostile-child and recovery
    tests.
 2. Fuzz targets running in CI on a schedule (nightly, time-boxed).
 3. VAAPI in the sandbox, option (a), behind a setting, if the measurements justify it.
-4. Other OSes, as their `DecoderSandbox` implementations land.
+4. macOS, Windows and OpenBSD, each with its own `DecoderSandbox` and `DecoderTransport`,
+   and the same confinement, equivalence, hostile-child and recovery tests running in CI on
+   that OS. Their order is open question 5.
 
 ## Out of scope
 
@@ -209,3 +261,6 @@ Recommendation: (c) for phase 1, then (a) behind a setting once it's measured.
    crashes the person's tile shows an error instead.
 3. Should the sandbox be on by default from the first release, or opt-in for one release
    while the performance is measured on real calls?
+4. Until an OS has its sandbox, may a release ship there with in-process decoding (logged
+   and shown in diagnostics), or should that OS wait for its sandbox?
+5. After Linux, which order: macOS, Windows, OpenBSD? Is FreeBSD wanted too?
