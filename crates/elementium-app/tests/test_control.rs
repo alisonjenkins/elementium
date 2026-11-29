@@ -173,6 +173,18 @@ fn a_bad_address_or_missing_token_is_refused() {
 }
 
 #[test]
+fn the_page_function_needs_a_token_and_has_no_address() {
+    assert_eq!(
+        TestControlConfig::page(String::new()).unwrap_err(),
+        ConfigError::MissingToken
+    );
+    assert_eq!(
+        TestControlConfig::page(TOKEN.to_owned()).unwrap().addr(),
+        None
+    );
+}
+
+#[test]
 fn the_environment_decides_whether_it_is_on() {
     let none = TestControlConfig::from_lookup(|_| None).unwrap();
     assert!(none.is_none());
@@ -189,7 +201,7 @@ fn the_environment_decides_whether_it_is_on() {
         _ => None,
     };
     let config = TestControlConfig::from_lookup(both).unwrap().unwrap();
-    assert_eq!(config.addr().port(), 47123);
+    assert_eq!(config.addr().map(|addr| addr.port()), Some(47123));
 }
 
 #[test]
