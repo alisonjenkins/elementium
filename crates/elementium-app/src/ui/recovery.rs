@@ -5,7 +5,8 @@
 //! [`view_model`] turns the bridge's [`RecoveryFlow`] into text lines and a short list of
 //! actions, with no Bevy in it. The user types in the panel's text field ([`RecoveryInput`]),
 //! moves through the actions with Up and Down and picks one with Enter, while the focus model
-//! ([`UiFocus`]) is on [`FocusStop::Recovery`]. Ctrl+Shift+K opens or closes the panel. It
+//! ([`UiFocus`]) is on [`FocusStop::Recovery`] or the field has Bevy's [`InputFocus`]. A click on
+//! an action's button picks it too; both arrive as [`RecoveryActionPicked`]. Ctrl+Shift+K opens or closes the panel. It
 //! also opens by itself, once per sign-in, when this device lacks its keys: without them a new
 //! session reads no history, and newer clients send it no new keys until it is verified.
 //!
@@ -62,7 +63,11 @@ impl RecoveryAction {
 /// [`RecoveryFlow`] while [`RecoveryView::shows_key`] holds.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RecoveryView {
+    /// One plain sentence saying where things stand, shown large.
+    pub headline: &'static str,
     pub lines: Vec<String>,
+    /// The last attempt's failure, shown apart from the status lines.
+    pub error: Option<String>,
     pub actions: Vec<RecoveryAction>,
     pub shows_key: bool,
     pub shows_input: bool,
@@ -71,6 +76,30 @@ pub struct RecoveryView {
 /// The action the user has highlighted, as an index into [`RecoveryView::actions`].
 #[derive(Resource, Debug, Default, PartialEq, Eq)]
 pub struct RecoverySelection(pub usize);
+
+/// The user picked an action, with Enter or a click on its button.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecoveryActionPicked(pub RecoveryAction);
+
+const fn headline(flow: &RecoveryFlow) -> &'static str {
+    if flow.new_key.is_some() {
+        return "Save your new recovery key";
+    }
+    match flow.busy {
+        Some(RecoveryBusy::SettingUp) => return "Setting up key backup",
+        Some(RecoveryBusy::Restoring) => return "Restoring your keys",
+        None => {}
+    }
+    let Some(status) = &flow.status else {
+        return "Checking your encryption";
+    };
+    match status.recovery {
+        RecoveryStatus::Unknown => "Recovery key",
+        RecoveryStatus::Disabled => "Protect your message history",
+        RecoveryStatus::Incomplete => "Unlock your message history",
+        RecoveryStatus::Enabled => "Your keys are backed up",
+    }
+}
 
 fn status_lines(status: &elementium_client::EncryptionStatus) -> Vec<String> {
     let recovery = match status.recovery {
@@ -117,15 +146,16 @@ pub fn view_model(flow: &RecoveryFlow) -> RecoveryView {
     if flow.restored > 0 {
         lines.push("Keys restored.".to_owned());
     }
-    if let Some(error) = &flow.error {
-        lines.push(error.to_string());
-    }
+    let error = flow.error.as_ref().map(ToString::to_string);
+    let headline = headline(flow);
     if flow.new_key.is_some() {
         lines.push(
             "Your new recovery key is below. Write it down now: it is shown only once.".to_owned(),
         );
         return RecoveryView {
+            headline,
             lines,
+            error,
             actions: vec![RecoveryAction::Done],
             shows_key: true,
             shows_input: false,
@@ -144,7 +174,9 @@ pub fn view_model(flow: &RecoveryFlow) -> RecoveryView {
     let shows_input = !actions.is_empty();
     actions.push(RecoveryAction::Close);
     RecoveryView {
+        headline,
         lines,
+        error,
         actions,
         shows_key: false,
         shows_input,
@@ -157,13 +189,17 @@ pub struct RecoveryPlugin;
 
 impl Plugin for RecoveryPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<RecoverySelection>().add_systems(
-            Update,
-            (
-                (prompt_when_keys_missing, open_panel).before(FocusSet),
-                (reset_selection, handle_keys).chain().after(FocusSet),
-            ),
-        );
+        app.init_resource::<RecoverySelection>()
+            .add_message::<RecoveryActionPicked>()
+            .add_systems(
+                Update,
+                (
+                    (prompt_when_keys_missing, open_panel).before(FocusSet),
+                    (reset_selection, handle_keys, perform_picked)
+                        .chain()
+                        .after(FocusSet),
+                ),
+            );
     }
 }
 
@@ -282,23 +318,35 @@ fn take_typed(inputs: &mut Query<&mut EditableText, With<RecoveryInput>>) -> Opt
     taken
 }
 
+/// Whether keys are meant for the panel: the focus model is on it, or Bevy's focus is on its
+/// field, which is where the typing goes even when a click moved the model elsewhere.
+fn panel_has_keys(
+    panels: &OpenPanels,
+    stop: FocusStop,
+    input: &InputFocus,
+    fields: &Query<Entity, With<RecoveryInput>>,
+) -> bool {
+    panels.recovery
+        && (stop == FocusStop::Recovery
+            || input.get().is_some_and(|entity| fields.contains(entity)))
+}
+
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)]
 fn handle_keys(
     keys: Option<Res<ButtonInput<KeyCode>>>,
-    mut flow: ResMut<RecoveryFlow>,
+    flow: Res<RecoveryFlow>,
+    panels: Res<OpenPanels>,
+    focus: Res<UiFocus>,
+    input: Res<InputFocus>,
+    fields: Query<Entity, With<RecoveryInput>>,
     mut selection: ResMut<RecoverySelection>,
-    mut panels: ResMut<OpenPanels>,
-    mut focus: ResMut<UiFocus>,
-    mut input: ResMut<InputFocus>,
-    mut inputs: Query<&mut EditableText, With<RecoveryInput>>,
-    mut setup: MessageWriter<SetupRecoveryRequested>,
-    mut restore: MessageWriter<RestoreRecoveryRequested>,
+    mut picked: MessageWriter<RecoveryActionPicked>,
 ) {
     let Some(keys) = keys else {
         return;
     };
-    if focus.stop != FocusStop::Recovery {
+    if !panel_has_keys(&panels, focus.stop, &input, &fields) {
         return;
     }
     let actions = view_model(&flow).actions;
@@ -314,31 +362,52 @@ fn handle_keys(
             .checked_sub(1)
             .unwrap_or_else(|| count.saturating_sub(1));
     }
-    selection.0 = index;
+    selection.set_if_neq(RecoverySelection(index));
     if !keys.just_pressed(KeyCode::Enter) {
         return;
     }
-    let Some(action) = actions.get(index).copied() else {
-        return;
-    };
-    match action {
-        RecoveryAction::SetUp => {
-            setup.write(SetupRecoveryRequested {
-                passphrase: take_typed(&mut inputs),
-            });
+    if let Some(action) = actions.get(index).copied() {
+        picked.write(RecoveryActionPicked(action));
+    }
+}
+
+/// Does what was picked, from the keyboard or a click. An action the panel does not offer now
+/// (a click that raced a change of state) is ignored.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)]
+fn perform_picked(
+    mut picked: MessageReader<RecoveryActionPicked>,
+    mut flow: ResMut<RecoveryFlow>,
+    mut panels: ResMut<OpenPanels>,
+    mut focus: ResMut<UiFocus>,
+    mut input: ResMut<InputFocus>,
+    mut inputs: Query<&mut EditableText, With<RecoveryInput>>,
+    mut setup: MessageWriter<SetupRecoveryRequested>,
+    mut restore: MessageWriter<RestoreRecoveryRequested>,
+) {
+    for RecoveryActionPicked(action) in picked.read().copied() {
+        if !panels.recovery || !view_model(&flow).actions.contains(&action) {
+            continue;
         }
-        RecoveryAction::Restore => match take_typed(&mut inputs) {
-            Some(key) => {
-                restore.write(RestoreRecoveryRequested(key));
+        match action {
+            RecoveryAction::SetUp => {
+                setup.write(SetupRecoveryRequested {
+                    passphrase: take_typed(&mut inputs),
+                });
             }
-            None => flow.error = Some(ClientPortError::EmptyRecoveryKey),
-        },
-        RecoveryAction::Done => flow.new_key = None,
-        RecoveryAction::Close => {
-            clear_inputs(&mut inputs);
-            panels.recovery = false;
-            focus.stop = FocusStop::RoomList;
-            input.clear();
+            RecoveryAction::Restore => match take_typed(&mut inputs) {
+                Some(key) => {
+                    restore.write(RestoreRecoveryRequested(key));
+                }
+                None => flow.error = Some(ClientPortError::EmptyRecoveryKey),
+            },
+            RecoveryAction::Done => flow.new_key = None,
+            RecoveryAction::Close => {
+                clear_inputs(&mut inputs);
+                panels.recovery = false;
+                focus.stop = FocusStop::RoomList;
+                input.clear();
+            }
         }
     }
 }
