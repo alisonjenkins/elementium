@@ -9,7 +9,11 @@
 #   - skip drafts, PRs from forks, PRs by anyone but the repository owner (a bot's onboarding
 #     PR must not land unreviewed) and PRs labelled `queue:hold`;
 #   - wait until every check on the head commit has passed, and at least one has run: a head
-#     with no checks never lands;
+#     with no checks never lands. Only the newest non-skipped run of each check counts, so a
+#     run cancelled by a later one for the same commit does not block it;
+#   - once a PR's light checks pass, label it `queue:ready` (at most $QUEUE_READY_MAX at a time),
+#     which starts the full CI on a home runner. A PR lands only once that `full ci` check has
+#     passed on its head: a skipped full run never counts;
 #   - if main has moved, rebase the PR onto main, re-signing each commit, force-push it with a
 #     lease and leave it for the next run, once its checks pass on the new head. A conflict
 #     labels the PR `queue:conflict` and the PR is skipped until the label is removed;
@@ -22,6 +26,7 @@
 #   QUEUE_WORKTREE  git checkout the script works in (default: the repository this script is in)
 #   QUEUE_REMOTE    remote to fetch and push (default: origin)
 #   QUEUE_BASE      branch the queue lands on (default: main)
+#   QUEUE_READY_MAX how many PRs may hold `queue:ready` at once (default: 4, the home runner cap)
 set -euo pipefail
 
 dry_run=false
@@ -37,6 +42,9 @@ remote="${QUEUE_REMOTE:-origin}"
 base="${QUEUE_BASE:-main}"
 hold_label="queue:hold"
 conflict_label="queue:conflict"
+ready_label="queue:ready"
+ready_max="${QUEUE_READY_MAX:-4}"
+full_check="full ci"
 
 log() { printf '%s merge-queue: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 
@@ -62,17 +70,22 @@ fetch() {
     git fetch --quiet --prune "$remote"
 }
 
-# Print "ok", "pending", "failing" or "none" for the checks on a commit.
+# Print the state of the checks on a commit: "none" when nothing has run, "pending" while any is
+# still running, "failing" when any failed, "light" when every check passed but the full CI has
+# not passed (it was skipped or has not run), and "ok" when everything, the full CI included,
+# passed. Skipped runs are ignored, and of several runs of one check only the newest counts.
 checks_state() {
     local sha="$1"
     # shellcheck disable=SC2016 # jq variables, not shell ones
     gh api "repos/{owner}/{repo}/commits/$sha/check-runs?per_page=100" \
-        --jq '
-            .check_runs as $runs
+        --jq '"'"$full_check"'" as $full
+            | [.check_runs[] | select(.conclusion != "skipped")]
+            | group_by(.name) | map(max_by(.id)) as $runs
             | if ($runs | length) == 0 then "none"
               elif any($runs[]; .status != "completed") then "pending"
-              elif all($runs[]; .conclusion == "success" or .conclusion == "skipped" or .conclusion == "neutral") then "ok"
-              else "failing" end'
+              elif all($runs[]; .conclusion == "success" or .conclusion == "neutral") | not then "failing"
+              elif any($runs[]; .name == $full and .conclusion == "success") then "ok"
+              else "light" end'
 }
 
 # True when every commit in the range carries a signature.
@@ -135,6 +148,20 @@ try_pr() {
         log "PR #$number: head is already on $base"
     else
         state="$(checks_state "$head")"
+        if [[ "$state" == "light" ]]; then
+            if ! has_label "$number" "$ready_label"; then
+                if (( ready_count >= ready_max )); then
+                    log "PR #$number: light checks pass; $ready_count PRs already hold $ready_label, waiting"
+                else
+                    log "PR #$number: light checks pass; labelling $ready_label to start the full CI"
+                    act gh pr edit "$number" --add-label "$ready_label"
+                    ready_count=$((ready_count + 1))
+                fi
+            else
+                log "PR #$number: waiting for the full CI on $head"
+            fi
+            return 1
+        fi
         if [[ "$state" != "ok" ]]; then
             log "PR #$number: checks $state on $head; waiting"
             return 1
@@ -187,6 +214,13 @@ run_queue() {
     done
 }
 
+# True when the PR carries the label.
+has_label() {
+    local number="$1" label="$2"
+    gh pr view "$number" --json labels --jq "[.labels[].name] | index(\"$label\") != null" | grep -qx true
+}
+
 fetch
 owner="$(gh repo view --json owner --jq .owner.login)"
+ready_count="$(gh pr list --base "$base" --state open --label "$ready_label" --limit 100 --json number --jq length)"
 run_queue
