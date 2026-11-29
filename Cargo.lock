@@ -4585,6 +4585,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "web-sys",
  "wiremock",
  "zeroize",
 ]

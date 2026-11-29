@@ -25,8 +25,6 @@ pub use password::{PasswordCredentials, sign_in_with_password};
 /// `signed_in` is consumed so its client is dropped before the store is wiped. Any other clone of
 /// that client must be dropped by the caller first.
 ///
-/// In the browser build the `IndexedDB` database is not deleted; that is logged.
-///
 /// # Errors
 /// [`SignOutError`].
 #[cfg_attr(
@@ -83,9 +81,38 @@ fn wipe_store(store: &StoreLocation) -> Result<(), SignOutError> {
     clippy::unnecessary_wraps,
     reason = "same signature as the native build"
 )]
-fn wipe_store(_store: &StoreLocation) -> Result<(), SignOutError> {
-    tracing::warn!("the IndexedDB store is left in place: deleting it is not implemented");
+fn wipe_store(store: &StoreLocation) -> Result<(), SignOutError> {
+    delete_store_databases(store);
     Ok(())
+}
+
+/// The `IndexedDB` databases matrix-sdk-indexeddb 0.19 opens for a store named `prefix`: the state
+/// store and its metadata, the crypto store and its metadata, the media store, the event cache.
+#[cfg(any(target_arch = "wasm32", test))]
+fn store_database_names(prefix: &str) -> [String; 6] {
+    [
+        prefix.to_owned(),
+        format!("{prefix}::matrix-sdk-state"),
+        format!("{prefix}::matrix-sdk-crypto"),
+        format!("{prefix}::matrix-sdk-crypto-meta"),
+        format!("{prefix}::media"),
+        format!("{prefix}::event_cache"),
+    ]
+}
+
+/// Queue deletion of every database of the store named `prefix`. `IndexedDB` holds a later open
+/// of the same name until the deletion is done, so the next client starts from an empty store.
+#[cfg(target_arch = "wasm32")]
+fn delete_store_databases(prefix: &str) {
+    let Some(Ok(Some(factory))) = web_sys::window().map(|window| window.indexed_db()) else {
+        tracing::warn!("no IndexedDB in this page: the store is left in place");
+        return;
+    };
+    for name in store_database_names(prefix) {
+        if let Err(error) = factory.delete_database(&name) {
+            tracing::warn!(database = %name, error = ?error, "could not delete a store database");
+        }
+    }
 }
 
 /// 256 bits: the size of the key the store's passphrase stands in for.
@@ -124,9 +151,13 @@ pub(crate) fn store_is_new(store: &crate::StoreLocation) -> bool {
     !store.exists()
 }
 
+/// In the browser there is no cheap way to tell whether the databases exist, and any that do were
+/// encrypted under the passphrase of a session that is gone, so a new sign-in could not open
+/// them. They are deleted, and the store counts as new.
 #[cfg(target_arch = "wasm32")]
-pub(crate) const fn store_is_new(_store: &crate::StoreLocation) -> bool {
-    false
+pub(crate) fn store_is_new(store: &crate::StoreLocation) -> bool {
+    delete_store_databases(store);
+    true
 }
 
 /// Remove a store that a failed sign-in created. The caller drops its client first.
@@ -140,8 +171,8 @@ pub(crate) fn discard_new_store(store: &crate::StoreLocation) {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn discard_new_store(_store: &crate::StoreLocation) {
-    tracing::warn!("the IndexedDB store of a failed sign-in is left in place");
+pub(crate) fn discard_new_store(store: &crate::StoreLocation) {
+    delete_store_databases(store);
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -192,6 +223,22 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         assert!(!store_is_new(&dir.path().to_path_buf()));
         assert!(store_is_new(&dir.path().join("never-created")));
+    }
+
+    /// A database left out survives sign-out, and the next sign-in cannot decrypt it.
+    #[test]
+    fn browser_store_deletion_covers_every_database_the_sdk_opens() {
+        assert_eq!(
+            store_database_names("app"),
+            [
+                "app",
+                "app::matrix-sdk-state",
+                "app::matrix-sdk-crypto",
+                "app::matrix-sdk-crypto-meta",
+                "app::media",
+                "app::event_cache",
+            ]
+        );
     }
 
     #[test]
