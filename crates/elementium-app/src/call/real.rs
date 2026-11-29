@@ -309,7 +309,7 @@ mod tests {
         sink(frame(1));
         sink(frame(2));
         assert_eq!(*encoded.lock().unwrap(), [1, 2]);
-        assert_eq!(preview.take().map(|f| f.timestamp_us), Some(2));
+        assert_eq!(preview.take().map(|f| f.timestamp_us()), Some(2));
         assert!(preview.take().is_none());
     }
 }
