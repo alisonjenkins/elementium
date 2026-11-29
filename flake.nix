@@ -34,6 +34,8 @@
         # Native libraries needed at build time
         nativeBuildInputsFor = toolchain: with pkgs; [
           toolchain
+          # opus 0.4 builds its bundled libopus with cmake.
+          cmake
           pkg-config
           nodejs_22
           pnpm
