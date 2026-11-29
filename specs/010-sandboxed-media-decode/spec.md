@@ -303,7 +303,6 @@ report, never as an unexplained crash:
 1. ~~VAAPI decode?~~ (a), with clear reporting of policy violations.
 2. Is it acceptable never to fall back to in-process decoding silently? After repeated
    crashes the person's tile shows an error instead.
-3. Should the sandbox be on by default from the first release, or opt-in for one release
-   while the performance is measured on real calls?
+3. ~~On by default or opt-in?~~ On by default from the first release (Alison, 2026-11-29).
 4. ~~May an OS ship before its sandbox?~~ No. Each OS waits for its sandbox.
 5. ~~Order after Linux?~~ Windows, macOS, OpenBSD, then FreeBSD.
