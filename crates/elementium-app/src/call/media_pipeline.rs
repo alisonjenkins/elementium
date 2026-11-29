@@ -1435,9 +1435,15 @@ mod tests {
         pipeline.video_sink()(frame);
         assert!(wait_for_packets(&recorder, 1), "no first packet");
         let shown = preview.take();
-        assert_eq!(shown.as_ref().map(|f| (f.width, f.height)), Some((320, 240)));
         assert_eq!(
-            shown.map(|f| f.data.as_ptr()),
+            shown.as_ref().map(|f| (f.width(), f.height())),
+            Some((320, 240))
+        );
+        assert_eq!(
+            shown.and_then(|f| match f {
+                elementium_types::VideoPicture::Rgba(f) => Some(f.data.as_ptr()),
+                elementium_types::VideoPicture::I420(_) => None,
+            }),
             Some(sent),
             "the captured buffer, not a copy"
         );
@@ -1460,7 +1466,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(5));
         };
-        assert_eq!(shown.map(|f| (f.width, f.height)), Some((64, 48)));
+        assert_eq!(shown.map(|f| (f.width(), f.height())), Some((64, 48)));
     }
 
     /// Starts a bound pipeline, gives `track` one picture, and waits for its first packet.

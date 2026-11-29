@@ -378,7 +378,7 @@ fn rebuild_chrome(
     mut commands: Commands,
     (slots, focus): (Res<StageSlots>, Res<StageFocus>),
     (members, rooms): (Res<CallMembers>, Res<RoomsState>),
-    (images, tiles): (Res<Assets<Image>>, Query<&VideoTile>),
+    tiles: Query<&VideoTile>,
     placed: Res<PlacedChat>,
     root: Single<Entity, With<ChromeRoot>>,
     mut shown: Local<Vec<TileChrome>>,
@@ -392,11 +392,7 @@ fn rebuild_chrome(
                 .as_ref()
                 .map(|who| who.user_id.clone())
                 .or_else(|| own.clone())?;
-            let aspect = images
-                .get(&tile.image)
-                .map(Image::size_f32)
-                .filter(|size| size.x > 0.0 && size.y > 0.0)
-                .map_or(1.0, |size| size.x / size.y);
+            let aspect = tile.aspect();
             Some(ShownVideo {
                 track_id: tile.track_id.clone(),
                 user,
