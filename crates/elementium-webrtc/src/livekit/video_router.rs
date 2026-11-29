@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use elementium_platform::FrameSlot;
-use elementium_types::{TrackSource, VideoFrame};
+use elementium_types::{TrackSource, VideoPicture};
 use livekit_protocol::{ParticipantInfo, UpdateSubscription};
 
 /// Routes decoded remote frames into one [`FrameSlot`] per (identity, camera or screen).
@@ -238,7 +238,7 @@ impl RemoteVideoRouter {
     /// unbounded buffer keyed by an id nothing vouches for.
     ///
     /// Returns whether the frame reached a slot.
-    pub fn route(&self, mid: &str, frame: VideoFrame) -> bool {
+    pub fn route(&self, mid: &str, frame: impl Into<VideoPicture>) -> bool {
         let mut inner = self.lock();
         let owner = inner.mids.get(mid).and_then(|(participant, track)| {
             let identity = inner.identities.get(participant)?;
@@ -424,8 +424,8 @@ mod tests {
         let a = router.slot("@a:x:A", TrackSource::Camera);
         let b = router.slot("@b:x:B", TrackSource::Camera);
         assert!(!a.is_same_slot(&b));
-        assert_eq!(a.take().map(|f| f.timestamp_us), Some(10));
-        assert_eq!(b.take().map(|f| f.timestamp_us), Some(20));
+        assert_eq!(a.take().map(|f| f.timestamp_us()), Some(10));
+        assert_eq!(b.take().map(|f| f.timestamp_us()), Some(20));
     }
 
     #[test]
@@ -446,7 +446,7 @@ mod tests {
             router
                 .slot("@a:x:A", TrackSource::ScreenShare)
                 .take()
-                .map(|f| f.timestamp_us),
+                .map(|f| f.timestamp_us()),
             Some(7)
         );
     }
@@ -462,7 +462,7 @@ mod tests {
 
         let after = router.slot("@a:x:A", TrackSource::Camera);
         assert!(before.is_same_slot(&after));
-        assert_eq!(before.take().map(|f| f.timestamp_us), Some(1));
+        assert_eq!(before.take().map(|f| f.timestamp_us()), Some(1));
     }
 
     #[test]
@@ -496,7 +496,7 @@ mod tests {
             router
                 .slot("@a:x:A", TrackSource::Camera)
                 .take()
-                .map(|f| f.timestamp_us),
+                .map(|f| f.timestamp_us()),
             Some(2)
         );
     }

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use elementium_types::{AudioFrame, MediaDevice, MediaDeviceKind, VideoFrame};
+use elementium_types::{AudioFrame, MediaDevice, MediaDeviceKind, VideoFrame, VideoPicture};
 
 use crate::BoxFuture;
 use crate::call_media::{
@@ -590,7 +590,7 @@ impl FakeCallMedia {
 
     /// Deliver `frame` as the newest decoded frame of `track_id`, replacing one nobody took.
     /// Returns `false` when no session handed out that track id.
-    pub fn push_frame(&self, track_id: &TrackId, frame: VideoFrame) -> bool {
+    pub fn push_frame(&self, track_id: &TrackId, frame: impl Into<VideoPicture>) -> bool {
         lock(&self.frames).get(track_id).is_some_and(|slot| {
             slot.put(frame);
             true

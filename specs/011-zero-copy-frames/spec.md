@@ -130,19 +130,18 @@ tracks) on the reference laptop, against main at the time the plan is written:
 
 ## Out of scope
 
-- Changing the codec the app sends (software VP8 today). Hardware H.264 encode through
-  VAAPI already exists in `elementium-codec`; whether to use it is the open question below,
-  not part of this spec's stages 1 and 2.
+- Changing the codec the app sends (software VP8 today) is its own work item: Alison chose
+  H.264 through VAAPI where available (question 1 below). The encoder already exists in
+  `elementium-codec`; switching to it is not part of stages 1 and 2.
 - Audio. Audio buffers are small; the audio allocation fixes from the audit are separate.
 - Still images (avatars, attachments), which stay RGBA.
 
 ## Open questions for Alison
 
-1. Hardware encode: should calls send H.264 through VAAPI where available (much lower
-   battery, works with Element Call, but adds a driver to the encode path) or stay on
-   software VP8 and do only the copy work here? Recommended: H.264 via VAAPI with software
-   VP8 fallback, as its own spec once stage 1 lands.
-2. Stage 3 adds new `unsafe` for GPU buffer import on each OS. Is that acceptable inside
-   `elementium-media`/`elementium-codec`, given the battery gain, or should stage 3 wait
-   until a safe wrapper crate exists? Recommended: allow it, confined to those crates, with
-   a software fallback and fuzzed bounds checks.
+1. ~~Hardware encode?~~ Yes (Alison, 2026-11-29): calls send H.264 through VAAPI where the
+   hardware supports it, with software VP8 as the fallback.
+2. ~~New `unsafe` for GPU buffer import in stage 3?~~ Yes (Alison, 2026-11-29), confined to
+   `elementium-media`/`elementium-codec`, provided it is genuinely safe for security and
+   reliability: every FFI boundary validates sizes, strides, fds and handles before use,
+   failures fall back to the stage 1/2 path, the bounds checks are fuzzed, and each block
+   carries a `SAFETY:` argument that a reviewer can check.

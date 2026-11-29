@@ -12,13 +12,13 @@ use std::time::{Duration, Instant};
 
 use bevy::asset::{AssetPlugin, RenderAssetUsages};
 use bevy::ecs::message::MessageCursor;
-use bevy::math::Affine2;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use elementium_app::call::CallJoinRequested;
 use elementium_app::call::controls::CallControlRequest;
 use elementium_app::call::owner::CallOwnerPlugin;
 use elementium_app::call::owner::fake::FakeCallBuilder;
+use elementium_app::call::picture::TileMaterial;
 use elementium_app::call::stage::StagePlugin;
 use elementium_app::call::tiles::{TilesPlugin, VideoTile};
 use elementium_app::runtime::RuntimePlugin;
@@ -52,9 +52,9 @@ fn run_until(app: &mut App, done: impl Fn(&mut World) -> bool) -> bool {
     false
 }
 
-fn quads(world: &mut World) -> Vec<(bool, Handle<StandardMaterial>, Transform)> {
+fn quads(world: &mut World) -> Vec<(bool, Handle<TileMaterial>, Transform)> {
     world
-        .query::<(&VideoTile, &MeshMaterial3d<StandardMaterial>, &Transform)>()
+        .query::<(&VideoTile, &MeshMaterial3d<TileMaterial>, &Transform)>()
         .iter(world)
         .map(|(tile, material, transform)| {
             (tile.participant.is_none(), material.0.clone(), *transform)
@@ -112,22 +112,13 @@ fn the_quad_shows_the_tiles_image_and_only_the_local_one_is_mirrored() {
     for (local, material, _) in shown {
         let material = app
             .world()
-            .resource::<Assets<StandardMaterial>>()
+            .resource::<Assets<TileMaterial>>()
             .get(&material)
             .unwrap();
         let image = &tiles.iter().find(|(l, _)| *l == local).unwrap().1;
-        assert_eq!(material.base_color_texture.as_ref(), Some(image));
-        assert!(material.unlit);
-        assert_eq!(
-            !material.uv_transform.abs_diff_eq(Affine2::IDENTITY, 1e-6),
-            local
-        );
-        let left_edge_u = material
-            .uv_transform
-            .transform_point2(Vec2::new(0.0, 0.5))
-            .x;
-        let expected = if local { 1.0 } else { 0.0 };
-        assert!((left_edge_u - expected).abs() < 1e-6, "u = {left_edge_u}");
+        assert_eq!(&material.extension.pixels, image);
+        assert!(material.base.unlit);
+        assert_eq!(material.extension.layout.mirror == 1, local);
     }
 }
 
@@ -145,12 +136,12 @@ fn leaving_the_call_removes_the_tiles_and_their_quads() {
 /// Whether `id` was modified since the cursor last read.
 fn material_modified(
     app: &App,
-    cursor: &mut MessageCursor<AssetEvent<StandardMaterial>>,
-    id: AssetId<StandardMaterial>,
+    cursor: &mut MessageCursor<AssetEvent<TileMaterial>>,
+    id: AssetId<TileMaterial>,
 ) -> bool {
     let messages = app
         .world()
-        .resource::<Messages<AssetEvent<StandardMaterial>>>();
+        .resource::<Messages<AssetEvent<TileMaterial>>>();
     cursor
         .read(messages)
         .fold(false, |seen, event| seen | event.is_modified(id))
@@ -161,14 +152,14 @@ fn a_tile_whose_picture_changes_size_gets_its_material_refreshed_twice() {
     let mut app = in_call();
     let mut cursor = app
         .world()
-        .resource::<Messages<AssetEvent<StandardMaterial>>>()
+        .resource::<Messages<AssetEvent<TileMaterial>>>()
         .get_cursor();
     for _ in 0..4 {
         app.update();
     }
     let world = app.world_mut();
     let (image, material) = world
-        .query::<(&VideoTile, &MeshMaterial3d<StandardMaterial>)>()
+        .query::<(&VideoTile, &MeshMaterial3d<TileMaterial>)>()
         .iter(world)
         .map(|(tile, material)| (tile.image.clone(), material.0.id()))
         .next()
