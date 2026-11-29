@@ -11,8 +11,12 @@
 //! The microphone and camera are opened before the join with one permission prompt, so the
 //! join can publish them; the controls' capture then takes those same tracks.
 //!
-//! Not wired yet: remote media and this user's own camera tile (no frames are read from the
-//! tracks), and screen sharing.
+//! This user's own camera tile is read from the camera track (the capture's video sink); the
+//! others' tiles come from the media backend's frame slots, as on the desktop.
+//!
+//! A screen share goes through the browser's picker; the media backend sends the picked
+//! stream's video and, where the browser gave one, its audio (a tab's sound, say). Its frames
+//! feed only this user's own share tile.
 
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,17 +30,18 @@ use elementium_matrixrtc::sfu_grant::delegated::DelegatedGrant;
 use elementium_matrixrtc::sfu_grant::legacy::LegacyGrant;
 use elementium_matrixrtc::sfu_grant::select::SelectingGrant;
 use elementium_matrixrtc::transports;
-use elementium_platform::call_media::{ParticipantId, TrackKind};
+use elementium_platform::call_media::{FrameSlot, ParticipantId, TrackKind};
 use elementium_platform::capture::{AudioFrameSink, VideoFrameSink};
 use elementium_platform::local_actor::LocalActor;
 use elementium_platform::{BoxFuture, Traced};
-use elementium_types::CorrelationId;
+use elementium_types::{CorrelationId, VideoFrame};
 use elementium_web::call_capture::CallCapture;
 use elementium_web::call_media::WebCallMedia;
 use elementium_web::e2ee::E2eeOptions;
+use elementium_web::screen::web_screen_backends;
 use futures_channel::mpsc::UnboundedReceiver;
 
-use super::controls::{CallControlRequest, CallControls};
+use super::controls::{CallControlRequest, CallControls, ScreenBackends};
 use super::keys::KeyExchange;
 use super::owner::{CallBuilder, CallParts, SharedStatus, fail_until_left, run_call};
 use super::participants::SyncParticipants;
@@ -241,10 +246,27 @@ fn assemble(
         source: members,
         own,
     };
-    // The browser sends the tracks itself; nothing reads their frames yet.
+    // The browser sends the tracks itself: the microphone's frames go nowhere, the camera's
+    // only to this user's own tile.
     let audio_sink: AudioFrameSink = Rc::new(|_| {});
-    let video_sink: VideoFrameSink = Rc::new(|_| {});
-    let media = WebCallMedia::new(capture.track_provider(), E2eeOptions::default());
+    let camera_preview = FrameSlot::default();
+    let video_sink: VideoFrameSink = {
+        let preview = camera_preview.clone();
+        Rc::new(move |frame: VideoFrame| preview.put(frame))
+    };
+    let screen_preview = FrameSlot::default();
+    let screen_sink: VideoFrameSink = {
+        let preview = screen_preview.clone();
+        Rc::new(move |frame: VideoFrame| preview.put(frame))
+    };
+    let screen_audio_sink: AudioFrameSink = Rc::new(|_| {});
+    let (screen, share_audio) = web_screen_backends();
+    let provider = screen.track_provider(capture.track_provider());
+    let screen_backends = ScreenBackends {
+        capture: Arc::new(Traced::new(screen, id.clone())),
+        audio: Arc::new(Traced::new(share_audio, id.clone())),
+    };
+    let media = WebCallMedia::new(provider, E2eeOptions::default());
     CallParts {
         session: CallSession::new(
             Traced::new(media, id.clone()),
@@ -258,13 +280,17 @@ fn assemble(
                 publish: vec![TrackKind::Camera, TrackKind::Microphone],
                 reconnect: ReconnectPolicy::default(),
             },
-        ),
+        )
+        .with_local_preview(TrackKind::Camera, camera_preview)
+        .with_local_preview(TrackKind::Screen, screen_preview),
         controls: CallControls::new(
             Traced::new(capture.clone(), id.clone()),
             Traced::new(capture.clone(), id),
             audio_sink,
             video_sink,
-        ),
+        )
+        .with_screen_sinks(screen_sink, screen_audio_sink)
+        .with_screen_backends(screen_backends),
         participants,
         keys,
     }

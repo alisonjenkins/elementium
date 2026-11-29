@@ -148,7 +148,7 @@ mod browser {
     use web_sys::{MediaStream, MediaStreamTrack};
 
     use super::TrackStore;
-    use crate::browser_pump::{StopPump, capture_handle, dom_error_parts};
+    use crate::browser_pump::{StopPump, capture_handle, dom_error_parts, pump_video};
     use crate::call_media::TrackProvider;
     use crate::constraints::StreamRequest;
     use crate::devices::{
@@ -198,8 +198,10 @@ mod browser {
 
     /// Microphone and camera for one browser call; see the module docs.
     ///
-    /// Decided overnight, review: the capture sends nothing to its sink. The browser sends the
-    /// track itself and there is no encoder to feed, so reading frames would only cost CPU.
+    /// Decided overnight, review: the browser sends the tracks itself, so no frame is read to be
+    /// sent. The microphone's sink gets nothing. The camera's sink gets the track's frames,
+    /// because they are this user's own tile; a camera with no tile costs one frame copy each
+    /// animation frame.
     #[derive(Clone, Default)]
     pub struct CallCapture {
         store: Store,
@@ -290,12 +292,13 @@ mod browser {
         }
 
         /// The prepared track for `device_id`, or a new one from `request`, now owned by the
-        /// returned handle.
+        /// returned handle. With a `preview`, the track's frames go there too.
         async fn capture(
             &self,
             kind: TrackKind,
             device_id: Option<&str>,
             request: StreamRequest,
+            preview: Option<VideoFrameSink>,
         ) -> Result<CaptureHandle, JsValue> {
             let claimed = self.store.borrow_mut().claim(kind, device_id);
             let track = if let Some(track) = claimed {
@@ -306,7 +309,18 @@ mod browser {
             let store = Rc::clone(&self.store);
             let track_id = track.id();
             let release: StopPump = Box::new(move || store.borrow_mut().release(kind, &track_id));
-            Ok(capture_handle(vec![track], vec![release]))
+            let mut stops = vec![release];
+            if let Some(sink) = preview {
+                // The call still sends the track; only this user's own tile stays empty.
+                match pump_video(&track, sink) {
+                    Ok(stop) => stops.push(stop),
+                    Err(error) => {
+                        let (name, message) = dom_error_parts(&error);
+                        tracing::warn!(?kind, %name, %message, "no preview of this track");
+                    }
+                }
+            }
+            Ok(capture_handle(vec![track], stops))
         }
     }
 
@@ -330,7 +344,7 @@ mod browser {
         ) -> BoxFuture<'_, Result<CaptureHandle, AudioDeviceError>> {
             Box::pin(async move {
                 let request = microphone_constraints(device_id.as_deref());
-                self.capture(TrackKind::Microphone, device_id.as_deref(), request)
+                self.capture(TrackKind::Microphone, device_id.as_deref(), request, None)
                     .await
                     .map_err(|error| {
                         let (name, message) = dom_error_parts(&error);
@@ -359,11 +373,11 @@ mod browser {
         fn start(
             &self,
             device_id: Option<String>,
-            _sink: VideoFrameSink,
+            sink: VideoFrameSink,
         ) -> BoxFuture<'_, Result<CaptureHandle, CameraError>> {
             Box::pin(async move {
                 let request = camera_constraints(device_id.as_deref());
-                self.capture(TrackKind::Camera, device_id.as_deref(), request)
+                self.capture(TrackKind::Camera, device_id.as_deref(), request, Some(sink))
                     .await
                     .map_err(|error| {
                         let (name, message) = dom_error_parts(&error);
