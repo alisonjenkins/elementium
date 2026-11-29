@@ -25,7 +25,7 @@ use elementium_platform::ui_wake;
 
 /// The longest the app sleeps without a frame when nothing asks for one. Only a backstop for
 /// a change that forgot to wake the UI; every known source wakes it on its own.
-pub const IDLE_FRAME: Duration = Duration::from_secs(10);
+pub const IDLE_FRAME: Duration = Duration::from_mins(1);
 
 /// When the next frame is wanted, at the latest. Reset every frame, so a system that keeps
 /// animating asks again each frame.
@@ -139,6 +139,8 @@ fn start_frame(mut next: ResMut<NextFrame>) {
     *next = NextFrame::default();
 }
 
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
 fn schedule_next_frame(next: Res<NextFrame>, settings: Option<ResMut<WinitSettings>>) {
     let Some(mut settings) = settings else {
         return;
@@ -152,6 +154,8 @@ fn schedule_next_frame(next: Res<NextFrame>, settings: Option<ResMut<WinitSettin
 
 /// A blinking caret needs two frames a second for as long as a field has focus, and the
 /// composer nearly always has it. A steady caret costs nothing.
+// Bevy observers take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
 fn steady_caret(added: On<Add<EditableText>>, mut fields: Query<&mut EditableText>) {
     if let Ok(mut field) = fields.get_mut(added.entity) {
         field.cursor_blink_period = Duration::MAX;
@@ -160,6 +164,7 @@ fn steady_caret(added: On<Add<EditableText>>, mut fields: Query<&mut EditableTex
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used)]
     use super::*;
 
     #[test]
@@ -176,9 +181,12 @@ mod tests {
 
     #[test]
     fn nothing_asked_waits_for_the_backstop_and_never_longer() {
-        assert_eq!(update_mode(None), UpdateMode::reactive_low_power(IDLE_FRAME));
         assert_eq!(
-            update_mode(Some(Duration::from_secs(600))),
+            update_mode(None),
+            UpdateMode::reactive_low_power(IDLE_FRAME)
+        );
+        assert_eq!(
+            update_mode(Some(Duration::from_mins(10))),
             UpdateMode::reactive_low_power(IDLE_FRAME)
         );
         assert_eq!(
@@ -228,7 +236,11 @@ mod tests {
         let mut app = app();
         let field = app.world_mut().spawn(EditableText::default()).id();
         app.update();
-        let period = app.world().get::<EditableText>(field).unwrap().cursor_blink_period;
+        let period = app
+            .world()
+            .get::<EditableText>(field)
+            .expect("field")
+            .cursor_blink_period;
         assert_eq!(period, Duration::MAX);
     }
 }

@@ -74,9 +74,10 @@ impl PanelLook {
     }
 }
 
-/// The image a panel's camera draws into. It has no CPU-side pixels: the camera fills it on
-/// the GPU, and Bevy's zero-filled copy would sit in RAM for nothing, cloned again into the
-/// render world on every change.
+/// The image a panel's camera draws into, with no CPU-side pixels.
+///
+/// The camera fills it on the GPU; Bevy's zero-filled copy would sit in RAM for nothing, and
+/// be cloned again into the render world on every change.
 #[must_use]
 pub fn target_image(pixels: UVec2) -> Image {
     let mut image = Image::new_target_texture(
@@ -227,6 +228,7 @@ pub fn panel_hit(spec: &PanelSpec, ray: Ray3d) -> Option<(Vec2, f32)> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used)]
     use super::*;
 
     const SPEC: PanelSpec = PanelSpec {
@@ -243,9 +245,15 @@ mod tests {
     fn a_panel_image_holds_no_pixels_in_ram() {
         let image = target_image(UVec2::new(640, 480));
         assert_eq!(image.size(), UVec2::new(640, 480));
-        assert!(image.data.is_none(), "the GPU fills it; a CPU copy is waste");
         assert!(
-            image.texture_descriptor.usage.contains(TextureUsages::COPY_SRC),
+            image.data.is_none(),
+            "the GPU fills it; a CPU copy is waste"
+        );
+        assert!(
+            image
+                .texture_descriptor
+                .usage
+                .contains(TextureUsages::COPY_SRC),
             "a resize copies the old texture into the new one"
         );
     }
@@ -260,11 +268,12 @@ mod tests {
             .spawn((PanelCamera(camera), InheritedVisibility::HIDDEN))
             .id();
         app.update();
-        assert!(!app.world().get::<Camera>(camera).unwrap().is_active);
-        *app.world_mut().get_mut::<InheritedVisibility>(quad).unwrap() =
-            InheritedVisibility::VISIBLE;
+        assert!(!app.world().get::<Camera>(camera).expect("camera").is_active);
+        *app.world_mut()
+            .get_mut::<InheritedVisibility>(quad)
+            .expect("quad") = InheritedVisibility::VISIBLE;
         app.update();
-        assert!(app.world().get::<Camera>(camera).unwrap().is_active);
+        assert!(app.world().get::<Camera>(camera).expect("camera").is_active);
     }
 
     #[test]

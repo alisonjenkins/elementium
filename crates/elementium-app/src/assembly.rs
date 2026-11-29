@@ -109,6 +109,7 @@ pub fn build(
     call_lines: CallDiagnosticsLines,
 ) {
     build_logic(app, handle);
+    lean_mesh_slabs(app);
     app.add_plugins(ChatViewPlugin)
         .add_plugins(ui::plugin)
         .add_plugins((
@@ -123,6 +124,20 @@ pub fn build(
     }
     #[cfg(feature = "test-control")]
     app.add_plugins(crate::test_control::TestControlPlugin::from_env());
+}
+
+/// Bevy sizes each mesh slab's bookkeeping for buffers up to 512 MiB, which costs about 4 MB of
+/// RAM per slab. The scene is a few quads and spheres, so small slabs hold it all.
+fn lean_mesh_slabs(app: &mut App) {
+    use bevy::render::RenderApp;
+    use bevy::render::mesh::allocator::MeshAllocatorSettings;
+    let Some(render) = app.get_sub_app_mut(RenderApp) else {
+        return;
+    };
+    let mut settings = MeshAllocatorSettings::default();
+    settings.slab_allocator_settings.max_slab_size = 16 * 1024 * 1024;
+    settings.slab_allocator_settings.large_threshold = 8 * 1024 * 1024;
+    render.insert_resource(settings);
 }
 
 /// The light over the panels.
