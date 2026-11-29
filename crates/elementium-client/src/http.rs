@@ -9,6 +9,7 @@ use elementium_matrixrtc::http::{HttpError, HttpPort, HttpRequest, HttpResponse,
 use matrix_sdk::Client;
 use url::Url;
 
+use crate::call_members::CallMemberWatch;
 use crate::to_device::{CallKeyFeed, CallKeyInbox, ClientToDevice};
 
 /// Sends [`HttpRequest`]s with the SDK's HTTP client.
@@ -47,6 +48,7 @@ pub struct CallAccount {
     /// Sends Olm-encrypted to-device messages as this device.
     pub to_device: ClientToDevice,
     keys: CallKeyInbox,
+    client: Client,
 }
 
 /// Why no [`CallAccount`] could be made.
@@ -70,6 +72,7 @@ impl CallAccount {
             http: ClientHttp::new(client.clone()),
             to_device: ClientToDevice::new(client.clone()),
             keys,
+            client: client.clone(),
         })
     }
 
@@ -78,6 +81,13 @@ impl CallAccount {
     #[must_use]
     pub fn key_feed(&self, room_id: &str) -> CallKeyFeed {
         self.keys.feed(room_id)
+    }
+
+    /// The call memberships of `room_id` as sync stores them, with a wake for each change.
+    /// Drop it to stop.
+    #[must_use]
+    pub fn member_watch(&self, room_id: &str) -> CallMemberWatch {
+        CallMemberWatch::start(&self.client, room_id)
     }
 }
 

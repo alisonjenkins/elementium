@@ -58,6 +58,12 @@ impl WebClientPort {
         }
     }
 
+    /// A call builder that runs each call on this client's thread.
+    #[must_use]
+    pub fn call_builder(&self) -> crate::call::web::WebCallBuilder {
+        crate::call::web::WebCallBuilder::new(self.actor.clone())
+    }
+
     /// Run `job` on the client's thread and give its result back as the port's own future.
     fn forward<R, F, Fut>(
         &self,
