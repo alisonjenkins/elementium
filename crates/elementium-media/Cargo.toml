@@ -38,7 +38,7 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 # elementium-screen already makes, but depending on that crate from here would be a
 # dependency in the wrong direction (elementium-screen depends on elementium-media, not the
 # other way round), so the example makes the portal call directly instead.
-ashpd = { version = "0.13", features = ["tokio", "screencast"] }
+ashpd = { version = "0.14", features = ["tokio", "screencast"] }
 tokio = { workspace = true }
 
 [lints]
