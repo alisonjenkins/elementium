@@ -179,12 +179,26 @@ code and is identical on every OS.
   pending):** the host kills it if it's still alive, respawns it with exponential backoff
   (100 ms up to 5 s), recreates decoders for the live tracks and requests a keyframe (PLI)
   for each video track.
-- **Repeated crashes:** after 5 crashes in 60 s, the host stops restarting that child for the
-  rest of the call. The affected tiles show "Video from this person couldn't be decoded
-  safely", plus the equivalent for audio. Photon never falls back to in-process decoding
-  silently, because that would hand an attacker who can crash the sandbox the exact path it
-  exists to close. A developer setting (`PHOTON_IN_PROCESS_DECODE=1`, off by default and
-  logged at `warn`) allows in-process decoding for debugging.
+- **Repeated crashes (Alison, 2026-11-29): the stream stays sandboxed and steps down,
+  never out.** Escalation applies to each stream (one person's camera, screen share or
+  audio), not to the whole child, so one hostile sender can't affect anyone else.
+  1. **Blame the stream.** The host knows which track's packet was in flight when the child
+     died or sent a bad message, and counts the crash against that track.
+  2. **Quarantine and step down to software.** After 3 crashes in 60 s against one track,
+     the host moves that track into a sandboxed child of its own, so the others stop
+     restarting with it. A video track on hardware decode switches to software decode
+     (libvpx/openh264). Audio has no hardware path, so it only moves.
+  3. **Pause the stream.** If it still crashes 3 times in 60 s, the host stops accepting
+     that stream. It unsubscribes from the track at the SFU and drops anything still
+     arriving before it reaches a decoder. The tile shows "Paused: this camera kept
+     crashing the decoder" (or screen share, or audio) with a **Retry** button.
+  4. **Retry.** Retry is either the button or automatic, with backoff (30 s, 2 min, 5 min,
+     then every 10 min). A retry starts again at step 2 (quarantined, software), never on
+     hardware, for the rest of the call.
+  Photon never falls back to in-process decoding, because that would hand an attacker who
+  can crash the sandbox the exact path it exists to close. A developer setting
+  (`PHOTON_IN_PROCESS_DECODE=1`, off by default and logged at `warn`) allows in-process
+  decoding for debugging only. Release builds don't compile it in.
 - **Constitution I:** each error names its cause, such as `DecoderChildExited { signal }`,
   `SandboxSetupFailed { layer, errno }` or `MalformedChildMessage { reason }`. The last one
   is treated as a compromise: Photon kills the child and doesn't trust it again in that call.
@@ -271,8 +285,10 @@ report, never as an unexplained crash:
   own Rust parsers that face the network (`h264_params`, the E2EE frame trailer and the
   LiveKit protobuf entry points).
 - **Recovery.** A fault-injection command makes the child abort mid-call. The track must be
-  showing frames again within 2 s, and a crash loop must produce the error tile instead of
-  a respawn storm.
+  showing frames again within 2 s. A fault aimed at one track must go through the ladder in
+  order (quarantine and software, then paused with Retry, then the backed-off retries)
+  while the other tracks keep decoding without a restart. There must never be a respawn
+  storm.
 - **Performance.** A criterion benchmark of the IPC round trip at 720p and 1080p, checked
   against the budget in outcome 5.
 
@@ -301,8 +317,8 @@ report, never as an unexplained crash:
 ## Open questions for Alison
 
 1. ~~VAAPI decode?~~ (a), with clear reporting of policy violations.
-2. Is it acceptable never to fall back to in-process decoding silently? After repeated
-   crashes the person's tile shows an error instead.
+2. ~~Fallback after repeated crashes?~~ Stay sandboxed: quarantine and software decode,
+   then pause the stream with a Retry button and backed-off automatic retries.
 3. ~~On by default or opt-in?~~ On by default from the first release (Alison, 2026-11-29).
 4. ~~May an OS ship before its sandbox?~~ No. Each OS waits for its sandbox.
 5. ~~Order after Linux?~~ Windows, macOS, OpenBSD, then FreeBSD.
