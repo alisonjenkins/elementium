@@ -108,8 +108,11 @@ impl<T> ListUpdates<T> {
     }
 
     /// The next batch of diffs, or `None` when nothing is waiting. Never blocks.
+    ///
+    /// When nothing is waiting, the next batch sent wakes the UI
+    /// ([`elementium_platform::ui_wake`]), so the UI need not poll for it.
     pub fn try_next(&mut self) -> Option<Vec<ListDiff<T>>> {
-        self.rx.try_recv().ok()
+        elementium_platform::ui_wake::poll_once(|cx| self.rx.poll_recv(cx)).flatten()
     }
 }
 

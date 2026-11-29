@@ -233,6 +233,8 @@ impl FrameSlot {
     /// Replace whatever frame is waiting.
     pub fn put(&self, frame: VideoFrame) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame);
+        // The UI draws only when something changed; a new picture is a change.
+        crate::ui_wake::request();
     }
 
     /// Whether both handles are the same slot.

@@ -617,6 +617,7 @@ fn update_notice(
     time: Res<Time>,
     mut notice: ResMut<CallBarNotice>,
     mut seen: Local<Option<String>>,
+    next: Option<ResMut<crate::redraw::NextFrame>>,
 ) {
     if controls.is_changed() && *seen != controls.screen_error {
         seen.clone_from(&controls.screen_error);
@@ -630,5 +631,8 @@ fn update_notice(
     notice.remaining = notice.remaining.saturating_sub(time.delta());
     if notice.remaining.is_zero() {
         notice.text = None;
+    } else if let Some(mut next) = next {
+        // Wake to take the notice down even if nothing else happens.
+        next.within(notice.remaining);
     }
 }

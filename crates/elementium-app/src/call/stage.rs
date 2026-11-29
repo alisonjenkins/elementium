@@ -374,6 +374,7 @@ struct ShownSize {
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 fn refresh_resized(
+    mut next: Option<ResMut<crate::redraw::NextFrame>>,
     images: Res<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut tiles: Query<(
@@ -395,6 +396,10 @@ fn refresh_resized(
             shown.size = size;
         }
         shown.again = resized;
+        if resized && let Some(next) = next.as_mut() {
+            // The material is touched again next frame, so there must be one.
+            next.asap();
+        }
     }
 }
 

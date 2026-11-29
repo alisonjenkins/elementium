@@ -44,7 +44,7 @@ impl SessionWatch {
 
     /// The end of the session, once it has happened. Never blocks.
     pub fn try_ended(&mut self) -> Option<SessionEnded> {
-        self.ended.try_recv().ok()
+        elementium_platform::ui_wake::poll_once(|cx| self.ended.poll_recv(cx)).flatten()
     }
 }
 
@@ -70,6 +70,7 @@ async fn follow(
                 let _ = ended.send(SessionEnded {
                     soft_logout: data.soft_logout,
                 });
+                elementium_platform::ui_wake::request();
                 return;
             }
             Err(broadcast::error::RecvError::Lagged(missed)) => {

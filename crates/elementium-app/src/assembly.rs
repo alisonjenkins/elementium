@@ -111,6 +111,10 @@ pub fn build(
     build_logic(app, handle);
     app.add_plugins(ChatViewPlugin)
         .add_plugins(ui::plugin)
+        .add_plugins((
+            crate::redraw::RedrawPlugin,
+            crate::redraw::DrawWhile::<ui::fit::RefreshMaterial>::default(),
+        ))
         .add_systems(Startup, (ensure_scene_camera, spawn_light));
     #[cfg(not(target_arch = "wasm32"))]
     app.add_plugins(crate::notifications::DesktopNotificationsPlugin);
