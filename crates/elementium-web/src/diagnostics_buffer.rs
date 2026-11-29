@@ -122,9 +122,29 @@ impl Drop for LineWriter {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::io::Write;
+
+    use tracing_subscriber::fmt::MakeWriter;
     use tracing_subscriber::prelude::*;
 
-    use super::{DiagnosticsBuffer, layer};
+    use super::{BufferSink, DiagnosticsBuffer, layer};
+
+    #[test]
+    fn flush_stores_the_line_without_waiting_for_drop() {
+        let buffer = DiagnosticsBuffer::new(2);
+        let mut writer = BufferSink(buffer.clone()).make_writer();
+        writer.write_all(b"one\n").unwrap();
+        writer.flush().unwrap();
+        assert_eq!(buffer.lines(), vec!["one".to_owned()]);
+        drop(writer);
+        assert_eq!(
+            buffer.lines(),
+            vec!["one".to_owned()],
+            "a line is stored once"
+        );
+    }
 
     #[test]
     fn keeps_only_the_newest_lines_and_redacts() {
