@@ -92,6 +92,12 @@ pub struct CaptureRequest {
     pub target_size: libspa::utils::Rectangle,
     pub target: elementium_codec::EncodeTarget,
     pub profile: SourceProfile,
+    /// Hand MJPEG frames over undecoded, for a consumer that decodes them itself.
+    ///
+    /// The camera self-view wants RGBA. Decoding here to I420, then converting I420 to
+    /// RGBA, costs a colour conversion per frame that decoding straight to RGBA doesn't
+    /// (see [`CapturedFrame::to_rgba`]).
+    pub deliver_mjpeg: bool,
 }
 
 /// The frame size asked for when a caller expresses no preference.
@@ -278,17 +284,22 @@ fn negotiated_subtype(pod: &libspa::pod::Pod) -> Option<u32> {
         })
 }
 
+#[must_use]
+/// Decode one MJPEG buffer to I420 at half size, for the self-view.
+///
+/// A full decode followed by a halving. The decoder used to do this in one step at half
+/// scale, but that path wrote past its buffer for any JPEG that wasn't 4:2:0 (see
+/// `every_chroma_subsampling_decodes_at_half_scale`), and the pure-Rust decoder has no
+/// scaled mode.
+pub fn decode_mjpeg_half_scale(jpeg: &[u8]) -> Option<I420Frame> {
+    decode_mjpeg_to_i420(jpeg).map(|f| elementium_codec::halve_i420(&f).unwrap_or(f))
+}
+
 /// Decode one MJPEG buffer straight to I420 planes.
 ///
 /// JPEG stores YCbCr, which is what a video encoder wants, so decoding to RGB and
 /// converting back to YUV is the same work done twice to arrive where the data started.
 /// Going direct removes both conversions.
-///
-/// Two things this must not assume, both of which produced a visibly wrong picture when
-/// they were assumed:
-///
-/// **Rows are padded.** libjpeg-turbo aligns every plane's rows, so a plane's stride is
-/// not its width. Splitting the buffer by width alone shears the image.
 ///
 /// **The chroma subsampling is the JPEG's choice, not ours.** UVC cameras commonly emit
 /// 4:2:2 MJPEG, and some emit 4:4:4. Reading either as though it were 4:2:0 puts chroma
@@ -305,194 +316,11 @@ fn negotiated_subtype(pod: &libspa::pod::Pod) -> Option<u32> {
 /// labelled with the wrong size is read at the wrong stride by everything downstream --
 /// the picture breaks into sliding horizontal bands with rotated colour channels, which
 /// looks like a corrupt encoder and is nothing of the kind.
+///
+/// Decoded in pure Rust, in parallel bands where the frame allows (see [`crate::mjpeg`]).
 #[must_use]
-/// Decode one MJPEG buffer to I420 at half size.
-///
-/// For the self-view, which is displayed at half size anyway. libjpeg-turbo does this for
-/// roughly a quarter of the work of a full decode -- it skips most of each block's
-/// coefficients rather than reconstructing them and discarding them afterwards -- so it is
-/// materially cheaper than decoding and then shrinking.
-///
-/// Falls back to a full decode followed by a halving where the scaled decode is refused,
-/// which some JPEGs provoke; the picture is the same either way.
-pub fn decode_mjpeg_half_scale(jpeg: &[u8]) -> Option<I420Frame> {
-    let full = || decode_mjpeg_to_i420(jpeg).map(|f| elementium_codec::halve_i420(&f).unwrap_or(f));
-
-    let Ok(mut decompressor) = turbojpeg::Decompressor::new() else {
-        return full();
-    };
-    if decompressor
-        .set_scaling_factor(turbojpeg::ScalingFactor::ONE_HALF)
-        .is_err()
-    {
-        return full();
-    }
-    let Ok(header) = decompressor.read_header(jpeg) else {
-        return full();
-    };
-    // libjpeg-turbo writes a YUV decode in the source's own subsampling, not the one the
-    // destination below names, and the `turbojpeg` crate does not check the two agree. The
-    // buffer is sized for 4:2:0, so a 4:2:2 or 4:4:4 JPEG (what most UVC webcams send)
-    // would be written past its end. Only a 4:2:0 source takes the scaled path; anything
-    // else decodes at full size, where the buffer is sized from the JPEG itself, and is
-    // resampled and halved from there.
-    if header.subsamp != turbojpeg::Subsamp::Sub2x2 {
-        return full();
-    }
-    let (width, height) = (
-        turbojpeg::ScalingFactor::ONE_HALF.scale(header.width),
-        turbojpeg::ScalingFactor::ONE_HALF.scale(header.height),
-    );
-
-    // 4:2:0 output regardless of the source's own subsampling, so the result needs no
-    // resampling afterwards -- the same reason the full-size decode asks for planes.
-    let mut image = turbojpeg::YuvImage {
-        pixels: vec![
-            0_u8;
-            turbojpeg::yuv_pixels_len(width, 4, height, turbojpeg::Subsamp::Sub2x2).ok()?
-        ],
-        align: 4,
-        width,
-        height,
-        subsamp: turbojpeg::Subsamp::Sub2x2,
-    };
-    if decompressor
-        .decompress_to_yuv(jpeg, image.as_deref_mut())
-        .is_err()
-    {
-        return full();
-    }
-    planes_from_yuv(&image)
-}
-
-/// Build a frame from a decoded 4:2:0 YUV image, adopting its buffer.
-fn planes_from_yuv(image: &turbojpeg::YuvImage<Vec<u8>>) -> Option<I420Frame> {
-    let (y_stride, _) = image.y_size();
-    let (uv_stride, _) = image.uv_size();
-    I420Frame::from_padded(
-        u32::try_from(image.width).ok()?,
-        u32::try_from(image.height).ok()?,
-        image.pixels.clone(),
-        y_stride,
-        uv_stride,
-        0,
-    )
-}
-
 pub fn decode_mjpeg_to_i420(jpeg: &[u8]) -> Option<I420Frame> {
-    let yuv = turbojpeg::decompress_to_yuv(jpeg).ok()?;
-    let width = u32::try_from(yuv.width).ok()?;
-    let height = u32::try_from(yuv.height).ok()?;
-
-    let (y_stride, y_rows) = yuv.y_size();
-    let (uv_stride, uv_rows) = yuv.uv_size();
-
-    // I420 is 4:2:0. When the JPEG already is, its buffer is exactly the layout a frame
-    // wants and can be adopted whole -- no plane is copied, no row is repacked. That is
-    // the common case for a webcam and the reason this path exists.
-    if yuv.subsamp == turbojpeg::Subsamp::Sub2x2 {
-        return I420Frame::from_padded(width, height, yuv.pixels, y_stride, uv_stride, 0);
-    }
-
-    // Otherwise the chroma planes are the wrong shape and have to be resampled, which
-    // means a copy. UVC cameras commonly emit 4:2:2 and some emit 4:4:4; reading either as
-    // 4:2:0 puts chroma samples where luma is expected, which decodes a solid red image to
-    // a murky green.
-    let y_bytes = y_stride.checked_mul(y_rows)?;
-    let uv_bytes = uv_stride.checked_mul(uv_rows)?;
-    let u_start = y_bytes;
-    let v_start = u_start.checked_add(uv_bytes)?;
-    let end = v_start.checked_add(uv_bytes)?;
-    if yuv.pixels.len() < end {
-        tracing::warn!(
-            len = yuv.pixels.len(),
-            needed = end,
-            width,
-            height,
-            "MJPEG decode produced fewer bytes than its own geometry needs; frame dropped"
-        );
-        return None;
-    }
-
-    let w = usize::try_from(width).ok()?;
-    let h = usize::try_from(height).ok()?;
-
-    let uv_keep = yuv.uv_width().min(uv_stride);
-    let u_src = tight_rows(
-        yuv.pixels.get(u_start..v_start)?,
-        uv_stride,
-        uv_keep,
-        uv_rows,
-    )?;
-    let v_src = tight_rows(yuv.pixels.get(v_start..end)?, uv_stride, uv_keep, uv_rows)?;
-
-    let (chroma_w, chroma_h) = (w.div_ceil(2), h.div_ceil(2));
-    let src_w = w.div_ceil(yuv.subsamp.width());
-    let src_h = h.div_ceil(yuv.subsamp.height());
-
-    // The luma plane is padded too, and `from_planes` expects tight packing -- so it has
-    // to be repacked here rather than handed over as-is.
-    let y = tight_rows(yuv.pixels.get(..y_bytes)?, y_stride, w, h)?;
-
-    I420Frame::from_planes(
-        width,
-        height,
-        &y,
-        &resample_chroma(&u_src, src_w, src_h, chroma_w, chroma_h)?,
-        &resample_chroma(&v_src, src_w, src_h, chroma_w, chroma_h)?,
-        0,
-    )
-}
-
-/// Copy `rows` rows of `keep` bytes each out of a padded plane.
-fn tight_rows(src: &[u8], stride: usize, keep: usize, rows: usize) -> Option<Vec<u8>> {
-    if stride == keep {
-        return Some(src.get(..stride.checked_mul(rows)?)?.to_vec());
-    }
-    let mut out = Vec::with_capacity(keep.checked_mul(rows)?);
-    for row in 0..rows {
-        let start = row.checked_mul(stride)?;
-        out.extend_from_slice(src.get(start..start.checked_add(keep)?)?);
-    }
-    Some(out)
-}
-
-/// Resample a chroma plane to the dimensions I420 requires.
-///
-/// Nearest-neighbour: chroma is already half-resolution and is about to be halved again
-/// for the preview or handed to an encoder that subsamples it further, so the difference
-/// between this and a filtered resample is not visible, while the cost difference is paid
-/// on every frame. A source already at the target size is returned untouched.
-fn resample_chroma(
-    src: &[u8],
-    src_w: usize,
-    src_h: usize,
-    dst_w: usize,
-    dst_h: usize,
-) -> Option<Vec<u8>> {
-    if src_w == dst_w && src_h == dst_h {
-        return Some(src.to_vec());
-    }
-    if src_w == 0 || src_h == 0 {
-        return None;
-    }
-
-    let mut out = Vec::with_capacity(dst_w.checked_mul(dst_h)?);
-    for y in 0..dst_h {
-        let src_y = y
-            .checked_mul(src_h)?
-            .checked_div(dst_h)?
-            .min(src_h.saturating_sub(1));
-        let row_start = src_y.checked_mul(src_w)?;
-        for x in 0..dst_w {
-            let src_x = x
-                .checked_mul(src_w)?
-                .checked_div(dst_w)?
-                .min(src_w.saturating_sub(1));
-            out.push(*src.get(row_start.checked_add(src_x)?)?);
-        }
-    }
-    Some(out)
+    crate::mjpeg::decode_to_i420(jpeg)
 }
 
 /// Turn a planar 4:2:0 buffer into a frame, without converting any colour.
@@ -872,6 +700,7 @@ impl PipewireCapturer {
                 target_size,
                 target,
                 profile: SourceProfile::Camera,
+                deliver_mjpeg: false,
             },
         )
     }
@@ -1398,11 +1227,14 @@ fn attach_and_connect(
             // geometry the stream negotiated, because a mismatch between the two is
             // exactly the fault this used to have: the buffer was labelled with the
             // negotiated size regardless of what came out of the decoder.
-            // Handed on undecoded when the negotiated encoder decodes JPEG in hardware.
+            // Handed on undecoded when the negotiated encoder decodes JPEG in hardware, or
+            // when the consumer asked to decode frames to its own format.
             // Decoding here would be the single largest cost on this path and would be
             // thrown away immediately: the GPU decodes it again, properly, from the
             // compressed bytes.
-            if n.encoding == Encoding::Mjpeg && request.target.gpu_jpeg_decode {
+            if n.encoding == Encoding::Mjpeg
+                && (request.target.gpu_jpeg_decode || request.deliver_mjpeg)
+            {
                 let frame = CapturedFrame::Mjpeg {
                     data: bytes.to_vec(),
                     width: n.width,
@@ -2444,7 +2276,7 @@ mod tests {
 
     /// The half-scale self-view decode must take every chroma subsampling a webcam sends.
     ///
-    /// libjpeg-turbo writes a YUV decode in the *source's* subsampling, whatever the
+    /// Kept from the libjpeg-turbo days, when this was a heap overflow: libjpeg-turbo writes a YUV decode in the *source's* subsampling, whatever the
     /// destination image claims. The half-scale path sized its buffer for 4:2:0, so a
     /// 4:2:2 or 4:4:4 JPEG, which is what most UVC webcams emit, made libjpeg-turbo write
     /// past the end of the buffer: a heap overflow on every self-view frame. The

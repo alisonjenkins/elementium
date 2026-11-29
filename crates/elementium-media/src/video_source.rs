@@ -277,6 +277,7 @@ impl VideoSource {
                 target_size: crate::pipewire_capture::DEFAULT_CAPTURE_SIZE,
                 target,
                 profile: crate::pipewire_capture::SourceProfile::Screencast,
+                deliver_mjpeg: false,
             },
         )
         .map_err(|e| e.to_string())?;
