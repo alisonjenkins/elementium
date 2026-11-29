@@ -19,6 +19,7 @@ use web_sys::{
 };
 
 use crate::track_pump::{TrackEvents, deinterleave, interleave, timestamp_us_from_ms, watch_end};
+use crate::time::monotonic_ms;
 
 /// Stops one pump and releases what it holds.
 pub type StopPump = Box<dyn FnOnce()>;
@@ -79,12 +80,6 @@ fn stream_of(track: &MediaStreamTrack) -> Result<MediaStream, JsValue> {
     Ok(stream)
 }
 
-fn now_ms() -> f64 {
-    web_sys::window()
-        .and_then(|window| window.performance())
-        .map_or(0.0, |performance| performance.now())
-}
-
 /// Read `track`'s frames into `sink` as RGBA, through a hidden `<video>` and a canvas.
 ///
 /// decided overnight, review: this path (rather than `MediaStreamTrackProcessor`) because
@@ -134,7 +129,7 @@ pub fn pump_video(track: &MediaStreamTrack, sink: VideoFrameSink) -> Result<Stop
                     width,
                     height,
                     data: image.data().0,
-                    timestamp_us: timestamp_us_from_ms(now_ms()),
+                    timestamp_us: timestamp_us_from_ms(monotonic_ms()),
                 });
             }
         }
@@ -213,7 +208,7 @@ pub fn pump_audio(
                 sample_rate: sample_rate_u32(rate),
                 channels: u16::try_from(refs.len()).unwrap_or(u16::MAX),
                 data: interleave(&refs),
-                timestamp_us: timestamp_us_from_ms(now_ms()),
+                timestamp_us: timestamp_us_from_ms(monotonic_ms()),
             });
         });
     processor.set_onaudioprocess(Some(on_audio.as_ref().unchecked_ref()));
