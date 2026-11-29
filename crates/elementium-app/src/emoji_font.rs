@@ -41,9 +41,21 @@ fn after_main_face<T: Copy + PartialEq>(families: &[T], colour: T) -> Vec<T> {
         .collect()
 }
 
+/// Marks every text block for layout again. Bevy lays text out once and only again when the text
+/// or its font changes, so text drawn before a generic family was set keeps its empty glyphs.
+pub fn relayout_all_text(fonts: &mut Query<&mut TextFont>) {
+    for mut font in fonts.iter_mut() {
+        font.set_changed();
+    }
+}
+
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
-fn pin_emoji_family(mut done: Local<bool>, font_cx: Option<ResMut<FontCx>>) {
+fn pin_emoji_family(
+    mut done: Local<bool>,
+    font_cx: Option<ResMut<FontCx>>,
+    mut fonts: Query<&mut TextFont>,
+) {
     if *done {
         return;
     }
@@ -70,6 +82,7 @@ fn pin_emoji_family(mut done: Local<bool>, font_cx: Option<ResMut<FontCx>>) {
             font_cx
                 .collection
                 .set_generic_families(GenericFontFamily::SansSerif.into(), sans.into_iter());
+            relayout_all_text(&mut fonts);
             tracing::info!(family = name, "colour emoji font chosen");
             *done = true;
         }

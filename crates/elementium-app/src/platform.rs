@@ -748,7 +748,11 @@ mod web_fonts {
 
     /// Bevy registers a loaded font with the collection a frame later, so keep asking until both
     /// families are there, then point the sans-serif generic at them and stop.
-    fn set_generic(mut done: Local<bool>, mut font_cx: ResMut<FontCx>) {
+    fn set_generic(
+        mut done: Local<bool>,
+        mut font_cx: ResMut<FontCx>,
+        mut fonts: Query<&mut TextFont>,
+    ) {
         if *done {
             return;
         }
@@ -762,6 +766,8 @@ mod web_fonts {
         font_cx
             .collection
             .set_generic_families(GenericFontFamily::SansSerif.into(), ids.into_iter());
+        super::emoji_font::relayout_all_text(&mut fonts);
+        tracing::info!("shipped fonts set as sans-serif");
         *done = true;
     }
 }
