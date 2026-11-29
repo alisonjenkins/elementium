@@ -1,6 +1,8 @@
 //! The view: draws the conversation and the composer on one texture-backed quad, as a glass
 //! card over the backdrop. Needs the render plugins.
 
+use std::collections::{HashMap, HashSet};
+
 use bevy::input_focus::InputFocus;
 use bevy::picking::events::{PointerClick, PointerEnter, PointerLeave};
 use bevy::prelude::*;
@@ -9,7 +11,7 @@ use bevy::ui::{UiSystems, UiTargetCamera};
 use bevy::ui_widgets::{Activate, Button};
 use elementium_client::Media;
 
-use super::arrive::{Arrive, ArrivePlugin, RowsArrival, wave};
+use super::arrive::{Arrive, ArrivePlugin};
 use super::history::{kept_from_bottom, near_top, prepended};
 use super::{
     Attachment, ThreadLink, TimelineRow, TimelineView, format_size, heading, image_box, note,
@@ -1362,8 +1364,9 @@ fn rebuild_rows(
     mut commands: Commands,
     view: Res<TimelineView>,
     container: Single<(Entity, &mut ScrollPosition, &ComputedNode), With<TimelineRows>>,
-    mut arrival: ResMut<RowsArrival>,
+    arriving: Query<&Arrive>,
     mut shown: Local<(String, bool, Option<String>)>,
+    mut seen: Local<HashSet<String>>,
 ) {
     if !view.is_changed() {
         return;
@@ -1388,9 +1391,14 @@ fn rebuild_rows(
         commands.entity(container).remove::<KeepFromBottom>();
         shown.0.clone_from(&view.title);
         shown.1 = view.in_thread;
-        arrival.open();
+        // A new list: every row in it is new to the reader, loaded before or not.
+        seen.clear();
     }
-    let arriving = arrival.drawing(!view.rows.is_empty());
+    // Rows rebuilt mid-arrival carry on where they were.
+    let in_flight: HashMap<&str, f32> = arriving
+        .iter()
+        .map(|arrive| (arrive.key.as_str(), arrive.elapsed_ms))
+        .collect();
     shown.2 = view.rows.first().map(|row| row.id.clone());
     let container = &container;
     // Rebuilt whole: a timeline holds the loaded window, a few hundred rows at most.
@@ -1404,22 +1412,24 @@ fn rebuild_rows(
         let mut previous = None;
         for row in &view.rows {
             if let Some(day) = &row.day {
-                drawn.push(spawn_day_divider(rows, day));
+                drawn.push((format!("day:{day}"), spawn_day_divider(rows, day)));
             }
-            drawn.push(spawn_message(
-                rows,
-                row,
-                starts_group(previous, row),
-                !view.in_thread,
+            drawn.push((
+                row.id.clone(),
+                spawn_message(rows, row, starts_group(previous, row), !view.in_thread),
             ));
             previous = Some(row);
         }
     });
-    if arriving {
-        // Newest first: the wave runs up from the bottom of the list.
-        for (from_bottom, row) in drawn.into_iter().rev().enumerate() {
-            commands.entity(row).insert(Arrive::new(wave(from_bottom)));
-        }
+    // Each row fades in the first time it is drawn in this list: all of a room's rows together
+    // when it opens, then each message as it is received.
+    for (key, row) in drawn {
+        let arrive = match in_flight.get(key.as_str()) {
+            Some(&elapsed_ms) => Arrive::resumed(key, elapsed_ms),
+            None if seen.insert(key.clone()) => Arrive::new(key),
+            None => continue,
+        };
+        commands.entity(row).insert(arrive);
     }
 }
 
