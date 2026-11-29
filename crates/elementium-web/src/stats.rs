@@ -371,3 +371,39 @@ fn read_record(snapshot: &mut StatsSnapshot, stat: &wasm_bindgen::JsValue) {
 fn js_get(obj: &wasm_bindgen::JsValue, key: &str) -> Option<wasm_bindgen::JsValue> {
     js_sys::Reflect::get(obj, &key.into()).ok()
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::float_cmp)]
+
+    use super::{percent, rate, seconds_to_ms, whole_count};
+
+    #[test]
+    fn rate_divides_by_the_window() {
+        assert_eq!(rate(Some(60.0), Some(2.0)), Some(30.0));
+    }
+
+    #[test]
+    fn percent_of_nothing_is_none() {
+        assert_eq!(percent(0.0, 0.0), None);
+        assert_eq!(percent(1.0, 4.0), Some(25.0));
+    }
+
+    #[test]
+    fn seconds_to_ms_drops_negative_and_infinite() {
+        assert_eq!(seconds_to_ms(Some(0.012_345)), Some(12.35));
+        assert_eq!(seconds_to_ms(Some(-0.5)), None);
+        assert_eq!(seconds_to_ms(Some(f64::INFINITY)), None);
+        assert_eq!(seconds_to_ms(Some(f64::NAN)), None);
+    }
+
+    #[test]
+    fn whole_count_needs_a_finite_in_range_integer() {
+        assert_eq!(whole_count(3.0), Some(3));
+        assert_eq!(whole_count(-1.0), None);
+        assert_eq!(whole_count(2.5), None);
+        assert_eq!(whole_count(f64::INFINITY), None);
+        assert_eq!(whole_count(f64::NAN), None);
+        assert_eq!(whole_count(9_007_199_254_740_994.0), None);
+    }
+}
