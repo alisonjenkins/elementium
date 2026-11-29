@@ -165,6 +165,9 @@ pub enum UtdReason {
     WithheldUnverifiedDevice,
     WithheldBySender,
     HistoricalUnverifiedDevice,
+    /// The event itself is broken: a malformed payload, mismatched identity keys, a failed
+    /// Megolm decryption or a sender that does not match its device. No key will fix it.
+    Malformed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -209,6 +212,7 @@ pub const fn map_utd_reason(cause: UtdCause) -> UtdReason {
         UtdCause::WithheldForUnverifiedOrInsecureDevice => UtdReason::WithheldUnverifiedDevice,
         UtdCause::WithheldBySender => UtdReason::WithheldBySender,
         UtdCause::HistoricalMessageAndDeviceIsUnverified => UtdReason::HistoricalUnverifiedDevice,
+        UtdCause::Malformed => UtdReason::Malformed,
     }
 }
 
@@ -396,7 +400,7 @@ fn map_event_item(item: &EventTimelineItem, own_user_id: &UserId) -> EventItem {
     let (in_reply_to, reactions) = match item.content() {
         TimelineItemContent::MsgLike(msg) => (
             msg.in_reply_to.as_ref().map(map_reply),
-            msg.reactions
+            item.reactions()
                 .iter()
                 .map(|(key, senders)| Reaction {
                     key: key.clone(),
@@ -524,7 +528,7 @@ impl TimelineHandle {
         let timeline = room
             .timeline_builder()
             .with_focus(TimelineFocus::Thread {
-                root_event_id: thread_root,
+                thread_id: thread_root,
             })
             .build()
             .await
