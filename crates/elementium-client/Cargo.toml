@@ -56,7 +56,7 @@ wiremock = "=0.6.5"
 # The SDK's own mock homeserver and OAuth server (wiremock). Native only: the tests do not run in a browser.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 matrix-sdk = { version = "=0.19.1", default-features = false, features = ["e2e-encryption", "qrcode", "sqlite", "bundled-sqlite", "rustls-aws-lc-rs", "testing"] }
-matrix-sdk-test = "=0.19.1"
+matrix-sdk-test = "=0.20.0"
 
 [lints]
 workspace = true
