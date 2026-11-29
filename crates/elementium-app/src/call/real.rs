@@ -45,7 +45,7 @@ use futures_channel::mpsc::UnboundedReceiver;
 
 use super::controls::{CallControlRequest, CallControls};
 use super::devices::{CallAudio, CallCamera, synthetic_requested};
-use super::keys::{KeyExchange, TokioClock};
+use super::keys::KeyExchange;
 use super::media_pipeline::MediaPipeline;
 use super::owner::{CallBuilder, CallParts, SharedStatus, fail_until_left, run_call};
 use super::participants::{POLL_INTERVAL, RoomStateParticipants};
@@ -196,7 +196,7 @@ fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> O
             DEFAULT_KEY_SWITCH_DELAY_MS,
         ),
         own,
-        clock: Arc::new(TokioClock::new()),
+        clock: crate::platform::call_clock(),
         hold: Some(Box::new(feed_guard)),
     };
     let grants = SelectingGrant::new(

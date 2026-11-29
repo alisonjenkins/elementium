@@ -939,6 +939,47 @@ pub fn default_session_meta_path() -> Option<std::path::PathBuf> {
     }
 }
 
+/// The clock a call's key exchange stamps rotations with and waits on.
+#[must_use]
+pub fn call_clock() -> Arc<dyn crate::call::keys::KeyClock> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Arc::new(crate::call::keys::TokioClock::new())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Arc::new(BrowserClock)
+    }
+}
+
+/// [`crate::call::keys::KeyClock`] over `performance.now()` and `setTimeout`.
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug, Clone, Copy)]
+struct BrowserClock;
+
+#[cfg(target_arch = "wasm32")]
+impl crate::call::keys::KeyClock for BrowserClock {
+    fn now_ms(&self) -> u64 {
+        whole_ms(elementium_web::time::monotonic_ms())
+    }
+
+    fn sleep(&self, ms: u64) -> elementium_platform::BoxFuture<'static, ()> {
+        Box::pin(elementium_web::time::sleep_ms(u32::try_from(ms).unwrap_or(u32::MAX)))
+    }
+}
+
+/// A JavaScript millisecond count as whole milliseconds; negative or NaN reads as 0.
+#[cfg(target_arch = "wasm32")]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::as_conversions,
+    reason = "a saturating float-to-int cast is the intent; milliseconds fit u64 for ages"
+)]
+const fn whole_ms(ms: f64) -> u64 {
+    ms as u64
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::{dialog_commands, is_wayland_session};
