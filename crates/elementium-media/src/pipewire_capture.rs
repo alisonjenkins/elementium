@@ -330,6 +330,15 @@ pub fn decode_mjpeg_half_scale(jpeg: &[u8]) -> Option<I420Frame> {
     let Ok(header) = decompressor.read_header(jpeg) else {
         return full();
     };
+    // libjpeg-turbo writes a YUV decode in the source's own subsampling, not the one the
+    // destination below names, and the `turbojpeg` crate does not check the two agree. The
+    // buffer is sized for 4:2:0, so a 4:2:2 or 4:4:4 JPEG (what most UVC webcams send)
+    // would be written past its end. Only a 4:2:0 source takes the scaled path; anything
+    // else decodes at full size, where the buffer is sized from the JPEG itself, and is
+    // resampled and halved from there.
+    if header.subsamp != turbojpeg::Subsamp::Sub2x2 {
+        return full();
+    }
     let (width, height) = (
         turbojpeg::ScalingFactor::ONE_HALF.scale(header.width),
         turbojpeg::ScalingFactor::ONE_HALF.scale(header.height),
@@ -2431,6 +2440,40 @@ mod tests {
             r > 150 && g < 110 && b < 110,
             "expected a red pixel, got r={r} g={g} b={b}"
         );
+    }
+
+    /// The half-scale self-view decode must take every chroma subsampling a webcam sends.
+    ///
+    /// libjpeg-turbo writes a YUV decode in the *source's* subsampling, whatever the
+    /// destination image claims. The half-scale path sized its buffer for 4:2:0, so a
+    /// 4:2:2 or 4:4:4 JPEG, which is what most UVC webcams emit, made libjpeg-turbo write
+    /// past the end of the buffer: a heap overflow on every self-view frame. The
+    /// `turbojpeg` crate's safe API does not catch it. On main this test segfaults at
+    /// 4:2:2. At sizes small enough not to crash, it decodes the wrong colour, because
+    /// the 4:2:2 U plane spills into where V is read.
+    #[test]
+    fn every_chroma_subsampling_decodes_at_half_scale() {
+        for (name, sampling) in [
+            ("4:4:4", jpeg_encoder::SamplingFactor::F_1_1),
+            ("4:2:2", jpeg_encoder::SamplingFactor::F_2_1),
+            ("4:2:0", jpeg_encoder::SamplingFactor::F_2_2),
+        ] {
+            let frame = super::decode_mjpeg_half_scale(&jpeg_fixture(
+                1280,
+                720,
+                [200, 60, 60],
+                sampling,
+            ))
+            .unwrap_or_else(|| panic!("{name} must decode"));
+            assert_eq!((frame.width(), frame.height()), (640, 360), "{name}: half size");
+            assert_eq!(frame.u().len(), 320 * 180, "{name}: 4:2:0 chroma");
+            let rgba = elementium_codec::i420_to_rgba(&frame);
+            let (r, g, b) = (rgba.data[0], rgba.data[1], rgba.data[2]);
+            assert!(
+                r > 150 && g < 110 && b < 110,
+                "{name}: expected a red pixel, got r={r} g={g} b={b}"
+            );
+        }
     }
 
     /// The chroma subsampling belongs to the JPEG, not to us.
