@@ -105,7 +105,9 @@ xcap = "0.4"
 
 # LiveKit signaling
 livekit-protocol = "0.7"
-tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
+# rustls, not native-tls: native-tls is OpenSSL on Linux, a C TLS stack parsing bytes off the
+# network. Native roots keep trusting the same system CA store native-tls did.
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-native-roots"] }
 futures-util = "0.3"
 prost = "0.12"
 url = "2"

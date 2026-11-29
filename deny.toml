@@ -59,7 +59,12 @@ multiple-versions = "allow"
 wildcards = "allow"
 # C/C++ libraries we have chosen to keep out of the build. Each entry is a
 # memory-safety decision; removing one should be a deliberate choice.
-deny = []
+deny = [
+    # OpenSSL: TLS goes through rustls everywhere (matrix-sdk, reqwest, the
+    # LiveKit signalling websocket).
+    { crate = "openssl-sys", reason = "C TLS stack; use rustls" },
+    { crate = "native-tls", reason = "OpenSSL on Linux; use rustls" },
+]
 
 [sources]
 unknown-registry = "deny"
