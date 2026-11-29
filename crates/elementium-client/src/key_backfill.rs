@@ -61,7 +61,7 @@ where
 {
     while let Some(session_id) = requests.recv().await {
         let outcome = fetch(session_id.clone()).await;
-        tracing::debug!(session_id = %session_id, ?outcome, "backup.fetch_room_key");
+        tracing::info!(session_id = %session_id, ?outcome, "backup.fetch_room_key");
     }
 }
 

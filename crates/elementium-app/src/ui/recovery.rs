@@ -201,6 +201,7 @@ fn prompt_when_keys_missing(
         return;
     }
     *prompted = true;
+    tracing::info!("recovery.prompt: this device lacks its keys; opening the recovery panel");
     if panels.recovery {
         return;
     }

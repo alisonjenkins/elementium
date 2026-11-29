@@ -19,8 +19,8 @@ use crate::client_bridge::RoomsState;
 use crate::ui::avatars::picture_layer;
 use crate::ui::call_bar::view_model;
 use crate::ui::fit::PlacedChat;
-use crate::ui::layout;
 use crate::ui::fit::{FitChat, FitInFront};
+use crate::ui::layout;
 use crate::ui::layout::ChatPanel;
 use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
@@ -66,7 +66,6 @@ pub fn avatar_cards(stage: &PanelSpec, slots: &StageSlots, focus: &StageFocus) -
 #[derive(Component)]
 struct AvatarQuad;
 
-
 /// The node the cards are rebuilt into.
 #[derive(Component)]
 struct AvatarCards;
@@ -109,14 +108,12 @@ fn spawn_view(
         7,
         PanelLook::Glass,
     );
-    commands
-        .entity(quad)
-        .insert((
-            AvatarQuad,
-            FitChat(ChatPanel::Stage),
-            FitInFront(-BEHIND_VIDEO),
-            Visibility::Hidden,
-        ));
+    commands.entity(quad).insert((
+        AvatarQuad,
+        FitChat(ChatPanel::Stage),
+        FitInFront(-BEHIND_VIDEO),
+        Visibility::Hidden,
+    ));
     commands.spawn((
         Node {
             width: percent(100),
@@ -183,8 +180,7 @@ fn show_cards(
     (placed, focus): (Res<PlacedChat>, Res<StageFocus>),
     root: Single<Entity, With<AvatarCards>>,
 ) {
-    if !slots.is_changed() && !rooms.is_changed() && !placed.is_changed() && !focus.is_changed()
-    {
+    if !slots.is_changed() && !rooms.is_changed() && !placed.is_changed() && !focus.is_changed() {
         return;
     }
     let pictures: HashMap<&str, &Media> = rooms
