@@ -162,20 +162,76 @@ pub fn spawn_panel_with(
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PanelCamera(pub Entity);
 
-/// A hidden panel's camera stops drawing, so a closed dialog costs no GPU time, and Bevy
-/// frees the textures only that camera used.
+/// The size a hidden panel's image shrinks to.
+const ASLEEP: UVec2 = UVec2::ONE;
+
+/// Resize `surface`'s image to `pixels`. Returns whether it changed.
+fn resize_target(images: &mut Assets<Image>, surface: &PanelSurface, pixels: UVec2) -> bool {
+    let NormalizedRenderTarget::Image(target) = &surface.target else {
+        return false;
+    };
+    if images.get(&target.handle).is_none_or(|image| image.size() == pixels) {
+        return false;
+    }
+    let Some(mut image) = images.get_mut(&target.handle) else {
+        return false;
+    };
+    image.resize(bevy::render::render_resource::Extent3d {
+        width: pixels.x,
+        height: pixels.y,
+        depth_or_array_layers: 1,
+    });
+    true
+}
+
+/// A hidden panel's camera stops drawing and its image shrinks to one pixel, so a closed dialog
+/// costs no GPU time or memory. Bevy frees the textures only that camera used.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 pub fn sleep_hidden_panels(
-    quads: Query<(&PanelCamera, &InheritedVisibility), Changed<InheritedVisibility>>,
+    mut commands: Commands,
+    quads: Query<
+        (Entity, &PanelCamera, &PanelSurface, &InheritedVisibility),
+        Changed<InheritedVisibility>,
+    >,
     mut cameras: Query<&mut Camera>,
+    mut images: Option<ResMut<Assets<Image>>>,
 ) {
-    for (owner, shown) in &quads {
-        if let Ok(mut camera) = cameras.get_mut(owner.0) {
-            let active = shown.get();
-            if camera.is_active != active {
-                camera.is_active = active;
-            }
+    for (quad, owner, surface, shown) in &quads {
+        let active = shown.get();
+        if let Ok(mut camera) = cameras.get_mut(owner.0)
+            && camera.is_active != active
+        {
+            camera.is_active = active;
+        }
+        let pixels = if active { surface.spec.pixels } else { ASLEEP };
+        if let Some(images) = images.as_mut()
+            && resize_target(images, surface, pixels)
+            && active
+        {
+            commands.entity(quad).insert(super::fit::RefreshMaterial(2));
+        }
+    }
+}
+
+type ShownQuad = (Entity, &'static PanelSurface, &'static Visibility);
+
+/// Grows a panel's image back as soon as it is shown, before cameras and layout read its size,
+/// so its first frame is drawn at full size.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+pub fn wake_shown_panels(
+    mut commands: Commands,
+    quads: Query<ShownQuad, (With<PanelCamera>, Changed<Visibility>)>,
+    mut images: Option<ResMut<Assets<Image>>>,
+) {
+    let Some(images) = images.as_mut() else {
+        return;
+    };
+    for (quad, surface, visibility) in &quads {
+        if *visibility != Visibility::Hidden && resize_target(images, surface, surface.spec.pixels)
+        {
+            commands.entity(quad).insert(super::fit::RefreshMaterial(2));
         }
     }
 }
@@ -261,19 +317,44 @@ mod tests {
     #[test]
     fn a_hidden_panel_stops_its_camera_and_a_shown_one_starts_it() {
         let mut app = App::new();
-        app.add_systems(Update, sleep_hidden_panels);
+        app.init_resource::<Assets<Image>>()
+            .add_systems(Update, sleep_hidden_panels);
+        let image = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(target_image(SPEC.pixels));
         let camera = app.world_mut().spawn(Camera::default()).id();
         let quad = app
             .world_mut()
-            .spawn((PanelCamera(camera), InheritedVisibility::HIDDEN))
+            .spawn((
+                PanelCamera(camera),
+                PanelSurface {
+                    spec: SPEC,
+                    target: NormalizedRenderTarget::Image(image.clone().into()),
+                },
+                InheritedVisibility::HIDDEN,
+            ))
             .id();
+        let size = |app: &App| {
+            app.world()
+                .resource::<Assets<Image>>()
+                .get(&image)
+                .expect("image")
+                .size()
+        };
         app.update();
         assert!(!app.world().get::<Camera>(camera).expect("camera").is_active);
+        assert_eq!(size(&app), UVec2::ONE, "a hidden panel holds one pixel");
         *app.world_mut()
             .get_mut::<InheritedVisibility>(quad)
             .expect("quad") = InheritedVisibility::VISIBLE;
         app.update();
         assert!(app.world().get::<Camera>(camera).expect("camera").is_active);
+        assert_eq!(size(&app), SPEC.pixels, "a shown panel is full size again");
+        assert!(
+            app.world().get::<super::super::fit::RefreshMaterial>(quad).is_some(),
+            "its quad must pick up the new texture"
+        );
     }
 
     #[test]
