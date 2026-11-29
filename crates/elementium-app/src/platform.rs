@@ -766,27 +766,40 @@ mod web_fonts {
     }
 }
 
-/// The real Matrix client as the UI's handle, over this target's secret store.
+/// The real Matrix client: the UI's handle, and on the browser the call builder that shares its
+/// thread.
+pub struct RealClient {
+    pub handle: crate::client_bridge::ClientHandle,
+    /// The browser's calls run on the client's own thread, so they come from the same client.
+    #[cfg(target_arch = "wasm32")]
+    pub calls: crate::call::web::WebCallBuilder,
+}
+
+/// The real Matrix client over this target's secret store.
 ///
 /// The browser's client is not `Send`, which Bevy's resources require, so there it stays on
 /// the page's thread and the handle talks to it over a channel (`web_client.rs`).
 ///
 /// # Errors
 /// [`SetupError`] when the target lacks a secret store or data directory.
-pub fn real_client_handle(
+pub fn real_client(
     secrets: Option<Box<dyn SecretStore>>,
-) -> Result<crate::client_bridge::ClientHandle, crate::assembly::SetupError> {
+) -> Result<RealClient, crate::assembly::SetupError> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        crate::assembly::real_port(secrets)
-            .map(|port| crate::client_bridge::ClientHandle::new(std::sync::Arc::new(port)))
+        crate::assembly::real_port(secrets).map(|port| RealClient {
+            handle: crate::client_bridge::ClientHandle::new(std::sync::Arc::new(port)),
+        })
     }
     #[cfg(target_arch = "wasm32")]
     {
         crate::assembly::real_port(secrets).map(|port| {
-            crate::client_bridge::ClientHandle::new(std::sync::Arc::new(
-                web_client::WebClientPort::start(port),
-            ))
+            let port = web_client::WebClientPort::start(port);
+            let calls = port.call_builder();
+            RealClient {
+                handle: crate::client_bridge::ClientHandle::new(std::sync::Arc::new(port)),
+                calls,
+            }
         })
     }
 }
@@ -954,7 +967,9 @@ pub fn unix_now_ms() -> u64 {
     {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+            .map_or(0, |since| {
+                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+            })
     }
     #[cfg(target_arch = "wasm32")]
     {
