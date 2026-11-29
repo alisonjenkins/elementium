@@ -258,16 +258,6 @@ fn sync_feed(source: &ScriptedSource) -> SyncParticipants<&ScriptedSource> {
     }
 }
 
-impl CallMemberSource for &ScriptedSource {
-    fn events(&self) -> BoxFuture<'_, Result<Vec<Value>, String>> {
-        (**self).events()
-    }
-
-    fn changed(&self) -> BoxFuture<'_, bool> {
-        (**self).changed()
-    }
-}
-
 #[tokio::test]
 async fn a_membership_event_wakes_the_feed_and_nothing_else_reads() {
     let source = ScriptedSource::default();

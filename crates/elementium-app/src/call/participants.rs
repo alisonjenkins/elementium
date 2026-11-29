@@ -132,6 +132,26 @@ pub trait CallMemberSource: MaybeSend + MaybeSync {
     fn changed(&self) -> BoxFuture<'_, bool>;
 }
 
+impl<S: CallMemberSource + ?Sized> CallMemberSource for Box<S> {
+    fn events(&self) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+        (**self).events()
+    }
+
+    fn changed(&self) -> BoxFuture<'_, bool> {
+        (**self).changed()
+    }
+}
+
+impl<S: CallMemberSource + ?Sized> CallMemberSource for &S {
+    fn events(&self) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+        (**self).events()
+    }
+
+    fn changed(&self) -> BoxFuture<'_, bool> {
+        (**self).changed()
+    }
+}
+
 impl CallMemberSource for CallMemberWatch {
     fn events(&self) -> BoxFuture<'_, Result<Vec<Value>, String>> {
         Box::pin(async move { Self::events(self).await.map_err(|error| error.to_string()) })
