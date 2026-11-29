@@ -110,7 +110,7 @@ openh264 = "0.9"
 nokhwa = { version = "0.10", default-features = false, features = ["input-native"] }
 
 # Screen capture
-xcap = "0.4"
+xcap = "0.9"
 
 # LiveKit signaling
 livekit-protocol = "0.9"
