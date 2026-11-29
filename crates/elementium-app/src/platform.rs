@@ -930,8 +930,8 @@ pub fn default_store_location() -> Option<elementium_client::StoreLocation> {
     }
 }
 
-/// The file that keeps the signed-in account's non-secret metadata, or `None` where the
-/// target has no file system to keep it in.
+/// Where the signed-in account's non-secret metadata is kept: a file natively, a
+/// `localStorage` key of the same name in the browser.
 #[must_use]
 #[cfg_attr(
     target_arch = "wasm32",
@@ -950,8 +950,97 @@ pub fn default_session_meta_path() -> Option<std::path::PathBuf> {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        None
+        Some(std::path::PathBuf::from(format!(
+            "{}/session.json",
+            elementium_types::product::DATA_DIR_NAME
+        )))
     }
+}
+
+/// The saved session metadata at `path`, or `None` when nothing was saved.
+///
+/// # Errors
+/// The read error when the saved bytes exist but cannot be read.
+pub fn read_session_meta(path: &std::path::Path) -> std::io::Result<Option<Vec<u8>>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        match std::fs::read(path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        local_storage()?
+            .get_item(&path.to_string_lossy())
+            .map(|value| value.map(String::into_bytes))
+            .map_err(|error| js_error("read", &error))
+    }
+}
+
+/// Save `bytes` as the session metadata at `path`, replacing what was there.
+///
+/// # Errors
+/// The write error when the bytes cannot be stored.
+pub fn write_session_meta(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        // Write beside the file and rename over it, so a crash never leaves half a file.
+        let mut temporary = path.to_path_buf().into_os_string();
+        temporary.push(".tmp");
+        let temporary = std::path::PathBuf::from(temporary);
+        std::fs::write(&temporary, bytes)?;
+        std::fs::rename(&temporary, path)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        local_storage()?
+            .set_item(&path.to_string_lossy(), text)
+            .map_err(|error| js_error("write", &error))
+    }
+}
+
+/// Forget the session metadata at `path`. Succeeds when there is none.
+///
+/// # Errors
+/// The removal error when saved bytes exist and cannot be removed.
+pub fn remove_session_meta(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        local_storage()?
+            .remove_item(&path.to_string_lossy())
+            .map_err(|error| js_error("remove", &error))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn local_storage() -> std::io::Result<web_sys::Storage> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "this page has no localStorage",
+            )
+        })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn js_error(operation: &str, error: &web_sys::wasm_bindgen::JsValue) -> std::io::Error {
+    std::io::Error::other(format!("localStorage {operation} failed: {error:?}"))
 }
 
 #[cfg(all(test, target_os = "linux"))]

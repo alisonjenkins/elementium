@@ -4558,6 +4558,7 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
  "wasm-bindgen-futures",
+ "web-sys",
  "wgpu",
  "zeroize",
 ]

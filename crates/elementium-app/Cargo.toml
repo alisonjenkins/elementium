@@ -87,6 +87,8 @@ wasm-bindgen-futures = "0.4"
 bevy = { version = "=0.20.1", features = ["webgpu"] }
 # The browser's secret store (IndexedDB sealed under a passphrase); `platform.rs` wires it in.
 elementium-web = { path = "../elementium-web" }
+# `localStorage` keeps the signed-in account's metadata between page loads.
+web-sys = { version = "0.3.107", features = ["Storage", "Window"] }
 
 [features]
 # Native OTLP export of traces, logs and metrics, active only when OTEL_EXPORTER_OTLP_ENDPOINT
