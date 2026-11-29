@@ -6,7 +6,7 @@ license.workspace = true
 description = "Native MatrixRTC signalling: membership, transport discovery, SFU grant, call keys"
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 rand = "0.8"
 serde_json = { workspace = true }
 elementium-types = { workspace = true }
