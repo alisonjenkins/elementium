@@ -365,12 +365,14 @@ web-check:
 #
 # The output is index.html, elementium-app.js, elementium-app_bg.wasm and assets/fonts/, which
 # the app fetches by relative URL. Serve it with `python3 -m http.server -d target/web`; the
-# server needs to send .wasm as application/wasm.
-web-build:
+# server needs to send .wasm as application/wasm. `features` adds elementium-app features.
+web-build features="":
     #!/usr/bin/env bash
     set -euo pipefail
     : "${ELEMENTIUM_WEB_FONTS:?run inside the nix dev shell: it provides the subset fonts}"
-    cargo build --profile web -p elementium-app --target wasm32-unknown-unknown --bin elementium-app
+    features=()
+    if [ -n "{{features}}" ]; then features=(--features "{{features}}"); fi
+    cargo build --profile web -p elementium-app --target wasm32-unknown-unknown --bin elementium-app "${features[@]}"
     rm -rf target/web
     mkdir -p target/web/assets/fonts
     wasm-bindgen --target web --no-typescript --out-dir target/web --out-name elementium-app \
@@ -382,6 +384,12 @@ web-build:
     cp "$ELEMENTIUM_WEB_FONTS"/* target/web/assets/fonts/
     chmod -R u+w target/web
     du -h target/web/elementium-app_bg.wasm target/web/assets/fonts/*
+
+# The browser app with test control (T153): open it with `?test_control_token=<token>` and the
+# page gets `window.__photonTestControl(line)`; `&test_secret_passphrase=<p>` skips the vault
+# prompt. Never serve this build to anyone: the token is the only lock on the page's account.
+web-build-test:
+    just web-build test-control
 
 # Format code
 fmt:

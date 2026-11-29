@@ -14,7 +14,9 @@
 //! This user's own camera tile is read from the camera track (the capture's video sink); the
 //! others' tiles come from the media backend's frame slots, as on the desktop.
 //!
-//! Not wired yet: screen sharing.
+//! A screen share goes through the browser's picker; the media backend sends the picked
+//! stream's video and, where the browser gave one, its audio (a tab's sound, say). Its frames
+//! feed only this user's own share tile.
 
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -36,9 +38,10 @@ use elementium_types::{CorrelationId, VideoFrame};
 use elementium_web::call_capture::CallCapture;
 use elementium_web::call_media::WebCallMedia;
 use elementium_web::e2ee::E2eeOptions;
+use elementium_web::screen::web_screen_backends;
 use futures_channel::mpsc::UnboundedReceiver;
 
-use super::controls::{CallControlRequest, CallControls};
+use super::controls::{CallControlRequest, CallControls, ScreenBackends};
 use super::keys::KeyExchange;
 use super::owner::{CallBuilder, CallParts, SharedStatus, fail_until_left, run_call};
 use super::participants::SyncParticipants;
@@ -251,7 +254,19 @@ fn assemble(
         let preview = camera_preview.clone();
         Rc::new(move |frame: VideoFrame| preview.put(frame))
     };
-    let media = WebCallMedia::new(capture.track_provider(), E2eeOptions::default());
+    let screen_preview = FrameSlot::default();
+    let screen_sink: VideoFrameSink = {
+        let preview = screen_preview.clone();
+        Rc::new(move |frame: VideoFrame| preview.put(frame))
+    };
+    let screen_audio_sink: AudioFrameSink = Rc::new(|_| {});
+    let (screen, share_audio) = web_screen_backends();
+    let provider = screen.track_provider(capture.track_provider());
+    let screen_backends = ScreenBackends {
+        capture: Arc::new(Traced::new(screen, id.clone())),
+        audio: Arc::new(Traced::new(share_audio, id.clone())),
+    };
+    let media = WebCallMedia::new(provider, E2eeOptions::default());
     CallParts {
         session: CallSession::new(
             Traced::new(media, id.clone()),
@@ -266,13 +281,16 @@ fn assemble(
                 reconnect: ReconnectPolicy::default(),
             },
         )
-        .with_local_preview(TrackKind::Camera, camera_preview),
+        .with_local_preview(TrackKind::Camera, camera_preview)
+        .with_local_preview(TrackKind::Screen, screen_preview),
         controls: CallControls::new(
             Traced::new(capture.clone(), id.clone()),
             Traced::new(capture.clone(), id),
             audio_sink,
             video_sink,
-        ),
+        )
+        .with_screen_sinks(screen_sink, screen_audio_sink)
+        .with_screen_backends(screen_backends),
         participants,
         keys,
     }
