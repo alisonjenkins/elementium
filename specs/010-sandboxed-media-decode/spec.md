@@ -193,8 +193,12 @@ code and is identical on every OS.
      arriving before it reaches a decoder. The tile shows "Paused: this camera kept
      crashing the decoder" (or screen share, or audio) with a **Retry** button.
   4. **Retry.** Retry is either the button or automatic, with backoff (30 s, 2 min, 5 min,
-     then every 10 min). A retry starts again at step 2 (quarantined, software), never on
-     hardware, for the rest of the call.
+     then every 10 min). A retry tries hardware decode first, still in the quarantined
+     child. If that crashes, it drops straight to software without counting to 3 again, and
+     if software crashes too, it goes back to paused. The one exception is a hardware
+     failure that was a `PolicyViolation`, meaning our allowlist is missing a call: retrying
+     can't fix that before the allowlist is updated, so hardware is skipped for the rest of
+     the call.
   Photon never falls back to in-process decoding, because that would hand an attacker who
   can crash the sandbox the exact path it exists to close. A developer setting
   (`PHOTON_IN_PROCESS_DECODE=1`, off by default and logged at `warn`) allows in-process
