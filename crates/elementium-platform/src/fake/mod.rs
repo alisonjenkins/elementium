@@ -158,7 +158,7 @@ impl ScreenCaptureBackend for FakeScreenCapture {
             if let Some(error) = refusal {
                 return Err(error);
             }
-            sink(video_frame());
+            sink(video_frame().into());
             Ok(running_handle().with_end(end))
         })
     }
@@ -362,7 +362,7 @@ impl CameraBackend for FakeCamera {
             if let Some(error) = refusal {
                 return Err(error);
             }
-            sink(video_frame());
+            sink(video_frame().into());
             Ok(running_handle())
         })
     }
