@@ -25,10 +25,12 @@ use crate::call::tiles::VideoTile;
 use crate::client_bridge::RoomsState;
 use crate::ui::call_bar::view_model;
 use crate::ui::fit::PlacedChat;
-use crate::ui::layout;
 use crate::ui::fit::{FitChat, FitInFront};
+use crate::ui::layout;
 use crate::ui::layout::ChatPanel;
-use crate::ui::panel::{Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with};
+use crate::ui::panel::{
+    Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
+};
 use crate::ui::participants::{ChipAction, chip_request};
 use crate::ui::stage_avatars::{AVATAR_CARD_RADIUS, TILE_ASPECT};
 use crate::ui::style::{ACCENT, LINE_2, LIVE, TEXT, TEXT_3, text_font};
@@ -153,7 +155,6 @@ pub fn call_names(rooms: &RoomsState) -> HashMap<String, String> {
 #[derive(Component)]
 struct ChromeQuad;
 
-
 /// The node the chrome is rebuilt into.
 #[derive(Component)]
 struct ChromeRoot;
@@ -211,14 +212,12 @@ fn spawn_view(
         8,
         PanelLook::Glass,
     );
-    commands
-        .entity(quad)
-        .insert((
-            ChromeQuad,
-            FitChat(ChatPanel::Stage),
-            FitInFront(BEFORE_VIDEO),
-            Visibility::Hidden,
-        ));
+    commands.entity(quad).insert((
+        ChromeQuad,
+        FitChat(ChatPanel::Stage),
+        FitInFront(BEFORE_VIDEO),
+        Visibility::Hidden,
+    ));
     commands
         .spawn((
             Node {
@@ -773,7 +772,13 @@ mod tests {
             video("cam", "@a:x", TrackKind::Camera, 16.0 / 9.0),
             video("screen", "@a:x", TrackKind::Screen, 4.0 / 3.0),
         ];
-        let chrome = tile_chrome(&layout::STAGE, &slots, &StageFocus(None), &videos, &HashMap::new());
+        let chrome = tile_chrome(
+            &layout::STAGE,
+            &slots,
+            &StageFocus(None),
+            &videos,
+            &HashMap::new(),
+        );
         let labels: Vec<&str> = chrome.iter().map(|c| c.label.as_str()).collect();
         assert_eq!(labels, ["a", "a \u{b7} screen", "b"]);
         assert_eq!(
@@ -793,7 +798,16 @@ mod tests {
     #[test]
     fn a_video_with_no_tile_yet_gets_no_chrome() {
         let slots = StageSlots(vec![StageSlot::Video(TrackId("cam".to_owned()))]);
-        assert!(tile_chrome(&layout::STAGE, &slots, &StageFocus(None), &[], &HashMap::new()).is_empty());
+        assert!(
+            tile_chrome(
+                &layout::STAGE,
+                &slots,
+                &StageFocus(None),
+                &[],
+                &HashMap::new()
+            )
+            .is_empty()
+        );
     }
 
     #[test]

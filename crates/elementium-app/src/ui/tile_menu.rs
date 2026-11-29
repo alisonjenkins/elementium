@@ -12,8 +12,8 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 
 use crate::call::controls::CallControlRequest;
-use crate::call::stage::StageFocus;
 use crate::call::remote::{FULL_VOLUME_PERCENT, MAX_VOLUME_PERCENT, RemoteMedia};
+use crate::call::stage::StageFocus;
 
 /// How many steps a volume bar has, each [`MAX_VOLUME_PERCENT`] over this.
 pub const VOLUME_STEPS: u16 = 8;

@@ -178,7 +178,10 @@ pub(crate) struct SetAside;
 
 #[cfg(target_arch = "wasm32")]
 impl SetAside {
-    #[allow(clippy::unnecessary_wraps, reason = "same signature as the native build")]
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "same signature as the native build"
+    )]
     pub(crate) const fn existing(_store: &crate::StoreLocation) -> Option<Self> {
         None
     }
