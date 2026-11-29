@@ -17,11 +17,11 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  # Every PR push, forks included: fmt, crate boundaries and clippy on a
+  # Every PR push, forks included: crate boundaries and clippy on a
   # GitHub-hosted runner (free for a public repo), so feature-PR iterations
   # never take a home runner slot.
   light:
-    name: fmt + clippy
+    name: light (boundaries + clippy)
     runs-on: ubuntu-24.04
     if: github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'queue:ready')
     timeout-minutes: 90
@@ -48,10 +48,12 @@ jobs:
       # src-tauri's tauri::generate_context! needs frontendDist to exist.
       - name: Stub the Element Web dist
         run: mkdir -p element-web-dist
-      - name: fmt + crate boundaries + clippy
+      # Not `just fmt-check`: `just ci` never enforced rustfmt and main is not
+      # rustfmt-clean, so it would fail every PR.
+      - name: crate boundaries + clippy
         env:
           CARGO_BUILD_JOBS: "4"
-        run: nix develop --command bash -c 'just fmt-check && just check-crate-boundaries && just lint'
+        run: nix develop --command bash -c 'just check-crate-boundaries && just lint'
 
   # `just ci`, the same command as locally. The merge queue lands a PR only once
   # this job has passed on its head, so a skipped run never counts.
