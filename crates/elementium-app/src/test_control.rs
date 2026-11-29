@@ -880,6 +880,19 @@ fn stop_screen_share(world: &mut World) -> Result<Started, ControlError> {
     Ok(Started::Wait(Wait::StopScreenShare))
 }
 
+/// The frame times since the last clear, clearing them when `clear` is set.
+fn frames(world: &mut World, clear: bool) -> Started {
+    let mut store = world.resource_mut::<DiagnosticsStore>();
+    let samples: Vec<f64> = store
+        .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
+        .map(|diagnostic| diagnostic.values().copied().collect())
+        .unwrap_or_default();
+    if clear && let Some(diagnostic) = store.get_mut(&FrameTimeDiagnosticsPlugin::FRAME_TIME) {
+        diagnostic.clear_history();
+    }
+    Started::Done(serde_json::to_value(frame_stats(&samples)).unwrap_or(Value::Null))
+}
+
 fn start(world: &mut World, command: Command) -> Result<Started, ControlError> {
     let (signed_out, busy) = match world.resource::<AuthState>() {
         AuthState::SignedOut => (true, false),
@@ -891,21 +904,7 @@ fn start(world: &mut World, command: Command) -> Result<Started, ControlError> {
         Command::State => Ok(Started::Done(
             serde_json::to_value(snapshot(world)).unwrap_or(Value::Null),
         )),
-        Command::Frames { clear } => {
-            let mut store = world.resource_mut::<DiagnosticsStore>();
-            let samples: Vec<f64> = store
-                .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
-                .map(|diagnostic| diagnostic.values().copied().collect())
-                .unwrap_or_default();
-            if clear
-                && let Some(diagnostic) = store.get_mut(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
-            {
-                diagnostic.clear_history();
-            }
-            Ok(Started::Done(
-                serde_json::to_value(frame_stats(&samples)).unwrap_or(Value::Null),
-            ))
-        }
+        Command::Frames { clear } => Ok(frames(world, clear)),
         Command::MediaState => Ok(Started::Done(
             serde_json::to_value(media_snapshot(world)).unwrap_or(Value::Null),
         )),
