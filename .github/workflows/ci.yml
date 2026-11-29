@@ -2,6 +2,7 @@ name: ci
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
 
@@ -9,19 +10,67 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # A `labeled` event for any label but queue:ready gets a group of its own, so
+  # adding queue:hold (say) never cancels a full run already under way.
+  group: >-
+    ci-${{ github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'queue:ready' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  # The one required check. It runs `just ci`, the same command as locally.
+  # Every PR push, forks included: fmt, crate boundaries and clippy on a
+  # GitHub-hosted runner (free for a public repo), so feature-PR iterations
+  # never take a home runner slot.
+  light:
+    name: fmt + clippy
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'queue:ready')
+    timeout-minutes: 90
+    steps:
+      - name: Free disk space
+        # The dev shell and a workspace clippy need more than the runner's free disk.
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force >/dev/null
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Only main writes the cache, so a PR cannot poison it for others.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # src-tauri's tauri::generate_context! needs frontendDist to exist.
+      - name: Stub the Element Web dist
+        run: mkdir -p element-web-dist
+      - name: fmt + crate boundaries + clippy
+        env:
+          CARGO_BUILD_JOBS: "4"
+        run: nix develop --command bash -c 'just fmt-check && just check-crate-boundaries && just lint'
+
+  # `just ci`, the same command as locally. The merge queue lands a PR only once
+  # this job has passed on its head, so a skipped run never counts.
   ci:
+    name: full ci
     # Self-hosted home nix builder (ARC scale set in alisonjenkins/home-cluster,
     # host nix-daemon + warm store). Photon is public, so fork-PR code must
     # never reach it: the repo's fork-PR approval gate is the primary control
     # and this `if:` is the backstop. A fork PR's change lands through a
     # same-repo branch instead.
     runs-on: photon-nix-builder-amd64
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    # Full CI uses a home runner only for pushes to main and for same-repo PRs
+    # labelled `queue:ready`, which the merge queue adds when a PR is next to
+    # land. Fork PRs never get here, whatever their labels.
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       contains(github.event.pull_request.labels.*.name, 'queue:ready') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'queue:ready'))
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
