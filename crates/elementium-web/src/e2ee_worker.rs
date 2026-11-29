@@ -77,6 +77,17 @@ pub struct TransformOptions {
 #[cfg(target_arch = "wasm32")]
 pub use wire::{e2ee_worker_message, e2ee_worker_transform};
 
+/// True inside the E2EE worker, or any context that is not a page's window.
+///
+/// The worker loads the application's own wasm module, and initialising it runs the binary's
+/// `main`. `main` must return straight away here, or it starts Bevy, whose windowing panics
+/// outside a window and leaves the module trapped before the worker can transform a frame.
+#[cfg(target_arch = "wasm32")]
+#[must_use]
+pub fn in_worker() -> bool {
+    web_sys::window().is_none()
+}
+
 #[cfg(target_arch = "wasm32")]
 mod wire {
     use std::rc::Rc;

@@ -17,6 +17,10 @@ fn explain(title: &str, body: &str) {
 }
 
 fn main() -> AppExit {
+    // The E2EE worker only wants this module's transform exports.
+    if platform::in_worker() {
+        return AppExit::Success;
+    }
     let logging = platform::init_logging();
 
     // Bevy panics when it finds no adapter, which would look like a crash. Say why instead.
