@@ -3,6 +3,7 @@
 
 #[cfg(target_arch = "wasm32")]
 pub mod browser_pump;
+pub mod call_capture;
 pub mod call_media;
 pub mod constraints;
 pub mod devices;
