@@ -7,6 +7,8 @@ description = "Native MatrixRTC signalling: membership, transport discovery, SFU
 
 [dependencies]
 base64 = "0.22"
+# `MaybeSend`: the ports' futures are `Send` natively and not in the browser.
+elementium-platform = { workspace = true }
 rand = "0.8"
 serde_json = { workspace = true }
 elementium-types = { workspace = true }
