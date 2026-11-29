@@ -683,6 +683,15 @@ pub fn default_plugins(logging: &Logging) -> PluginGroupBuilder {
         let _ = logging;
         DefaultPlugins
             .build()
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "Photon".into(),
+                    // Bevy's default canvas is a fixed 1280x720; the page wants it to fill the tab.
+                    fit_canvas_to_parent: true,
+                    ..default()
+                }),
+                ..default()
+            })
             .add(web_fonts::WebFontsPlugin)
             .add(emoji_font::EmojiFontPlugin)
     }
