@@ -119,7 +119,11 @@ fn rgba_image(width: u32, height: u32, data: Vec<u8>) -> Image {
         TextureDimension::D2,
         data,
         TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
+        // Render world only: Bevy then moves each frame's bytes into the texture it
+        // already has. With the default (main world too) it clones the whole frame on every
+        // extract, a full RGBA copy per frame per tile, and keeps a second copy resident.
+        // Nothing reads a tile's pixels on the CPU; its size stays readable either way.
+        RenderAssetUsages::RENDER_WORLD,
     )
 }
 

@@ -12,7 +12,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use bevy::asset::AssetPlugin;
+use bevy::asset::{AssetPlugin, RenderAssetUsages};
 use bevy::prelude::*;
 use elementium_app::call::session::{CallSession, CallSessionConfig, MembershipPort};
 use elementium_app::call::state::ReconnectPolicy;
@@ -293,6 +293,46 @@ async fn a_frame_replaces_the_tiles_image_data_and_size() {
         "a new picture size resizes the image"
     );
     assert_eq!(data, vec![0x10; 16]);
+}
+
+/// A tile's picture is handed to the renderer, not kept in the main world as well. With the
+/// default usage Bevy clones the whole frame on every extract, a full RGBA copy per frame
+/// per tile; with render-world-only usage it moves the bytes and writes them into the
+/// texture it already has.
+#[tokio::test]
+async fn tile_pictures_are_moved_to_the_renderer_not_copied() {
+    let fake = Arc::new(FakeCallMedia::default());
+    let (session, camera) = joined(&fake).await;
+    let mut app = app();
+    show(&mut app, &session);
+    let usage = |app: &mut App| {
+        let handle = app
+            .world_mut()
+            .query::<&VideoTile>()
+            .iter(app.world())
+            .find(|tile| tile.track_id == camera)
+            .expect("a tile for the track")
+            .image
+            .clone();
+        app.world()
+            .resource::<Assets<Image>>()
+            .get(&handle)
+            .expect("the tile's image is alive")
+            .asset_usage
+    };
+    assert_eq!(
+        usage(&mut app),
+        RenderAssetUsages::RENDER_WORLD,
+        "the placeholder"
+    );
+
+    assert!(fake.push_frame(&camera, frame(4, 2, 0x40)));
+    app.update();
+    assert_eq!(
+        usage(&mut app),
+        RenderAssetUsages::RENDER_WORLD,
+        "a resized picture"
+    );
 }
 
 #[tokio::test]
