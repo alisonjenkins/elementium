@@ -22,6 +22,8 @@ pub mod stage;
 pub mod state;
 pub mod tiles;
 pub mod unsupported;
+#[cfg(target_arch = "wasm32")]
+pub mod web;
 
 use bevy::prelude::*;
 
