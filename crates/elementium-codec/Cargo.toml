@@ -29,7 +29,7 @@ workspace = true
 
 [dev-dependencies]
 tracing-subscriber = { workspace = true }
-criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 jpeg-encoder = "0.7.1"
 zune-core = "0.5.1"
 zune-jpeg = "0.5.15"
