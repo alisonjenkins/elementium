@@ -88,7 +88,7 @@ uuid = { version = "1", features = ["v4"] }
 str0m = "0.26"
 
 # Audio
-cpal = "0.15"
+cpal = "0.18"
 opus = "0.4"
 
 # Video
