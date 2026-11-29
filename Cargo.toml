@@ -20,6 +20,11 @@ members = [
 # findings we act on, so they fail the build instead.
 [workspace.lints.rust]
 unused = { level = "deny", priority = -1 }
+# Memory safety: `unsafe` is refused everywhere except the FFI modules that must call C
+# (the VAAPI/libvpx bindings in elementium-codec and the DMA-BUF mapping in
+# elementium-media), which opt in with a scoped `#[allow(unsafe_code)]`. A new `unsafe`
+# anywhere else fails the build instead of slipping in unreviewed.
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }
@@ -41,6 +46,9 @@ panic_in_result_fn = "deny"
 panic = "deny"
 exit = "deny"
 as_conversions = "deny"
+# Every `unsafe` block that is allowed still has to say why it is sound.
+undocumented_unsafe_blocks = "deny"
+unnecessary_safety_comment = "deny"
 
 [workspace.package]
 version = "0.1.0"

@@ -1636,6 +1636,7 @@ enum DmaBufMapError {
     },
 }
 
+#[allow(unsafe_code, reason = "mmap/ioctl/munmap of a DMA-BUF; each block carries a SAFETY comment")]
 impl DmaBufMapping {
     /// Map a DMA-BUF fd for reading, or return `None` if it cannot be read on the CPU.
     ///
@@ -1712,6 +1713,7 @@ impl DmaBufMapping {
     }
 }
 
+#[allow(unsafe_code, reason = "munmap of the mapping made in `map`")]
 impl Drop for DmaBufMapping {
     fn drop(&mut self) {
         self.sync(DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
