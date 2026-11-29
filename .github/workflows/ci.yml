@@ -55,6 +55,23 @@ jobs:
           CARGO_BUILD_JOBS: "4"
         run: nix develop --command bash -c 'just check-crate-boundaries && just lint'
 
+  # `just deny` (deny.toml): RustSec advisories, licences, banned crates and
+  # allowed sources. Reads only Cargo.lock and the manifests, so it compiles
+  # nothing and runs on a GitHub-hosted runner in about a minute. A new
+  # advisory against a locked crate fails this on the next PR, which is the
+  # point: it is how we hear about one.
+  deny:
+    name: deny (advisories, licences, bans, sources)
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'push' || github.event.action != 'labeled' || github.event.label.name == 'queue:ready'
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+          arguments: --locked
+
   # `just ci`, the same command as locally. The merge queue lands a PR only once
   # this job has passed on its head, so a skipped run never counts.
   ci:

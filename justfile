@@ -128,6 +128,11 @@ smoke:
 lint:
     cargo clippy --workspace --all-targets --features elementium-app/fake -- -D warnings
 
+# Dependency checks from deny.toml: RustSec advisories, licences, banned crates (C libraries we
+# have chosen to keep out) and allowed sources. CI runs this on every PR.
+deny:
+    cargo deny --locked check
+
 # Clippy on elementium-app for wasm32, without the `dev` feature (not a default); any warning fails
 # future_not_send and arc_with_non_send_sync are allowed here, not in the source: matrix-sdk's types
 # are !Send on wasm32 where everything runs on the one browser thread, and the platform cfg rule
