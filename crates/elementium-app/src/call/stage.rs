@@ -20,31 +20,72 @@ use crate::ui::layout;
 /// Space left between two tiles, in world units.
 const GAP: f32 = 0.02;
 
+/// The shape the grid is chosen for: a camera's usual 16:9.
+const TILE_SHAPE: f32 = 16.0 / 9.0;
+/// How much larger another grid must show the tiles to beat the squarest one.
+const CLEARLY_LARGER: f32 = 1.15;
+
 /// The grid for `count` tiles over `area`: each cell's rectangle, centred on the origin with y
-/// up, row by row from the top left. As square as the count allows.
+/// up, row by row from the top left.
+///
+/// The grid is as square as the count allows, unless another number of columns shows a 16:9
+/// tile clearly larger, so a very tall stage stacks the tiles and a very wide one lines them
+/// up. A short last row is centred.
 #[must_use]
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "f32 geometry has no overflow to guard"
 )]
 pub fn cells(count: usize, area: Vec2) -> Vec<Rect> {
-    let mut columns: u16 = 1;
-    while usize::from(columns).saturating_mul(usize::from(columns)) < count && columns < u16::MAX {
-        columns = columns.saturating_add(1);
+    let count = u16::try_from(count).unwrap_or(u16::MAX);
+    if count == 0 {
+        return Vec::new();
     }
-    let rows = count.div_ceil(usize::from(columns));
-    let (columns_f, rows_f) = (
-        f32::from(columns),
-        f32::from(u16::try_from(rows).unwrap_or(u16::MAX)),
-    );
-    let size = Vec2::new(area.x / columns_f, area.y / rows_f);
+    let cell_for = |columns: u16| {
+        let rows = count.div_ceil(columns);
+        Vec2::new(area.x / f32::from(columns), area.y / f32::from(rows))
+    };
+    let tile_width = |columns: u16| {
+        let cell = cell_for(columns);
+        cell.x.min(cell.y * TILE_SHAPE)
+    };
+    // A squarer grid wins unless another shows the tiles clearly larger: a single column of
+    // three is barely larger than two over one, and looks thin.
+    let squarest = (1..=count)
+        .find(|columns| columns.saturating_mul(*columns) >= count)
+        .unwrap_or(count);
+    let columns = (1..=count).fold(squarest, |best, columns| {
+        if tile_width(columns) > tile_width(best) * CLEARLY_LARGER {
+            columns
+        } else {
+            best
+        }
+    });
+    // Each cell hugs a 16:9 tile, and the grid is centred, so rows and columns do not drift
+    // apart with empty space between them.
+    let rows = count.div_ceil(columns);
+    let tile = tile_width(columns);
+    // One tile keeps the whole area, whatever its picture's shape.
+    let size = if count == 1 {
+        area
+    } else {
+        cell_for(columns).min(Vec2::new(tile, tile / TILE_SHAPE) + GAP)
+    };
+    let grid = size * Vec2::new(f32::from(columns), f32::from(rows));
+    let last_row = (count - 1) / columns;
+    let in_last_row = count - last_row * columns;
     (0..count)
         .map(|index| {
-            let column = f32::from(u16::try_from(index % usize::from(columns)).unwrap_or(u16::MAX));
-            let row = f32::from(u16::try_from(index / usize::from(columns)).unwrap_or(u16::MAX));
+            let (row, column) = (index / columns, index % columns);
+            // A short last row is moved right by half of each cell it lacks.
+            let shift = if row == last_row {
+                f32::from(columns - in_last_row) * size.x / 2.0
+            } else {
+                0.0
+            };
             let centre = Vec2::new(
-                (column + 0.5).mul_add(size.x, -area.x / 2.0),
-                (row + 0.5).mul_add(-size.y, area.y / 2.0),
+                (f32::from(column) + 0.5).mul_add(size.x, shift - grid.x / 2.0),
+                (f32::from(row) + 0.5).mul_add(-size.y, grid.y / 2.0),
             );
             Rect::from_center_size(centre, size)
         })
@@ -340,15 +381,44 @@ mod tests {
         assert_eq!(two[0].center(), Vec2::new(-0.5, 0.0));
         assert_eq!(two[1].center(), Vec2::new(0.5, 0.0));
         let four = cells(4, AREA);
-        assert_eq!(four[0].center(), Vec2::new(-0.5, 0.25));
-        assert_eq!(four[3].center(), Vec2::new(0.5, -0.25));
+        assert!(four[0].center().x < 0.0 && four[0].center().y > 0.0);
+        assert!(four[3].center().abs_diff_eq(-four[0].center(), 1e-5), "{four:?}");
+        assert!((four[0].center().y - 0.25).abs() < 1e-5);
     }
 
     #[test]
-    fn three_tiles_fill_a_two_by_two_grid_from_the_top_left() {
+    fn rows_hug_their_tiles_and_the_grid_is_centred() {
+        // Two by two in a square area: each 16:9 tile leaves its cell short, so the rows
+        // close up round the middle instead of keeping to the top and the foot.
+        let four = cells(4, Vec2::new(1.0, 1.0));
+        let gap = four[0].min.y - four[2].max.y;
+        assert!(gap.abs() < 1e-5, "rows touch: {four:?}");
+        assert!((four[0].max.y + four[2].min.y).abs() < 1e-5, "centred: {four:?}");
+        assert!(four[0].height() < 0.5 - 0.1);
+    }
+
+    #[test]
+    fn three_tiles_in_a_wide_area_centre_the_odd_one_under_the_others() {
         let three = cells(3, AREA);
         assert_eq!(three.len(), 3);
-        assert_eq!(three[2].center(), Vec2::new(-0.5, -0.25));
+        assert!(three[0].center().x < 0.0);
+        assert!((three[1].center().x + three[0].center().x).abs() < 1e-5);
+        assert!(three[2].center().abs_diff_eq(Vec2::new(0.0, -0.25), 1e-5), "{three:?}");
+    }
+
+    #[test]
+    fn the_grid_takes_the_shape_that_shows_the_tiles_largest() {
+        // A tall stage, as a narrow window's call has: three 16:9 tiles are much larger in
+        // one column than in a two by two grid.
+        let tall = Vec2::new(1.0, 1.4);
+        let three = cells(3, tall);
+        assert!(three.iter().all(|cell| cell.center().x.abs() < 1e-5), "{three:?}");
+        // A very wide one puts them in a row.
+        let row = cells(3, Vec2::new(3.0, 0.5));
+        assert!(row.iter().all(|cell| cell.center().y.abs() < 1e-5), "{row:?}");
+        // Close to square, the squarer grid stays.
+        let near_square = cells(3, Vec2::new(1.0, 0.92));
+        assert!((near_square[0].center().y - near_square[1].center().y).abs() < 1e-5);
     }
 
     #[test]
@@ -482,7 +552,7 @@ mod tests {
         let pixels = UVec2::new(200, 100);
         let whole = cell_in_pixels(Rect::from_center_size(Vec2::ZERO, AREA), AREA, pixels);
         assert_eq!(whole, Rect::new(0.0, 0.0, 200.0, 100.0));
-        let top_left = cells(4, AREA)[0];
+        let top_left = Rect::new(-1.0, 0.0, 0.0, 0.5);
         let shown = cell_in_pixels(top_left, AREA, pixels);
         assert!(shown.min.abs_diff_eq(Vec2::ZERO, 1e-4), "{shown:?}");
         assert!(
