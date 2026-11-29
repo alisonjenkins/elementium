@@ -93,6 +93,8 @@
           # xcap's Wayland backend (libwayshot-xcap) links EGL through khronos-egl,
           # whose build script asks pkg-config for egl.pc.
           libGL
+          # libwayshot-xcap also links libgbm for its DMA-BUF capture path.
+          libgbm
 
           # Bevy (crates/elementium-app): gamepad input (udev), the window system
           # (Wayland, xkbcommon), and the Vulkan loader wgpu opens at run time.
