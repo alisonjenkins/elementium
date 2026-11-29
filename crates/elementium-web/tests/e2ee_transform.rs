@@ -96,4 +96,19 @@ fn debug_output_names_no_key_bytes() {
     let text = format!("{send:?} {:?}", codec(Some(&KEY)));
     assert!(!text.contains("[7, 7"), "key bytes leaked: {text}");
     assert!(text.contains("FrameTransform"));
+    assert!(text.contains("FrameCodec"), "{text}");
+}
+
+#[test]
+fn counters_start_at_zero_and_mirror_a_worker_total() {
+    let counters = DropCounters::default();
+    assert_eq!(
+        (counters.decrypt_failures(), counters.encrypt_failures()),
+        (0, 0)
+    );
+    counters.set(5, 3);
+    assert_eq!(
+        (counters.decrypt_failures(), counters.encrypt_failures()),
+        (5, 3)
+    );
 }
