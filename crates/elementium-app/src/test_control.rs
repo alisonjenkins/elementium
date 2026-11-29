@@ -556,6 +556,7 @@ pub fn snapshot(world: &World) -> StateSnapshot {
         RoomOpenState::Failed { room_id, error } => {
             (Some(room_id.clone()), "failed", Some(error.to_string()))
         }
+        RoomOpenState::Invited { room_id } => (Some(room_id.clone()), "invited", None),
     };
     StateSnapshot {
         signed_in,
@@ -1080,11 +1081,17 @@ fn poll_waiter(world: &World, waiter: &mut Waiter) -> Option<Reply> {
                 room_id: room_id.clone(),
                 reason: error.to_string(),
             })),
-            RoomOpenState::Open(_) | RoomOpenState::Failed { .. } => {
-                Some(Err(ControlError::Superseded {
+            RoomOpenState::Invited { room_id: invited } if invited == room_id => {
+                Some(Err(ControlError::OpenRoom {
                     room_id: room_id.clone(),
+                    reason: "the account is invited and has not joined".to_owned(),
                 }))
             }
+            RoomOpenState::Open(_)
+            | RoomOpenState::Failed { .. }
+            | RoomOpenState::Invited { .. } => Some(Err(ControlError::Superseded {
+                room_id: room_id.clone(),
+            })),
             RoomOpenState::Opening { room_id: other } if other != room_id => {
                 Some(Err(ControlError::Superseded {
                     room_id: room_id.clone(),
