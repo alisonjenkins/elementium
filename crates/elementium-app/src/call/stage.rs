@@ -92,6 +92,67 @@ pub fn cells(count: usize, area: Vec2) -> Vec<Rect> {
         .collect()
 }
 
+/// The tile the user clicked to see large, if any.
+#[derive(Resource, Debug, Default, Clone, PartialEq, Eq)]
+pub struct StageFocus(pub Option<StageSlot>);
+
+impl StageFocus {
+    /// The focus after a click on `slot`: that tile, or none when it was already the one.
+    #[must_use]
+    pub fn toggled(&self, slot: &StageSlot) -> Self {
+        if self.0.as_ref() == Some(slot) {
+            Self(None)
+        } else {
+            Self(Some(slot.clone()))
+        }
+    }
+}
+
+/// The share of the stage's height the filmstrip takes under a focused tile.
+const FILMSTRIP_SHARE: f32 = 0.2;
+
+/// Each slot's cell on the stage: the grid of [`cells`], or while a tile is focused that tile
+/// over most of the stage with the others in a centred filmstrip under it, in their order.
+#[must_use]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+pub fn stage_cells(slots: &StageSlots, focus: &StageFocus, area: Vec2) -> Vec<Rect> {
+    let count = slots.0.len();
+    let focused = focus
+        .0
+        .as_ref()
+        .and_then(|focused| slots.0.iter().position(|slot| slot == focused));
+    let Some(focused) = focused.filter(|_| count > 1) else {
+        return cells(count, area);
+    };
+    let strip_height = area.y * FILMSTRIP_SHARE;
+    let main = Rect::new(
+        -area.x / 2.0,
+        strip_height - area.y / 2.0,
+        area.x / 2.0,
+        area.y / 2.0,
+    );
+    let others = f32::from(u16::try_from(count - 1).unwrap_or(u16::MAX));
+    let width = (area.x / others).min(strip_height.mul_add(TILE_SHAPE, GAP));
+    let strip_y = strip_height.mul_add(0.5, -area.y / 2.0);
+    let mut strip = (0..count - 1).map(|index| {
+        let index = f32::from(u16::try_from(index).unwrap_or(u16::MAX));
+        let x = (index + 0.5).mul_add(width, -width * others / 2.0);
+        Rect::from_center_size(Vec2::new(x, strip_y), Vec2::new(width, strip_height))
+    });
+    (0..count)
+        .map(|index| {
+            if index == focused {
+                main
+            } else {
+                strip.next().unwrap_or(main)
+            }
+        })
+        .collect()
+}
+
 /// The largest size with `aspect` (width over height) that fits in `cell` less the gap.
 #[must_use]
 #[allow(
@@ -263,6 +324,7 @@ fn add_quads(
 )]
 fn lay_out(
     slots: Res<StageSlots>,
+    focus: Res<StageFocus>,
     images: Res<Assets<Image>>,
     placed: Option<Res<PlacedChat>>,
     mut tiles: Query<(&VideoTile, &mut Transform), With<Mesh3d>>,
@@ -270,7 +332,7 @@ fn lay_out(
     let chat = placed.map_or_else(layout::ChatLayout::design, |placed| placed.0);
     let stage = chat.stage;
     let centre = layout::fitted(&stage, chat.scale).translation;
-    let cells = cells(slots.0.len(), stage.world);
+    let cells = stage_cells(&slots, &focus, stage.world);
     for (tile, mut transform) in &mut tiles {
         let Some(cell) = slots
             .video_index(&tile.track_id)
@@ -336,6 +398,21 @@ fn refresh_resized(
     }
 }
 
+/// Lets go of a focused tile once it has left the stage, so it is not focused again if it
+/// comes back.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn drop_stale_focus(slots: Res<StageSlots>, mut focus: ResMut<StageFocus>) {
+    let stale = focus
+        .0
+        .as_ref()
+        .is_some_and(|focused| !slots.0.contains(focused));
+    if stale {
+        tracing::debug!("focused tile left the stage");
+        focus.0 = None;
+    }
+}
+
 /// Shows the tiles in the scene. Needs `Assets<Mesh>` and `Assets<StandardMaterial>`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct StagePlugin;
@@ -344,9 +421,10 @@ impl Plugin for StagePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CallMembers>()
             .init_resource::<StageSlots>()
+            .init_resource::<StageFocus>()
             .add_systems(
                 Update,
-                (update_slots, add_quads, lay_out, refresh_resized)
+                (update_slots, drop_stale_focus, add_quads, lay_out, refresh_resized)
                     .chain()
                     .after(super::tiles::upload_frames),
             );
@@ -364,6 +442,54 @@ mod tests {
     use super::*;
 
     const AREA: Vec2 = Vec2::new(2.0, 1.0);
+
+    fn cam(id: &str) -> StageSlot {
+        StageSlot::Video(TrackId(id.to_owned()))
+    }
+
+    #[test]
+    fn without_a_focus_the_stage_is_the_grid() {
+        let slots = StageSlots(vec![cam("a"), cam("b"), cam("c")]);
+        assert_eq!(stage_cells(&slots, &StageFocus(None), AREA), cells(3, AREA));
+        // A focus on someone who has gone counts as none.
+        let gone = StageFocus(Some(cam("z")));
+        assert_eq!(stage_cells(&slots, &gone, AREA), cells(3, AREA));
+    }
+
+    #[test]
+    fn a_focused_tile_takes_the_stage_over_a_filmstrip_of_the_others() {
+        let slots = StageSlots(vec![cam("a"), cam("b"), cam("c")]);
+        let shown = stage_cells(&slots, &StageFocus(Some(cam("b"))), AREA);
+        assert_eq!(shown.len(), 3);
+        let (main, strip) = (shown[1], [shown[0], shown[2]]);
+        assert!(main.height() > 0.7 * AREA.y, "{main:?}");
+        for small in strip {
+            assert!(small.max.y <= main.min.y + 1e-5, "below the focus: {small:?}");
+            assert!(small.height() < 0.3 * AREA.y);
+            assert!(small.min.y >= -AREA.y / 2.0 - 1e-5);
+        }
+        // The strip is centred and keeps its order.
+        assert!(shown[0].center().x < shown[2].center().x);
+        assert!((shown[0].center().x + shown[2].center().x).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_lone_tile_in_focus_keeps_the_whole_stage() {
+        let slots = StageSlots(vec![cam("a")]);
+        assert_eq!(
+            stage_cells(&slots, &StageFocus(Some(cam("a"))), AREA),
+            cells(1, AREA)
+        );
+    }
+
+    #[test]
+    fn clicking_a_tile_focuses_it_and_clicking_it_again_lets_go() {
+        let none = StageFocus(None);
+        let on_a = none.toggled(&cam("a"));
+        assert_eq!(on_a, StageFocus(Some(cam("a"))));
+        assert_eq!(on_a.toggled(&cam("b")), StageFocus(Some(cam("b"))));
+        assert_eq!(on_a.toggled(&cam("a")), none);
+    }
 
     #[test]
     fn no_tiles_no_cells() {

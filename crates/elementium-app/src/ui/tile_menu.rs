@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 
 use crate::call::controls::CallControlRequest;
+use crate::call::stage::StageFocus;
 use crate::call::remote::{FULL_VOLUME_PERCENT, MAX_VOLUME_PERCENT, RemoteMedia};
 
 /// How many steps a volume bar has, each [`MAX_VOLUME_PERCENT`] over this.
@@ -112,6 +113,7 @@ impl Plugin for TileMenuPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<TileMenu>()
             .init_resource::<MutedForMe>()
+            .init_resource::<StageFocus>()
             .add_systems(
                 Update,
                 close_with_escape.run_if(resource_exists::<ButtonInput<KeyCode>>),
@@ -121,9 +123,19 @@ impl Plugin for TileMenuPlugin {
 
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
-fn close_with_escape(keys: Res<ButtonInput<KeyCode>>, mut menu: ResMut<TileMenu>) {
-    if keys.just_pressed(KeyCode::Escape) && menu.open.is_some() {
+fn close_with_escape(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut menu: ResMut<TileMenu>,
+    mut focus: ResMut<StageFocus>,
+) {
+    if !keys.just_pressed(KeyCode::Escape) {
+        return;
+    }
+    // One step back at a time: the menu first, then the focused tile.
+    if menu.open.is_some() {
         menu.open = None;
+    } else if focus.0.is_some() {
+        focus.0 = None;
     }
 }
 
@@ -217,5 +229,31 @@ mod tests {
             clamp_menu(Vec2::new(900.0, 550.0), size, bounds),
             Vec2::new(700.0, 400.0)
         );
+    }
+
+    #[test]
+    fn escape_closes_the_menu_first_then_lets_go_of_the_focused_tile() {
+        use crate::call::stage::StageSlot;
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .add_plugins(TileMenuPlugin);
+        let slot = StageSlot::Avatar("@a:x".to_owned());
+        app.world_mut().resource_mut::<StageFocus>().0 = Some(slot.clone());
+        app.world_mut().resource_mut::<TileMenu>().open = Some(OpenMenu {
+            user: "@a:x".to_owned(),
+            at: Vec2::ZERO,
+        });
+        let escape = |app: &mut App| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.release(KeyCode::Escape);
+            keys.clear();
+            keys.press(KeyCode::Escape);
+            app.update();
+        };
+        escape(&mut app);
+        assert!(app.world().resource::<TileMenu>().open.is_none());
+        assert_eq!(app.world().resource::<StageFocus>().0, Some(slot));
+        escape(&mut app);
+        assert_eq!(app.world().resource::<StageFocus>().0, None);
     }
 }
