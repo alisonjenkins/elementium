@@ -99,4 +99,5 @@ fn timestamps_convert_milliseconds_and_clamp_nonsense() {
     assert_eq!(timestamp_us_from_ms(1.5), 1500);
     assert_eq!(timestamp_us_from_ms(-3.0), 0);
     assert_eq!(timestamp_us_from_ms(f64::NAN), 0);
+    assert_eq!(timestamp_us_from_ms(f64::INFINITY), 0);
 }
