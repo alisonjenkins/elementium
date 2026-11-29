@@ -10,7 +10,7 @@ elementium-types = { workspace = true }
 # No default features: the `getrandom` one pulls a getrandom with no wasm32-unknown-unknown
 # backend, and nothing here draws randomness (IVs are counters).
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
-hkdf = "0.12"
+hkdf = "0.13"
 sha2 = "0.10"
 zeroize = "1"
 web-time = "1"
