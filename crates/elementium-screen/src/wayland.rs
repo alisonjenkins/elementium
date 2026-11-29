@@ -14,6 +14,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use elementium_media::captured_frame::CapturedFrame;
 use elementium_platform::{CaptureStartError, CaptureStopError, PickError};
 use elementium_types::{CaptureSource, I420Frame};
 
@@ -130,7 +131,7 @@ impl ScreenCapturer for WaylandCapturer {
                     // Screen capture is always pixels: the portal hands back raw buffers,
                     // never MJPEG, so the compressed variant cannot arise here. Decoding
                     // rather than asserting keeps that true even if it ever changes.
-                    if let Some(frame) = capture.try_recv().and_then(|f| f.to_planar()) {
+                    if let Some(frame) = capture.try_recv().and_then(CapturedFrame::into_planar) {
                         callback(frame);
                     } else {
                         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -355,7 +356,8 @@ impl elementium_platform::ScreenCaptureBackend for WaylandScreenBackend {
                             crate::source_end::signal(&pump_end, reason);
                             break;
                         }
-                        if let Some(frame) = capture.try_recv().and_then(|f| f.to_planar()) {
+                        if let Some(frame) = capture.try_recv().and_then(CapturedFrame::into_planar)
+                        {
                             sink(elementium_codec::i420_to_rgba(&frame));
                         } else {
                             std::thread::sleep(std::time::Duration::from_millis(2));

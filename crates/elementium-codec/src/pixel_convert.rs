@@ -67,88 +67,179 @@ fn empty_i420(width: u32, height: u32) -> I420Frame {
 
 /// Shared RGB(A)-family -> I420 conversion, dispatching to the `yuv` crate's SIMD-accelerated
 /// converter for the given source channel layout.
+///
+/// `row_stride` is the source's bytes per row. The planes are written straight into the one
+/// buffer the frame adopts, rather than into three plane buffers that are then copied into
+/// it: that copy was a whole extra pass over the frame on every capture and every encode.
 fn convert_to_i420(
     width: u32,
     height: u32,
     data: &[u8],
-    stride: usize,
+    row_stride: usize,
     convert: impl FnOnce(&mut YuvPlanarImageMut<'_, u8>, &[u8], u32) -> Result<(), yuv::YuvError>,
 ) -> I420Frame {
     let w = dim(width);
     let h = dim(height);
     let uv_w = chroma_dim(w);
     let uv_h = chroma_dim(h);
+    let luma = w.saturating_mul(h);
+    let chroma = uv_w.saturating_mul(uv_h);
 
-    let mut y_plane = vec![0u8; w.saturating_mul(h)];
-    let mut u_plane = vec![0u8; uv_w.saturating_mul(uv_h)];
-    let mut v_plane = vec![0u8; uv_w.saturating_mul(uv_h)];
+    let mut buffer = vec![0u8; luma.saturating_add(chroma.saturating_mul(2))];
+    let (y_plane, chroma_planes) = buffer.split_at_mut(luma);
+    let (u_plane, v_plane) = chroma_planes.split_at_mut(chroma);
 
     let mut target = YuvPlanarImageMut {
-        y_plane: BufferStoreMut::Borrowed(&mut y_plane),
+        y_plane: BufferStoreMut::Borrowed(y_plane),
         y_stride: width,
-        u_plane: BufferStoreMut::Borrowed(&mut u_plane),
+        u_plane: BufferStoreMut::Borrowed(u_plane),
         u_stride: u32::try_from(uv_w).unwrap_or(0),
-        v_plane: BufferStoreMut::Borrowed(&mut v_plane),
+        v_plane: BufferStoreMut::Borrowed(v_plane),
         v_stride: u32::try_from(uv_w).unwrap_or(0),
         width,
         height,
     };
 
-    let row_stride = u32::try_from(w.saturating_mul(stride)).unwrap_or(0);
+    let row_stride = u32::try_from(row_stride).unwrap_or(0);
     if let Err(e) = convert(&mut target, data, row_stride) {
         tracing::error!(width, height, error = %e, "SIMD RGB->I420 conversion failed, returning blank frame");
         return empty_i420(width, height);
     }
 
-    I420Frame::from_planes(width, height, &y_plane, &u_plane, &v_plane, 0)
+    I420Frame::from_padded(width, height, buffer, w, uv_w, 0)
         .unwrap_or_else(|| empty_i420(width, height))
+}
+
+/// Byte order of a 4-byte-per-pixel packed source. The 4th byte is ignored either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackedLayout {
+    /// Red first: `RGBx` / `RGBA`.
+    Rgbx,
+    /// Blue first: `BGRx` / `BGRA`, the usual screencast layout.
+    Bgrx,
+}
+
+/// Convert a 4-byte-per-pixel buffer whose rows are `row_stride` bytes apart to I420.
+///
+/// For capture buffers, read where they lie: a screencast arrives with rows padded past
+/// `width * 4`, and converting from it directly saves packing it into a copy first, and the
+/// RGBA intermediate a layout-agnostic path would build.
+///
+/// Returns `None` for an empty side, a stride narrower than a row, or a buffer shorter than
+/// `row_stride * (height - 1) + width * 4` (the last row need not carry its padding), rather
+/// than a frame made from bytes that are not there.
+#[must_use]
+pub fn packed_to_i420(
+    width: u32,
+    height: u32,
+    src: &[u8],
+    row_stride: usize,
+    layout: PackedLayout,
+) -> Option<I420Frame> {
+    let (w, h) = (usize::try_from(width).ok()?, usize::try_from(height).ok()?);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let row_bytes = w.checked_mul(4)?;
+    if row_stride < row_bytes {
+        return None;
+    }
+    let needed = row_stride
+        .checked_mul(h.checked_sub(1)?)?
+        .checked_add(row_bytes)?;
+    let convert = |data: &[u8], stride: usize| {
+        convert_to_i420(width, height, data, stride, |target, data, stride| {
+            let convert = match layout {
+                PackedLayout::Rgbx => yuv::rgba_to_yuv420,
+                PackedLayout::Bgrx => yuv::bgra_to_yuv420,
+            };
+            convert(
+                target,
+                data,
+                stride,
+                RANGE,
+                MATRIX,
+                YuvConversionMode::default(),
+            )
+        })
+    };
+    // The `yuv` converter walks the source in whole strides, so a final row without its
+    // padding would be silently dropped (left black) rather than refused. The usual buffer
+    // carries every row's padding and converts in place; the rare short one is packed first.
+    if let Some(full) = src.get(..row_stride.checked_mul(h)?) {
+        return Some(convert(full, row_stride));
+    }
+    let short = src.get(..needed)?;
+    let packed: Vec<u8> = short
+        .chunks(row_stride)
+        .flat_map(|row| row.get(..row_bytes).unwrap_or(row).iter().copied())
+        .collect();
+    Some(convert(&packed, row_bytes))
 }
 
 /// Convert BGRA pixel data to I420 (YUV 4:2:0 planar).
 #[must_use]
 pub fn bgra_to_i420(width: u32, height: u32, bgra: &[u8]) -> I420Frame {
-    convert_to_i420(width, height, bgra, 4, |target, data, stride| {
-        yuv::bgra_to_yuv420(
-            target,
-            data,
-            stride,
-            RANGE,
-            MATRIX,
-            YuvConversionMode::default(),
-        )
-    })
+    convert_to_i420(
+        width,
+        height,
+        bgra,
+        dim(width).saturating_mul(4),
+        |target, data, stride| {
+            yuv::bgra_to_yuv420(
+                target,
+                data,
+                stride,
+                RANGE,
+                MATRIX,
+                YuvConversionMode::default(),
+            )
+        },
+    )
 }
 
 /// Convert RGBA pixel data (4 bytes per pixel) to I420 (YUV 4:2:0 planar).
 /// Used for camera frames that have been converted to RGBA format.
 #[must_use]
 pub fn rgba_to_i420(width: u32, height: u32, rgba: &[u8]) -> I420Frame {
-    convert_to_i420(width, height, rgba, 4, |target, data, stride| {
-        yuv::rgba_to_yuv420(
-            target,
-            data,
-            stride,
-            RANGE,
-            MATRIX,
-            YuvConversionMode::default(),
-        )
-    })
+    convert_to_i420(
+        width,
+        height,
+        rgba,
+        dim(width).saturating_mul(4),
+        |target, data, stride| {
+            yuv::rgba_to_yuv420(
+                target,
+                data,
+                stride,
+                RANGE,
+                MATRIX,
+                YuvConversionMode::default(),
+            )
+        },
+    )
 }
 
 /// Convert RGB pixel data (3 bytes per pixel) to I420 (YUV 4:2:0 planar).
 /// Used for camera frames from nokhwa which outputs RGB.
 #[must_use]
 pub fn rgb_to_i420(width: u32, height: u32, rgb: &[u8]) -> I420Frame {
-    convert_to_i420(width, height, rgb, 3, |target, data, stride| {
-        yuv::rgb_to_yuv420(
-            target,
-            data,
-            stride,
-            RANGE,
-            MATRIX,
-            YuvConversionMode::default(),
-        )
-    })
+    convert_to_i420(
+        width,
+        height,
+        rgb,
+        dim(width).saturating_mul(3),
+        |target, data, stride| {
+            yuv::rgb_to_yuv420(
+                target,
+                data,
+                stride,
+                RANGE,
+                MATRIX,
+                YuvConversionMode::default(),
+            )
+        },
+    )
 }
 
 /// Halve an RGBA image's width and height, averaging each 2x2 block.
@@ -856,5 +947,91 @@ mod scale_tests {
         let same = scale_i420(&frame, 32, 24).expect("an identity scale is valid");
         assert_eq!((same.width(), same.height()), (32, 24));
         assert_eq!(same.y(), frame.y());
+    }
+}
+
+// A failed setup step in a test should stop that test loudly; the workspace's `expect_used`
+// ban is aimed at the shipping paths, not at assertions.
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+#[cfg(test)]
+mod strided_tests {
+    use super::{PackedLayout, bgra_to_i420, packed_to_i420, rgba_to_i420};
+
+    /// A `BGRx` picture whose rows are padded to `stride` bytes, the way `PipeWire` hands over
+    /// a screencast buffer.
+    fn padded(width: usize, height: usize, stride: usize, pixel: [u8; 4]) -> Vec<u8> {
+        let mut out = vec![0xEE_u8; stride * height];
+        for y in 0..height {
+            for x in 0..width {
+                let at = y * stride + x * 4;
+                out[at..at + 4].copy_from_slice(&pixel);
+            }
+        }
+        out
+    }
+
+    /// Converting straight from a padded capture buffer must give exactly what packing the
+    /// rows first and converting that gives: the padding is skipped, never read as pixels.
+    #[test]
+    fn a_padded_bgrx_buffer_converts_like_its_packed_rows() {
+        let (w, h, stride) = (6_usize, 4_usize, 32_usize);
+        let src = padded(w, h, stride, [10, 120, 230, 0]);
+        let packed: Vec<u8> = src
+            .chunks(stride)
+            .flat_map(|row| row[..w * 4].iter().copied())
+            .collect();
+
+        let direct = packed_to_i420(6, 4, &src, stride, PackedLayout::Bgrx).expect("converts");
+        let reference = bgra_to_i420(6, 4, &packed);
+
+        assert_eq!(direct.y(), reference.y());
+        assert_eq!(direct.u(), reference.u());
+        assert_eq!(direct.v(), reference.v());
+    }
+
+    #[test]
+    fn rgbx_takes_red_from_the_first_byte() {
+        let (w, h) = (4_usize, 2_usize);
+        let src = padded(w, h, w * 4, [230, 120, 10, 0]);
+        let direct = packed_to_i420(4, 2, &src, w * 4, PackedLayout::Rgbx).expect("converts");
+        let reference = rgba_to_i420(4, 2, &src);
+        assert_eq!(direct.y(), reference.y());
+        assert_eq!(direct.v(), reference.v());
+    }
+
+    /// The last row need not carry its padding: only `stride * (h - 1) + width * 4` bytes
+    /// are required, and that last row is converted, not left black.
+    #[test]
+    fn an_unpadded_last_row_is_enough() {
+        let (w, h, stride) = (4_usize, 3_usize, 24_usize);
+        let full = padded(w, h, stride, [50, 50, 50, 0]);
+        let mut short = full.clone();
+        short.truncate(stride * (h - 1) + w * 4);
+        let from_short = packed_to_i420(4, 3, &short, stride, PackedLayout::Bgrx).expect("ok");
+        let from_full = packed_to_i420(4, 3, &full, stride, PackedLayout::Bgrx).expect("ok");
+        assert_eq!(from_short.y(), from_full.y());
+        assert_eq!(from_short.u(), from_full.u());
+    }
+
+    #[test]
+    fn a_short_buffer_or_narrow_stride_is_refused() {
+        let src = vec![0_u8; 64];
+        assert!(packed_to_i420(4, 4, &src[..63], 16, PackedLayout::Bgrx).is_none());
+        assert!(packed_to_i420(4, 4, &src, 12, PackedLayout::Bgrx).is_none());
+        assert!(packed_to_i420(0, 4, &src, 16, PackedLayout::Bgrx).is_none());
+    }
+
+    /// An odd width still gets whole chroma columns, as `bgra_to_i420` does.
+    #[test]
+    fn odd_geometry_converts() {
+        let (w, h) = (5_usize, 3_usize);
+        let src = padded(w, h, 32, [128, 128, 128, 0]);
+        let frame = packed_to_i420(5, 3, &src, 32, PackedLayout::Bgrx).expect("converts");
+        assert_eq!((frame.width(), frame.height()), (5, 3));
+        assert!(frame.y().iter().all(|&v| v != 0));
     }
 }
