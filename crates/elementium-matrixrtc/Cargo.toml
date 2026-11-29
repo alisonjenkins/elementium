@@ -14,6 +14,10 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 zeroize = "1"
 
+# A standalone wasm32 build needs a browser randomness source for `rand`'s `OsRng`.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
+
 [dev-dependencies]
 elementium-observability-test = { workspace = true }
 tokio = { workspace = true }

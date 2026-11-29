@@ -4654,6 +4654,7 @@ dependencies = [
  "base64 0.22.1",
  "elementium-observability-test",
  "elementium-types",
+ "getrandom 0.2.17",
  "rand 0.8.8",
  "serde_json",
  "thiserror 2.0.21",
