@@ -26,9 +26,9 @@ use crate::ui::{self, ChatLogicPlugin, ChatViewPlugin};
 /// Why the real client cannot be built on this system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SetupError {
-    #[error("This system has no secure place to keep your sign-in, so Elementium cannot sign in.")]
+    #[error("This system has no secure place to keep your sign-in, so Photon cannot sign in.")]
     NoSecretStore,
-    #[error("This system has no place to keep Elementium's data.")]
+    #[error("This system has no place to keep Photon's data.")]
     NoDataDir,
 }
 

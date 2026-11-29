@@ -30,7 +30,7 @@ fn the_notice_names_the_participant_and_the_codec() {
     let message = notice_for(&codec_media(), Some("Bob")).message();
     assert_eq!(
         message,
-        "Cannot show Bob's video: it uses the H265 codec, which Elementium cannot decode."
+        "Cannot show Bob's video: it uses the H265 codec, which Photon cannot decode."
     );
 }
 

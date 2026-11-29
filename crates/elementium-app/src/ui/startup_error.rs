@@ -38,7 +38,7 @@ impl StartupError {
     pub const fn explanation(&self) -> &'static str {
         match self {
             Self::NoGpuAdapter => {
-                "Elementium draws everything on the graphics card, and this device offers none it can use.\n\
+                "Photon draws everything on the graphics card, and this device offers none it can use.\n\
                  Check that your graphics driver is installed and up to date.\n\
                  On Linux, check that a Vulkan driver is present: run `vulkaninfo`.\n\
                  The log file lists what was probed."

@@ -104,14 +104,14 @@ pub fn view_model(gate: &Gate) -> PromptView {
             ..base
         },
         Stage::Unavailable => PromptView {
-            title: "Elementium cannot reach this browser's storage",
+            title: "Photon cannot reach this browser's storage",
             body: "Allow this site to store data, then try again.",
             offers_retry: true,
             ..base
         },
         Stage::Ask(Mode::Create) => PromptView {
             title: "Choose a passphrase",
-            body: "It protects your sign-in on this browser. Elementium cannot recover it.",
+            body: "It protects your sign-in on this browser. Photon cannot recover it.",
             fields: PromptFields::PassphraseAndConfirm,
             submit: Some("Save passphrase"),
             ..base
