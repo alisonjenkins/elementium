@@ -82,7 +82,7 @@ elementium-observability-test = { workspace = true }
 # Dev-only: no shipped crate depends on it. T016 decides what the real build pins.
 bevy_mod_openxr = { git = "https://github.com/MaximilianHausen/bevy_oxr", rev = "e33b525269a7bdb7016c7607d99839f94bac8ba7" }
 openxr = "0.22"
-bevy_mod_xr = { git = "https://github.com/MaximilianHausen/bevy_oxr", rev = "e33b525269a7bdb7016c7607d99839f94bac8ba7" }
+bevy_mod_xr = { git = "https://github.com/MaximilianHausen/bevy_oxr", rev = "18b64bec26f343931f1b439d2e4a4013f6a095e8" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # The async bridge (src/runtime.rs) owns a tokio runtime; wasm uses the event loop instead.
