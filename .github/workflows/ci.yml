@@ -85,18 +85,17 @@ jobs:
           cores: 16
 
       # The host daemon's auto-GC deletes store paths nothing roots. Root the
-      # dev shell in the host's gcroots drop box so the next run reuses it.
-      - name: Pin the dev shell against auto-GC
-        run: nix build .#devShells.x86_64-linux.default --out-link /nix/var/nix/gcroots/gha/photon-devshell || echo "::warning::could not pin the dev shell"
+      # compiled dependencies and the dev shell in the host's gcroots drop box
+      # (the host daemon sees it; a root under the pod's $TMP dangles), so the
+      # next ephemeral runner reuses them instead of rebuilding all of crates.io.
+      - name: Pin compiled deps and the dev shell against auto-GC
+        run: nix build .#ciWarmRoots --out-link /nix/var/nix/gcroots/gha/photon-ci-warm-roots || echo "::warning::could not pin compiled deps"
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          # Only main writes the cache, so a PR cannot poison it for others.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: crate boundaries
+        run: nix develop --command just check-crate-boundaries
 
-      - name: just ci
-        env:
-          # cargo runs inside the runner pod (not the host daemon), under the
-          # scale set's 16Gi memory limit. Bevy rustc processes take 1-2 GiB.
-          CARGO_BUILD_JOBS: "8"
-        run: nix develop --command just ci
+      # `just lint` and `just smoke` as crane checks (flake.nix `checks`), built
+      # by the host daemon in parallel on one cached `cargoArtifacts`. Only the
+      # workspace crates recompile; nothing compiles inside this pod.
+      - name: clippy + smoke (nix)
+        run: nix build -L --no-link .#checks.x86_64-linux.clippy .#checks.x86_64-linux.smoke

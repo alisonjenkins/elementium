@@ -8,9 +8,12 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # crane: CI builds the workspace's compiled dependencies once, as a store path
+    # (`cargoArtifacts`) that every check reuses, the way pharos does.
+    crane.url = "github:ipetkov/crane";
   };
 
-  outputs = { self, nixpkgs, flake-utils, rust-overlay }:
+  outputs = { self, nixpkgs, flake-utils, rust-overlay, crane }:
     flake-utils.lib.eachDefaultSystem (system:
       let
         overlays = [ (import rust-overlay) ];
@@ -219,8 +222,56 @@
           '' + extraHook;
         };
 
+        # CI checks, built in the Nix store. `just ci` stays the local entry point; these run
+        # the same commands. The compiled dependencies are one derivation keyed only on
+        # Cargo.toml/Cargo.lock, so a CI run rebuilds just the workspace crates, and the home
+        # runner's host store keeps them between runs (`ciWarmRoots`).
+        craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
+        ciArgs = {
+          pname = "elementium-ci";
+          version = "0.1.0";
+          # A git flake's `./.` holds only tracked files: no target/.
+          src = ./.;
+          strictDeps = true;
+          inherit nativeBuildInputs buildInputs;
+          # Same profile and features as `just lint` and `just smoke`.
+          CARGO_PROFILE = "dev";
+          cargoExtraArgs = "--locked --features elementium-app/fake";
+          # .cargo/config.toml names scripts/cc-lld.sh as the linker, and crane's dummy
+          # source for the dependency build leaves scripts/ out, so point cargo at the
+          # same driver from the store.
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER = "${pkgs.writeShellScript "cc-lld" ''
+            exec ${pkgs.llvmPackages.clang}/bin/clang -fuse-ld=lld "$@"
+          ''}";
+          LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
+        };
+        ciDeps = craneLib.buildDepsOnly ciArgs;
+        ciClippy = craneLib.cargoClippy (ciArgs // {
+          cargoArtifacts = ciDeps;
+          cargoClippyExtraArgs = "--workspace --all-targets -- -D warnings";
+        });
+        # `just smoke`: start the app once, headless, over the client fake.
+        ciSmoke = craneLib.cargoTest (ciArgs // {
+          cargoArtifacts = ciDeps;
+          cargoExtraArgs = "--locked";
+          cargoTestExtraArgs = "-p elementium-app --features fake --test app_assembly";
+          DBUS_SESSION_BUS_ADDRESS = "unix:path=/nonexistent";
+        });
+
       in {
         devShells.default = mkDevShell { toolchain = rustToolchain; };
+
+        checks = {
+          clippy = ciClippy;
+          smoke = ciSmoke;
+        };
+
+        # Pinned by CI under the host's gcroots so its auto-GC keeps the compiled
+        # dependencies and the dev shell between ephemeral runners.
+        packages.ciWarmRoots = pkgs.linkFarm "elementium-ci-warm-roots" [
+          { name = "deps"; path = ciDeps; }
+          { name = "devshell"; path = self.devShells.${system}.default.inputDerivation; }
+        ];
 
         # Opt-in fast-compile shell (R12): `nix develop .#nightly`. The cargo wrapper adds
         # .cargo/nightly.toml (Cranelift for workspace crates, -Zshare-generics, -Zthreads)
