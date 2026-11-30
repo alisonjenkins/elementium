@@ -18,8 +18,9 @@ use matrix_sdk::ruma::UserId;
 use crate::{
     AuthKind, BackupStatus, CorrelationId, Decryption, EncryptionStatus, EventItem, EventRef,
     ItemBody, ItemContent, Media, MediaSize, Membership, NewRoom, OlderHistory, QuotedEvent,
-    Reaction, RecoveryStatus, ReplyQuote, RoomKind, RoomPrivacy, RoomSummary, SendState, Sender,
-    StartDmError, SyncStatus, TimelineItem, UnreadCounts, VerificationState, dm_target,
+    Reaction, RecoveryStatus, ReplyQuote, RoomKind, RoomMember, RoomPrivacy, RoomSummary,
+    SendState, Sender, StartDmError, SyncStatus, TimelineItem, UnreadCounts, VerificationState,
+    dm_target,
 };
 
 /// An operation of [`FakeClient`] that can be scripted to fail.
@@ -50,6 +51,7 @@ pub enum Operation {
     SetupRecovery,
     Verify,
     RestartSync,
+    Members,
 }
 
 /// Why a [`FakeClient`] operation failed.
@@ -135,6 +137,7 @@ struct State {
     typing_sent: HashMap<String, bool>,
     /// Who else is typing in each room, not yet read.
     others_typing: HashMap<String, Vec<String>>,
+    members: HashMap<String, Vec<RoomMember>>,
 }
 
 /// What one [`FakeClient::paginate_back`] revealed.
@@ -197,6 +200,7 @@ impl FakeClient {
                 media: HashMap::new(),
                 typing_sent: HashMap::new(),
                 others_typing: HashMap::new(),
+                members: HashMap::new(),
             })),
         }
     }
@@ -220,6 +224,13 @@ impl FakeClient {
             state.timelines.insert(room.room_id.clone(), items);
             state.rooms.push(room);
         }
+        self
+    }
+
+    /// Give `room_id` these joined members.
+    #[must_use]
+    pub fn with_members(self, room_id: &str, members: Vec<RoomMember>) -> Self {
+        self.state().members.insert(room_id.to_owned(), members);
         self
     }
 
@@ -402,6 +413,23 @@ impl FakeClient {
         Self::check(&mut state, Operation::RoomList)?;
         Self::signed_in(&state, Operation::RoomList)?;
         Ok(state.rooms.clone())
+    }
+
+    /// The joined members of `room_id`: those given with [`Self::with_members`], none otherwise.
+    ///
+    /// # Errors
+    /// [`FakeError::UnknownRoom`] for a room that was not added.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn members(&self, room_id: &str) -> Result<Vec<RoomMember>, FakeError> {
+        let mut state = self.state();
+        Self::check(&mut state, Operation::Members)?;
+        Self::signed_in(&state, Operation::Members)?;
+        if !state.timelines.contains_key(room_id) {
+            return Err(FakeError::UnknownRoom {
+                room_id: room_id.to_owned(),
+            });
+        }
+        Ok(state.members.get(room_id).cloned().unwrap_or_default())
     }
 
     /// The items of `room_id`'s timeline, oldest first. Thread replies are left out, as the

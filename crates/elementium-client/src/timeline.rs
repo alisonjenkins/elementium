@@ -1004,7 +1004,21 @@ impl TimelineSender {
     /// Returns [`TimelineError::Send`] when the message cannot even be queued.
     #[tracing::instrument(name = "timeline.send", skip_all, fields(room_id = %self.room_id, session_id = %self.session_id))]
     pub async fn send_text(&self, body: &str) -> Result<(), TimelineError> {
-        let content = RoomMessageEventContent::text_plain(body);
+        self.send_mentioning(body, &[]).await
+    }
+
+    /// Send a text message that mentions `mentions` (see [`crate::mention_content`]); like
+    /// [`Self::send_text`] otherwise. In a thread's timeline it goes to the thread.
+    ///
+    /// # Errors
+    /// Returns [`TimelineError::Send`] when the message cannot even be queued.
+    #[tracing::instrument(name = "timeline.send_mentioning", skip_all, fields(room_id = %self.room_id, session_id = %self.session_id, mentions = mentions.len()))]
+    pub async fn send_mentioning(
+        &self,
+        body: &str,
+        mentions: &[crate::Mention],
+    ) -> Result<(), TimelineError> {
+        let content: RoomMessageEventContent = crate::mention_content(body, mentions).into();
         self.timeline
             .send(content.into())
             .await
@@ -1023,12 +1037,27 @@ impl TimelineSender {
     /// [`TimelineError::Send`] when the reply cannot even be queued.
     #[tracing::instrument(name = "timeline.send_reply", skip_all, fields(room_id = %self.room_id, session_id = %self.session_id))]
     pub async fn send_reply(&self, body: &str, in_reply_to: &str) -> Result<(), TimelineError> {
+        self.send_reply_mentioning(body, &[], in_reply_to).await
+    }
+
+    /// Send a reply that mentions `mentions`, as well as the replied-to sender as the SDK adds;
+    /// like [`Self::send_reply`] otherwise.
+    ///
+    /// # Errors
+    /// As [`Self::send_reply`].
+    #[tracing::instrument(name = "timeline.send_reply_mentioning", skip_all, fields(room_id = %self.room_id, session_id = %self.session_id, mentions = mentions.len()))]
+    pub async fn send_reply_mentioning(
+        &self,
+        body: &str,
+        mentions: &[crate::Mention],
+        in_reply_to: &str,
+    ) -> Result<(), TimelineError> {
         let event_id =
             EventId::parse(in_reply_to).map_err(|source| TimelineError::InvalidEventId {
                 event_id: in_reply_to.to_owned(),
                 source,
             })?;
-        let content = RoomMessageEventContentWithoutRelation::text_plain(body);
+        let content = crate::mention_content(body, mentions);
         self.timeline
             .send_reply(content, event_id)
             .await

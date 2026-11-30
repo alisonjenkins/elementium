@@ -17,6 +17,7 @@ use crate::client_bridge::{
 };
 use crate::ui::edit::EditDraft;
 use crate::ui::focus::{FocusSet, FocusStop, UiFocus};
+use crate::ui::mentions::MentionDraft;
 use crate::ui::reply::ReplyDraft;
 use crate::ui::style::{FIELD_BACKGROUND, MUTED_TEXT, rounded};
 
@@ -190,6 +191,7 @@ fn submit_composer(
     outgoing: Res<OutgoingState>,
     draft: Res<ReplyDraft>,
     mut editing: ResMut<EditDraft>,
+    mentions: Option<Res<MentionDraft>>,
     mut sent: ResMut<SentText>,
     mut requests: MessageWriter<SendMessageRequested>,
     mut edits: MessageWriter<EditMessageRequested>,
@@ -230,11 +232,15 @@ fn submit_composer(
         text: Some(text),
         reply: in_reply_to.clone(),
     };
+    let mentions = mentions
+        .map(|draft| draft.mentions_in(&room.room_id, &body))
+        .unwrap_or_default();
     requests.write(SendMessageRequested {
         room_id: room.room_id.clone(),
         body,
         thread_root,
         in_reply_to,
+        mentions,
     });
 }
 
