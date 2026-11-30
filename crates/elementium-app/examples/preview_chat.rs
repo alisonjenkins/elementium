@@ -315,7 +315,12 @@ fn media_messages() -> Vec<TimelineItem> {
     reason = "x and y are below 640, so no step overflows"
 )]
 fn picture_bytes() -> Vec<u8> {
+    // With `PREVIEW_VIEWER`, a grid over the gradient, so a zoom in the viewer shows.
+    let grid = std::env::var_os("PREVIEW_VIEWER").is_some();
     let image = image::RgbaImage::from_fn(640, 400, |x, y| {
+        if grid && (x % 40 == 0 || y % 40 == 0) {
+            return image::Rgba([235, 238, 245, 255]);
+        }
         let across = u8::try_from(x * 255 / 640).unwrap_or(u8::MAX);
         let down = u8::try_from(y * 255 / 400).unwrap_or(u8::MAX);
         image::Rgba([across / 2 + 60, 90, 255 - down / 2, 255])
