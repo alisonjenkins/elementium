@@ -25,6 +25,7 @@ pub mod stage;
 pub mod state;
 pub mod tiles;
 pub mod unsupported;
+pub mod zoom;
 
 use bevy::prelude::*;
 

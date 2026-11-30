@@ -34,6 +34,8 @@ struct PictureLayout {
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> picture: PictureLayout;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var pixels: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var pixels_sampler: sampler;
+// The part of the picture shown: left, top, width, height, from 0 to 1 across it.
+@group(constants::MATERIAL_BIND_GROUP) @binding(103) var<uniform> view: vec4<f32>;
 
 // One byte of the uploaded buffer, by its offset.
 fn byte_at(index: u32) -> f32 {
@@ -83,6 +85,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     if picture.mirror != 0u {
         uv.x = 1.0 - uv.x;
     }
+    uv = view.xy + uv * view.zw;
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 
     var rgb: vec3<f32>;

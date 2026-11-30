@@ -27,6 +27,8 @@ use crate::call::stage::{
 use crate::call::tiles::VideoTile;
 use crate::client_bridge::RoomsState;
 use crate::ui::call_bar::view_model;
+use crate::ui::chat_cards::{CardColumn, column_place, spawn_card_column};
+use crate::ui::chat_fold::spawn_fold_pill;
 use crate::ui::fit::PlacedChat;
 use crate::ui::fit::{FitChat, FitInFront};
 use crate::ui::layout;
@@ -35,6 +37,7 @@ use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
 };
 use crate::ui::participants::{ChipAction, chip_request};
+use crate::ui::share_zoom::{spawn_zoom_bar, zoom_on_wheel};
 use crate::ui::stage_avatars::{AVATAR_CARD_RADIUS, TILE_ASPECT};
 use crate::ui::style::{ACCENT, LINE_2, LIVE, TEXT, TEXT_3, text_font};
 use crate::ui::tile_menu::{
@@ -257,6 +260,9 @@ fn spawn_view(
             UiTargetCamera(ui_camera),
         ))
         .observe(close_menu_on_click);
+    spawn_zoom_bar(&mut commands, ui_camera);
+    spawn_fold_pill(&mut commands, ui_camera);
+    spawn_card_column(&mut commands, ui_camera);
     // The menu has a root of its own, drawn over the tiles, that lets clicks through to them.
     commands.spawn((
         Node {
@@ -314,6 +320,15 @@ fn focus_on_click(
     }
 }
 
+/// A tile's clicks: the menu, the focus, and over the watched screen the wheel's zoom.
+fn observe_tile(edge: &mut EntityCommands, chrome: &TileChrome) {
+    edge.observe(open_menu_on_right_click(chrome.user.clone()))
+        .observe(focus_on_click(chrome.slot.clone()));
+    if chrome.watched {
+        edge.observe(zoom_on_wheel(chrome.rect));
+    }
+}
+
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "f32 geometry has no overflow to guard"
@@ -327,7 +342,7 @@ fn spawn_tile(root: &mut ChildSpawnerCommands, chrome: &TileChrome) {
     } else {
         VIDEO_RADIUS
     };
-    root.spawn((
+    let mut edge = root.spawn((
         TileEdge(chrome.user.clone()),
         Node {
             position_type: PositionType::Absolute,
@@ -340,10 +355,9 @@ fn spawn_tile(root: &mut ChildSpawnerCommands, chrome: &TileChrome) {
             ..default()
         },
         BorderColor::all(LINE_2),
-    ))
-    .observe(open_menu_on_right_click(chrome.user.clone()))
-    .observe(focus_on_click(chrome.slot.clone()))
-    .with_children(|tile| {
+    ));
+    observe_tile(&mut edge, chrome);
+    edge.with_children(|tile| {
         let mut inner = 0.0;
         for (outset, alpha) in GLOW_RINGS {
             tile.spawn((
@@ -422,6 +436,9 @@ fn spawn_tile(root: &mut ChildSpawnerCommands, chrome: &TileChrome) {
     });
 }
 
+/// The column that holds a watch party's message cards.
+type CardColumns<'w, 's> = Query<'w, 's, &'static mut Node, With<CardColumn>>;
+
 /// Rebuilds the chrome when the cells, the pictures' shapes or the names change.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
@@ -431,7 +448,7 @@ fn rebuild_chrome(
     (members, rooms): (Res<CallMembers>, Res<RoomsState>),
     tiles: Query<&VideoTile>,
     placed: Res<PlacedChat>,
-    root: Single<Entity, With<ChromeRoot>>,
+    (root, mut columns): (Single<Entity, With<ChromeRoot>>, CardColumns),
     mut shown: Local<Vec<TileChrome>>,
 ) {
     let own = members.own.as_ref().map(|own| own.user_id.clone());
@@ -463,6 +480,14 @@ fn rebuild_chrome(
         return;
     }
     tracing::debug!(tiles = wanted.len(), "tile chrome rebuilt");
+    // The watch party's message cards follow the watched picture's corner.
+    if let Some(watched) = wanted.iter().find(|chrome| chrome.watched) {
+        let (left, bottom) = column_place(watched.rect, placed.0.stage.pixels.as_vec2().y);
+        for mut column in &mut columns {
+            column.left = px(left);
+            column.bottom = px(bottom);
+        }
+    }
     commands.entity(*root).despawn_children();
     commands.entity(*root).with_children(|root| {
         for chrome in &wanted {

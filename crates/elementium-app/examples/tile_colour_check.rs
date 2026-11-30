@@ -101,24 +101,31 @@ fn main() -> ExitCode {
     app.cleanup();
 
     let world = app.world_mut();
-    let mut target =
-        Image::new_target_texture(WIDTH, HEIGHT, TextureFormat::Rgba8UnormSrgb, None);
+    let mut target = Image::new_target_texture(WIDTH, HEIGHT, TextureFormat::Rgba8UnormSrgb, None);
     target.asset_usage = RenderAssetUsages::RENDER_WORLD;
     let target = world.resource_mut::<Assets<Image>>().add(target);
 
     let upload = picture::upload(VideoPicture::I420(frame)).expect("uploadable");
     let layout = upload.layout;
-    let pixels = world.resource_mut::<Assets<Image>>().add(picture::image(upload));
+    let pixels = world
+        .resource_mut::<Assets<Image>>()
+        .add(picture::image(upload));
     let mesh = world
         .resource_mut::<Assets<Mesh>>()
         .add(Rectangle::new(1.0, 1.0));
-    let material = world.resource_mut::<Assets<TileMaterial>>().add(TileMaterial {
-        base: StandardMaterial {
-            unlit: true,
-            ..default()
-        },
-        extension: TilePicture { layout, pixels },
-    });
+    let material = world
+        .resource_mut::<Assets<TileMaterial>>()
+        .add(TileMaterial {
+            base: StandardMaterial {
+                unlit: true,
+                ..default()
+            },
+            extension: TilePicture {
+                layout,
+                pixels,
+                view: picture::WHOLE_PICTURE,
+            },
+        });
     world.spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::default()));
     world.spawn((
         Camera3d::default(),
