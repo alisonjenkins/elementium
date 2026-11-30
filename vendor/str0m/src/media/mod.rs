@@ -13,6 +13,7 @@ use crate::packet::{RedSender, RedSink, RtpMeta};
 use crate::rtp::dependency_descriptor::FrameDescriptor;
 use crate::rtp_::ExtensionMap;
 use crate::rtp_::MidRid;
+use crate::rtp_::Ssrc;
 use crate::rtp_::SRTP_BLOCK_SIZE;
 use crate::rtp_::SRTP_OVERHEAD;
 use str0m_proto::Id;
@@ -135,6 +136,12 @@ pub struct Media {
     /// Buffers of incoming RTP packets. These do reordering/jitter buffer and also
     /// depayload from RTP to frames.
     depayloaders: HashMap<(Pt, Option<Rid>), DepacketizingBuffer>,
+
+    /// The main SSRC that last fed the depayloaders of each RID.
+    ///
+    /// A replacement sender starts its own sequence numbers, so the buffers must start over
+    /// when it appears, however it was mapped (a=ssrc up front or the mid header).
+    depayload_ssrc: HashMap<Option<Rid>, Ssrc>,
 
     /// Payloaders for outoing RTP packets.
     payloaders: HashMap<(Pt, Option<Rid>), PayloaderEntry>,
@@ -402,6 +409,13 @@ impl Media {
         }
 
         let pt = packet.header.payload_type;
+
+        let ssrc = packet.header.ssrc;
+        if let Some(previous) = self.depayload_ssrc.insert(rid, ssrc) {
+            if previous != ssrc {
+                self.reset_depayloaders_for_rid(rid);
+            }
+        }
 
         let key = (pt, rid);
 
@@ -747,6 +761,7 @@ impl Default for Media {
             rids_tx: Rids::None,
             payloaders: HashMap::new(),
             depayloaders: HashMap::new(),
+            depayload_ssrc: HashMap::new(),
             to_payload: VecDeque::default(),
             last_tele_end: None,
             need_open_event: true,
