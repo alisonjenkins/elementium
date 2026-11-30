@@ -40,7 +40,8 @@ pub mod verification;
 
 pub use attachment::{content_type, is_image};
 pub use auth::{
-    OAuthSignInRequest, PasswordCredentials, sign_in_with_oauth, sign_in_with_password, sign_out,
+    CarriedOver, OAuthSignInRequest, PasswordCredentials, carry_over_room_keys,
+    retire_ended_session, sign_in_with_oauth, sign_in_with_password, sign_out,
 };
 pub use call_members::{CallMemberReadError, CallMemberWatch};
 pub use create_room::{CreateRoomError, NewRoom, RoomPrivacy, create_room};
@@ -57,7 +58,9 @@ pub use invites::{InviteError, accept_invite, decline_invite};
 pub use media::{Media, MediaError, MediaSize, fetch_media};
 pub use mentions::{MembersError, Mention, RoomMember, mention_content, room_members};
 pub use permalink::{PermalinkError, event_permalink};
-pub use recovery::{BackupStatus, EncryptionStatus, OlderHistory, RecoveryKey, RecoveryStatus};
+pub use recovery::{
+    BackupStatus, EncryptionStatus, OlderHistory, RecoveryKey, RecoveryStatus, StatusWatch,
+};
 pub use rooms::{
     CallMember, Membership, RoomKind, RoomListUpdates, RoomSummary, SyncHandle, SyncStatus,
     SyncStatusReceiver, UnreadCounts, map_membership, map_sync_state,

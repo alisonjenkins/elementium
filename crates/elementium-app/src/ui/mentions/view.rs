@@ -6,6 +6,7 @@ use bevy::picking::events::{PointerClick, PointerEnter};
 use bevy::prelude::*;
 
 use super::{Candidate, MAX_ROWS, MentionPicker, MentionsSet, PickMention};
+use crate::ui::avatars::{AvatarImage, AvatarSystems, picture_layer};
 use crate::ui::composer::ComposerInput;
 use crate::ui::style::{LINE_2, MUTED_TEXT, SELECTED_ROW, TEXT, avatar_color, rounded};
 
@@ -41,7 +42,13 @@ pub struct MentionsViewPlugin;
 
 impl Plugin for MentionsViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (attach_list, show_list).chain().after(MentionsSet));
+        app.add_systems(
+            Update,
+            (attach_list, show_list)
+                .chain()
+                .after(MentionsSet)
+                .before(AvatarSystems),
+        );
     }
 }
 
@@ -88,13 +95,20 @@ fn row(index: usize) -> impl Bundle {
                 BackgroundColor(Color::NONE),
                 Pickable::IGNORE,
                 RowDisc,
-                children![(
-                    Text::new(""),
-                    font(ID_FONT),
-                    TextColor(Color::WHITE),
-                    Pickable::IGNORE,
-                    RowInitial,
-                )],
+                children![
+                    (
+                        Text::new(""),
+                        font(ID_FONT),
+                        TextColor(Color::WHITE),
+                        Pickable::IGNORE,
+                        RowInitial,
+                    ),
+                    // Their picture covers the initial once it is fetched.
+                    (
+                        picture_layer(None, BorderRadius::all(px(DISC / 2.0))),
+                        Pickable::IGNORE,
+                    ),
+                ],
             ),
             (
                 Text::new(""),
@@ -188,6 +202,7 @@ fn show_list(
     mut rows: Query<(&Row, &Children, &mut Node, &mut BackgroundColor), Without<RowDisc>>,
     mut discs: Query<(&Children, &mut BackgroundColor), (With<RowDisc>, Without<Row>)>,
     mut texts: Query<(&mut Text, Has<RowName>, Has<RowId>, Has<RowInitial>)>,
+    mut pictures: Query<&mut AvatarImage>,
 ) {
     if !picker.is_changed() {
         return;
@@ -228,9 +243,14 @@ fn show_list(
         for child in children.iter() {
             if let Ok((disc_children, mut disc)) = discs.get_mut(child) {
                 disc.0 = avatar_color(&candidate.user_id);
-                for letter in disc_children.iter() {
-                    if let Ok((mut text, _, _, true)) = texts.get_mut(letter) {
+                let key = candidate.avatar.clone().unwrap_or_default();
+                for layer in disc_children.iter() {
+                    if let Ok((mut text, _, _, true)) = texts.get_mut(layer) {
                         text.0 = initial(&candidate.name);
+                    } else if let Ok(mut picture) = pictures.get_mut(layer)
+                        && picture.0 != key
+                    {
+                        picture.0.clone_from(&key);
                     }
                 }
             } else if let Ok((mut text, name, id, _)) = texts.get_mut(child) {

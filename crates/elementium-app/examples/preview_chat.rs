@@ -10,7 +10,8 @@
 //! to one message, so the composer shows its "Replying to" pill. With `PREVIEW_EDIT=1` it starts
 //! editing one message, so the composer holds its text under an "Editing" pill. With
 //! `PREVIEW_DELETE=1` it asks to delete one message, so the delete card shows. With
-//! `PREVIEW_EMOJI=1` it opens the emoji picker on one message. With
+//! `PREVIEW_EMOJI=1` it opens the emoji picker on one message. With `PREVIEW_SETTINGS=calls` it
+//! opens the settings screen on that page. With
 //! `PREVIEW_MEDIA=1` the room ends with a picture and a file; adding `PREVIEW_SAVE=1` saves the
 //! file to Downloads, so the composer shows the saved notice; adding `PREVIEW_VIEWER=1` opens the
 //! picture in the image viewer. With `PREVIEW_ATTACH=1` it sends
@@ -498,6 +499,8 @@ fn general_members() -> Vec<RoomMember> {
     .map(|(user_id, name)| RoomMember {
         user_id: user_id.to_owned(),
         display_name: name.map(ToOwned::to_owned),
+        // Grace has a picture, as in the timeline; the others keep their initials.
+        avatar: (user_id == "@grace:example.org").then(|| AVATARS[2].0.to_owned()),
     })
     .collect()
 }
@@ -704,6 +707,26 @@ fn open_the_picker(
         return;
     }
     requests.write(OpenEmojiPickerRequested { event_id });
+    *asked = true;
+}
+
+/// Opens the settings screen on the page `PREVIEW_SETTINGS` names ("calls", say) once the room
+/// is on screen.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn open_the_settings(
+    view: Res<TimelineView>,
+    pages: Res<elementium_app::settings::SettingsPages>,
+    mut screen: ResMut<elementium_app::ui::settings::SettingsScreen>,
+    mut asked: Local<bool>,
+    mut requests: MessageWriter<elementium_app::ui::settings::OpenSettingsRequested>,
+) {
+    if *asked || view.rows.is_empty() {
+        return;
+    }
+    let wanted = std::env::var("PREVIEW_SETTINGS").unwrap_or_default();
+    screen.page = pages.position(&wanted).unwrap_or_default();
+    requests.write(elementium_app::ui::settings::OpenSettingsRequested);
     *asked = true;
 }
 
@@ -1163,6 +1186,9 @@ fn main() -> AppExit {
     }
     if std::env::var_os("PREVIEW_EMOJI").is_some() {
         app.add_systems(Update, open_the_picker.after(open_first_room));
+    }
+    if std::env::var_os("PREVIEW_SETTINGS").is_some() {
+        app.add_systems(Update, open_the_settings.after(open_first_room));
     }
     if std::env::var_os("PREVIEW_VIEWER").is_some() {
         app.add_systems(Update, view_the_picture.after(open_first_room));

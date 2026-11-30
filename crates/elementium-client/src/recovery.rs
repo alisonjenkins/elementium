@@ -189,6 +189,46 @@ pub fn status_changes(
         })
 }
 
+/// Follows [`status_changes`] for one client until dropped, so the app learns when the SDK
+/// settles the status after sign-in (a new device often reads `Unknown` first, `Incomplete` a
+/// moment later).
+#[derive(Debug)]
+pub struct StatusWatch {
+    changes: tokio::sync::mpsc::UnboundedReceiver<EncryptionStatus>,
+    _task: crate::rooms::TaskGuard,
+}
+
+impl StatusWatch {
+    /// Start following `client`'s status. The first change reported is the current status.
+    #[must_use]
+    pub fn start(client: &Client, session_id: &CorrelationId) -> Self {
+        let (tx, changes) = tokio::sync::mpsc::unbounded_channel();
+        let stream = status_changes(client, session_id);
+        let task = crate::rooms::spawn_guarded(async move {
+            let mut stream = std::pin::pin!(stream);
+            while let Some(status) = stream.next().await {
+                if tx.send(status).is_err() {
+                    return;
+                }
+                elementium_platform::ui_wake::request();
+            }
+        });
+        Self {
+            changes,
+            _task: task,
+        }
+    }
+
+    /// The latest status change not read yet. Never blocks.
+    pub fn try_next(&mut self) -> Option<EncryptionStatus> {
+        let mut latest = None;
+        while let Ok(status) = self.changes.try_recv() {
+            latest = Some(status);
+        }
+        latest
+    }
+}
+
 /// Turn on recovery and key backup. The returned key is the only copy.
 ///
 /// # Errors

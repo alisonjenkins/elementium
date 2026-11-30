@@ -232,6 +232,7 @@ pub enum Shortcut {
     PreviousUnreadRoom,
     NextUnreadRoom,
     ShortcutsHelp,
+    OpenSettings,
     StartChat,
     CreateRoom,
     Upload,
@@ -253,13 +254,14 @@ pub enum Shortcut {
 }
 
 impl Shortcut {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::QuickSwitcher,
         Self::PreviousRoom,
         Self::NextRoom,
         Self::PreviousUnreadRoom,
         Self::NextUnreadRoom,
         Self::ShortcutsHelp,
+        Self::OpenSettings,
         Self::StartChat,
         Self::CreateRoom,
         Self::Upload,
@@ -282,8 +284,8 @@ impl Shortcut {
     #[must_use]
     pub const fn default_chord(self) -> Chord {
         use KeyCode::{
-            ArrowDown, ArrowUp, KeyA, KeyB, KeyD, KeyE, KeyF, KeyG, KeyH, KeyK, KeyM, KeyN, KeyO,
-            KeyR, KeyU, KeyV, Period, Slash,
+            ArrowDown, ArrowUp, Comma, KeyA, KeyB, KeyD, KeyE, KeyF, KeyG, KeyH, KeyK, KeyM, KeyN,
+            KeyO, KeyR, KeyU, KeyV, Period, Slash,
         };
         match self {
             // Discord, Slack and Element.
@@ -293,6 +295,8 @@ impl Shortcut {
             Self::PreviousUnreadRoom => Chord::alt(ArrowUp).with_shift(),
             Self::NextUnreadRoom => Chord::alt(ArrowDown).with_shift(),
             Self::ShortcutsHelp => Chord::ctrl(Slash),
+            // Slack, Discord and Element.
+            Self::OpenSettings => Chord::ctrl(Comma),
             // Slack's "direct messages".
             Self::StartChat => Chord::ctrl_shift(KeyK),
             // Discord's "create or join a server".
@@ -332,6 +336,7 @@ impl Shortcut {
             Self::PreviousUnreadRoom => "Previous unread room",
             Self::NextUnreadRoom => "Next unread room",
             Self::ShortcutsHelp => "Keyboard shortcuts",
+            Self::OpenSettings => "Settings",
             Self::StartChat => "Start a chat",
             Self::CreateRoom => "Create a room",
             Self::Upload => "Upload a file",
@@ -360,6 +365,7 @@ impl Shortcut {
             | Self::PreviousUnreadRoom
             | Self::NextUnreadRoom
             | Self::ShortcutsHelp
+            | Self::OpenSettings
             | Self::StartChat
             | Self::CreateRoom => ShortcutGroup::Navigation,
             Self::Upload => ShortcutGroup::Messages,

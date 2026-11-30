@@ -22,6 +22,7 @@ use crate::ui::layout::{self, ChatPanel};
 use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
 };
+use crate::ui::settings::OpenSettingsRequested;
 use crate::ui::sign_out::OpenSignOutRequested;
 use crate::ui::start_dm::OpenStartDmRequested;
 use crate::ui::style::{
@@ -64,7 +65,8 @@ pub struct RoomListViewPlugin;
 
 impl Plugin for RoomListViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
+        app.add_message::<OpenSettingsRequested>()
+            .add_systems(Startup, (ensure_scene_camera, spawn_view, decode_gear).chain())
             .add_systems(
                 Update,
                 (
@@ -480,9 +482,11 @@ fn rebuild_rail(
     auth: Res<AuthState>,
     rooms: Res<RoomsState>,
     rail: Res<RailSelection>,
+    gear: Option<Res<GearIcon>>,
     container: Single<Entity, With<RailIcons>>,
 ) {
-    if !auth.is_changed() && !rooms.is_changed() && !rail.is_changed() {
+    let gear_changed = gear.as_ref().is_some_and(Res::is_changed);
+    if !auth.is_changed() && !rooms.is_changed() && !rail.is_changed() && !gear_changed {
         return;
     }
     commands.entity(*container).despawn_children();
@@ -492,6 +496,7 @@ fn rebuild_rail(
         }
         spawn_create_room_icon(icons);
         if let AuthState::SignedIn(info) = &*auth {
+            spawn_settings_icon(icons, gear.as_deref());
             spawn_account_icon(icons, &info.user_id);
         }
     });
@@ -504,8 +509,6 @@ fn spawn_account_icon(rail: &mut ChildSpawnerCommands, user_id: &str) {
         Node {
             width: px(30),
             height: px(30),
-            // Pushed to the rail's foot.
-            margin: UiRect::top(Val::Auto),
             flex_shrink: 0.0,
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
@@ -522,6 +525,72 @@ fn spawn_account_icon(rail: &mut ChildSpawnerCommands, user_id: &str) {
     .observe(
         |_: On<PointerClick>, mut opens: MessageWriter<OpenSignOutRequested>| {
             opens.write(OpenSignOutRequested);
+        },
+    );
+}
+
+/// The gear on the rail: Lucide's `settings` (ISC licence, see `assets/icons/LICENSE-lucide`),
+/// white at 48 px so it can be tinted.
+#[derive(Resource, Debug, Clone)]
+struct GearIcon(Handle<Image>);
+
+fn decode_gear(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
+    match Image::from_buffer(
+        include_bytes!("../../../assets/icons/settings.png"),
+        ImageType::Extension("png"),
+        CompressedImageFormats::NONE,
+        true,
+        ImageSampler::linear(),
+        RenderAssetUsages::RENDER_WORLD,
+    ) {
+        Ok(image) => commands.insert_resource(GearIcon(images.add(image))),
+        Err(error) => tracing::warn!(%error, "settings icon did not decode"),
+    }
+}
+
+/// The gear above the account's initial, pushed to the rail's foot, opens the settings screen
+/// as Ctrl+, does.
+fn spawn_settings_icon(rail: &mut ChildSpawnerCommands, gear: Option<&GearIcon>) {
+    let mut icon = rail.spawn((
+        Node {
+            width: px(30),
+            height: px(30),
+            // Pushed to the rail's foot, with the account under it.
+            margin: UiRect::top(Val::Auto),
+            flex_shrink: 0.0,
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            border_radius: BorderRadius::all(px(radius::CONTROL)),
+            ..default()
+        },
+        BackgroundColor(Color::NONE),
+    ));
+    match gear {
+        Some(GearIcon(image)) => icon.with_child((
+            ImageNode {
+                image: image.clone(),
+                color: TEXT_2,
+                ..default()
+            },
+            Node {
+                width: px(18),
+                height: px(18),
+                ..default()
+            },
+            bevy::picking::Pickable::IGNORE,
+        )),
+        None => icon.with_child((
+            Text::new("⚙"),
+            text_font(size::TITLE, FontWeight::NORMAL),
+            TextColor(TEXT_2),
+            bevy::picking::Pickable::IGNORE,
+        )),
+    };
+    icon.observe(
+        |_: On<PointerClick>, mut opens: MessageWriter<OpenSettingsRequested>| {
+            opens.write(OpenSettingsRequested);
         },
     );
 }

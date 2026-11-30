@@ -377,22 +377,77 @@
           }}/bin/elementium-take-snapshot";
         };
 
-        packages.default = pkgs.rustPlatform.buildRustPackage {
-          pname = "elementium";
-          version = "0.1.0";
-          src = ./.;
-          cargoLock.lockFile = ./Cargo.lock;
+        # The installable app: `nix build`, or a flake input of a Home Manager config (the Steam
+        # Frame builds it on the headset, aarch64-linux). Lean on purpose: none of the dev shell's
+        # browsers, node or wasm tooling, which a release binary never needs and which do not all
+        # exist on aarch64. crane rather than buildRustPackage, so the git dependency in
+        # Cargo.lock (bevy_oxr) needs no hand-kept outputHashes.
+        #
+        # The binary is wrapped with the libraries winit and wgpu dlopen. GPU drivers are not
+        # included: on NixOS they come from /run/opengl-driver; elsewhere the consumer wraps
+        # this package with a Mesa of its own (nixGL or similar).
+        packages.default = self.packages.${system}.photon;
+        packages.photon =
+          let
+            packageCraneLib = (crane.mkLib pkgs).overrideToolchain pkgs.rust-bin.stable.latest.minimal;
+            packageArgs = {
+              pname = "photon";
+              version = "0.1.0";
+              src = ./.;
+              strictDeps = true;
+              nativeBuildInputs = with pkgs; [
+                cmake
+                pkg-config
+                llvmPackages.clang
+                lld
+                makeWrapper
+                copyDesktopItems
+              ];
+              inherit buildInputs;
+              cargoExtraArgs = "--locked -p elementium-app";
+              # The workspace tests need the client fake and a display; CI runs them.
+              doCheck = false;
+              LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
+              # .cargo/config.toml names scripts/cc-lld.sh for x86_64, which crane's dummy source
+              # for the dependency build leaves out (see ciArgs).
+              CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER = "${pkgs.writeShellScript "cc-lld" ''
+                exec ${pkgs.llvmPackages.clang}/bin/clang -fuse-ld=lld "$@"
+              ''}";
+            };
+          in
+          packageCraneLib.buildPackage (packageArgs // {
+            cargoArtifacts = packageCraneLib.buildDepsOnly packageArgs;
 
-          inherit nativeBuildInputs buildInputs;
+            desktopItems = [
+              (pkgs.makeDesktopItem {
+                name = "photon";
+                desktopName = "Photon";
+                comment = "Matrix chat and calls";
+                exec = "photon %U";
+                icon = "photon";
+                categories = [ "Network" "InstantMessaging" "Chat" ];
+                mimeTypes = [ "x-scheme-handler/matrix" ];
+              })
+            ];
 
-          cargoBuildFlags = [ "-p" "elementium-app" ];
+            postInstall = ''
+              # The real binary keeps the name photon (not .photon-wrapped): winit takes the
+              # window's app id and class from the executable's name.
+              install -Dm755 $out/bin/elementium-app $out/libexec/photon/photon
+              rm $out/bin/elementium-app
+              makeWrapper $out/libexec/photon/photon $out/bin/photon \
+                --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath runtimeLibs}
+              install -Dm644 crates/elementium-app/assets/branding/photon-logo.png \
+                $out/share/icons/hicolor/1024x1024/apps/photon.png
+            '';
 
-          meta = with pkgs.lib; {
-            description = "A 3D Matrix client in Rust with native calls and screen sharing";
-            license = licenses.agpl3Plus;
-            platforms = platforms.linux;
-          };
-        };
+            meta = with pkgs.lib; {
+              description = "A 3D Matrix client in Rust with native calls and screen sharing";
+              license = licenses.agpl3Plus;
+              platforms = platforms.linux;
+              mainProgram = "photon";
+            };
+          });
       }
     );
 }

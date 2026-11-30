@@ -26,6 +26,7 @@ use crate::call::stage::{
 };
 use crate::call::tiles::VideoTile;
 use crate::client_bridge::RoomsState;
+use crate::settings::sections::calls::{CallLook, SpeakingLook};
 use crate::ui::call_bar::view_model;
 use crate::ui::chat_cards::{CardColumn, column_place, spawn_card_column};
 use crate::ui::chat_fold::spawn_fold_pill;
@@ -614,33 +615,43 @@ fn rebuild_chrome(
     *shown = wanted;
 }
 
-/// Lights the edge and the pill dot of whoever is speaking. Runs on a speaker change, and on
-/// chrome just rebuilt, which starts unlit.
+/// A tile's edge: its width and colour, and whether the glow shows outside it, for whether its
+/// person is speaking and the look chosen in settings.
+#[must_use]
+pub const fn edge_look(speaking: bool, look: SpeakingLook) -> (f32, Color, bool) {
+    if speaking && look.lights_edge() {
+        (SPEAKING_EDGE, ACCENT, look.glows())
+    } else {
+        (1.0, LINE_2, false)
+    }
+}
+
+/// Lights the edge and the pill dot of whoever is speaking, in the look chosen in settings.
+/// Runs on a speaker change, a change of look, and on chrome just rebuilt, which starts unlit.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 fn light_speakers(
     speaking: Res<Speaking>,
+    look: Option<Res<CallLook>>,
     added: Query<(), Added<TileEdge>>,
     mut edges: Query<(&TileEdge, &mut Node, &mut BorderColor)>,
     mut rings: Query<(&GlowRing, &mut Visibility)>,
     mut dots: Query<(&PillDot, &mut BackgroundColor)>,
 ) {
-    if !speaking.is_changed() && added.is_empty() {
+    let look_changed = look.as_ref().is_some_and(Res::is_changed);
+    if !speaking.is_changed() && !look_changed && added.is_empty() {
         return;
     }
+    let look = look.map_or_else(SpeakingLook::default, |look| look.speaking);
     for (TileEdge(user), mut node, mut border) in &mut edges {
-        let (width, colour) = if speaking.user_is_speaking(user) {
-            (SPEAKING_EDGE, ACCENT)
-        } else {
-            (1.0, LINE_2)
-        };
+        let (width, colour, _) = edge_look(speaking.user_is_speaking(user), look);
         if node.border != px(width).all() {
             node.border = px(width).all();
         }
         border.set_if_neq(BorderColor::all(colour));
     }
     for (GlowRing(user), mut visibility) in &mut rings {
-        visibility.set_if_neq(if speaking.user_is_speaking(user) {
+        visibility.set_if_neq(if edge_look(speaking.user_is_speaking(user), look).2 {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -954,6 +965,14 @@ mod tests {
     use elementium_client::{CallMember, Membership, RoomKind, RoomSummary, UnreadCounts};
 
     use super::*;
+
+    #[test]
+    fn the_speaking_edge_follows_the_look_chosen_in_settings() {
+        assert_eq!(edge_look(true, SpeakingLook::Glow), (SPEAKING_EDGE, ACCENT, true));
+        assert_eq!(edge_look(true, SpeakingLook::Edge), (SPEAKING_EDGE, ACCENT, false));
+        assert_eq!(edge_look(true, SpeakingLook::Off), (1.0, LINE_2, false));
+        assert_eq!(edge_look(false, SpeakingLook::Glow), (1.0, LINE_2, false));
+    }
 
     fn video(id: &str, user: &str, kind: TrackKind, aspect: f32) -> ShownVideo {
         ShownVideo {

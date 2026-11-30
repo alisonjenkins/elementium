@@ -16,6 +16,7 @@ pub mod platform;
 pub mod redraw;
 pub mod runtime;
 pub mod session_meta;
+pub mod settings;
 pub mod share;
 #[cfg(feature = "test-control")]
 pub mod test_control;

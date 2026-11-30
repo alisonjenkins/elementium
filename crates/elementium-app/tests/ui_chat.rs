@@ -29,7 +29,8 @@ use elementium_app::ui::composer::{ComposerInput, compose, composer_notice, plac
 use elementium_app::ui::delete::{CancelDelete, Delete, DeleteRequested, PendingDelete};
 use elementium_app::ui::edit::{CancelEdit, Edit, EditDraft, EditRequested};
 use elementium_app::ui::emoji_picker::{
-    EmojiPicker, EmojiSearchField, OpenEmojiPickerRequested, PickEmoji,
+    EmojiPicker, EmojiSearchField, JumpToSection, OpenEmojiPickerRequested, PickEmoji,
+    RecentEmoji, Section,
 };
 use elementium_app::ui::focus::{FocusStop, OpenPanels, UiFocus};
 use elementium_app::ui::focus_ring::{FocusRingViewPlugin, ring};
@@ -2463,6 +2464,52 @@ fn escape_closes_the_picker_without_reacting() {
     ask_for_picker(&mut app, "$1");
     assert_eq!(app.world().resource::<EmojiPicker>().query, "");
     assert!(app.world().resource::<EmojiPicker>().results.len() > 1500);
+}
+
+#[test]
+fn a_category_tab_clears_the_search_and_scrolls_to_that_category() {
+    let mut app = signed_in_app(&chatty());
+    let field = with_search_field(&mut app);
+    open(&mut app, "!a:example.org");
+    ask_for_picker(&mut app, "$1");
+    search_for(&mut app, field, "heart");
+
+    let food = Section::Category(emojis::Group::FoodAndDrink);
+    app.world_mut().write_message(JumpToSection(food));
+    app.update();
+
+    let picker = app.world().resource::<EmojiPicker>();
+    assert_eq!(picker.query, "");
+    assert_eq!(picker.current_section(), Some(food));
+    assert_eq!(
+        picker.highlighted().map(emojis::Emoji::group),
+        Some(emojis::Group::FoodAndDrink)
+    );
+    app.update();
+    assert_eq!(app.world().resource::<EmojiPicker>().current_section(), Some(food));
+
+    tap(&mut app, &[KeyCode::Tab]);
+    assert_eq!(
+        app.world().resource::<EmojiPicker>().current_section(),
+        Some(Section::Category(emojis::Group::TravelAndPlaces))
+    );
+}
+
+#[test]
+fn a_picked_emoji_comes_first_next_time() {
+    let mut app = signed_in_app(&chatty());
+    let field = with_search_field(&mut app);
+    open(&mut app, "!a:example.org");
+    ask_for_picker(&mut app, "$1");
+    search_for(&mut app, field, "rocket");
+    tap(&mut app, &[KeyCode::Enter]);
+    assert_eq!(app.world().resource::<RecentEmoji>().0, ["🚀"]);
+
+    ask_for_picker(&mut app, "$2");
+
+    let picker = app.world().resource::<EmojiPicker>();
+    assert_eq!(picker.current_section(), Some(Section::Recent));
+    assert_eq!(picker.highlighted().map(emojis::Emoji::as_str), Some("🚀"));
 }
 
 #[test]

@@ -78,6 +78,11 @@ pub struct RecoveryView {
 #[derive(Resource, Debug, Default, PartialEq, Eq)]
 pub struct RecoverySelection(pub usize);
 
+/// Ask for the panel to open, as Ctrl+Shift+K does when it is closed. The settings screen's
+/// account page sends it.
+#[derive(Message, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OpenRecoveryRequested;
+
 /// The user picked an action, with Enter or a click on its button.
 #[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecoveryActionPicked(pub RecoveryAction);
@@ -193,6 +198,7 @@ impl Plugin for RecoveryPlugin {
         app.init_resource::<RecoverySelection>()
             .init_resource::<Keymap>()
             .add_message::<RecoveryActionPicked>()
+            .add_message::<OpenRecoveryRequested>()
             .add_systems(
                 Update,
                 (
@@ -263,14 +269,14 @@ fn open_panel(
     entities: Query<Entity, With<RecoveryInput>>,
     mut inputs: Query<&mut EditableText, With<RecoveryInput>>,
     mut refresh: MessageWriter<RefreshEncryptionRequested>,
+    mut requests: MessageReader<OpenRecoveryRequested>,
 ) {
-    let Some(keys) = keys else {
-        return;
-    };
+    let asked = requests.read().count() > 0;
     if !matches!(*auth, AuthState::SignedIn(_)) {
         return;
     }
-    if !keymap.just_pressed(Shortcut::Recovery, &keys) {
+    let toggled = keys.is_some_and(|keys| keymap.just_pressed(Shortcut::Recovery, &keys));
+    if !(toggled || (asked && !panels.recovery)) {
         return;
     }
     if panels.recovery {

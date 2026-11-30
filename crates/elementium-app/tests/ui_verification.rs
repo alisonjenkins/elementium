@@ -721,6 +721,31 @@ fn a_device_missing_its_keys_opens_the_recovery_panel_by_itself() {
     assert_eq!(recovery_actions(&app)[0], RecoveryAction::Restore);
 }
 
+/// The status is often still Unknown when sign-in first reads it; the SDK settles it a moment
+/// later. Seen 2026-11-30: a fresh device went Unknown -> Incomplete and was never prompted.
+#[test]
+fn a_device_found_missing_its_keys_after_sign_in_opens_the_recovery_panel() {
+    let client = fake();
+    set_status(
+        &client,
+        status(
+            RecoveryStatus::Unknown,
+            BackupStatus::Disabled,
+            OlderHistory::Unknown,
+        ),
+    );
+    let mut app = signed_in_app(&client);
+    assert!(!recovery_open(&app));
+
+    client.change_encryption_status(incomplete());
+
+    assert!(run_until(&mut app, recovery_open_world));
+    assert_eq!(
+        app.world().resource::<RecoveryFlow>().status,
+        Some(incomplete())
+    );
+}
+
 fn recovery_open_world(world: &World) -> bool {
     world.resource::<OpenPanels>().recovery
 }
