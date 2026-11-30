@@ -448,12 +448,6 @@ fn room_changes_read_as_sentences() {
             "Alison set the room address to #selfies:example.org",
         ),
         (RoomChange::Upgraded, "Alison upgraded this room"),
-        (
-            RoomChange::Other {
-                event_type: "org.example.custom".to_owned(),
-            },
-            "Alison changed the room settings",
-        ),
     ];
     for (change, said) in cases {
         let kind = if change == RoomChange::Created {
@@ -504,5 +498,99 @@ fn an_event_photon_cannot_show_says_so_quietly() {
             RowKind::State,
             "Alison sent something Photon can't show yet".to_owned()
         )]
+    );
+}
+
+fn at(mut item: TimelineItem, minutes: u64) -> TimelineItem {
+    if let ItemBody::Event(event) = &mut item.body {
+        event.timestamp_ms = TIME + minutes * 60_000;
+    }
+    item
+}
+
+#[test]
+fn call_membership_and_unknown_room_state_are_not_shown() {
+    let mut items = Vec::new();
+    for (index, event_type) in [
+        "org.matrix.msc3401.call.member",
+        "m.call.member",
+        "org.matrix.msc4143.rtc.member",
+        "m.rtc.member",
+        "org.example.custom",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        items.push(room(
+            &format!("s{index}"),
+            "Lace",
+            RoomChange::Other {
+                event_type: event_type.to_owned(),
+            },
+        ));
+    }
+    items.push(text("m", "Lace", "hi"));
+
+    assert_eq!(shown(&items), [(RowKind::Message, "hi".to_owned())]);
+}
+
+#[test]
+fn call_notices_moments_apart_are_one_call_even_with_notices_between() {
+    let rows = shown(&[
+        at(call("1", "Lace", CallIntent::Video), 0),
+        at(member("2", "Jana", "Jana", MemberChange::Joined), 0),
+        at(call("3", "Lace", CallIntent::Video), 1),
+    ]);
+
+    assert_eq!(
+        rows,
+        [
+            (RowKind::Call, "Lace started a video call".to_owned()),
+            (RowKind::State, "Jana joined".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn call_notices_far_apart_are_separate_calls() {
+    let rows = shown(&[
+        at(call("1", "Lace", CallIntent::Video), 0),
+        at(call("2", "Lace", CallIntent::Video), 26),
+    ]);
+
+    assert_eq!(rows.len(), 2);
+}
+
+#[test]
+fn a_summary_says_each_change_once_and_counts_repeats() {
+    let rows = timeline::rows(&[
+        text("m", "Alison", "hello"),
+        room("1", "Lace", RoomChange::Topic(Some("pics".to_owned()))),
+        room("2", "Lace", RoomChange::PowerLevels),
+        room("3", "Lace", RoomChange::PowerLevels),
+        room("4", "Lace", RoomChange::PowerLevels),
+    ]);
+
+    assert_eq!(
+        keys(&timeline::fold_state_runs(&rows, &HashSet::new())),
+        [
+            "m",
+            "fold(Lace changed the topic to \"pics\", Lace changed the permissions (3 times), open=false)"
+        ]
+    );
+}
+
+#[test]
+fn a_summary_of_many_different_changes_names_two_and_counts_the_rest() {
+    let rows = timeline::rows(&[
+        room("1", "Lace", RoomChange::PowerLevels),
+        room("2", "Lace", RoomChange::PowerLevels),
+        member("3", "Jana", "Jana", MemberChange::Joined),
+        member("4", "rodji", "rodji", MemberChange::Joined),
+    ]);
+
+    assert_eq!(
+        keys(&timeline::fold_state_runs(&rows, &HashSet::new())),
+        ["fold(Lace changed the permissions (2 times), Jana joined and 1 more, open=false)"]
     );
 }

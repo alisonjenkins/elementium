@@ -193,6 +193,23 @@ fn build_backends(_id: &CorrelationId, _secret_passphrase: Option<String>) -> Pl
     }
 }
 
+/// The host's network watch, so sync and calls reconnect as soon as the network changes.
+///
+/// The browser has none: it reports only a coarse online flag, and its own
+/// connections are the browser's to recover.
+#[cfg(not(target_arch = "wasm32"))]
+#[must_use]
+pub fn network_watch() -> Option<Box<dyn elementium_platform::NetworkWatch>> {
+    Some(Box::new(elementium_network::OsNetworkWatch))
+}
+
+/// The browser has no network watch; see the native one.
+#[cfg(target_arch = "wasm32")]
+#[must_use]
+pub fn network_watch() -> Option<Box<dyn elementium_platform::NetworkWatch>> {
+    None
+}
+
 /// Whether the desktop session is Wayland, from the two variables session managers set.
 #[cfg(target_os = "linux")]
 pub(crate) fn wayland_session() -> bool {

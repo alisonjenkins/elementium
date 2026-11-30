@@ -940,3 +940,64 @@ impl XrRuntime for FakeXr {
         Ok(())
     }
 }
+
+/// A network watch a test drives: [`FakeNetworkWatch::change`] reports a change to every live
+/// watch, and [`FakeNetworkWatch::refuse`] makes the next `watch` fail as a sandbox would.
+#[derive(Default, Clone)]
+pub struct FakeNetworkWatch {
+    sinks: Arc<Mutex<Vec<std::sync::Weak<crate::NetworkChangeSink>>>>,
+    refuse: Arc<AtomicBool>,
+}
+
+impl std::fmt::Debug for FakeNetworkWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeNetworkWatch")
+            .field("watching", &self.watching())
+            .finish_non_exhaustive()
+    }
+}
+
+impl FakeNetworkWatch {
+    /// Reports one network change to every watch whose guard is still alive.
+    pub fn change(&self) {
+        let sinks: Vec<_> = lock(&self.sinks)
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .collect();
+        for sink in sinks {
+            sink();
+        }
+    }
+
+    /// How many watches are live (their guards not dropped).
+    #[must_use]
+    pub fn watching(&self) -> usize {
+        lock(&self.sinks)
+            .iter()
+            .filter(|sink| sink.strong_count() > 0)
+            .count()
+    }
+
+    /// The next `watch` fails with [`crate::NetworkWatchError::Unavailable`].
+    pub fn refuse(&self) {
+        self.refuse.store(true, Ordering::Release);
+    }
+}
+
+impl crate::NetworkWatch for FakeNetworkWatch {
+    fn watch(
+        &self,
+        on_change: crate::NetworkChangeSink,
+    ) -> Result<crate::BoxAny, crate::NetworkWatchError> {
+        if self.refuse.swap(false, Ordering::AcqRel) {
+            return Err(crate::NetworkWatchError::Unavailable(
+                "scripted refusal".into(),
+            ));
+        }
+        // The guard owns the sink; the fake only keeps a weak handle, so dropping the guard
+        // ends the watch exactly as the real one does.
+        let guard = Arc::new(on_change);
+        lock(&self.sinks).push(Arc::downgrade(&guard));
+        Ok(Box::new(guard))
+    }
+}

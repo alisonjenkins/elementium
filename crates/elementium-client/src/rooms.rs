@@ -289,8 +289,11 @@ impl SyncHandle {
             )
         )]
         let service = Arc::new(service);
-        let (tx, status) = watch::channel(map_sync_state(&service.state().get()));
-        let task = spawn_guarded(forward_sync_state(Arc::clone(&service), tx));
+        // Subscribed here, before `start` can run: a subscriber made inside the task could
+        // miss `Running` and leave the status saying `Idle` for the whole session.
+        let subscriber = service.state();
+        let (tx, status) = watch::channel(map_sync_state(&subscriber.get()));
+        let task = spawn_guarded(forward_sync_state(subscriber, tx));
         Ok(Self {
             service,
             status,
@@ -302,6 +305,14 @@ impl SyncHandle {
     /// Start syncing. Idempotent.
     #[tracing::instrument(name = "sync.start", skip_all, fields(session_id = %self.session_id))]
     pub async fn start(&self) {
+        self.service.start().await;
+    }
+
+    /// Stop and start again: drops the requests in flight, which after a network change may
+    /// sit on a dead connection until they time out, and syncs over the new network at once.
+    #[tracing::instrument(name = "sync.restart", skip_all, fields(session_id = %self.session_id))]
+    pub async fn restart(&self) {
+        self.service.stop().await;
         self.service.start().await;
     }
 
@@ -374,8 +385,12 @@ pub struct RoomListUpdates {
 /// controller still pages beyond it.
 const ROOM_PAGE_SIZE: usize = 500;
 
-async fn forward_sync_state(service: Arc<SyncService>, tx: watch::Sender<SyncStatus>) {
-    let mut subscriber = service.state();
+async fn forward_sync_state(
+    subscriber: impl futures_util::Stream<Item = State>,
+    tx: watch::Sender<SyncStatus>,
+) {
+    use futures_util::StreamExt as _;
+    let mut subscriber = std::pin::pin!(subscriber);
     while let Some(state) = subscriber.next().await {
         let status = map_sync_state(&state);
         if let SyncStatus::Error { message } = &status {

@@ -509,6 +509,18 @@ where
             .await
     }
 
+    /// The host's network changed. A reconnect waiting out its back-off, or one that gave
+    /// up, tries again now and runs before this returns; any other state is left alone.
+    ///
+    /// # Errors
+    /// Never in practice: a network change is valid in every state.
+    pub async fn network_changed(&mut self, now: Duration) -> Result<(), CallSessionError> {
+        let span = tracing::info_span!("call.reconnect", call_id = %self.call_id, cause = "network_changed");
+        self.feed(now, CallEvent::NetworkChanged, "report a network change")
+            .instrument(span)
+            .await
+    }
+
     /// Time passed. Starts the next reconnect attempt once its back-off is over; does nothing
     /// in any other state.
     ///

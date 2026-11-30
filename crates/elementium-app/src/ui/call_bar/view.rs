@@ -11,6 +11,7 @@ use super::{
     ButtonTone, CallBarAction, CallBarClick, CallBarHitAreas, CallBarNotice, CallBarTarget,
     CallIcon, join_hint, view_model,
 };
+use super::fade::{BarFrame, BarPill, FadingQuad};
 use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
 use crate::call::presence::CallPresence;
@@ -27,7 +28,6 @@ use crate::ui::panel::{
 };
 use crate::ui::share_window::SceneCamera;
 use crate::ui::style::{ACCENT, card};
-use crate::ui::watch_idle::WatchCalm;
 
 const PANEL: PanelSpec = layout::CALL_BAR;
 
@@ -171,12 +171,11 @@ pub struct CallBarViewPlugin;
 
 impl Plugin for CallBarViewPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<WatchCalm>()
-            .add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
+        super::fade::add(app);
+        app.add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
             .add_systems(
                 Update,
                 (
-                    rest_the_bar,
                     show_buttons,
                     (show_lines, show_join_hint, fold_empty_lines).chain(),
                     show_when_in_call,
@@ -211,7 +210,7 @@ fn spawn_view(
     );
     commands
         .entity(quad)
-        .insert((CallBarQuad, FitChat(ChatPanel::CallBar), Visibility::Hidden));
+.insert((CallBarQuad, FadingQuad, FitChat(ChatPanel::CallBar), Visibility::Hidden));
     // The card fills the image; the stage's tiles are drawn over its top, and the pill hugs
     // its buttons at its foot.
     let (frame, frame_fill, frame_edge) = card(Node {
@@ -224,7 +223,7 @@ fn spawn_view(
         ..default()
     });
     let frame = commands
-        .spawn((frame, frame_fill, frame_edge, UiTargetCamera(ui_camera)))
+        .spawn((frame, frame_fill, frame_edge, BarFrame, UiTargetCamera(ui_camera)))
         .id();
     let (bar, fill, edge) = card(Node {
         max_width: percent(100),
@@ -415,28 +414,6 @@ fn fold_empty_lines(lines: Query<&Text, LineFilter>, mut row: Single<&mut Node, 
     };
     if row.display != wanted {
         row.display = wanted;
-    }
-}
-
-/// The pill of buttons at the card's foot, which steps aside while a watch party's mouse rests.
-#[derive(Component)]
-struct BarPill;
-
-/// Hides the buttons while a watch party's mouse rests, leaving the card; input brings them
-/// back.
-// Bevy systems take their parameters by value.
-#[allow(clippy::needless_pass_by_value)]
-fn rest_the_bar(calm: Res<WatchCalm>, mut pills: Query<&mut Visibility, With<BarPill>>) {
-    if !calm.is_changed() {
-        return;
-    }
-    let wanted = if calm.0 {
-        Visibility::Hidden
-    } else {
-        Visibility::Inherited
-    };
-    for mut visibility in &mut pills {
-        visibility.set_if_neq(wanted);
     }
 }
 
