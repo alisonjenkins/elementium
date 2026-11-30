@@ -37,6 +37,7 @@ use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
 };
 use crate::ui::participants::{ChipAction, chip_request};
+use crate::ui::share_window::spawn_window_pills;
 use crate::ui::share_zoom::{spawn_zoom_bar, zoom_on_wheel};
 use crate::ui::stage_avatars::{AVATAR_CARD_RADIUS, TILE_ASPECT};
 use crate::ui::style::{ACCENT, LINE_2, LIVE, TEXT, TEXT_3, text_font};
@@ -277,7 +278,8 @@ fn spawn_view(
         ))
         .observe(close_menu_on_click);
     spawn_zoom_bar(&mut commands, ui_camera);
-    spawn_fold_pill(&mut commands, ui_camera);
+    let pills = spawn_fold_pill(&mut commands, ui_camera);
+    spawn_window_pills(&mut commands, pills);
     spawn_card_column(&mut commands, ui_camera);
     // The menu has a root of its own, drawn over the tiles, that lets clicks through to them.
     commands.spawn((

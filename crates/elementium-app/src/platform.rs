@@ -756,6 +756,7 @@ pub fn default_plugins(logging: &Logging) -> PluginGroupBuilder {
         return DefaultPlugins
             .build()
             .set(task_pools())
+            .set(desktop_windows())
             .disable::<bevy::log::LogPlugin>()
             .add(emoji_font::EmojiFontPlugin);
     }
@@ -781,7 +782,18 @@ pub fn default_plugins(logging: &Logging) -> PluginGroupBuilder {
         DefaultPlugins
             .build()
             .set(task_pools())
+            .set(desktop_windows())
             .add(emoji_font::EmojiFontPlugin)
+    }
+}
+
+/// The desktop's windows: closing the main window quits, even while a screen share is popped
+/// out into a window of its own (which Bevy's default would keep running).
+#[cfg(not(target_arch = "wasm32"))]
+fn desktop_windows() -> WindowPlugin {
+    WindowPlugin {
+        exit_condition: bevy::window::ExitCondition::OnPrimaryClosed,
+        ..default()
     }
 }
 

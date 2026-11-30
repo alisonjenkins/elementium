@@ -25,6 +25,7 @@ use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, PanelSurface, ensure_scene_camera, panel_pixel,
     spawn_panel_with,
 };
+use crate::ui::share_window::SceneCamera;
 use crate::ui::style::{ACCENT, card};
 use crate::ui::watch_idle::WatchCalm;
 
@@ -499,7 +500,7 @@ fn publish_hit_areas(
 fn pointer_click(
     mouse: Res<ButtonInput<MouseButton>>,
     window: Query<&Window, With<PrimaryWindow>>,
-    camera: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+    camera: Query<(&Camera, &GlobalTransform), SceneCamera>,
     surface: Query<&PanelSurface, With<CallBarQuad>>,
     mut clicks: MessageWriter<CallBarClick>,
 ) {

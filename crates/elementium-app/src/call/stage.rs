@@ -13,6 +13,7 @@ use elementium_platform::call_media::{ParticipantId, TrackId, TrackKind};
 
 use super::members::{CallMembers, Speaking};
 use super::picture::{PictureLayout, TileMaterial, TilePicture, WHOLE_PICTURE, view_of};
+use super::pop_out::{PoppedShares, stage_screens};
 use super::tiles::{TileRoster, TileTrack, VideoTile};
 use super::zoom::{ShareZoom, ZoomedShare};
 use crate::ui::fit::PlacedChat;
@@ -782,16 +783,23 @@ fn drop_stale_focus(slots: Res<StageSlots>, mut focus: ResMut<StageFocus>) {
 fn update_shown_focus(
     (slots, pin): (Res<StageSlots>, Res<StageFocus>),
     (roster, members, speaking): (Res<TileRoster>, Res<CallMembers>, Res<Speaking>),
+    popped: Res<PoppedShares>,
     mut speaker: Local<Option<StageSlot>>,
     mut shown: ResMut<ShownFocus>,
 ) {
-    if !(slots.is_changed() || pin.is_changed() || speaking.is_changed() || roster.is_changed()) {
+    if !(slots.is_changed()
+        || pin.is_changed()
+        || speaking.is_changed()
+        || roster.is_changed()
+        || popped.is_changed())
+    {
         return;
     }
     let own = members.own.as_ref().map(|own| own.user_id.as_str());
     *speaker = speaker_slot(roster.tracks(), own, &speaking, speaker.as_ref())
         .filter(|slot| slots.0.contains(slot));
-    let screens = watched_screens(roster.tracks());
+    // A screen in a window of its own is no watch party here.
+    let screens = stage_screens(watched_screens(roster.tracks()), &popped);
     let wanted = shown_focus(&pin, &slots, speaker.as_ref(), &screens);
     if *shown != wanted {
         tracing::debug!(
@@ -874,6 +882,7 @@ impl Plugin for StagePlugin {
             .init_resource::<Speaking>()
             .init_resource::<ShareZoom>()
             .init_resource::<ZoomedShare>()
+            .init_resource::<PoppedShares>()
             .add_systems(
                 Update,
                 (

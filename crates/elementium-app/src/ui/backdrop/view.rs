@@ -12,6 +12,7 @@ use crate::ui::fit::FitToView;
 use crate::ui::layout;
 use crate::ui::logo::{LOGO_CROP, logo_image};
 use crate::ui::panel::ensure_scene_camera;
+use crate::ui::share_window::SceneCamera;
 
 /// How many photons drift behind the panels.
 const PHOTONS: u32 = 140;
@@ -323,7 +324,7 @@ fn show_only_when_signed_out(auth: Res<AuthState>, mut shown: Query<&mut Visibil
 fn bloom_while_signed_out(
     mut commands: Commands,
     auth: Res<AuthState>,
-    cameras: Query<(Entity, Has<Bloom>), With<Camera3d>>,
+    cameras: Query<(Entity, Has<Bloom>), SceneCamera>,
 ) {
     let wanted = signed_out(&auth);
     for (camera, has) in &cameras {
