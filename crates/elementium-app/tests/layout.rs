@@ -4,7 +4,7 @@ use elementium_app::ui::layout::{
     CALL_BAR, CAMERA_Z, ChatLayout, LOGO, OVERLAY_Z, PARTICIPANTS, PASSPHRASE, RECOVERY, ROOM_LIST,
     SIGN_IN, SIGNED_IN, SIGNED_OUT, STACKED, STAGE, TIMELINE, VERIFICATION, chat_layout,
     chat_layout_in_call, covered_from_bottom, covered_from_top, fit_scale, fits_in_view, fitted,
-    overlaps, seen_rect,
+    over_window, overlaps, seen_rect, world_per_pixel,
 };
 use elementium_app::ui::panel::PanelSpec;
 
@@ -754,5 +754,54 @@ mod call_islands {
             call_island_rects_with(WIDE, &sizes),
             call_island_rects(WIDE)
         );
+    }
+}
+
+/// A ray from the scene camera through the window pixel `at` of a window `window` in size.
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    reason = "test geometry; a failed expectation fails the test"
+)]
+fn through_pixel(at: bevy::math::Vec2, window: bevy::math::Vec2) -> bevy::prelude::Ray3d {
+    use bevy::math::{Dir3, Vec3};
+    let per = world_per_pixel(window.y);
+    let on_chat_plane = Vec3::new(
+        (at.x - window.x / 2.0) * per,
+        (window.y / 2.0 - at.y) * per,
+        0.0,
+    );
+    let camera = Vec3::new(0.0, 0.0, CAMERA_Z);
+    bevy::prelude::Ray3d::new(
+        camera,
+        Dir3::new(on_chat_plane - camera).expect("a direction"),
+    )
+}
+
+#[test]
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    reason = "test geometry; a failed expectation fails the test"
+)]
+fn an_overlay_over_the_window_meets_each_window_pixel_at_that_pixel() {
+    use bevy::math::Vec2;
+    use elementium_app::ui::panel::panel_pixel;
+    for window in [Vec2::new(1920.0, 1080.0), Vec2::new(900.0, 1400.0)] {
+        let spec = over_window(window, OVERLAY_Z + 0.12);
+        assert_eq!(spec.pixels.as_vec2(), window);
+        assert!((spec.transform.translation.z - (OVERLAY_Z + 0.12)).abs() < 1e-6);
+        for at in [
+            Vec2::new(1.0, 1.0),
+            window / 2.0,
+            Vec2::new(240.0, 600.0),
+            window - 1.0,
+        ] {
+            let hit = panel_pixel(&spec, through_pixel(at, window)).expect("the overlay is hit");
+            assert!(
+                hit.abs_diff_eq(at, 0.05),
+                "{at} landed at {hit} in {window}"
+            );
+        }
     }
 }

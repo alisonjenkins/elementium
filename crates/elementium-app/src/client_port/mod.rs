@@ -428,6 +428,22 @@ pub trait ClientPort: MaybeSend + MaybeSync {
         })
     }
 
+    /// A `matrix.to` permalink to `event_id` in `room_id`, for others to open the message in
+    /// any Matrix client. The default routes through the server in the room's id, when it
+    /// names one; the real client routes by the room's members, as the spec asks.
+    fn event_permalink(
+        &self,
+        room_id: String,
+        event_id: String,
+    ) -> BoxFuture<'static, Result<String, ClientPortError>> {
+        let via: Vec<String> = crate::ui::links::server_of(&room_id)
+            .map(str::to_owned)
+            .into_iter()
+            .collect();
+        let link = crate::ui::links::permalink(&room_id, &event_id, &via);
+        Box::pin(async move { Ok(link) })
+    }
+
     /// Create `room` with the signed-in account and return its id. The room reaches the room
     /// list through [`Self::poll_room_list`] once the homeserver reports it.
     fn create_room(&self, room: NewRoom) -> BoxFuture<'static, Result<String, ClientPortError>> {

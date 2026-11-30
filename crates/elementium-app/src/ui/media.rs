@@ -78,9 +78,18 @@ pub fn decode(bytes: &[u8]) -> Result<Image, DecodeError> {
 /// # Errors
 /// As [`decode`].
 pub fn decode_within(bytes: &[u8], max_side: u32) -> Result<Image, DecodeError> {
+    decode_bounded(bytes, max_side, MAX_DECODE_BYTES)
+}
+
+/// Decode `bytes` into a texture no wider or taller than `max_side`, keeping its shape, using
+/// at most `max_bytes` of memory to decode.
+///
+/// # Errors
+/// As [`decode`], with `max_bytes` in place of 64 MiB.
+pub fn decode_bounded(bytes: &[u8], max_side: u32, max_bytes: u64) -> Result<Image, DecodeError> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = image::Limits::default();
-    limits.max_alloc = Some(MAX_DECODE_BYTES);
+    limits.max_alloc = Some(max_bytes);
     reader.limits(limits);
     let decoded = reader.decode()?;
     let fitted = if decoded.width() > max_side || decoded.height() > max_side {
@@ -222,6 +231,13 @@ mod tests {
     fn a_decoded_picture_is_not_kept_on_the_cpu() {
         let image = decode(&png(40, 30)).expect("decodes");
         assert_eq!(image.asset_usage, RenderAssetUsages::RENDER_WORLD);
+    }
+
+    #[test]
+    fn a_bounded_decode_keeps_more_detail_but_refuses_more_memory_than_allowed() {
+        let image = decode_bounded(&png(2048, 1024), 4096, 64 * 1024 * 1024).expect("decodes");
+        assert_eq!(image.size(), UVec2::new(2048, 1024));
+        assert!(decode_bounded(&png(2048, 1024), 4096, 1024).is_err());
     }
 
     #[test]

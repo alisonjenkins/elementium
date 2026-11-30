@@ -1,8 +1,8 @@
 //! `KeyringBackend`'s open probe against an in-memory credential store that can stall and fail
 //! on cue, never the OS keyring or D-Bus.
 //!
-//! The `keyring` crate routes every `Entry` through one process-wide credential builder, so
-//! this file is its own test binary with its own builder. Each test files its entries under its
+//! `keyring_core` routes every `Entry` through one process-wide default store, so
+//! this file is its own test binary with its own store. Each test files its entries under its
 //! own service name, which also selects that test's fault plan.
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
@@ -13,7 +13,8 @@ use std::thread;
 use std::time::Duration;
 
 use elementium_keyring::keyring_backend::{KeyringBackend, OpenRetry};
-use keyring::credential::{Credential, CredentialApi, CredentialBuilder, CredentialBuilderApi};
+use keyring_core::api::{CredentialApi, CredentialStoreApi};
+use keyring_core::{Credential, CredentialStore, Entry};
 
 type Slots = HashMap<(String, String), Vec<u8>>;
 
@@ -40,10 +41,10 @@ fn fake() -> &'static Arc<Fake> {
     static INSTALL: Once = Once::new();
     let fake = FAKE.get_or_init(|| Arc::new(Fake::default()));
     INSTALL.call_once(|| {
-        let builder: Box<CredentialBuilder> = Box::new(MemBuilder {
+        let store: Arc<CredentialStore> = Arc::new(MemStore {
             fake: Arc::clone(fake),
         });
-        keyring::set_default_credential_builder(builder);
+        keyring_core::set_default_store(store);
     });
     fake
 }
@@ -101,12 +102,12 @@ impl MemCredential {
     }
 }
 
-fn platform_failure() -> keyring::Error {
-    keyring::Error::PlatformFailure("Did not receive a reply".into())
+fn platform_failure() -> keyring_core::Error {
+    keyring_core::Error::PlatformFailure("Did not receive a reply".into())
 }
 
 impl CredentialApi for MemCredential {
-    fn set_secret(&self, secret: &[u8]) -> keyring::Result<()> {
+    fn set_secret(&self, secret: &[u8]) -> keyring_core::Result<()> {
         let fail = {
             let mut plans = self.fake.plans.lock().unwrap();
             let plan = plans.entry(self.service.clone()).or_default();
@@ -128,7 +129,7 @@ impl CredentialApi for MemCredential {
         Ok(())
     }
 
-    fn get_secret(&self) -> keyring::Result<Vec<u8>> {
+    fn get_secret(&self) -> keyring_core::Result<Vec<u8>> {
         let value = self
             .fake
             .slots
@@ -136,17 +137,25 @@ impl CredentialApi for MemCredential {
             .unwrap()
             .get(&self.slot())
             .cloned()
-            .ok_or(keyring::Error::NoEntry);
+            .ok_or(keyring_core::Error::NoEntry);
         self.lockstep();
         value
     }
 
-    fn delete_credential(&self) -> keyring::Result<()> {
+    fn delete_credential(&self) -> keyring_core::Result<()> {
         let removed = self.fake.slots.lock().unwrap().remove(&self.slot());
         match removed {
             Some(_) => Ok(()),
-            None => Err(keyring::Error::NoEntry),
+            None => Err(keyring_core::Error::NoEntry),
         }
+    }
+
+    fn get_credential(&self) -> keyring_core::Result<Option<Arc<Credential>>> {
+        self.get_secret().map(|_| None)
+    }
+
+    fn get_specifiers(&self) -> Option<(String, String)> {
+        Some(self.slot())
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -154,22 +163,30 @@ impl CredentialApi for MemCredential {
     }
 }
 
-struct MemBuilder {
+struct MemStore {
     fake: Arc<Fake>,
 }
 
-impl CredentialBuilderApi for MemBuilder {
+impl CredentialStoreApi for MemStore {
+    fn vendor(&self) -> String {
+        "in-memory test store".to_owned()
+    }
+
+    fn id(&self) -> String {
+        "test".to_owned()
+    }
+
     fn build(
         &self,
-        _target: Option<&str>,
         service: &str,
         user: &str,
-    ) -> keyring::Result<Box<Credential>> {
-        Ok(Box::new(MemCredential {
+        _modifiers: Option<&HashMap<&str, &str>>,
+    ) -> keyring_core::Result<Entry> {
+        Ok(Entry::new_with_credential(Arc::new(MemCredential {
             fake: Arc::clone(&self.fake),
             service: service.to_owned(),
             user: user.to_owned(),
-        }))
+        })))
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

@@ -68,6 +68,10 @@ const GLOW_RINGS: [(f32, f32); 3] = [(3.0, 0.40), (6.0, 0.18), (10.0, 0.07)];
 
 /// What one tile shows: whose it is, the pill's words, and where it is on the stage image.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is an independent part of one tile's look"
+)]
 pub struct TileChrome {
     /// The stage cell it is for; a click focuses it.
     pub slot: StageSlot,
@@ -82,6 +86,9 @@ pub struct TileChrome {
     pub chip: bool,
     /// The screen being watched: its pill steps aside while the mouse rests.
     pub watched: bool,
+    /// Its person shares a screen this user is not watching: the tile offers it. An unwatched
+    /// share draws nothing, so this is the only sign of it on the stage.
+    pub offer_watch: bool,
 }
 
 /// A video tile as the chrome needs it.
@@ -153,11 +160,20 @@ pub fn tile_chrome<S: BuildHasher>(
                 avatar,
                 chip,
                 watched: Some(slot) == watched,
+                offer_watch: false,
             })
         })
         .collect();
     chrome.sort_by_key(|tile| Some(&tile.slot) != watched);
     chrome
+}
+
+/// Marks the tiles of everyone sharing a screen this user is not watching, so each offers it.
+/// [`RemoteMedia::sharing`] holds only other people, so this user's own tile never does.
+pub fn offer_watch(chrome: &mut [TileChrome], remote: &RemoteMedia) {
+    for tile in chrome {
+        tile.offer_watch = remote.is_sharing(&tile.user) && !remote.is_watching(&tile.user);
+    }
 }
 
 /// Every call member's name in the room, from the room list's view of each room's call.
@@ -358,25 +374,7 @@ fn spawn_tile(root: &mut ChildSpawnerCommands, chrome: &TileChrome) {
     ));
     observe_tile(&mut edge, chrome);
     edge.with_children(|tile| {
-        let mut inner = 0.0;
-        for (outset, alpha) in GLOW_RINGS {
-            tile.spawn((
-                GlowRing(chrome.user.clone()),
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: px(-outset),
-                    right: px(-outset),
-                    top: px(-outset),
-                    bottom: px(-outset),
-                    border: px(outset - inner).all(),
-                    border_radius: BorderRadius::all(px(radius + outset)),
-                    ..default()
-                },
-                BorderColor::all(ACCENT.with_alpha(alpha)),
-                Visibility::Hidden,
-            ));
-            inner = outset;
-        }
+        spawn_glow(tile, &chrome.user, radius);
         let mut pill = tile.spawn(if chrome.chip {
             // Beside the chip's picture, across the rest of it, with no pill of its own.
             (
@@ -432,21 +430,97 @@ fn spawn_tile(root: &mut ChildSpawnerCommands, chrome: &TileChrome) {
                 TextColor(Color::WHITE),
                 TextLayout::no_wrap(),
             ));
+            if chrome.offer_watch && chrome.chip {
+                spawn_watch_button(pill, &chrome.user, None);
+            }
         });
+        if chrome.offer_watch && !chrome.chip {
+            spawn_watch_button(tile, &chrome.user, Some(PILL_INSET));
+        }
     });
+}
+
+/// The rings round a tile with corners of `radius`, lit while `user` speaks.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+fn spawn_glow(tile: &mut ChildSpawnerCommands, user: &str, radius: f32) {
+    let mut inner = 0.0;
+    for (outset, alpha) in GLOW_RINGS {
+        tile.spawn((
+            GlowRing(user.to_owned()),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(-outset),
+                right: px(-outset),
+                top: px(-outset),
+                bottom: px(-outset),
+                border: px(outset - inner).all(),
+                border_radius: BorderRadius::all(px(radius + outset)),
+                ..default()
+            },
+            BorderColor::all(ACCENT.with_alpha(alpha)),
+            Visibility::Hidden,
+        ));
+        inner = outset;
+    }
+}
+
+/// The "Watch screen" button on a sharer's tile: at its top right, `inset` in from the corner,
+/// or in line with a chip's name when `inset` is `None`. Its click asks to watch, and stops
+/// there rather than also focusing the tile.
+fn spawn_watch_button(parent: &mut ChildSpawnerCommands, user: &str, inset: Option<f32>) {
+    let mut node = Node {
+        height: px(PILL_HEIGHT),
+        padding: UiRect::horizontal(px(12)),
+        column_gap: px(6),
+        flex_shrink: 0.0,
+        align_items: AlignItems::Center,
+        border_radius: BorderRadius::all(px(PILL_HEIGHT / 2.0)),
+        ..default()
+    };
+    if let Some(inset) = inset {
+        node.position_type = PositionType::Absolute;
+        node.top = px(inset);
+        node.right = px(inset);
+    }
+    let user = user.to_owned();
+    parent
+        .spawn((
+            node,
+            BackgroundColor(ACCENT),
+            children![(
+                Text::new("Watch screen"),
+                text_font(PILL_FONT, FontWeight::SEMIBOLD),
+                TextColor(Color::WHITE),
+                TextLayout::no_wrap(),
+                Pickable::IGNORE,
+            )],
+        ))
+        .observe(
+            move |mut click: On<PointerClick>,
+                  remote: Res<RemoteMedia>,
+                  mut requests: MessageWriter<CallControlRequest>| {
+                click.propagate(false);
+                if click.button == PointerButton::Primary {
+                    requests.write(chip_request(&remote, &user, ChipAction::ToggleWatch));
+                }
+            },
+        );
 }
 
 /// The column that holds a watch party's message cards.
 type CardColumns<'w, 's> = Query<'w, 's, &'static mut Node, With<CardColumn>>;
 
-/// Rebuilds the chrome when the cells, the pictures' shapes or the names change.
+/// Rebuilds the chrome when the cells, the pictures' shapes, the names or who shares change.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 fn rebuild_chrome(
     mut commands: Commands,
     (slots, focus): (Res<StageSlots>, Res<ShownFocus>),
     (members, rooms): (Res<CallMembers>, Res<RoomsState>),
-    tiles: Query<&VideoTile>,
+    (tiles, remote): (Query<&VideoTile>, Res<RemoteMedia>),
     placed: Res<PlacedChat>,
     (root, mut columns): (Single<Entity, With<ChromeRoot>>, CardColumns),
     mut shown: Local<Vec<TileChrome>>,
@@ -469,13 +543,14 @@ fn rebuild_chrome(
             })
         })
         .collect();
-    let wanted = tile_chrome(
+    let mut wanted = tile_chrome(
         &placed.0.stage,
         &slots,
         &focus,
         &videos,
         &call_names(&rooms),
     );
+    offer_watch(&mut wanted, &remote);
     if *shown == wanted {
         return;
     }
@@ -921,6 +996,41 @@ mod tests {
             );
             assert!(face.rect.width() < stage.x / 5.0);
         }
+    }
+
+    #[test]
+    fn a_sharer_s_tile_offers_their_screen_until_it_is_watched() {
+        use crate::call::remote::RemotePlayback;
+
+        let slots = StageSlots(vec![
+            StageSlot::Video(TrackId("cam".to_owned())),
+            StageSlot::Avatar("@b:x".to_owned()),
+            StageSlot::Avatar("@c:x".to_owned()),
+        ]);
+        let videos = [video("cam", "@a:x", TrackKind::Camera, 16.0 / 9.0)];
+        let mut playback = RemotePlayback::default();
+        let sharing = vec!["@a:x".to_owned(), "@b:x".to_owned()];
+        let mut chrome = tile_chrome(
+            &layout::STAGE,
+            &slots,
+            &ShownFocus::default(),
+            &videos,
+            &HashMap::new(),
+        );
+        offer_watch(&mut chrome, &RemoteMedia::new(sharing.clone(), &playback));
+        assert_eq!(
+            chrome.iter().map(|c| c.offer_watch).collect::<Vec<_>>(),
+            [true, true, false],
+            "a camera or an avatar of someone sharing offers it; nobody else's does"
+        );
+
+        playback.set_watching("@a:x", true);
+        offer_watch(&mut chrome, &RemoteMedia::new(sharing, &playback));
+        assert_eq!(
+            chrome.iter().map(|c| c.offer_watch).collect::<Vec<_>>(),
+            [false, true, false],
+            "a watched screen is on the stage already"
+        );
     }
 
     #[test]

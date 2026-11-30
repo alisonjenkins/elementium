@@ -38,6 +38,7 @@ use crate::ui::fit::FitChat;
 use crate::ui::fit::PlacedChat;
 use crate::ui::focus::{FocusStop, UiFocus};
 use crate::ui::focus_ring::{focus_on, ring};
+use crate::ui::image_viewer::OpenImageRequested;
 use crate::ui::layout::{self, ChatPanel};
 use crate::ui::media::{MediaCache, MediaState};
 use crate::ui::panel::{
@@ -54,6 +55,10 @@ use crate::ui::style::{
 use crate::ui::typing::typing_line;
 use crate::ui::wheel_scroll::{max_scroll, scroll_with_wheel};
 use bevy::text::FontWeight;
+
+mod links;
+
+pub use links::{LINK_TEXT, MessageLink, MessageRow};
 
 const PANEL: PanelSpec = layout::TIMELINE;
 
@@ -157,7 +162,7 @@ pub struct TimelineViewPlugin;
 
 impl Plugin for TimelineViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(ArrivePlugin)
+        app.add_plugins((ArrivePlugin, links::LinkViewPlugin))
             .add_message::<ToggleRoomsRequested>()
             .add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
             .add_systems(
@@ -773,6 +778,7 @@ fn spawn_message(
             spawn_reactions(line, row, can_reply);
         });
         offer_actions(&mut line, row, can_reply);
+        mark_row(&mut line, row);
         return line.id();
     }
     let colour = avatar_color(&row.sender);
@@ -834,7 +840,15 @@ fn spawn_message(
             });
     });
     offer_actions(&mut message, row, can_reply);
+    mark_row(&mut message, row);
     message.id()
+}
+
+/// Names a drawn message by its event id, so a link to it can find it.
+fn mark_row(message: &mut EntityCommands, row: &TimelineRow) {
+    if let Some(event_id) = &row.event_id {
+        message.insert(MessageRow(event_id.clone()));
+    }
 }
 
 /// A message's content: its picture, its file card, or its text.
@@ -847,25 +861,27 @@ fn spawn_body(parent: &mut ChildSpawnerCommands, row: &TimelineRow) {
             ..
         }) => {
             let size = image_box(*width, *height);
-            parent.spawn((
-                rounded(
-                    Node {
-                        width: px(size.x),
-                        height: px(size.y),
-                        margin: UiRect::vertical(px(4)),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        overflow: Overflow::clip(),
-                        ..default()
+            parent
+                .spawn((
+                    rounded(
+                        Node {
+                            width: px(size.x),
+                            height: px(size.y),
+                            margin: UiRect::vertical(px(4)),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            overflow: Overflow::clip(),
+                            ..default()
+                        },
+                        12.0,
+                    ),
+                    BackgroundColor(SECONDARY_BUTTON),
+                    MessageImage {
+                        key: media.key().to_owned(),
+                        sized: width.is_some() && height.is_some(),
                     },
-                    12.0,
-                ),
-                BackgroundColor(SECONDARY_BUTTON),
-                MessageImage {
-                    key: media.key().to_owned(),
-                    sized: width.is_some() && height.is_some(),
-                },
-            ));
+                ))
+                .observe(open_in_viewer(media.key().to_owned()));
         }
         Some(Attachment::File { name, size, .. }) => {
             parent
@@ -894,13 +910,16 @@ fn spawn_body(parent: &mut ChildSpawnerCommands, row: &TimelineRow) {
                 });
         }
         None => {
-            parent.spawn((
-                Text::new(row.body.clone()),
-                font(BODY_FONT),
-                TextColor(MESSAGE_TEXT),
-                wrap_anywhere(),
-            ));
+            links::spawn_text_body(parent, &row.body);
         }
+    }
+}
+
+/// Observer for a picture in a message: a click opens it larger in the image viewer.
+fn open_in_viewer(key: String) -> impl FnMut(On<PointerClick>, MessageWriter<OpenImageRequested>) {
+    move |mut click, mut opens| {
+        click.propagate(false);
+        opens.write(OpenImageRequested { key: key.clone() });
     }
 }
 
@@ -962,7 +981,7 @@ pub struct MessageActions;
 const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
 
 /// A bar at the message's top right, shown while the pointer is over the message: a quick
-/// reaction for each of [`QUICK_REACTIONS`], "+" for the emoji picker, then "Reply", then "Edit" on this account's own
+/// reaction for each of [`QUICK_REACTIONS`], "+" for the emoji picker, then "Reply", "Copy link", then "Edit" on this account's own
 /// text and "Delete" on any of its own messages. Only a sent message of the room's own timeline can be acted on.
 fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool) {
     let Some(event_id) = row.event_id.clone().filter(|_| can_act) else {
@@ -1004,6 +1023,7 @@ fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool)
                         });
                     },
                 );
+                action_pill(bar, "Copy link").observe(links::copy_link(event_id.clone()));
                 if let Some((media, name)) = attachment.as_ref().map(saveable) {
                     for (label, open) in [("Save", false), ("Open", true)] {
                         let (media, name) = (media.clone(), name.clone());

@@ -139,7 +139,11 @@ fn stretched(panel: ChatPanel, spec: &PanelSpec, scale: f32) -> Transform {
 /// Resize the panel's image to `pixels` if it is another size, so its UI is laid out and drawn
 /// at a pixel for each pixel the panel covers on screen.
 /// Resizes the panel's image to `pixels`; true when it changed size.
-fn resize_image(images: &mut Assets<Image>, surface: &PanelSurface, pixels: UVec2) -> bool {
+pub(crate) fn resize_image(
+    images: &mut Assets<Image>,
+    surface: &PanelSurface,
+    pixels: UVec2,
+) -> bool {
     let NormalizedRenderTarget::Image(target) = &surface.target else {
         return false;
     };
