@@ -21,7 +21,8 @@
 //! a big call's layout; adding `PREVIEW_CALL_CAMERAS=10` turns ten of their cameras on. With
 //! `PREVIEW_CALL=1 PREVIEW_WATCH=1` alex's share is on the stage, for the watch party; adding
 //! `PREVIEW_CARDS=1` has people chat from 40 seconds in, so the folded chat shows cards. With `PREVIEW_MANY_ROOMS=1` the space holds more rooms than its list can show.
-//! `PREVIEW_WINDOW=1920x1080` sizes the window, for screenshots.
+//! `PREVIEW_WINDOW=1920x1080` sizes the window, for screenshots. With `PREVIEW_CALL=1`,
+//! `PREVIEW_LIVE_VIDEO=30` keeps the camera tile playing at 30 frames a second.
 
 use std::sync::Arc;
 
@@ -727,6 +728,22 @@ fn fake_call(
     );
     let slot = FrameSlot::default();
     slot.put(camera_frame());
+    // `PREVIEW_LIVE_VIDEO=<fps>` keeps the camera tile playing, as a live call does, for
+    // measuring what each video frame costs the rest of the app.
+    if let Some(fps) = std::env::var("PREVIEW_LIVE_VIDEO")
+        .ok()
+        .and_then(|fps| fps.parse::<u32>().ok())
+        .filter(|fps| *fps > 0)
+    {
+        let live = slot.clone();
+        std::thread::spawn(move || {
+            let frame = camera_frame();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1).checked_div(fps).unwrap_or_default());
+                live.put(frame.clone());
+            }
+        });
+    }
     let mut tracks = vec![TileTrack {
         track_id: TrackId("preview-camera".to_owned()),
         kind: TrackKind::Camera,

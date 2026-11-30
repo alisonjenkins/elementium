@@ -39,13 +39,32 @@ struct FormRoot;
 #[derive(Component)]
 struct SignInQuad;
 
+/// Where the last signed-in homeserver is remembered, so the form offers it again after a
+/// sign-out. `None` (the default, as in tests and previews) offers [`DEFAULT_SERVER`].
+#[derive(Resource, Debug, Clone, Default)]
+pub struct RememberedServer(pub Option<crate::session_meta::SessionMetaFile>);
+
+/// The server the form offers when none is remembered.
+pub const DEFAULT_SERVER: &str = "https://matrix.org";
+
+/// The server field's starting value: the remembered server, else [`DEFAULT_SERVER`].
+#[must_use]
+pub fn initial_server(remembered: &RememberedServer) -> String {
+    remembered
+        .0
+        .as_ref()
+        .and_then(crate::session_meta::SessionMetaFile::last_homeserver)
+        .unwrap_or_else(|| DEFAULT_SERVER.to_owned())
+}
+
 /// The sign-in panel's view. Needs the render plugins.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SignInViewPlugin;
 
 impl Plugin for SignInViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
+        app.init_resource::<RememberedServer>()
+            .add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
             .add_systems(
                 Update,
                 (
@@ -142,11 +161,14 @@ fn button(label: &str, color: Color) -> impl Bundle {
     )
 }
 
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
 fn spawn_view(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    remembered: Res<RememberedServer>,
 ) {
     let Panel { ui_camera, quad } = spawn_panel_with(
         &mut commands,
@@ -159,7 +181,7 @@ fn spawn_view(
     );
     commands.entity(quad).insert((SignInQuad, FitToView(PANEL)));
     commands.insert_resource(FormCamera(ui_camera));
-    spawn_form(&mut commands, ui_camera);
+    spawn_form(&mut commands, ui_camera, &initial_server(&remembered));
 }
 
 /// The camera the sign-in panel's UI draws through, so a form spawned later lands on the panel.
@@ -167,7 +189,7 @@ fn spawn_view(
 struct FormCamera(Entity);
 
 /// The form, drawn on the sign-in panel through `ui_camera`.
-fn spawn_form(commands: &mut Commands, ui_camera: Entity) {
+fn spawn_form(commands: &mut Commands, ui_camera: Entity, server: &str) {
     let root = commands
         .spawn((
             card(Node {
@@ -188,7 +210,7 @@ fn spawn_form(commands: &mut Commands, ui_camera: Entity) {
         root.spawn(field(
             "Server",
             SignInField::Homeserver,
-            "https://matrix.org",
+            server,
         ));
         root.spawn(field("User name", SignInField::Username, ""));
         root.spawn(field("Password", SignInField::Password, ""));
@@ -280,8 +302,8 @@ fn remove_form_when_signed_in(
     }
 }
 
-/// After signing out the form comes back, empty but for the default server. Without this the
-/// panel stayed blank until a restart.
+/// After signing out the form comes back, empty but for the last server signed in to. Without
+/// this the panel stayed blank until a restart.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 fn restore_form_when_signed_out(
@@ -289,12 +311,13 @@ fn restore_form_when_signed_out(
     auth: Res<AuthState>,
     camera: Option<Res<FormCamera>>,
     roots: Query<(), With<FormRoot>>,
+    remembered: Res<RememberedServer>,
 ) {
     if !matches!(*auth, AuthState::SignedOut) || !roots.is_empty() {
         return;
     }
     if let Some(camera) = camera {
-        spawn_form(&mut commands, camera.0);
+        spawn_form(&mut commands, camera.0, &initial_server(&remembered));
     }
 }
 

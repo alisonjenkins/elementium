@@ -277,6 +277,7 @@ impl Plugin for ClientBridgePlugin {
             .add_message::<LoadRoomList>()
             .init_resource::<AuthState>()
             .init_resource::<SignInError>()
+            .init_resource::<SsoAttempt>()
             .init_resource::<RoomsState>()
             .init_resource::<RoomOpenState>()
             .init_resource::<TimelineState>()
@@ -347,22 +348,78 @@ fn handle_sign_in(
     }
 }
 
+/// The single sign-on attempt waiting on the browser, so a new press can replace it.
+#[derive(Resource, Default)]
+pub struct SsoAttempt {
+    /// Counts presses, so a replaced attempt's late result is ignored.
+    id: u64,
+    /// Cancels the running attempt. `None` when no single sign-on is running.
+    abort: Option<futures_util::future::AbortHandle>,
+}
+
+/// What a press of the single sign-on button does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SsoPress {
+    /// Nothing is running: start an attempt.
+    Start,
+    /// A single sign-on attempt is waiting on the browser: cancel it and start again. The
+    /// old browser tab may be closed, or on the wrong server.
+    Replace,
+    /// A password sign-in or a sign-out is running: leave it be.
+    Ignore,
+}
+
+/// Decide a single sign-on press from the sign-in state and whether an attempt is waiting.
+#[must_use]
+pub const fn sso_press(auth: &AuthState, sso_running: bool) -> SsoPress {
+    match auth {
+        AuthState::SigningIn if sso_running => SsoPress::Replace,
+        AuthState::SigningIn | AuthState::SigningOut => SsoPress::Ignore,
+        _ => SsoPress::Start,
+    }
+}
+
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 #[tracing::instrument(name = "client_bridge.sso_sign_in", skip_all)]
 fn handle_sso_sign_in(
     mut requests: MessageReader<SsoSignInRequested>,
     mut auth: ResMut<AuthState>,
+    mut attempt: ResMut<SsoAttempt>,
     client: Res<ClientHandle>,
     bridge: Res<AsyncBridge>,
 ) {
     for SsoSignInRequested(request) in requests.read() {
-        // One attempt at a time: the first browser window is the one the user is in.
-        if matches!(*auth, AuthState::SigningIn | AuthState::SigningOut) {
-            continue;
+        match sso_press(&auth, attempt.abort.is_some()) {
+            SsoPress::Ignore => continue,
+            SsoPress::Replace => {
+                tracing::info!("single sign-on pressed again; cancelling the waiting attempt");
+                if let Some(old) = attempt.abort.take() {
+                    old.abort();
+                }
+            }
+            SsoPress::Start => {}
         }
         *auth = AuthState::SigningIn;
-        bridge.spawn(client.0.sign_in_sso(request.clone()), finish_sign_in);
+        attempt.id = attempt.id.wrapping_add(1);
+        let id = attempt.id;
+        let (abort, registration) = futures_util::future::AbortHandle::new_pair();
+        attempt.abort = Some(abort);
+        let sign_in = futures_util::future::Abortable::new(
+            client.0.sign_in_sso(request.clone()),
+            registration,
+        );
+        bridge.spawn(sign_in, move |result, world: &mut World| {
+            let mut attempt = world.resource_mut::<SsoAttempt>();
+            if attempt.id != id {
+                // Replaced by a later press, which owns the sign-in state now.
+                return;
+            }
+            attempt.abort = None;
+            if let Ok(result) = result {
+                finish_sign_in(result, world);
+            }
+        });
     }
 }
 
@@ -796,5 +853,28 @@ fn handle_delete_message(
                 world.resource_mut::<DeleteState>().error = Some(error);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod sso_press_tests {
+    use super::{AuthState, SsoPress, sso_press};
+
+    #[test]
+    fn a_press_when_signed_out_starts_single_sign_on() {
+        assert_eq!(sso_press(&AuthState::SignedOut, false), SsoPress::Start);
+    }
+
+    /// A first press on the wrong server, or a closed browser tab, left the button dead until the
+    /// five-minute wait ran out.
+    #[test]
+    fn a_press_while_single_sign_on_waits_on_the_browser_replaces_it() {
+        assert_eq!(sso_press(&AuthState::SigningIn, true), SsoPress::Replace);
+    }
+
+    #[test]
+    fn a_press_during_a_password_sign_in_or_a_sign_out_is_ignored() {
+        assert_eq!(sso_press(&AuthState::SigningIn, false), SsoPress::Ignore);
+        assert_eq!(sso_press(&AuthState::SigningOut, true), SsoPress::Ignore);
     }
 }

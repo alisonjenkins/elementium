@@ -73,3 +73,25 @@ fn the_file_names_the_account_but_holds_no_token_fields() {
         assert!(!text.contains(secret), "file mentions {secret}: {text}");
     }
 }
+
+#[test]
+fn no_homeserver_is_remembered_until_one_signs_in() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(file_in(&dir).last_homeserver(), None);
+}
+
+/// Signing out clears the session, but the sign-in form should still offer the server it was on.
+#[test]
+fn the_last_homeserver_outlives_clearing_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = file_in(&dir);
+    file.save(&meta()).unwrap();
+    file.remember_homeserver("https://redwood.example\n").unwrap();
+    file.clear().unwrap();
+
+    assert!(file_in(&dir).load().unwrap().is_none());
+    assert_eq!(
+        file_in(&dir).last_homeserver().as_deref(),
+        Some("https://redwood.example")
+    );
+}
