@@ -99,6 +99,10 @@ fn main() -> AppExit {
     if let Some(vault) = vault {
         app.insert_resource(VaultHandle(vault));
     }
+    // What the user chose on the settings screen, one file per setting.
+    app.insert_resource(elementium_app::settings::SettingsDir(
+        elementium_app::platform::default_settings_dir(),
+    ));
     // The panel sizes the user dragged and whether they hid the room list.
     app.insert_resource(elementium_app::ui::panel_sizes::PanelPrefsFile(
         elementium_app::platform::default_panel_prefs_path(),

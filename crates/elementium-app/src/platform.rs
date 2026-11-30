@@ -1108,6 +1108,13 @@ pub fn default_panel_prefs_path() -> Option<std::path::PathBuf> {
     default_session_meta_path().map(|path| path.with_file_name("panels.json"))
 }
 
+/// Where the settings screen's choices are kept: one `settings-<key>.json` each, beside the
+/// session metadata ([`crate::settings::store`]).
+#[must_use]
+pub fn default_settings_dir() -> Option<std::path::PathBuf> {
+    default_session_meta_path().and_then(|path| path.parent().map(std::path::Path::to_path_buf))
+}
+
 /// Where the emoji picker keeps the recently used emoji, beside the panel sizes.
 #[must_use]
 pub fn default_recent_emoji_path() -> Option<std::path::PathBuf> {

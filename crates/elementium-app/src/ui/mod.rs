@@ -37,6 +37,7 @@ pub mod reply;
 pub mod room_list;
 pub mod room_switcher;
 pub mod save_diagnostics;
+pub mod settings;
 pub mod share_window;
 pub mod share_zoom;
 pub mod sign_in;
@@ -83,6 +84,7 @@ use recovery::{RecoveryPlugin, RecoveryViewPlugin};
 use reply::ReplyPlugin;
 use room_list::{RoomListPlugin, RoomListViewPlugin};
 use room_switcher::{RoomSwitcherPlugin, RoomSwitcherViewPlugin};
+use settings::{SettingsScreenPlugin, SettingsViewPlugin};
 use sign_in::{SignInPlugin, SignInViewPlugin};
 use sign_out::{SignOutPlugin, SignOutViewPlugin};
 use stage_avatars::StageAvatarsViewPlugin;
@@ -144,6 +146,10 @@ impl Plugin for ChatLogicPlugin {
                     TypingPlugin,
                     ReadReceiptBridgePlugin,
                     MentionsPlugin,
+                    (
+                        SettingsScreenPlugin,
+                        crate::settings::sections::SettingsSectionsPlugin,
+                    ),
                 ),
             ),
         ));
@@ -177,6 +183,7 @@ impl Plugin for ChatViewPlugin {
                 EmojiPickerViewPlugin,
                 ImageViewerViewPlugin,
                 MentionsViewPlugin,
+                SettingsViewPlugin,
             ),
             CallBarViewPlugin,
             (
