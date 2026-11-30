@@ -99,6 +99,7 @@ impl Plugin for EncryptionBridgePlugin {
                 Update,
                 (
                     refresh_on_sign_in,
+                    follow_status,
                     handle_start_verification,
                     handle_verification_command,
                     poll_verification,
@@ -133,6 +134,21 @@ fn refresh_on_sign_in(
         *recovery = RecoveryFlow::default();
     }
     *was = now;
+}
+
+/// Take each status change the client reports. Sign-in reads the status once, often before
+/// the SDK has settled it (`Unknown`); a device found missing its keys a moment later must
+/// still be prompted.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn follow_status(auth: Res<AuthState>, client: Res<ClientHandle>, mut flow: ResMut<RecoveryFlow>) {
+    if !signed_in(&auth) {
+        return;
+    }
+    if let Some(status) = client.0.poll_encryption_status() {
+        tracing::info!(?status, "encryption.status");
+        flow.status = Some(status);
+    }
 }
 
 // Bevy systems take their parameters by value.
