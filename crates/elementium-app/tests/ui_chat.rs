@@ -550,6 +550,7 @@ fn a_sent_message_reaches_the_client_and_joins_the_timeline() {
         body: "on my way".to_owned(),
         thread_root: None,
         in_reply_to: None,
+        mentions: Vec::new(),
     });
 
     assert!(run_until(&mut app, |w| {
@@ -639,6 +640,7 @@ fn a_sent_reply_joins_the_timeline_quoting_the_message_it_answers() {
         body: "hey".to_owned(),
         thread_root: None,
         in_reply_to: Some("$1".to_owned()),
+        mentions: Vec::new(),
     });
 
     assert!(run_until(&mut app, |w| {
@@ -690,6 +692,7 @@ fn a_failed_send_is_shown_as_text_and_counts_as_not_sent() {
         body: "lost".to_owned(),
         thread_root: None,
         in_reply_to: None,
+        mentions: Vec::new(),
     });
 
     assert!(run_until(&mut app, |w| w
@@ -927,6 +930,7 @@ fn a_thread_reply_joins_the_thread_and_counts_on_the_root() {
         body: "works for me".to_owned(),
         thread_root: Some("$1".to_owned()),
         in_reply_to: None,
+        mentions: Vec::new(),
     });
 
     assert!(run_until(&mut app, |w| w

@@ -24,6 +24,7 @@ pub mod layout;
 pub mod links;
 pub mod logo;
 pub mod media;
+pub mod mentions;
 pub mod mic_badge;
 pub mod panel;
 pub mod quiet_panels;
@@ -75,6 +76,7 @@ use focus_ring::FocusRingViewPlugin;
 use image_viewer::{ImageViewerPlugin, ImageViewerViewPlugin};
 use invite::InvitePlugin;
 use media::MediaPlugin;
+use mentions::{MentionsPlugin, MentionsViewPlugin};
 use panel_pointer::PanelPointerPlugin;
 use passphrase::{PassphrasePlugin, PassphraseViewPlugin};
 use recovery::{RecoveryPlugin, RecoveryViewPlugin};
@@ -137,7 +139,12 @@ impl Plugin for ChatLogicPlugin {
                     ImageViewerPlugin,
                     links::LinksPlugin,
                 ),
-                (TypingBridgePlugin, TypingPlugin, ReadReceiptBridgePlugin),
+                (
+                    TypingBridgePlugin,
+                    TypingPlugin,
+                    ReadReceiptBridgePlugin,
+                    MentionsPlugin,
+                ),
             ),
         ));
     }
@@ -169,6 +176,7 @@ impl Plugin for ChatViewPlugin {
                 DeleteViewPlugin,
                 EmojiPickerViewPlugin,
                 ImageViewerViewPlugin,
+                MentionsViewPlugin,
             ),
             CallBarViewPlugin,
             (
