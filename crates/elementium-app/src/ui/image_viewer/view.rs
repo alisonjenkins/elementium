@@ -11,15 +11,15 @@ use bevy::ui::{ComputedNode, UiGlobalTransform, UiTargetCamera};
 use bevy::window::PrimaryWindow;
 
 use super::{
-    CloseImageViewer, ImageStep, ImageViewer, SaveViewedImage, StepImage, fit_within, neighbour,
-    place,
+    CloseImageViewer, ImageStep, ImageViewer, SaveViewedImage, StepImage, ViewerZoom, fit_within,
+    neighbour, place,
 };
-use crate::call::zoom::{ShareZoom, ZOOM_STEP};
+use crate::call::zoom::{PAN_STEP, ZOOM_STEP};
 use crate::ui::fit::{RefreshMaterial, resize_image};
 use crate::ui::layout::{OVERLAY_Z, over_window};
 use crate::ui::media::{MediaCache, MediaState};
 use crate::ui::panel::{Panel, PanelLook, PanelQuad, PanelSpec, PanelSurface, spawn_panel_with};
-use crate::ui::share_zoom::{notches, percent_label, wheel};
+use crate::ui::share_zoom::notches;
 use crate::ui::style::{LINE_2, TEXT, TEXT_2, TEXT_3, text_font};
 use crate::ui::timeline::TimelineView;
 
@@ -54,10 +54,27 @@ const PICTURE_RADIUS: f32 = 10.0;
 const NAME_CHARS: usize = 48;
 
 /// The line under the picture.
-pub const HINT: &str = "\u{2190} \u{2192} browse   \u{00b7}   Ctrl+scroll or +/\u{2212} zoom, drag to pan   \u{00b7}   Esc closes";
+pub const HINT: &str = "\u{2190} \u{2192} browse   \u{00b7}   Ctrl+scroll or +/\u{2212} zoom, scroll or drag to pan   \u{00b7}   Esc closes";
 
 #[derive(Component)]
 struct ViewerQuad;
+
+/// Where the picture was last laid out: its fitted size and the room around it, in pixels.
+/// The pointer's zoom and pan need both.
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+struct PictureLayout {
+    drawn: Vec2,
+    area: Vec2,
+}
+
+impl Default for PictureLayout {
+    fn default() -> Self {
+        Self {
+            drawn: Vec2::ONE,
+            area: Vec2::ONE,
+        }
+    }
+}
 
 #[derive(Component)]
 struct ViewerPicture;
@@ -83,7 +100,8 @@ pub struct ImageViewerViewPlugin;
 
 impl Plugin for ImageViewerViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_view)
+        app.init_resource::<PictureLayout>()
+            .add_systems(Startup, spawn_view)
             .add_systems(
                 Update,
                 (show_when_open, show_picture, show_labels, show_arrows)
@@ -209,6 +227,7 @@ fn spawn_stage(root: &mut ChildSpawnerCommands) {
 fn click_picture(
     mut click: On<PointerClick>,
     nodes: Query<(&ComputedNode, &UiGlobalTransform)>,
+    layout: Res<PictureLayout>,
     mut viewer: ResMut<ImageViewer>,
 ) {
     click.propagate(false);
@@ -219,10 +238,10 @@ fn click_picture(
         return;
     };
     let wanted = if zoom.is_zoomed() {
-        ShareZoom::FIT
+        ViewerZoom::FIT
     } else {
         let at = point_in(&nodes, click.entity, click.pointer.position);
-        zoom.zoomed(2.0, at)
+        zoom.zoomed(2.0, at, layout.drawn, layout.area)
     };
     viewer.set_zoom(wanted);
 }
@@ -245,27 +264,46 @@ fn point_in(
     ((position - min) / size).clamp(Vec2::ZERO, Vec2::ONE)
 }
 
-/// The wheel over the picture zooms (with Ctrl) or pans, as over a watched share.
+/// The wheel over the picture zooms (with Ctrl) about the pointer, or pans what is cut off, as
+/// over a watched share.
 // Bevy observers take their parameters by value.
-#[allow(clippy::needless_pass_by_value)]
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
 fn scroll_picture(
     mut scroll: On<PointerScroll>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
     nodes: Query<(&ComputedNode, &UiGlobalTransform)>,
+    layout: Res<PictureLayout>,
     mut viewer: ResMut<ImageViewer>,
 ) {
     scroll.propagate(false);
     let Some(zoom) = viewer.viewed().map(|shown| shown.zoom) else {
         return;
     };
-    let held = keys.map_or((false, false), |keys| {
+    let (ctrl, shift) = keys.map_or((false, false), |keys| {
         (
             keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]),
             keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]),
         )
     });
-    let at = point_in(&nodes, scroll.entity, scroll.pointer.position);
-    viewer.set_zoom(wheel(&zoom, notches(scroll.unit, scroll.y), at, held));
+    let turned = notches(scroll.unit, scroll.y);
+    let wanted = if ctrl {
+        let at = point_in(&nodes, scroll.entity, scroll.pointer.position);
+        zoom.zoomed(ZOOM_STEP.powf(turned), at, layout.drawn, layout.area)
+    } else {
+        // A wheel turned away from the user (positive) moves the view up, as a page scrolls.
+        let by = -turned * PAN_STEP;
+        let pan = if shift {
+            Vec2::new(by, 0.0)
+        } else {
+            Vec2::new(0.0, by)
+        };
+        zoom.panned(pan, layout.drawn, layout.area)
+    };
+    viewer.set_zoom(wanted);
 }
 
 /// Dragging a zoomed picture moves it with the pointer.
@@ -278,19 +316,20 @@ fn scroll_picture(
 fn drag_picture(
     mut drag: On<PointerDrag>,
     nodes: Query<&ComputedNode>,
+    layout: Res<PictureLayout>,
     mut viewer: ResMut<ImageViewer>,
 ) {
     drag.propagate(false);
     let Some(zoom) = viewer.viewed().map(|shown| shown.zoom) else {
         return;
     };
-    if !zoom.is_zoomed() {
+    if !zoom.can_pan(layout.drawn, layout.area) {
         return;
     }
     let size = nodes
         .get(drag.entity)
         .map_or(Vec2::ONE, |node| node.size().max(Vec2::ONE));
-    viewer.set_zoom(zoom.panned(-drag.delta / size));
+    viewer.set_zoom(zoom.panned(-drag.delta / size, layout.drawn, layout.area));
 }
 
 fn bar_button(label: &str, width: f32) -> impl Bundle {
@@ -334,9 +373,7 @@ fn zoom_by(factor: Option<f32>) -> impl FnMut(On<PointerClick>, ResMut<ImageView
         let Some(zoom) = viewer.viewed().map(|shown| shown.zoom) else {
             return;
         };
-        let wanted = factor.map_or(ShareZoom::FIT, |factor| {
-            zoom.zoomed(factor, Vec2::splat(0.5))
-        });
+        let wanted = factor.map_or(ViewerZoom::FIT, |factor| zoom.scaled(factor));
         viewer.set_zoom(wanted);
     }
 }
@@ -387,7 +424,7 @@ fn spawn_bar(root: &mut ChildSpawnerCommands) {
             bar.spawn(bar_button("\u{2212}", 30.0))
                 .observe(zoom_by(Some(ZOOM_STEP.recip())));
             bar.spawn((
-                Text::new(percent_label(&ShareZoom::FIT)),
+                Text::new(ViewerZoom::FIT.percent_label()),
                 text_font(12.0, FontWeight::MEDIUM),
                 TextColor(TEXT_2),
                 TextLayout::no_wrap(),
@@ -549,6 +586,7 @@ fn show_picture(
     cache: Res<MediaCache>,
     images: Option<Res<Assets<Image>>>,
     quads: Query<&PanelSurface, With<ViewerQuad>>,
+    mut layout: ResMut<PictureLayout>,
     mut pictures: Query<(&mut ImageNode, &mut Node), With<ViewerPicture>>,
 ) {
     let Some(shown) = viewer.viewed() else {
@@ -581,12 +619,17 @@ fn show_picture(
         .iter()
         .next()
         .map_or(DESIGN_WINDOW, |surface| surface.spec.pixels.as_vec2());
-    let drawn = fit_within(natural, picture_area(window));
-    let view = shown.zoom.view();
-    let rect = shown.zoom.is_zoomed().then(|| Rect {
-        min: view.min * texture,
-        max: view.max * texture,
+    let area = picture_area(window);
+    let drawn = fit_within(natural, area);
+    layout.set_if_neq(PictureLayout { drawn, area });
+    // The box grows with the zoom until it fills the room, then shows part of the picture.
+    let frame = shown.zoom.frame(drawn, area);
+    let whole = Rect::new(0.0, 0.0, 1.0, 1.0);
+    let rect = (frame.view != whole).then(|| Rect {
+        min: frame.view.min * texture,
+        max: frame.view.max * texture,
     });
+    let drawn = frame.size;
     for (mut image, mut node) in &mut pictures {
         if image.image != *handle {
             image.image = handle.clone();
@@ -654,7 +697,7 @@ fn show_labels(
         .filter(|(_, of)| *of > 1)
         .map(|(at, of)| format!("{at} of {of}"))
         .unwrap_or_default();
-    let zoom = percent_label(&shown.zoom);
+    let zoom = shown.zoom.percent_label();
     let hint = match shown.full {
         MediaState::Loading => format!("Loading full size\u{2026}   \u{00b7}   {HINT}"),
         MediaState::Failed => format!("Showing a smaller copy   \u{00b7}   {HINT}"),

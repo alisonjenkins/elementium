@@ -11,13 +11,14 @@
 //! stepping to another picture, drops the texture and abandons any fetch or decode in flight.
 
 mod view;
+pub mod zoom;
 
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 use elementium_client::{Media, MediaSize};
 
-use crate::call::zoom::{ShareZoom, ZOOM_STEP};
+use crate::call::zoom::ZOOM_STEP;
 use crate::client_bridge::{AuthState, BridgeSet, ClientHandle, RoomOpenState};
 use crate::runtime::AsyncBridge;
 use crate::ui::files::SaveFileRequested;
@@ -26,6 +27,7 @@ use crate::ui::media::{DecodeError, MediaState, decode_bounded};
 use crate::ui::timeline::{Attachment, TimelineView};
 
 pub use view::ImageViewerViewPlugin;
+pub use zoom::ViewerZoom;
 
 /// The longest side a picture in the viewer keeps: enough to zoom into a phone photo, and
 /// inside every GPU's texture limit.
@@ -135,7 +137,7 @@ pub struct Viewed {
     pub room_id: String,
     pub picture: Picture,
     /// How far in, and where.
-    pub zoom: ShareZoom,
+    pub zoom: ViewerZoom,
     /// The uploaded file, decoded. Until it is ready the viewer shows the timeline's thumbnail.
     pub full: MediaState,
 }
@@ -163,7 +165,7 @@ impl ImageViewer {
     }
 
     /// Show the picture at `zoom`. Does nothing while closed.
-    pub fn set_zoom(&mut self, zoom: ShareZoom) {
+    pub fn set_zoom(&mut self, zoom: ViewerZoom) {
         if let Some(shown) = self.viewed.as_mut()
             && shown.zoom != zoom
         {
@@ -347,7 +349,7 @@ fn open_viewer(
     viewer.viewed = Some(Viewed {
         room_id: room.room_id.clone(),
         picture,
-        zoom: ShareZoom::FIT,
+        zoom: ViewerZoom::FIT,
         full: MediaState::Loading,
     });
     load(&mut viewer, &client, &bridge);
@@ -388,13 +390,12 @@ fn viewer_keys(
     if ctrl(&keys) && keys.just_pressed(KeyCode::KeyS) {
         saves.write(SaveViewedImage);
     }
-    let middle = Vec2::splat(0.5);
     if keys.any_just_pressed([KeyCode::Digit0, KeyCode::Numpad0]) {
-        viewer.set_zoom(ShareZoom::FIT);
+        viewer.set_zoom(ViewerZoom::FIT);
     } else if keys.any_just_pressed([KeyCode::Equal, KeyCode::NumpadAdd]) {
-        viewer.set_zoom(zoom.zoomed(ZOOM_STEP, middle));
+        viewer.set_zoom(zoom.scaled(ZOOM_STEP));
     } else if keys.any_just_pressed([KeyCode::Minus, KeyCode::NumpadSubtract]) {
-        viewer.set_zoom(zoom.zoomed(ZOOM_STEP.recip(), middle));
+        viewer.set_zoom(zoom.scaled(ZOOM_STEP.recip()));
     }
 }
 
@@ -416,7 +417,7 @@ fn step_viewer(
             continue;
         };
         shown.picture = next;
-        shown.zoom = ShareZoom::FIT;
+        shown.zoom = ViewerZoom::FIT;
         load(&mut viewer, &client, &bridge);
     }
 }
