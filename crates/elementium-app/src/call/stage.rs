@@ -11,6 +11,7 @@
 use bevy::prelude::*;
 use elementium_platform::call_media::{ParticipantId, TrackId, TrackKind};
 
+use super::focused::{Focused, focused};
 use super::members::{CallMembers, Speaking};
 use super::picture::{PictureLayout, TileMaterial, TilePicture, WHOLE_PICTURE, view_of};
 use super::pop_out::{PoppedShares, stage_screens};
@@ -20,13 +21,13 @@ use crate::ui::fit::PlacedChat;
 use crate::ui::layout;
 
 /// Space left between two tiles, in world units.
-const GAP: f32 = 0.02;
+pub(super) const GAP: f32 = 0.02;
 /// How far in front of a watched screen the faces floating over it sit, in world units:
 /// enough to win the depth test, and behind the avatar cards and the chrome.
 pub const FLOATING_FACE: f32 = 0.0002;
 
 /// The shape the grid is chosen for: a camera's usual 16:9.
-const TILE_SHAPE: f32 = 16.0 / 9.0;
+pub(super) const TILE_SHAPE: f32 = 16.0 / 9.0;
 /// How much larger another grid must show the tiles to beat the squarest one.
 const CLEARLY_LARGER: f32 = 1.15;
 
@@ -224,43 +225,28 @@ pub fn shown_focus(
     StageFocus(speaker.or(first).cloned()).into()
 }
 
-/// The share of the stage's height the filmstrip takes under a focused tile.
-const FILMSTRIP_SHARE: f32 = 0.2;
-
-/// Each tile's cell in `area`: the grid of [`cells`], or while a tile is focused that tile over
-/// most of the area with the others in a centred filmstrip under it, in their order.
+/// Each tile's cell in `area`: the grid of [`cells`], or while a tile is focused that tile as
+/// large as the area lets it be with the others in a filmstrip beside or under it, in their
+/// order. See [`focused`].
 #[must_use]
 #[allow(
     clippy::arithmetic_side_effects,
-    reason = "f32 geometry has no overflow to guard"
+    reason = "a filmstrip holds one tile fewer than the stage"
 )]
 fn tile_cells(slots: &[StageSlot], focus: &StageFocus, area: Vec2) -> Vec<Rect> {
     let count = slots.len();
-    let focused = focus
+    let focused_at = focus
         .0
         .as_ref()
         .and_then(|focused| slots.iter().position(|slot| slot == focused));
-    let Some(focused) = focused.filter(|_| count > 1) else {
+    let Some(focused_at) = focused_at.filter(|_| count > 1) else {
         return cells(count, area);
     };
-    let strip_height = area.y * FILMSTRIP_SHARE;
-    let main = Rect::new(
-        -area.x / 2.0,
-        strip_height - area.y / 2.0,
-        area.x / 2.0,
-        area.y / 2.0,
-    );
-    let others = f32::from(u16::try_from(count - 1).unwrap_or(u16::MAX));
-    let width = (area.x / others).min(strip_height.mul_add(TILE_SHAPE, GAP));
-    let strip_y = strip_height.mul_add(0.5, -area.y / 2.0);
-    let mut strip = (0..count - 1).map(|index| {
-        let index = f32::from(u16::try_from(index).unwrap_or(u16::MAX));
-        let x = (index + 0.5).mul_add(width, -width * others / 2.0);
-        Rect::from_center_size(Vec2::new(x, strip_y), Vec2::new(width, strip_height))
-    });
+    let Focused { main, strip, .. } = focused(count - 1, area);
+    let mut strip = strip.into_iter();
     (0..count)
         .map(|index| {
-            if index == focused {
+            if index == focused_at {
                 main
             } else {
                 strip.next().unwrap_or(main)
@@ -357,8 +343,9 @@ fn chip_rows(count: usize, width: f32, height: f32, max_height: f32) -> (Vec<Rec
 /// Each slot's cell on the stage and how it is drawn, in the slots' order.
 ///
 /// A small call is all tiles: the grid of [`cells`], or while a tile is focused that tile over
-/// most of the stage with the others in a filmstrip under it. Once [`chips_shown`], the people
-/// with no camera become chips in rows at the foot of the stage and the videos share the rest.
+/// most of the stage with the others in a filmstrip beside or under it. Once [`chips_shown`],
+/// the people with no camera become chips in rows at the foot of the stage and the videos
+/// share the rest.
 #[must_use]
 #[allow(
     clippy::arithmetic_side_effects,
@@ -929,21 +916,38 @@ mod tests {
     #[test]
     fn a_focused_tile_takes_the_stage_over_a_filmstrip_of_the_others() {
         let slots = StageSlots(vec![cam("a"), cam("b"), cam("c")]);
-        let shown = stage_cells(&slots, &StageFocus(Some(cam("b"))), AREA);
+        // A tall stage: the filmstrip goes under the focus.
+        let tall = Vec2::new(1.0, 1.2);
+        let shown = stage_cells(&slots, &StageFocus(Some(cam("b"))), tall);
         assert_eq!(shown.len(), 3);
         let (main, strip) = (shown[1], [shown[0], shown[2]]);
-        assert!(main.height() > 0.7 * AREA.y, "{main:?}");
+        assert!((main.width() - tall.x).abs() < 1e-5, "{main:?}");
         for small in strip {
             assert!(
                 small.max.y <= main.min.y + 1e-5,
                 "below the focus: {small:?}"
             );
-            assert!(small.height() < 0.3 * AREA.y);
-            assert!(small.min.y >= -AREA.y / 2.0 - 1e-5);
+            assert!(small.width() < 0.7 * main.width());
+            assert!(small.min.y >= -tall.y / 2.0 - 1e-5);
         }
         // The strip is centred and keeps its order.
         assert!(shown[0].center().x < shown[2].center().x);
         assert!((shown[0].center().x + shown[2].center().x).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_wide_stage_puts_the_filmstrip_beside_the_focused_tile() {
+        let slots = StageSlots(vec![cam("a"), cam("b"), cam("c")]);
+        let shown = stage_cells(&slots, &StageFocus(Some(cam("b"))), AREA);
+        let (main, strip) = (shown[1], [shown[0], shown[2]]);
+        assert!((main.height() - AREA.y).abs() < 1e-5, "{main:?}");
+        for small in strip {
+            assert!(
+                small.min.x >= main.max.x - 1e-5,
+                "right of the focus: {small:?}"
+            );
+        }
+        assert!(shown[0].center().y > shown[2].center().y);
     }
 
     #[test]

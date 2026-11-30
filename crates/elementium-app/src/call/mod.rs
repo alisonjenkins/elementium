@@ -4,6 +4,7 @@ pub mod controls;
 #[cfg(target_os = "linux")]
 pub mod devices;
 pub mod diagnostics;
+pub mod focused;
 pub mod keys;
 #[cfg(target_os = "linux")]
 pub mod media_pipeline;
