@@ -267,7 +267,7 @@ mod synthetic {
                             // Counted before the picture leaves, so the beep is never early.
                             flashes.0.fetch_add(1, Ordering::Release);
                         }
-                        (*sink)(frame(count.wrapping_mul(STEP), flash, micros));
+                        (*sink)(frame(count.wrapping_mul(STEP), flash, micros).into());
                     },
                 ))
             })

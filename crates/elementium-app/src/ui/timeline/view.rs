@@ -48,7 +48,7 @@ use crate::ui::reply::{CancelReply, ReplyDraft, ReplyRequested};
 use crate::ui::room_list::RoomSelection;
 use crate::ui::save_diagnostics::{SaveDiagnosticsStatus, diagnostics_text};
 use crate::ui::style::{
-    EDGE_COLOR, LINE, MUTED_TEXT, PRIMARY_BUTTON, SECONDARY_BUTTON, TEXT, TEXT_3, avatar_color,
+    EDGE_COLOR, LINE, LINE_2, MUTED_TEXT, PRIMARY_BUTTON, SECONDARY_BUTTON, TEXT, TEXT_3, avatar_color,
     card, initial, radius, rounded, size, text_font,
 };
 use crate::ui::typing::typing_line;
@@ -758,6 +758,7 @@ fn spawn_message(
             flex_direction: FlexDirection::Column,
             flex_shrink: 0.0,
             padding: UiRect::left(px(SENDER_AVATAR + AVATAR_GAP)),
+            border_radius: BorderRadius::all(px(radius::ROW)),
             ..default()
         });
         line.with_children(|line| {
@@ -779,6 +780,7 @@ fn spawn_message(
         column_gap: px(AVATAR_GAP),
         flex_shrink: 0.0,
         margin: UiRect::top(px(10)),
+        border_radius: BorderRadius::all(px(radius::ROW)),
         ..default()
     });
     message.with_children(|message| {
@@ -972,21 +974,11 @@ fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool)
     let mut bar = Entity::PLACEHOLDER;
     message.with_children(|message| {
         bar = message
-            .spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    top: px(0),
-                    right: px(0),
-                    column_gap: px(4),
-                    ..default()
-                },
-                Visibility::Hidden,
-                MessageActions,
-            ))
+            .spawn(bar_frame())
             .with_children(|bar| {
                 for key in QUICK_REACTIONS {
                     let event_id = event_id.clone();
-                    action_pill(bar, key).observe(
+                    emoji_button(bar, key).observe(
                         move |_: On<PointerClick>,
                               room: Res<RoomOpenState>,
                               mut toggles: MessageWriter<ToggleReactionRequested>| {
@@ -995,7 +987,7 @@ fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool)
                     );
                 }
                 let pick_for = event_id.clone();
-                action_pill(bar, "+").observe(
+                emoji_button(bar, "+").observe(
                     move |_: On<PointerClick>,
                           mut pickers: MessageWriter<OpenEmojiPickerRequested>| {
                         pickers.write(OpenEmojiPickerRequested {
@@ -1003,6 +995,7 @@ fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool)
                         });
                     },
                 );
+                bar.spawn(bar_divider());
                 let reply_to = event_id.clone();
                 action_pill(bar, "Reply").observe(
                     move |_: On<PointerClick>, mut replies: MessageWriter<ReplyRequested>| {
@@ -1036,7 +1029,7 @@ fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool)
                     );
                 }
                 if deletable {
-                    action_pill(bar, "Delete").observe(
+                    danger_pill(bar, "Delete").observe(
                         move |_: On<PointerClick>, mut deletes: MessageWriter<DeleteRequested>| {
                             deletes.write(DeleteRequested {
                                 event_id: event_id.clone(),
@@ -1047,19 +1040,57 @@ fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool)
             })
             .id();
     });
+    reveal_on_hover(message, bar);
+}
+
+/// The hover bar's floating pill, hidden until the pointer is over its message.
+fn bar_frame() -> impl Bundle {
+    (
+        Node {
+            position_type: PositionType::Absolute,
+            top: px(-BAR_LIFT),
+            right: px(BAR_INSET),
+            align_items: AlignItems::Center,
+            column_gap: px(2),
+            padding: UiRect::all(px(3)),
+            border: px(1).all(),
+            border_radius: BorderRadius::all(px(BAR_RADIUS)),
+            ..default()
+        },
+        BackgroundColor(BAR_FILL),
+        BorderColor::all(LINE_2),
+        BoxShadow::new(Color::BLACK.with_alpha(0.45), px(0), px(4), px(0), px(12)),
+        GlobalZIndex(1),
+        Visibility::Hidden,
+        MessageActions,
+    )
+}
+
+/// Shows `bar` and tints the message while the pointer is over it.
+fn reveal_on_hover(message: &mut EntityCommands, bar: Entity) {
     message
         .observe(
-            move |_: On<PointerEnter>, mut shown: Query<&mut Visibility, With<MessageActions>>| {
+            move |enter: On<PointerEnter>,
+                  mut shown: Query<&mut Visibility, With<MessageActions>>,
+                  mut commands: Commands| {
                 if let Ok(mut visibility) = shown.get_mut(bar) {
                     *visibility = Visibility::Inherited;
                 }
+                commands
+                    .entity(enter.event_target())
+                    .insert(BackgroundColor(MESSAGE_HOVER));
             },
         )
         .observe(
-            move |_: On<PointerLeave>, mut shown: Query<&mut Visibility, With<MessageActions>>| {
+            move |leave: On<PointerLeave>,
+                  mut shown: Query<&mut Visibility, With<MessageActions>>,
+                  mut commands: Commands| {
                 if let Ok(mut visibility) = shown.get_mut(bar) {
                     *visibility = Visibility::Hidden;
                 }
+                commands
+                    .entity(leave.event_target())
+                    .insert(BackgroundColor(Color::NONE));
             },
         );
 }
@@ -1073,24 +1104,106 @@ fn saveable(attachment: &Attachment) -> (Media, String) {
     }
 }
 
-/// One pill of a message's hover bar.
+/// How far the hover bar rises above its message's top edge, so it sits over the gap and the
+/// line above rather than over the message's own words.
+const BAR_LIFT: f32 = 18.0;
+/// How far the hover bar sits in from the message's right edge.
+const BAR_INSET: f32 = 8.0;
+const BAR_RADIUS: f32 = 10.0;
+/// The hover bar's fill: near solid, so the text under it never shows through.
+const BAR_FILL: Color = Color::srgba(0.075, 0.09, 0.14, 0.97);
+/// The tint on a message while the pointer is over it.
+const MESSAGE_HOVER: Color = Color::srgba(1.0, 1.0, 1.0, 0.012);
+/// The side of a square button in the hover bar.
+const BAR_BUTTON: f32 = 28.0;
+/// The words on the hover bar's Delete.
+const DANGER_TEXT: Color = Color::srgb(1.0, 0.478, 0.478);
+
+/// A hover bar button: clear until the pointer is over it.
+fn bar_button<'a>(
+    bar: &'a mut ChildSpawnerCommands,
+    node: Node,
+    label: &str,
+    text: (TextFont, TextColor),
+) -> EntityCommands<'a> {
+    let mut button = bar.spawn((
+        Node {
+            height: px(BAR_BUTTON),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            border_radius: BorderRadius::all(px(BAR_RADIUS - 3.0)),
+            ..node
+        },
+        BackgroundColor(Color::NONE),
+        children![(Text::new(label), text.0, text.1, Pickable::IGNORE)],
+    ));
+    button
+        .observe(|enter: On<PointerEnter>, mut fills: Query<&mut BackgroundColor>| {
+            if let Ok(mut fill) = fills.get_mut(enter.event_target()) {
+                fill.0 = HOVER_STRONG;
+            }
+        })
+        .observe(|leave: On<PointerLeave>, mut fills: Query<&mut BackgroundColor>| {
+            if let Ok(mut fill) = fills.get_mut(leave.event_target()) {
+                fill.0 = Color::NONE;
+            }
+        });
+    button
+}
+
+/// The fill under a hover bar button the pointer is over.
+const HOVER_STRONG: Color = Color::srgba(1.0, 1.0, 1.0, 0.1);
+
+/// A square hover bar button for a reaction or the emoji picker.
+fn emoji_button<'a>(bar: &'a mut ChildSpawnerCommands, key: &str) -> EntityCommands<'a> {
+    bar_button(
+        bar,
+        Node {
+            width: px(BAR_BUTTON),
+            ..default()
+        },
+        key,
+        (font(size::BODY), TextColor(TEXT)),
+    )
+}
+
+/// A worded hover bar button, such as "Reply".
 fn action_pill<'a>(bar: &'a mut ChildSpawnerCommands, label: &str) -> EntityCommands<'a> {
-    bar.spawn((
-        rounded(
-            Node {
-                padding: UiRect::axes(px(12), px(4)),
-                ..default()
-            },
-            999.0,
-        ),
-        BackgroundColor(SECONDARY_BUTTON),
-        children![(
-            Text::new(label),
-            font(NOTE_FONT),
-            TextColor(EDGE_COLOR.with_alpha(1.0)),
-            Pickable::IGNORE,
-        )],
-    ))
+    bar_button(
+        bar,
+        Node {
+            padding: UiRect::horizontal(px(9)),
+            ..default()
+        },
+        label,
+        (text_font(size::SMALL, FontWeight::MEDIUM), TextColor(TEXT)),
+    )
+}
+
+/// The hover bar's Delete, in a warning colour.
+fn danger_pill<'a>(bar: &'a mut ChildSpawnerCommands, label: &str) -> EntityCommands<'a> {
+    bar_button(
+        bar,
+        Node {
+            padding: UiRect::horizontal(px(9)),
+            ..default()
+        },
+        label,
+        (text_font(size::SMALL, FontWeight::MEDIUM), TextColor(DANGER_TEXT)),
+    )
+}
+
+/// The thin line between the hover bar's reactions and its worded buttons.
+fn bar_divider() -> (Node, BackgroundColor) {
+    (
+        Node {
+            width: px(1),
+            height: px(16),
+            margin: UiRect::horizontal(px(3)),
+            ..default()
+        },
+        BackgroundColor(LINE_2),
+    )
 }
 
 /// Asks to add or take back this account's `key` on a message of the open room.

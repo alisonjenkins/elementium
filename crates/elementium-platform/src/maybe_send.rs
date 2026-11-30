@@ -50,3 +50,9 @@ pub type BoxFnOnce<R> = Box<dyn FnOnce() -> R>;
 pub type Sink<T> = std::sync::Arc<dyn Fn(T) + Send + Sync>;
 #[cfg(target_arch = "wasm32")]
 pub type Sink<T> = std::rc::Rc<dyn Fn(T)>;
+
+/// A value kept alive only for its `Drop`, such as a subscription guard. `Send + Sync` natively.
+#[cfg(not(target_arch = "wasm32"))]
+pub type BoxAny = Box<dyn std::any::Any + Send + Sync>;
+#[cfg(target_arch = "wasm32")]
+pub type BoxAny = Box<dyn std::any::Any>;

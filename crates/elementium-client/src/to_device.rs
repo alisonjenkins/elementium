@@ -171,6 +171,13 @@ impl CallKeyInbox {
     /// Starts keeping call key events. Start it before the client's first sync; events that
     /// arrive before it exists are not seen. Dropping every clone and feed stops it.
     #[must_use]
+    #[cfg_attr(
+        target_arch = "wasm32",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "the SDK's handler guard is !Send in the browser, which has one thread"
+        )
+    )]
     pub fn start(client: &Client) -> Self {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let into = Arc::clone(&shared);

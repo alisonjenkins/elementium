@@ -7,6 +7,8 @@
 use std::fmt;
 use std::future::Future;
 
+use elementium_platform::{MaybeSend, MaybeSync};
+
 /// One encrypted to-device message for one recipient device.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ToDeviceMessage {
@@ -59,11 +61,11 @@ pub struct ToDeviceError {
 }
 
 /// Encrypts and sends one to-device message.
-pub trait ToDevicePort: Sync {
+pub trait ToDevicePort: MaybeSync {
     /// # Errors
     /// [`ToDeviceError`] when the message was not sent.
     fn send(
         &self,
         message: ToDeviceMessage,
-    ) -> impl Future<Output = Result<(), ToDeviceError>> + Send;
+    ) -> impl Future<Output = Result<(), ToDeviceError>> + MaybeSend;
 }
