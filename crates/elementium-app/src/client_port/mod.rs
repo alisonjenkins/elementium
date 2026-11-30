@@ -250,7 +250,8 @@ pub trait ClientPort: MaybeSend + MaybeSync {
         None
     }
 
-    /// Start a stopped or failed sync again. Does nothing when nobody is signed in.
+    /// Start sync again from scratch: a stopped or failed one, or a running one whose requests
+    /// may sit on a connection the network took away. Does nothing when nobody is signed in.
     fn restart_sync(&self) -> BoxFuture<'static, ()> {
         Box::pin(async {})
     }

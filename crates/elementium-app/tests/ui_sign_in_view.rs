@@ -13,11 +13,20 @@ use bevy::text::TextPlugin;
 use bevy::ui::UiPlugin;
 use elementium_app::client_bridge::{AuthState, SignInError};
 use elementium_app::client_port::AccountInfo;
-use elementium_app::ui::sign_in::{SignInField, SignInFormError, SignInViewPlugin};
+use bevy::text::EditableText;
+use elementium_app::session_meta::SessionMetaFile;
+use elementium_app::ui::sign_in::{
+    DEFAULT_SERVER, RememberedServer, SignInField, SignInFormError, SignInViewPlugin,
+};
 use elementium_client::CorrelationId;
 
 fn app() -> App {
+    app_remembering(RememberedServer::default())
+}
+
+fn app_remembering(remembered: RememberedServer) -> App {
     let mut app = App::new();
+    app.insert_resource(remembered);
     app.add_plugins((
         MinimalPlugins,
         AssetPlugin::default(),
@@ -92,4 +101,35 @@ fn the_form_comes_back_after_signing_out() {
         "only one form, however often: {:?}",
         fields(&mut app)
     );
+}
+
+fn server_field(app: &mut App) -> Option<String> {
+    let world = app.world_mut();
+    world
+        .query::<(&SignInField, &EditableText)>()
+        .iter(world)
+        .find(|(field, _)| **field == SignInField::Homeserver)
+        .map(|(_, text)| text.value().to_string())
+}
+
+#[test]
+fn with_nothing_remembered_the_form_offers_the_default_server() {
+    let mut app = app();
+    assert_eq!(server_field(&mut app).as_deref(), Some(DEFAULT_SERVER));
+}
+
+/// After the homeserver ended the session, the form offered matrix.org, and SSO went there
+/// instead of the user's own server.
+#[test]
+fn the_form_offers_the_last_server_signed_in_to_even_after_signing_out() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = SessionMetaFile::new(dir.path().join("session.json"));
+    file.remember_homeserver("https://redwood.example").expect("remember");
+    let mut app = app_remembering(RememberedServer(Some(file)));
+    assert_eq!(server_field(&mut app).as_deref(), Some("https://redwood.example"));
+
+    set_auth(&mut app, signed_in());
+    set_auth(&mut app, AuthState::SigningOut);
+    set_auth(&mut app, AuthState::SignedOut);
+    assert_eq!(server_field(&mut app).as_deref(), Some("https://redwood.example"));
 }

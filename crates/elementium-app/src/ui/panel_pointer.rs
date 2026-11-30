@@ -16,6 +16,7 @@ use bevy::prelude::*;
 use bevy::window::{PrimaryWindow, WindowEvent};
 
 use super::panel::{PanelSurface, panel_hit};
+use crate::ui::share_window::SceneCamera;
 
 /// The one pointer that stands for the mouse while it is over a panel.
 pub const PANEL_POINTER: PointerId =
@@ -61,7 +62,7 @@ impl Plugin for PanelPointerPlugin {
 #[allow(clippy::needless_pass_by_value)]
 fn update_cursor_ray(
     window: Query<&Window, With<PrimaryWindow>>,
-    camera: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+    camera: Query<(&Camera, &GlobalTransform), SceneCamera>,
     mut ray: ResMut<CursorRay>,
 ) {
     ray.0 = (|| {

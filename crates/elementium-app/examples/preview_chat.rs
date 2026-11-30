@@ -21,7 +21,10 @@
 //! a big call's layout; adding `PREVIEW_CALL_CAMERAS=10` turns ten of their cameras on. With
 //! `PREVIEW_CALL=1 PREVIEW_WATCH=1` alex's share is on the stage, for the watch party; adding
 //! `PREVIEW_CARDS=1` has people chat from 40 seconds in, so the folded chat shows cards. With `PREVIEW_MANY_ROOMS=1` the space holds more rooms than its list can show.
-//! `PREVIEW_WINDOW=1920x1080` sizes the window, for screenshots.
+//! With `PREVIEW_NOTICES=1` the room ends with room notices and a call notice.
+//! `PREVIEW_WINDOW=1920x1080` sizes the window, for screenshots; `PREVIEW_SCREENSHOT=out.png`
+//! saves one once the room has shown, then quits. With `PREVIEW_CALL=1`,
+//! `PREVIEW_LIVE_VIDEO=30` keeps the camera tile playing at 30 frames a second.
 
 use std::sync::Arc;
 
@@ -268,7 +271,69 @@ fn conversation() -> Vec<TimelineItem> {
         .chain(messages)
         .chain(replies)
         .chain(media_messages())
+        .chain(notices())
         .collect()
+}
+
+/// What `PREVIEW_NOTICES` adds: a folded run of room changes, a short run shown line by line,
+/// and a call notice sent twice (as Element Call sends it), shown once with Join.
+fn notices() -> Vec<TimelineItem> {
+    use elementium_client::{CallIntent, MemberChange, RoomChange};
+    if std::env::var_os("PREVIEW_NOTICES").is_none() {
+        return Vec::new();
+    }
+    let with = |index: u64, from: &str, content: ItemContent| {
+        let mut item = message(index, from, "");
+        if let ItemBody::Event(event) = &mut item.body {
+            event.content = content;
+        }
+        item
+    };
+    let member = |index, from: &str, change| {
+        with(
+            index,
+            from,
+            ItemContent::Member {
+                user_id: format!("@{}:example.org", from.to_lowercase()),
+                name: Some(from.to_owned()),
+                change,
+            },
+        )
+    };
+    let room = |index, from: &str, change| with(index, from, ItemContent::Room { change });
+    vec![
+        room(
+            30,
+            "Grace",
+            RoomChange::Topic(Some("Builds and calls".to_owned())),
+        ),
+        room(31, "Grace", RoomChange::PowerLevels),
+        room(32, "Grace", RoomChange::PowerLevels),
+        member(33, "Linus", MemberChange::Joined),
+        message(34, "Ada", "Calling now, hop on when you can."),
+        member(35, "Margaret", MemberChange::Joined),
+        with(
+            36,
+            "Ada",
+            ItemContent::CallNotice {
+                intent: CallIntent::Video,
+            },
+        ),
+        with(
+            36,
+            "Ada",
+            ItemContent::CallNotice {
+                intent: CallIntent::Unspecified,
+            },
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(at, mut item)| {
+        item.id = format!("notice{at}");
+        item
+    })
+    .collect()
 }
 
 /// The picture `PREVIEW_MEDIA` shows, drawn here so the preview carries no real media.
@@ -429,6 +494,48 @@ fn size_window(mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>
     };
     for mut window in &mut windows {
         window.resolution.set_physical_resolution(width, height);
+    }
+}
+
+/// For `PREVIEW_NOTICES`: two people are in the open room's call, so its notice offers Join.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn people_in_the_call(
+    room: Res<RoomOpenState>,
+    mut presence: ResMut<elementium_app::call::presence::CallPresence>,
+) {
+    let RoomOpenState::Open(open) = &*room else {
+        return;
+    };
+    if presence.room_id.as_deref() != Some(open.room_id.as_str()) {
+        presence.room_id = Some(open.room_id.clone());
+        presence.people = 2;
+    }
+}
+
+/// For `PREVIEW_SCREENSHOT=path.png`: once the room has shown for a while, saves the window
+/// to that path, then quits.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn take_a_screenshot(
+    mut commands: Commands,
+    view: Res<TimelineView>,
+    mut frames: Local<u32>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+    if view.rows.is_empty() {
+        return;
+    }
+    *frames = frames.saturating_add(1);
+    if *frames == 120 {
+        let path = std::env::var("PREVIEW_SCREENSHOT").unwrap_or_default();
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk(path));
+    }
+    if *frames == 180 {
+        exit.write(AppExit::Success);
     }
 }
 
@@ -727,6 +834,22 @@ fn fake_call(
     );
     let slot = FrameSlot::default();
     slot.put(camera_frame());
+    // `PREVIEW_LIVE_VIDEO=<fps>` keeps the camera tile playing, as a live call does, for
+    // measuring what each video frame costs the rest of the app.
+    if let Some(fps) = std::env::var("PREVIEW_LIVE_VIDEO")
+        .ok()
+        .and_then(|fps| fps.parse::<u32>().ok())
+        .filter(|fps| *fps > 0)
+    {
+        let live = slot.clone();
+        std::thread::spawn(move || {
+            let frame = camera_frame();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1).checked_div(fps).unwrap_or_default());
+                live.put(frame.clone());
+            }
+        });
+    }
     let mut tracks = vec![TileTrack {
         track_id: TrackId("preview-camera".to_owned()),
         kind: TrackKind::Camera,
@@ -987,6 +1110,13 @@ fn main() -> AppExit {
     }
     if std::env::var_os("PREVIEW_CARDS").is_some() {
         app.add_systems(Update, chat_while_watching.after(open_first_room));
+    }
+    if std::env::var_os("PREVIEW_NOTICES").is_some() {
+        app.add_systems(Update, people_in_the_call);
+    }
+    if std::env::var_os("PREVIEW_SCREENSHOT").is_some() {
+        // Run with `PHOTON_REDRAW=continuous` so frames keep coming until the shot.
+        app.add_systems(Update, take_a_screenshot);
     }
     let exit = app.run();
     drop(logging);

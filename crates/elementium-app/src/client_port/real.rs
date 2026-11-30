@@ -226,12 +226,21 @@ impl Inner {
 
     /// Start syncing for `signed_in` and keep it as the live session.
     async fn go_live(&self, signed_in: SignedIn) -> Result<AccountInfo, ClientPortError> {
-        if let Some(file) = &self.config.session_file
-            && let Err(error) = file.save(&signed_in.session.meta)
-        {
-            // Signed in, but the next launch will ask for the password again.
-            tracing::warn!(%error, cause = ?std::error::Error::source(&error), "session not saved");
+        if let Some(file) = &self.config.session_file {
+            if let Err(error) = file.save(&signed_in.session.meta) {
+                // Signed in, but the next launch will ask for the password again.
+                tracing::warn!(%error, cause = ?std::error::Error::source(&error), "session not saved");
+            }
+            if let Err(error) = file.remember_homeserver(&signed_in.session.meta.homeserver) {
+                // Only the sign-in form's suggestion is lost.
+                tracing::warn!(%error, cause = ?std::error::Error::source(&error), "homeserver not remembered");
+            }
         }
+        // Before anything talks to the homeserver. A restored access token has often expired,
+        // so the first request refreshes it, and the homeserver rotates the refresh token with
+        // it. A refresh nobody is subscribed to yet is never saved, and the next launch then
+        // presents the old refresh token, which ends the session (`invalid_grant`).
+        let watch = SessionWatch::start(&signed_in, Arc::clone(&self.config.secrets));
         let info = AccountInfo {
             user_id: signed_in.session.meta.user_id.clone(),
             session_id: signed_in.session_id.clone(),
@@ -249,7 +258,6 @@ impl Inner {
         // The first poll reports where sync stands now, not only later changes.
         sync_status.mark_changed();
         let incoming = verification::incoming_requests(&signed_in.client, &signed_in.session_id);
-        let watch = SessionWatch::start(&signed_in, Arc::clone(&self.config.secrets));
         *self.live() = Some(Live {
             signed_in,
             watch,
@@ -441,7 +449,7 @@ impl ClientPort for RealPort {
             .map(|live| Arc::clone(&live.sync));
         Box::pin(async move {
             if let Some(sync) = sync {
-                sync.start().await;
+                sync.restart().await;
             }
         })
     }

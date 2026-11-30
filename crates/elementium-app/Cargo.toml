@@ -88,6 +88,8 @@ openxr = "0.22"
 bevy_mod_xr = { git = "https://github.com/MaximilianHausen/bevy_oxr", rev = "e33b525269a7bdb7016c7607d99839f94bac8ba7" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Says when Wi-Fi or a VPN changes the host's network, so sync and calls reconnect at once.
+elementium-network = { workspace = true }
 # The async bridge (src/runtime.rs) owns a tokio runtime; wasm uses the event loop instead.
 tokio = { workspace = true }
 # The log file is native only; the browser build logs to the console (R13).
@@ -326,4 +328,8 @@ required-features = ["fake"]
 
 [[example]]
 name = "preview_chat"
+required-features = ["fake"]
+
+[[test]]
+name = "network_reconnect"
 required-features = ["fake"]

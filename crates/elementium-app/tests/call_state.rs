@@ -474,3 +474,109 @@ fn each_failed_leave_step_is_logged_by_name() {
         "reason is logged: {logs}"
     );
 }
+
+/// A machine whose reconnect has failed and is waiting out the back-off before attempt 2.
+fn waiting_to_retry() -> CallMachine {
+    let mut m = reconnecting();
+    apply(&mut m, T0, CallEvent::ReconnectFailed);
+    assert!(matches!(
+        m.state(),
+        CallState::Reconnecting {
+            attempt: 2,
+            phase: ReconnectPhase::Waiting { .. }
+        }
+    ));
+    m
+}
+
+#[test]
+fn a_network_change_while_waiting_retries_at_once() {
+    let mut m = waiting_to_retry();
+    // Well before the back-off ends: a new network is worth trying now, not in 30 s.
+    let actions = apply(&mut m, Duration::from_millis(10), CallEvent::NetworkChanged);
+    assert_eq!(actions, [CallAction::Reconnect { attempt: 2 }]);
+    assert_eq!(
+        m.state(),
+        &CallState::Reconnecting {
+            attempt: 2,
+            phase: ReconnectPhase::InFlight
+        }
+    );
+}
+
+#[test]
+fn a_network_change_while_connected_reconnects_at_once() {
+    // The SFU connection was made over the old network; after a Wi-Fi or VPN switch it is
+    // dead but says nothing, and waiting for ICE to notice costs half a minute of silence.
+    let mut m = connected();
+    let actions = apply(&mut m, secs(5), CallEvent::NetworkChanged);
+    assert_eq!(actions, [CallAction::Reconnect { attempt: 1 }]);
+    assert_eq!(
+        m.state(),
+        &CallState::Reconnecting {
+            attempt: 1,
+            phase: ReconnectPhase::InFlight
+        }
+    );
+}
+
+#[test]
+fn a_network_change_after_giving_up_starts_reconnecting_again() {
+    let policy = ReconnectPolicy {
+        max_attempts: 1,
+        ..ReconnectPolicy::default()
+    };
+    let mut m = CallMachine::new(policy);
+    apply(&mut m, T0, CallEvent::JoinRequested);
+    done(&mut m, JoinStep::Membership);
+    done(&mut m, JoinStep::Jwt);
+    done(&mut m, JoinStep::Sfu);
+    apply(&mut m, T0, CallEvent::SignallingLost);
+    apply(&mut m, T0, CallEvent::ReconnectFailed);
+    assert_eq!(
+        m.state(),
+        &CallState::Failed(CallError::ReconnectGaveUp { attempts: 1 })
+    );
+    let actions = apply(&mut m, secs(300), CallEvent::NetworkChanged);
+    assert_eq!(actions, [CallAction::Reconnect { attempt: 1 }]);
+    assert_eq!(
+        m.state(),
+        &CallState::Reconnecting {
+            attempt: 1,
+            phase: ReconnectPhase::InFlight
+        }
+    );
+}
+
+#[test]
+fn a_network_change_leaves_every_other_state_alone() {
+    let failed_join = {
+        let mut m = CallMachine::default();
+        apply(&mut m, T0, CallEvent::JoinRequested);
+        apply(
+            &mut m,
+            T0,
+            CallEvent::StepFailed {
+                step: JoinStep::Jwt,
+                reason: "refused".to_owned(),
+            },
+        );
+        m
+    };
+    let in_flight = reconnecting();
+    for mut m in [CallMachine::default(), in_flight, failed_join, leaving()] {
+        let before = m.clone();
+        assert!(apply(&mut m, secs(5), CallEvent::NetworkChanged).is_empty());
+        assert_eq!(m, before);
+    }
+}
+
+#[test]
+fn the_default_policy_keeps_trying_for_minutes_not_seconds() {
+    let policy = ReconnectPolicy::default();
+    let patience: Duration = (1..policy.max_attempts)
+        .map(|n| policy.delay_after(n))
+        .sum();
+    // Wi-fi that drops, or a VPN coming up, can take well over the old 31 s to settle.
+    assert!(patience >= secs(180), "only {patience:?} of retrying");
+}

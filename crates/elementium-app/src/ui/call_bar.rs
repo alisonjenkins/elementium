@@ -34,6 +34,7 @@
 //! [`CallBarPlugin`] also copies the controls' share indicator into [`ShareIndicatorState`], and
 //! keeps a failed share start in [`CallBarNotice`] for [`NOTICE_FOR`].
 
+mod fade;
 mod view;
 
 use std::time::Duration;

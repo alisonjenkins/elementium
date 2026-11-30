@@ -608,13 +608,23 @@ fn stage_in(card: Rect) -> Rect {
     reason = "f32 geometry has no overflow to guard"
 )]
 pub fn on_stage_plane(rect: Rect, window: Vec2) -> PanelSpec {
-    let near = (CAMERA_Z - STAGE_Z) / CAMERA_Z;
+    on_plane(rect, window, STAGE_Z)
+}
+
+/// As [`on_chat_plane`], for a panel `z` in front of the chat's plane, drawn so the camera
+/// sees it covering `rect`.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+fn on_plane(rect: Rect, window: Vec2, z: f32) -> PanelSpec {
+    let near = (CAMERA_Z - z) / CAMERA_Z;
     let seen = on_chat_plane(rect, window);
     PanelSpec {
         pixels: seen.pixels,
         world: seen.world * near,
         transform: Transform::from_translation(
-            (seen.transform.translation.truncate() * near).extend(STAGE_Z),
+            (seen.transform.translation.truncate() * near).extend(z),
         ),
     }
 }
@@ -668,6 +678,47 @@ pub fn folded_call_islands_with(window: Vec2, sizes: &PanelSizes) -> ChatLayout 
         rooms_divider: None,
         chat_divider: None,
         ..call_islands_with(window, sizes)
+    }
+}
+
+/// How far in front of the video the call's controls float while a screen is watched: in
+/// front of the stage chrome too, so their pill wins the pointer over its strip.
+pub const CONTROLS_OVER_VIDEO: f32 = 0.002;
+
+/// A watch party's call: the stream takes the whole stage card, and the controls float over
+/// its foot instead of taking a strip of it.
+#[must_use]
+pub fn watch_islands_with(window: Vec2, sizes: &PanelSizes) -> ChatLayout {
+    let card = call_island_rects_with(window, sizes).card;
+    float_controls(&call_islands_with(window, sizes), card, window)
+}
+
+/// As [`watch_islands_with`], with the chat folded away: the card fills the window.
+#[must_use]
+pub fn folded_watch_islands_with(window: Vec2, sizes: &PanelSizes) -> ChatLayout {
+    float_controls(
+        &folded_call_islands_with(window, sizes),
+        inner_rect(window),
+        window,
+    )
+}
+
+/// `layout` with its stage over all of `card` and the call bar's panel only the strip at the
+/// card's foot, drawn [`CONTROLS_OVER_VIDEO`] in front of the stage.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+fn float_controls(layout: &ChatLayout, card: Rect, window: Vec2) -> ChatLayout {
+    let stage = Rect::from_corners(card.min + STAGE_INSET, card.max - STAGE_INSET);
+    let strip = Rect::from_corners(
+        Vec2::new(card.min.x, card.max.y - CALL_CONTROLS_HEIGHT),
+        card.max,
+    );
+    ChatLayout {
+        stage: on_stage_plane(stage, window),
+        call_bar: on_plane(strip, window, STAGE_Z + CONTROLS_OVER_VIDEO),
+        ..*layout
     }
 }
 

@@ -16,6 +16,7 @@ pub mod devices;
 pub mod fake;
 pub mod local_actor;
 pub mod maybe_send;
+pub mod network;
 pub mod screen;
 pub mod secret;
 pub mod share_audio;
@@ -40,6 +41,7 @@ pub use devices::{
     CameraError,
 };
 pub use maybe_send::{BoxAny, BoxFnOnce, BoxFuture, MaybeSend, MaybeSync, Sink};
+pub use network::{NetworkChangeSink, NetworkWatch, NetworkWatchError};
 pub use screen::{
     CaptureStartError, PickError, PickRequest, ScreenCaptureBackend, ScreenCaptureCaps, ShareSource,
 };

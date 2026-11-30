@@ -529,7 +529,8 @@ mod call_islands {
     use elementium_app::ui::layout::{
         CALL_CHAT_MIN, CALL_CONTROLS_HEIGHT, ISLAND_GAP, ISLAND_MARGIN, PanelSizes, ROOM_COLUMN,
         ROOMS_MIN, STAGE_MIN, STAGE_Z, call_island_rects, call_island_rects_with, call_islands,
-        call_islands_with, folded_call_islands, overlaps, seen_rect, world_per_pixel,
+        CONTROLS_OVER_VIDEO, STAGE_INSET, call_islands_with, folded_call_islands,
+        folded_watch_islands_with, overlaps, seen_rect, watch_islands_with, world_per_pixel,
     };
 
     const WIDE: Vec2 = Vec2::new(1920.0, 1080.0);
@@ -648,6 +649,33 @@ mod call_islands {
             assert!(inside(stage, card), "{window}");
             assert!(card.max.y - stage.max.y >= CALL_CONTROLS_HEIGHT - 0.5);
             assert!(call_islands(window).chat_shown, "unfolded, the chat shows");
+        }
+    }
+
+    #[test]
+    fn while_watching_the_stream_takes_the_whole_card_and_the_controls_float_over_its_foot() {
+        let sizes = PanelSizes::default();
+        for window in [WIDE, MIDDLING, TALL] {
+            let cards = [
+                (watch_islands_with(window, &sizes), call_island_rects(window).card),
+                (folded_watch_islands_with(window, &sizes), window_rect(window)),
+            ];
+            for (layout, card) in cards {
+                let stage = Rect::from_corners(card.min + STAGE_INSET, card.max - STAGE_INSET);
+                assert!(sits_on(seen_rect(&layout.stage), stage, window), "{window}");
+                let strip = Rect::from_corners(
+                    Vec2::new(card.min.x, card.max.y - CALL_CONTROLS_HEIGHT),
+                    card.max,
+                );
+                assert!(sits_on(seen_rect(&layout.call_bar), strip, window), "{window}");
+                assert!(
+                    (layout.call_bar.transform.translation.z
+                        - (STAGE_Z + CONTROLS_OVER_VIDEO))
+                        .abs()
+                        < f32::EPSILON,
+                    "the controls float in front of the video"
+                );
+            }
         }
     }
 

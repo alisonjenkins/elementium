@@ -1506,28 +1506,31 @@ fn spawn_notice(rows: &mut ChildSpawnerCommands, row: &TimelineRow, offer_join: 
     });
     line.with_children(|line| {
         if call {
-            line.spawn((
-                circle(6.0),
-                BackgroundColor(if offer_join { LIVE } else { TEXT_3 }),
-                CallNoticeDot,
-            ));
+            // Only the newest call can still be going; older dots stay unlit.
+            let mut dot = line.spawn((circle(6.0), BackgroundColor(TEXT_3)));
+            if offer_join {
+                dot.insert(CallNoticeDot);
+            }
         }
-        line.spawn((
+        // The text sits in a growing column, as a message's does: a text node left to shrink
+        // on its own is measured at its narrowest and wraps one letter per line.
+        line.spawn(Node {
+            flex_grow: 1.0,
+            flex_shrink: 1.0,
+            min_width: px(0),
+            ..default()
+        })
+        .with_child((
             Text::new(row.body.clone()),
             font(if call { BODY_FONT - 1.0 } else { NOTE_FONT }),
             TextColor(if call { MESSAGE_TEXT } else { MUTED_TEXT }),
             wrap_anywhere(),
-            Node {
-                flex_shrink: 1.0,
-                min_width: px(0),
-                ..default()
-            },
-        ));
-        line.spawn((
-            Text::new(row.time.clone()),
-            font(size::SMALL - 0.5),
-            TextColor(TEXT_3),
-            TextLayout::no_wrap(),
+            // The time follows the words, fainter, so it reads as part of the line.
+            children![(
+                TextSpan::new(format!("   {}", row.time)),
+                font(size::SMALL - 0.5),
+                TextColor(TEXT_3),
+            )],
         ));
         if offer_join {
             line.spawn((
