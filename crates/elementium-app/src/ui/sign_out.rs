@@ -222,12 +222,17 @@ fn finish_leaving_call(
     time: Res<Time>,
     mut card: ResMut<SignOutCard>,
     mut sign_outs: MessageWriter<SignOutRequested>,
+    next: Option<ResMut<crate::redraw::NextFrame>>,
 ) {
     let SignOutCard::LeavingCall { since } = *card else {
         return;
     };
     let left = held_call_room(&call).is_none();
     let waited = time.elapsed().saturating_sub(since);
+    if let Some(mut next) = next {
+        // Sign out on time even if the call never answers.
+        next.within(LEAVE_CALL_TIMEOUT.saturating_sub(waited));
+    }
     if left || waited >= LEAVE_CALL_TIMEOUT {
         if !left {
             tracing::warn!(?waited, "the call did not end in time; signing out anyway");

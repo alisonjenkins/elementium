@@ -82,6 +82,7 @@ fn every_utd_cause_has_its_own_reason() {
         map_utd_reason(UtdCause::HistoricalMessageAndDeviceIsUnverified),
         UtdReason::HistoricalUnverifiedDevice
     );
+    assert_eq!(map_utd_reason(UtdCause::Malformed), UtdReason::Malformed);
 }
 
 #[test]
@@ -151,7 +152,6 @@ fn key_arrival_updates_the_same_item_and_no_other() {
 async fn synced_undecryptable_event_is_marked_and_its_neighbour_is_not() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
-    client.event_cache().subscribe().expect("event cache");
     let room_id = room_id!("!room:example.org");
     let alice = user_id!("@alice:example.org");
     let f = EventFactory::new().room(room_id).sender(alice);

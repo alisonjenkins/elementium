@@ -11,6 +11,7 @@ pub mod members;
 pub mod owner;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod participants;
+pub mod picture;
 pub mod presence;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod presence_feed;

@@ -163,7 +163,13 @@ async fn poll(
                         room_id: room_id.clone(),
                         people: people(&devices),
                     };
-                    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(reading);
+                    let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+                    // Only a different reading is worth a frame.
+                    if held.as_ref() != Some(&reading) {
+                        *held = Some(reading);
+                        drop(held);
+                        elementium_platform::ui_wake::request();
+                    }
                 }
             }
             // A failing homeserver would otherwise fill the log at the poll rate.

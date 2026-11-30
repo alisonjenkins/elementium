@@ -3,12 +3,16 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use elementium_types::{AudioFrame, VideoFrame};
+use elementium_types::{AudioFrame, VideoPicture};
 
 use crate::{BoxError, BoxFnOnce, MaybeSend, Sink};
 
 /// Where a capture backend delivers video frames.
-pub type VideoFrameSink = Sink<VideoFrame>;
+///
+/// Frames arrive in the layout they were captured in: I420 where the source gives YUV or the
+/// backend converts on capture, RGBA otherwise. The encoder takes I420 directly, so a backend
+/// that can produce I420 should.
+pub type VideoFrameSink = Sink<VideoPicture>;
 
 /// Where a capture backend delivers audio frames.
 pub type AudioFrameSink = Sink<AudioFrame>;

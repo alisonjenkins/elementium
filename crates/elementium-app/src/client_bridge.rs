@@ -105,6 +105,25 @@ pub struct EditMessageRequested {
     pub body: String,
 }
 
+/// Ask to send a file the user picked to the open room. It goes through [`OutgoingState`]
+/// like a message, but a sent file leaves the composer's text alone.
+#[derive(Message, Clone, PartialEq, Eq)]
+pub struct SendFileRequested {
+    pub room_id: String,
+    pub filename: String,
+    pub bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for SendFileRequested {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SendFileRequested")
+            .field("room_id", &self.room_id)
+            .field("filename", &self.filename)
+            .field("bytes", &self.bytes.len())
+            .finish()
+    }
+}
+
 /// Ask to delete this account's message `event_id` in the open room.
 #[derive(Message, Debug, Clone, PartialEq, Eq)]
 pub struct DeleteMessageRequested {
@@ -246,6 +265,7 @@ impl Plugin for ClientBridgePlugin {
             .add_message::<AutoRestoreRequested>()
             .add_message::<OpenRoomRequested>()
             .add_message::<SendMessageRequested>()
+            .add_message::<SendFileRequested>()
             .add_message::<ToggleReactionRequested>()
             .add_message::<EditMessageRequested>()
             .add_message::<DeleteMessageRequested>()
@@ -278,7 +298,7 @@ impl Plugin for ClientBridgePlugin {
                     handle_close_thread,
                     handle_open_thread,
                     poll_thread,
-                    handle_send_message,
+                    (handle_send_message, handle_send_file),
                     handle_toggle_reaction,
                     (handle_edit_message, handle_delete_message),
                 )
@@ -669,6 +689,38 @@ fn handle_send_message(
                 }
             },
         );
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+#[tracing::instrument(name = "client_bridge.send_file", skip_all)]
+fn handle_send_file(
+    mut requests: MessageReader<SendFileRequested>,
+    mut outgoing: ResMut<OutgoingState>,
+    client: Res<ClientHandle>,
+    bridge: Res<AsyncBridge>,
+) {
+    for request in requests.read() {
+        if outgoing.in_flight {
+            continue;
+        }
+        outgoing.in_flight = true;
+        outgoing.error = None;
+        tracing::debug!(bytes = request.bytes.len(), "sending a file");
+        let send = client.0.send_file(
+            request.room_id.clone(),
+            request.filename.clone(),
+            request.bytes.clone(),
+        );
+        bridge.spawn(send, |result, world: &mut World| {
+            let mut outgoing = world.resource_mut::<OutgoingState>();
+            outgoing.in_flight = false;
+            if let Err(error) = result {
+                tracing::warn!(%error, cause = ?std::error::Error::source(&error), "file not sent");
+                outgoing.error = Some(error);
+            }
+        });
     }
 }
 

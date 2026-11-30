@@ -14,6 +14,7 @@
 use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
 use matrix_sdk::{Client, ThreadingSupport};
 
+mod attachment;
 pub mod auth;
 mod create_room;
 mod diff;
@@ -35,6 +36,7 @@ mod timeline;
 mod to_device;
 pub mod verification;
 
+pub use attachment::{content_type, is_image};
 pub use auth::{
     OAuthSignInRequest, PasswordCredentials, sign_in_with_oauth, sign_in_with_password, sign_out,
 };

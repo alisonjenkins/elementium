@@ -30,9 +30,10 @@ pub trait ScreenCapturer: Send {
     fn stop(&mut self) -> Result<(), CaptureStopError>;
 }
 
-/// Hand each captured frame to a platform sink as RGBA, the layout `VideoFrame` carries.
+/// Hand each captured frame to a platform sink as the I420 it was captured in: the encoder
+/// takes it as is, and the self-view converts it on the GPU.
 pub(crate) fn video_callback(
     sink: elementium_platform::VideoFrameSink,
 ) -> Box<dyn Fn(I420Frame) + Send> {
-    Box::new(move |frame| sink(elementium_codec::i420_to_rgba(&frame)))
+    Box::new(move |frame| sink(frame.into()))
 }

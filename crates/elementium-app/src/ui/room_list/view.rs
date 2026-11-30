@@ -9,14 +9,14 @@ use bevy::ui::UiTargetCamera;
 use elementium_client::RoomSummary;
 
 use super::rail::{RailEntry, RailSelection, rail_entries, rail_title, rail_unread, visible_rooms};
-use super::{RoomSelection, call_names};
+use super::{RoomSelection, call_names, room_list_shown};
 use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
 use crate::client_bridge::{AuthState, OpenRoomRequested, RoomsState};
 use crate::ui::avatars::picture_layer;
 use crate::ui::call_bar::view_model;
 use crate::ui::create_room::OpenCreateRoomRequested;
-use crate::ui::fit::FitChat;
+use crate::ui::fit::{FitChat, PlacedChat};
 use crate::ui::focus::{FocusStop, UiFocus};
 use crate::ui::layout::{self, ChatPanel};
 use crate::ui::panel::{
@@ -650,17 +650,21 @@ fn rebuild_rows(
     });
 }
 
-/// Shown while signed in, except during a call, whose stage takes the room list's place.
+/// Shown while signed in, except during a call in a window too narrow to keep it beside the
+/// stage.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 fn show_when_signed_in_out_of_a_call(
     auth: Res<AuthState>,
     call: Res<CallStatus>,
     controls: Res<ControlsStatus>,
+    placed: Option<Res<PlacedChat>>,
     mut quads: Query<&mut Visibility, (With<RoomListQuad>, With<PanelQuad>)>,
 ) {
     let signed_in = matches!(*auth, AuthState::SignedIn(_));
-    let wanted = if signed_in && view_model(&call, &controls).is_none() {
+    let in_call = view_model(&call, &controls).is_some();
+    let room_for_it = placed.is_some_and(|placed| placed.0.rooms_shown);
+    let wanted = if room_list_shown(signed_in, in_call, room_for_it) {
         Visibility::Inherited
     } else {
         Visibility::Hidden

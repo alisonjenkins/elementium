@@ -384,6 +384,8 @@ async fn forward_sync_state(service: Arc<SyncService>, tx: watch::Sender<SyncSta
         if tx.send(status).is_err() {
             break;
         }
+        // The watch channel registers no waker for the UI, so wake it here.
+        elementium_platform::ui_wake::request();
     }
 }
 

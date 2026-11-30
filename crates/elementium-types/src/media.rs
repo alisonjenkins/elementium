@@ -308,6 +308,15 @@ impl I420Frame {
         self.data.get(start..end).unwrap_or_default()
     }
 
+    /// Give up the frame's buffer: the Y, U and V planes back to back, each row padded to
+    /// its plane's stride (see [`I420Frame::y_stride`] and [`I420Frame::uv_stride`]).
+    ///
+    /// This lets a renderer upload the planes as they are, without copying them out first.
+    #[must_use]
+    pub fn into_data(self) -> Vec<u8> {
+        self.data
+    }
+
     /// Rows in the Y plane.
     fn rows(&self) -> usize {
         usize::try_from(self.height).unwrap_or(0)
@@ -321,6 +330,55 @@ impl I420Frame {
     /// Bytes occupied by one chroma plane, padding included.
     fn chroma_bytes(&self) -> usize {
         self.uv_stride.saturating_mul(self.chroma_rows())
+    }
+}
+
+/// One picture of a video track, in whichever layout its source produced.
+///
+/// Decoders and most capture paths produce I420, and the renderer converts it to RGB on
+/// the GPU, so an I420 picture never needs a CPU colour conversion on its way to the
+/// screen. RGBA is for sources that only have RGBA, such as the browser's video element.
+#[derive(Debug, Clone)]
+pub enum VideoPicture {
+    Rgba(VideoFrame),
+    I420(I420Frame),
+}
+
+impl VideoPicture {
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        match self {
+            Self::Rgba(frame) => frame.width,
+            Self::I420(frame) => frame.width(),
+        }
+    }
+
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        match self {
+            Self::Rgba(frame) => frame.height,
+            Self::I420(frame) => frame.height(),
+        }
+    }
+
+    #[must_use]
+    pub const fn timestamp_us(&self) -> u64 {
+        match self {
+            Self::Rgba(frame) => frame.timestamp_us,
+            Self::I420(frame) => frame.timestamp_us(),
+        }
+    }
+}
+
+impl From<VideoFrame> for VideoPicture {
+    fn from(frame: VideoFrame) -> Self {
+        Self::Rgba(frame)
+    }
+}
+
+impl From<I420Frame> for VideoPicture {
+    fn from(frame: I420Frame) -> Self {
+        Self::I420(frame)
     }
 }
 

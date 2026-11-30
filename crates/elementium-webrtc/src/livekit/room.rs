@@ -19,7 +19,7 @@ use livekit_protocol::{
 use elementium_types::{CorrelationId, MediaTrackKey, SdpType, SessionDescription, TrackKind};
 
 use crate::e2ee_io::EncryptionPolicy;
-use crate::engine::{IoCommand, VideoFrameBuffer};
+use crate::engine::IoCommand;
 use crate::livekit::signaling::{SignalClient, SignalSender};
 use crate::livekit::transport::{Transport, TransportCommand, TransportEvent};
 use crate::livekit::video_router::RemoteVideoRouter;
@@ -235,7 +235,6 @@ pub struct LiveKitRoom {
     /// Negotiation state shared with the signal loop. See [`PublishState`].
     publish_state: Arc<Mutex<PublishState>>,
     room_event_tx: mpsc::UnboundedSender<RoomEvent>,
-    video_frames: VideoFrameBuffer,
     /// Where each remote participant's decoded video goes. See [`RemoteVideoRouter`].
     video_router: Arc<RemoteVideoRouter>,
     /// Where the capture pipelines write encoded media for this room.
@@ -256,6 +255,9 @@ pub struct LiveKitRoom {
     /// the payload is plaintext -- they hand ciphertext straight to Opus or VP8 and get
     /// noise or nothing, with no error anywhere to say why.
     track_encryption: encryption::Type,
+    /// The video codecs the SFU lets us publish, from its join response. Empty when it did
+    /// not say, which means any.
+    publish_codecs: Vec<elementium_codec::VideoCodec>,
 }
 
 /// What the publisher has announced, and whether an offer is outstanding.
@@ -490,7 +492,6 @@ impl LiveKitRoom {
     pub async fn connect(
         sfu_url: &str,
         token: &str,
-        video_frames: VideoFrameBuffer,
         correlation_id: CorrelationId,
         e2ee: EncryptionPolicy,
     ) -> Result<(Self, mpsc::UnboundedReceiver<RoomEvent>), crate::error::WebRtcError> {
@@ -628,12 +629,12 @@ impl LiveKitRoom {
             participants,
             publish_state: Arc::clone(&publish_state),
             room_event_tx: room_event_tx.clone(),
-            video_frames,
             video_router,
             media_tx,
             shutdown: false,
             correlation_id,
             track_encryption,
+            publish_codecs: server_codecs,
         };
 
         // Spawn signal processing loop, instrumented with the ambient session
@@ -643,7 +644,6 @@ impl LiveKitRoom {
         let publisher_handle = room.transport.publisher.clone();
         let subscriber_handle = room.transport.subscriber.clone();
         let transport_event_rx = room.transport.event_rx.clone();
-        let vf = room.video_frames.clone();
         let router = Arc::clone(&room.video_router);
         let rid = room_id.clone();
         let evt_tx = room_event_tx;
@@ -659,7 +659,6 @@ impl LiveKitRoom {
                     publisher_handle,
                     subscriber_handle,
                     transport_event_rx,
-                    vf,
                     router,
                     rid,
                     evt_tx,
@@ -701,6 +700,12 @@ impl LiveKitRoom {
         height: u32,
     ) -> Result<(), crate::error::WebRtcError> {
         self.publish_track_inner(key, Some((codec, width, height)))
+    }
+
+    /// The video codecs the SFU lets us publish. Empty when it did not say, which means any.
+    #[must_use]
+    pub fn publish_codecs(&self) -> &[elementium_codec::VideoCodec] {
+        &self.publish_codecs
     }
 
     /// Publish a track by kind, without declaring a codec.
@@ -1175,7 +1180,6 @@ async fn signal_processing_loop(
     publisher: crate::peer_connection::PeerConnectionHandle,
     subscriber: crate::peer_connection::PeerConnectionHandle,
     transport_event_rx: Arc<Mutex<mpsc::Receiver<TransportEvent>>>,
-    video_frames: VideoFrameBuffer,
     video_router: Arc<RemoteVideoRouter>,
     room_id: String,
     event_tx: mpsc::UnboundedSender<RoomEvent>,
@@ -1186,14 +1190,13 @@ async fn signal_processing_loop(
     // Must be blocking because AudioPlayer (cpal) is not Send. spawn_blocking doesn't
     // propagate the ambient span on its own, so capture it and enter it inside the
     // closure to keep the same correlation_id on its events.
-    let vf = video_frames;
     let router = Arc::clone(&video_router);
     let rid = room_id.clone();
     let evt = event_tx.clone();
     let transport_events_span = tracing::Span::current();
     tokio::task::spawn_blocking(move || {
         let _guard = transport_events_span.enter();
-        process_transport_events(&transport_event_rx, &vf, &router, &rid, &evt);
+        process_transport_events(&transport_event_rx, &router, &rid, &evt);
     });
 
     // Process signaling messages
@@ -1614,9 +1617,7 @@ fn decode_and_show_subscriber_video(
         (String, elementium_codec::VideoCodec),
         elementium_codec::NegotiatedDecoder,
     >,
-    video_frames: &VideoFrameBuffer,
     video_router: &RemoteVideoRouter,
-    video_track_key: &str,
     tally: &mut (u64, u64),
 ) {
     let decoder = match video_decoders.entry((mid.to_string(), codec)) {
@@ -1632,17 +1633,9 @@ fn decode_and_show_subscriber_video(
         Some(Ok(frames)) => {
             for i420_frame in frames {
                 tally.0 = tally.0.saturating_add(1);
-                let rgba = elementium_codec::i420_to_rgba(&i420_frame);
-                video_router.route(mid, rgba.clone());
-                // Only the first frame's insert needs to own `video_track_key`; every later
-                // frame overwrites the existing entry in place.
-                if let Ok(mut buf) = video_frames.lock() {
-                    if let Some(existing) = buf.get_mut(video_track_key) {
-                        *existing = rgba;
-                    } else {
-                        buf.insert(video_track_key.to_string(), rgba);
-                    }
-                }
+                // Moved as I420: the tile converts it to RGB on the GPU, so no CPU colour
+                // conversion and no copy sits between the decoder and the screen.
+                video_router.route(mid, i420_frame);
             }
         }
         // No decoder for this codec, or a packet this decoder could not use. Both are
@@ -1667,7 +1660,6 @@ fn decode_and_show_subscriber_video(
 
 fn process_transport_events(
     event_rx: &Arc<Mutex<mpsc::Receiver<TransportEvent>>>,
-    video_frames: &VideoFrameBuffer,
     video_router: &RemoteVideoRouter,
     room_id: &str,
     event_tx: &mpsc::UnboundedSender<RoomEvent>,
@@ -1694,9 +1686,6 @@ fn process_transport_events(
     // path's PeerConnections) that caused a real, confirmed audio-glitching bug when each
     // source opened its own independent cpal output stream.
     let player = elementium_media::audio_playback::shared_sink();
-    // room_id never changes for this thread's lifetime, so the frame-buffer key is built
-    // once here instead of reallocating a String on every decoded video frame.
-    let video_track_key = format!("{room_id}-sub-video");
     tracing::info!(
         player_started = player.is_some(),
         "Subscriber audio playback pipeline initialized"
@@ -1760,9 +1749,7 @@ fn process_transport_events(
                     &video_data,
                     codec,
                     &mut video_decoders,
-                    video_frames,
                     video_router,
-                    &video_track_key,
                     tally,
                 );
                 video_router.count_inbound(&mid, true, tally.0 > before);
@@ -1934,8 +1921,6 @@ mod signaling_error_tests {
     use crate::error::{SignalingError, SignalingOperation, WebRtcError};
     use crate::livekit::signaling::SignalError;
     use elementium_types::CorrelationId;
-    use std::collections::HashMap;
-    use std::sync::{Arc, Mutex};
 
     /// `connect` fails before any network I/O when `sfu_url` does not parse -- real,
     /// live-triggered failure, not a constructed value: `build_ws_url` rejects the URL
@@ -1944,11 +1929,9 @@ mod signaling_error_tests {
     /// signaling operations actually failed.
     #[tokio::test]
     async fn an_unparseable_sfu_url_reports_connect_as_the_failed_operation() {
-        let video_frames = Arc::new(Mutex::new(HashMap::new()));
         let result = super::LiveKitRoom::connect(
             "not a url at all",
             "token",
-            video_frames,
             CorrelationId::new(),
             EncryptionPolicy::ExplicitlyUnencrypted,
         )

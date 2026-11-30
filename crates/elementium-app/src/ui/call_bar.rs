@@ -57,6 +57,35 @@ pub use view::CallBarViewPlugin;
 /// enough to read one sentence, short enough not to outlive the next try.
 pub const NOTICE_FOR: Duration = Duration::from_secs(6);
 
+/// The picture on a button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CallIcon {
+    Mic,
+    MicOff,
+    Video,
+    VideoOff,
+    ScreenShare,
+    /// Stop the share this device is sending.
+    StopShare,
+    Volume,
+    VolumeOff,
+    FollowTab,
+    Leave,
+}
+
+/// How a button is coloured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonTone {
+    /// Nothing to draw the eye: a device that is on, or a control at rest.
+    Plain,
+    /// A microphone or camera that is off, so it reads as off at a glance.
+    Off,
+    /// Something being sent that the user started, such as a share.
+    Lit,
+    /// Leave.
+    Danger,
+}
+
 /// One button of the bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallBarAction {
@@ -135,6 +164,35 @@ impl CallBarAction {
         }
     }
 
+    /// The picture this button shows, from what the controls report.
+    #[must_use]
+    pub const fn icon(self, controls: &ControlsStatus) -> CallIcon {
+        match self {
+            Self::Microphone if controls.microphone_live => CallIcon::Mic,
+            Self::Microphone => CallIcon::MicOff,
+            Self::Camera if controls.camera_live => CallIcon::Video,
+            Self::Camera => CallIcon::VideoOff,
+            Self::Share if controls.screen_live => CallIcon::StopShare,
+            Self::Share => CallIcon::ScreenShare,
+            Self::ShareAudio if share_audio_on(controls) => CallIcon::Volume,
+            Self::ShareAudio => CallIcon::VolumeOff,
+            Self::FollowTab => CallIcon::FollowTab,
+            Self::Leave => CallIcon::Leave,
+        }
+    }
+
+    /// How this button is coloured, from what the controls report.
+    #[must_use]
+    pub const fn tone(self, controls: &ControlsStatus) -> ButtonTone {
+        match self {
+            Self::Leave => ButtonTone::Danger,
+            Self::Microphone | Self::Camera if !self.active(controls) => ButtonTone::Off,
+            Self::Microphone | Self::Camera => ButtonTone::Plain,
+            _ if self.active(controls) => ButtonTone::Lit,
+            _ => ButtonTone::Plain,
+        }
+    }
+
     /// What a press asks for: the opposite of what `controls` says is happening, or for the
     /// audio button the choice after the one the share carries now.
     #[must_use]
@@ -207,6 +265,8 @@ pub struct ButtonView {
     pub action: CallBarAction,
     pub label: &'static str,
     pub active: bool,
+    pub icon: CallIcon,
+    pub tone: ButtonTone,
 }
 
 /// What the bar shows: its buttons, in order.
@@ -235,6 +295,8 @@ pub fn view_model(call: &CallStatus, controls: &ControlsStatus) -> Option<CallBa
                 action,
                 label: action.label(controls),
                 active: action.active(controls),
+                icon: action.icon(controls),
+                tone: action.tone(controls),
             })
             .collect(),
     })
@@ -520,6 +582,7 @@ fn clicks(
         match hit_test(&areas, *point) {
             Some(CallBarTarget::Button(action)) => {
                 if let Some(request) = press_request(action, &call, &controls) {
+                    tracing::info!(?action, ?request, "call bar button pressed");
                     requests.write(request);
                 }
             }
@@ -554,6 +617,7 @@ fn update_notice(
     time: Res<Time>,
     mut notice: ResMut<CallBarNotice>,
     mut seen: Local<Option<String>>,
+    next: Option<ResMut<crate::redraw::NextFrame>>,
 ) {
     if controls.is_changed() && *seen != controls.screen_error {
         seen.clone_from(&controls.screen_error);
@@ -567,5 +631,8 @@ fn update_notice(
     notice.remaining = notice.remaining.saturating_sub(time.delta());
     if notice.remaining.is_zero() {
         notice.text = None;
+    } else if let Some(mut next) = next {
+        // Wake to take the notice down even if nothing else happens.
+        next.within(notice.remaining);
     }
 }

@@ -302,9 +302,10 @@ impl AudioPlayer {
             .map_or_else(|| device.default_output_config(), Ok)
             .map_err(|e| PlaybackError::Config(e.to_string()))?;
 
-        let sample_rate = config.sample_rate().0;
+        let sample_rate = config.sample_rate();
         let channels = config.channels();
-        let device_name = device.name().unwrap_or_else(|_| "unknown".to_string());
+        let device_name = crate::device_enumeration::device_label(&device)
+            .unwrap_or_else(|| "unknown".to_string());
 
         // Bounded channel to avoid unbounded buffering
         let (tx, rx) = mpsc::sync_channel::<PlayoutMessage>(32);
@@ -683,11 +684,11 @@ fn build_output_stream(
     // own consecutive frames (which must play one after another) apart from different
     // tracks' frames (which must be summed) -- see `mix_tracks_into`.
     let mut tracks: TrackQueues = TrackQueues::new();
-    let jitter = JitterConfig::for_stream(config.sample_rate.0, config.channels);
+    let jitter = JitterConfig::for_stream(config.sample_rate, config.channels);
 
     let stream = device
         .build_output_stream(
-            config,
+            *config,
             move |output: &mut [f32], _info: &cpal::OutputCallbackInfo| {
                 // Append everything that arrived since the last callback to its own
                 // track's queue, preserving arrival order within each track.
@@ -800,8 +801,8 @@ mod pick_preferred_config_tests {
     ) -> cpal::SupportedStreamConfigRange {
         cpal::SupportedStreamConfigRange::new(
             channels,
-            cpal::SampleRate(min),
-            cpal::SampleRate(max),
+            min,
+            max,
             cpal::SupportedBufferSize::Range { min: 0, max: 0 },
             format,
         )
@@ -820,7 +821,7 @@ mod pick_preferred_config_tests {
         ];
         let picked = crate::stream_config::pick_preferred_config(configs.into_iter(), 48_000)
             .expect("48000 should be selectable");
-        assert_eq!(picked.sample_rate().0, 48_000);
+        assert_eq!(picked.sample_rate(), 48_000);
     }
 
     /// A single range that merely spans 48000 (rather than being pinned to it exactly)
@@ -831,7 +832,7 @@ mod pick_preferred_config_tests {
         let configs = vec![range(2, 8_000, 96_000, cpal::SampleFormat::F32)];
         let picked = crate::stream_config::pick_preferred_config(configs.into_iter(), 48_000)
             .expect("range covering 48000 should be selectable");
-        assert_eq!(picked.sample_rate().0, 48_000);
+        assert_eq!(picked.sample_rate(), 48_000);
     }
 
     /// Device genuinely cannot do 48000 at all -- caller must fall back to the device's

@@ -55,6 +55,23 @@ jobs:
           CARGO_BUILD_JOBS: "4"
         run: nix develop --command bash -c 'just check-crate-boundaries && just lint'
 
+  # `just deny` (deny.toml): RustSec advisories, licences, banned crates and
+  # allowed sources. Reads only Cargo.lock and the manifests, so it compiles
+  # nothing and runs on a GitHub-hosted runner in about a minute. A new
+  # advisory against a locked crate fails this on the next PR, which is the
+  # point: it is how we hear about one.
+  deny:
+    name: deny (advisories, licences, bans, sources)
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'push' || github.event.action != 'labeled' || github.event.label.name == 'queue:ready'
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+          arguments: --locked
+
   # `just ci`, the same command as locally. The merge queue lands a PR only once
   # this job has passed on its head, so a skipped run never counts.
   ci:
@@ -65,14 +82,16 @@ jobs:
     # and this `if:` is the backstop. A fork PR's change lands through a
     # same-repo branch instead.
     runs-on: photon-nix-builder-amd64
-    # Full CI uses a home runner only for pushes to main and for same-repo PRs
-    # labelled `queue:ready`, which the merge queue adds when a PR is next to
-    # land. Fork PRs never get here, whatever their labels.
+    # Full CI uses a home runner only for pushes to main, for the merge train's
+    # PR (head branch queue/train), and for same-repo PRs labelled
+    # `queue:ready` by the old merge queue. Fork PRs never get here, whatever
+    # their labels or branch names.
     if: >-
       github.event_name == 'push' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
-       contains(github.event.pull_request.labels.*.name, 'queue:ready') &&
-       (github.event.action != 'labeled' || github.event.label.name == 'queue:ready'))
+       (github.event.pull_request.head.ref == 'queue/train' ||
+        (contains(github.event.pull_request.labels.*.name, 'queue:ready') &&
+         (github.event.action != 'labeled' || github.event.label.name == 'queue:ready'))))
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -85,18 +104,17 @@ jobs:
           cores: 16
 
       # The host daemon's auto-GC deletes store paths nothing roots. Root the
-      # dev shell in the host's gcroots drop box so the next run reuses it.
-      - name: Pin the dev shell against auto-GC
-        run: nix build .#devShells.x86_64-linux.default --out-link /nix/var/nix/gcroots/gha/photon-devshell || echo "::warning::could not pin the dev shell"
+      # compiled dependencies and the dev shell in the host's gcroots drop box
+      # (the host daemon sees it; a root under the pod's $TMP dangles), so the
+      # next ephemeral runner reuses them instead of rebuilding all of crates.io.
+      - name: Pin compiled deps and the dev shell against auto-GC
+        run: nix build .#ciWarmRoots --out-link /nix/var/nix/gcroots/gha/photon-ci-warm-roots || echo "::warning::could not pin compiled deps"
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          # Only main writes the cache, so a PR cannot poison it for others.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: crate boundaries
+        run: nix develop --command just check-crate-boundaries
 
-      - name: just ci
-        env:
-          # cargo runs inside the runner pod (not the host daemon), under the
-          # scale set's 16Gi memory limit. Bevy rustc processes take 1-2 GiB.
-          CARGO_BUILD_JOBS: "8"
-        run: nix develop --command just ci
+      # `just lint` and `just smoke` as crane checks (flake.nix `checks`), built
+      # by the host daemon in parallel on one cached `cargoArtifacts`. Only the
+      # workspace crates recompile; nothing compiles inside this pod.
+      - name: clippy + smoke (nix)
+        run: nix build -L --no-link .#checks.x86_64-linux.clippy .#checks.x86_64-linux.smoke
