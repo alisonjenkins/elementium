@@ -124,6 +124,8 @@ struct State {
     session_ended: bool,
     /// A sync status change not yet read.
     sync_status: Option<SyncStatus>,
+    /// An encryption status change not yet read.
+    status_change: Option<EncryptionStatus>,
     sync_restarts: u32,
     /// Read receipts sent, by room id.
     receipts: HashMap<String, u32>,
@@ -192,6 +194,7 @@ impl FakeClient {
                 incoming: None,
                 session_ended: false,
                 sync_status: None,
+                status_change: None,
                 sync_restarts: 0,
                 receipts: HashMap::new(),
                 failures: HashMap::new(),
@@ -1095,6 +1098,20 @@ impl FakeClient {
     #[must_use]
     pub fn take_others_typing(&self, room_id: &str) -> Option<Vec<String>> {
         self.state().others_typing.remove(room_id)
+    }
+
+    /// Test helper: the encryption status changes to `status` on its own, as the SDK reports
+    /// it. Read the change with [`Self::take_encryption_status_change`].
+    pub fn change_encryption_status(&self, status: EncryptionStatus) {
+        let mut state = self.state();
+        state.status = status.clone();
+        state.status_change = Some(status);
+    }
+
+    /// The encryption status, if it changed on its own since the last call.
+    #[must_use]
+    pub fn take_encryption_status_change(&self) -> Option<EncryptionStatus> {
+        self.state().status_change.take()
     }
 
     /// Test helper: sync moves to `status`. Read it with [`Self::take_sync_status`].

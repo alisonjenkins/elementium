@@ -263,6 +263,13 @@ pub trait ClientPort: MaybeSend + MaybeSync {
         None
     }
 
+    /// The encryption status, once each time the SDK reports a change to recovery or key
+    /// backup; `None` when nothing changed since the last call or nobody is signed in. Never
+    /// blocks. [`Self::encryption_status`] reads it on demand; this follows it.
+    fn poll_encryption_status(&self) -> Option<EncryptionStatus> {
+        None
+    }
+
     /// Start sync again from scratch: a stopped or failed one, or a running one whose requests
     /// may sit on a connection the network took away. Does nothing when nobody is signed in.
     fn restart_sync(&self) -> BoxFuture<'static, ()> {
