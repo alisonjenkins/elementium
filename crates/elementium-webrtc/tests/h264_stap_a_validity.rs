@@ -39,10 +39,7 @@ fn stap_a_tiles_exactly(payload: &[u8]) -> Result<usize, String> {
     let mut nalus = 0_usize;
     while !rest.is_empty() {
         if rest.len() < 2 {
-            return Err(format!(
-                "{} trailing byte(s), too few for a size",
-                rest.len()
-            ));
+            return Err(format!("{} trailing byte(s), too few for a size", rest.len()));
         }
         let size = usize::from(u16::from_be_bytes([rest[0], rest[1]]));
         rest = &rest[2..];
@@ -149,10 +146,7 @@ fn encryption_does_not_change_what_the_stap_a_aggregates() {
     let ctx = context();
     let plain = annexb_keyframe(1550);
     let encrypted = ctx
-        .encrypt_frame(
-            &PlaintextMedia::from_encoder(plain.clone()),
-            MediaKind::VideoH264,
-        )
+        .encrypt_frame(&PlaintextMedia::from_encoder(plain.clone()), MediaKind::VideoH264)
         .expect("encrypts");
 
     let count = |frame: &[u8]| -> Vec<usize> {

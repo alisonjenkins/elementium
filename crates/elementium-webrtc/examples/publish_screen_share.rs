@@ -236,11 +236,7 @@ async fn send_audio_chunk(
 ///
 /// A different pitch from the 440Hz tone a share-audio run plays through the speakers, so
 /// the two are distinguishable by ear as well as by counter when someone listens to a run.
-#[allow(
-    clippy::cast_precision_loss,
-    clippy::as_conversions,
-    clippy::arithmetic_side_effects
-)]
+#[allow(clippy::cast_precision_loss, clippy::as_conversions, clippy::arithmetic_side_effects)]
 fn mic_tone_frame(start_sample: u32, samples: usize, rate: u32) -> Vec<f32> {
     (0..samples)
         .map(|i| {
@@ -320,8 +316,7 @@ async fn main() {
         None
     };
 
-    let base_key =
-        arg("--key-hex").map(|hex| decode_hex(&hex).expect("--key-hex must be valid hex"));
+    let base_key = arg("--key-hex").map(|hex| decode_hex(&hex).expect("--key-hex must be valid hex"));
     let ctx = base_key.as_ref().map(|material| {
         let ctx = elementium_e2ee::E2eeContext::new(elementium_e2ee::E2eeOptions::default());
         ctx.set_local_identity(&identity);
@@ -377,10 +372,7 @@ async fn main() {
         .expect("Opus encoder for share audio")
     });
     // 20ms at the negotiated rate, matching every other Opus frame this codebase sends.
-    let frame_samples = usize::try_from(opus_rate)
-        .unwrap_or(48_000)
-        .saturating_mul(20)
-        / 1000;
+    let frame_samples = usize::try_from(opus_rate).unwrap_or(48_000).saturating_mul(20) / 1000;
     let mut audio_accum: Vec<f32> = Vec::with_capacity(frame_samples.saturating_mul(2));
     let mut audio_sent: u64 = 0;
 
@@ -461,7 +453,9 @@ async fn main() {
                 println!("MIC_MUTED");
             }
             if !mic_muted && now >= mic_next {
-                mic_next = now.checked_add(Duration::from_millis(20)).unwrap_or(now);
+                mic_next = now
+                    .checked_add(Duration::from_millis(20))
+                    .unwrap_or(now);
                 let data = mic_tone_frame(mic_sample, frame_samples, opus_rate);
                 mic_sample = mic_sample.wrapping_add(u32::try_from(frame_samples).unwrap_or(960));
                 if let Ok(packet) = enc.encode(&elementium_types::AudioFrame {
@@ -487,14 +481,12 @@ async fn main() {
         let got_audio = if let Some(capture) = audio_capture.as_ref()
             && let Some(aframe) = capture.try_recv()
         {
-            let mono =
-                elementium_media::audio_capture::downmix_to_mono(&aframe.data, aframe.channels);
+            let mono = elementium_media::audio_capture::downmix_to_mono(&aframe.data, aframe.channels);
             audio_accum.extend_from_slice(&mono);
             if let Some(enc) = audio_encoder.as_mut() {
                 let before = audio_sent;
                 audio_sent = audio_sent.saturating_add(
-                    send_audio_chunk(enc, &room_conn, &mut audio_accum, frame_samples, opus_rate)
-                        .await,
+                    send_audio_chunk(enc, &room_conn, &mut audio_accum, frame_samples, opus_rate).await,
                 );
                 // Announced on the first packet, not only in the closing total: a driving
                 // test measures for half a minute and then kills this process, so it never

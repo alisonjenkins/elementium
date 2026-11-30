@@ -37,11 +37,7 @@
 
 // Test setup failing loudly beats a green test that asserted nothing; the workspace's
 // `expect_used` ban targets the shipping paths.
-#![allow(
-    clippy::missing_const_for_fn,
-    clippy::expect_used,
-    clippy::indexing_slicing
-)]
+#![allow(clippy::missing_const_for_fn, clippy::expect_used, clippy::indexing_slicing)]
 
 use elementium_e2ee::{E2eeContext, E2eeOptions, MediaKind, h264};
 use elementium_types::{PlaintextMedia, WireMedia};
@@ -210,11 +206,7 @@ fn encrypted_frames_packetize_identically_to_plaintext_and_survive_the_wire() {
                 1,
                 "frame {i}: encrypted delta frame no longer fits one single-NAL packet"
             );
-            assert_eq!(
-                nal_type(enc_payloads[0][0]),
-                1,
-                "frame {i}: NAL type mangled"
-            );
+            assert_eq!(nal_type(enc_payloads[0][0]), 1, "frame {i}: NAL type mangled");
         }
 
         // 2. Chrome-faithful reassembly is byte-identical to the encrypted frame.
@@ -228,7 +220,8 @@ fn encrypted_frames_packetize_identically_to_plaintext_and_survive_the_wire() {
         // 3. The receiver's framing picks the same clear header the sender authenticated
         // (both sides run livekit's findNALUIndices/findSliceNALUUnencryptedBytes logic).
         let sender_clear = h264::unencrypted_bytes(frame).expect("sender finds the slice");
-        let receiver_clear = h264::unencrypted_bytes(&rebuilt).expect("receiver finds the slice");
+        let receiver_clear =
+            h264::unencrypted_bytes(&rebuilt).expect("receiver finds the slice");
         assert_eq!(
             &rebuilt[..receiver_clear],
             &frame[..sender_clear],
@@ -290,21 +283,14 @@ fn the_escaping_boundary_is_safe_because_the_clear_header_cannot_end_in_zero() {
     // write_rbsp never escapes a body that merely *starts* with `00 01 ...`; only a
     // preceding pair of zeros triggers it, and those zeros would have to come from the
     // clear header:
-    assert_eq!(
-        h264::write_rbsp(&[0x00, 0x01, 0xaa]),
-        vec![0x00, 0x01, 0xaa]
-    );
+    assert_eq!(h264::write_rbsp(&[0x00, 0x01, 0xaa]), vec![0x00, 0x01, 0xaa]);
     // ...so `[header ends 0x00][body 0x00 0x01]` would form a start code. Show the
     // guard that prevents it: the sender's framing puts the boundary two bytes into the
     // slice NAL, and for a first slice that second byte is >= 0x80, never zero.
     let mut rng = Lcg(1);
     let frame = annexb_keyframe(&mut rng, 64);
     let clear = h264::unencrypted_bytes(&frame).expect("slice found");
-    assert_eq!(
-        frame[clear - 2] & 0x1F,
-        5,
-        "boundary is inside the slice NAL"
-    );
+    assert_eq!(frame[clear - 2] & 0x1F, 5, "boundary is inside the slice NAL");
     assert!(
         frame[clear - 1] & 0x80 != 0,
         "first slice byte carries first_mb_in_slice=0's leading 1 bit"

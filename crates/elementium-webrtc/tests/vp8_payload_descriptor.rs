@@ -78,20 +78,10 @@ fn default_packetizer_emits_no_extension_bit() {
     let mtu = 1200;
 
     let mut packetizer = Vp8Packetizer::default();
-    let payloads = packetizer
-        .packetize(mtu, &frame)
-        .expect("packetizing must not fail");
+    let payloads = packetizer.packetize(mtu, &frame).expect("packetizing must not fail");
 
-    assert_eq!(
-        payloads.len(),
-        1,
-        "a 50-byte frame fits in one packet at this MTU"
-    );
-    let header = payloads
-        .first()
-        .and_then(|p| p.first())
-        .copied()
-        .expect("packet has a header byte");
+    assert_eq!(payloads.len(), 1, "a 50-byte frame fits in one packet at this MTU");
+    let header = payloads.first().and_then(|p| p.first()).copied().expect("packet has a header byte");
 
     assert_eq!(
         header & X_BIT,
@@ -100,20 +90,12 @@ fn default_packetizer_emits_no_extension_bit() {
          if this now fails, str0m's default changed and the PictureID question should be \
          re-examined"
     );
-    assert_eq!(
-        header & S_BIT,
-        S_BIT,
-        "first packet of a frame must carry the S (start) bit"
-    );
+    assert_eq!(header & S_BIT, S_BIT, "first packet of a frame must carry the S (start) bit");
 
     // Header is exactly one byte: VP8_HEADER_SIZE with no PictureID/TL0PICIDX/TID/KEYIDX
     // extension appended.
     let payload_len = payloads.first().map_or(0, Vec::len);
-    assert_eq!(
-        payload_len,
-        1 + frame.len(),
-        "descriptor must be exactly one byte with X clear"
-    );
+    assert_eq!(payload_len, 1 + frame.len(), "descriptor must be exactly one byte with X clear");
 }
 
 /// The same shape holds for a multi-packet frame: only the first fragment gets `S`, no
@@ -126,21 +108,12 @@ fn fragmented_frame_still_carries_no_picture_id_and_round_trips() {
     let mtu = 1200;
 
     let mut packetizer = Vp8Packetizer::default();
-    let payloads = packetizer
-        .packetize(mtu, &frame)
-        .expect("packetizing must not fail");
-    assert!(
-        payloads.len() > 1,
-        "a 3000-byte frame must fragment at this MTU"
-    );
+    let payloads = packetizer.packetize(mtu, &frame).expect("packetizing must not fail");
+    assert!(payloads.len() > 1, "a 3000-byte frame must fragment at this MTU");
 
     for (i, p) in payloads.iter().enumerate() {
         let header = p.first().copied().expect("every packet has a header byte");
-        assert_eq!(
-            header & X_BIT,
-            0,
-            "packet {i}: no fragment should set the X bit"
-        );
+        assert_eq!(header & X_BIT, 0, "packet {i}: no fragment should set the X bit");
         let expect_s = i == 0;
         assert_eq!(
             (header & S_BIT) == S_BIT,
@@ -157,10 +130,7 @@ fn fragmented_frame_still_carries_no_picture_id_and_round_trips() {
             .depacketize(p, &mut reconstructed, &mut extra)
             .expect("depacketizing str0m's own output must not fail");
     }
-    assert_eq!(
-        reconstructed, frame,
-        "descriptor-only framing must still round-trip exactly"
-    );
+    assert_eq!(reconstructed, frame, "descriptor-only framing must still round-trip exactly");
 
     // And the depacketizer agrees no PictureID was present: `Vp8CodecExtra::picture_id` is
     // only `Some` when the `I` extension bit was seen on the wire.
