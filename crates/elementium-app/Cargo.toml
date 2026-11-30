@@ -291,6 +291,10 @@ name = "share_audio_switch"
 required-features = ["fake"]
 
 [[test]]
+name = "share_stream"
+required-features = ["fake"]
+
+[[test]]
 name = "share_follow_tab"
 required-features = ["fake"]
 

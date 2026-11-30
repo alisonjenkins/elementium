@@ -25,6 +25,13 @@
 //! is on, [`CallControls::follow_share_audio`] (run on the call's 1 s tick) moves a share of one
 //! application stream to whichever stream of that application is playing, by swapping the capture
 //! under the published track; see [`crate::share::follow`] for when it moves.
+//!
+//! Decided, spec 012: a share can also come from a stream another app sends already encoded
+//! (OBS over WHIP), started with [`CallControlRequest::StartStreamShare`] when the controls hold
+//! a provider ([`CallControls::with_stream_shares`]). The indicator goes up at the ask; the
+//! tracks are published on the call's tick once the stream sends its first picture
+//! ([`CallControls::start_stream_share_if_ready`]). From then on it is the share like any other:
+//! [`CallControlRequest::StopScreenShare`] ends it, as it ends a wait.
 
 use bevy::prelude::*;
 use elementium_matrixrtc::sfu_grant::SfuGrantProvider;
@@ -38,11 +45,13 @@ use std::time::Duration;
 use thiserror::Error;
 
 use super::session::{CallSession, CallSessionError, LeaveReport, MembershipPort};
+use super::stream_share::{StreamShares, StreamStep};
 use crate::share::audio;
 use crate::share::follow::{Follower, key_of};
 use crate::share::indicator::{ShareIndicator, ShareIndicatorState};
 use crate::share::picker::{PickOutcome, SharePickError, pick_source};
 use crate::share::publish::{ScreenShare, ShareEnd, ShareStartError};
+use elementium_platform::encoded_share::EncodedShareOpenError;
 
 /// What the user asked of the call controls. A UI writes these; whatever owns the
 /// [`CallControls`] applies them with [`CallControls::apply`].
@@ -59,6 +68,9 @@ pub enum CallControlRequest {
     ListDevices,
     /// Ask the platform for a monitor or window and share it, with its audio when it has any.
     StartScreenShare,
+    /// Share the stream another app sends (OBS over WHIP): listen for it, and go live once it
+    /// sends a picture. [`CallControlRequest::StopScreenShare`] stops the wait or the share.
+    StartStreamShare,
     StopScreenShare,
     /// Switch what the live share's audio carries to one of
     /// [`ControlsStatus::screen_audio_choices`].
@@ -105,6 +117,8 @@ pub struct ControlsStatus {
     pub screen_audio_choices: Vec<AudioScope>,
     /// "Follow active tab" is on. Kept across shares.
     pub follow_active_tab: bool,
+    /// A stream share was asked for and the stream has not sent a picture yet.
+    pub stream_waiting: bool,
     pub microphone_device: Option<String>,
     pub camera_device: Option<String>,
     /// The microphones found by the last [`CallControlRequest::ListDevices`].
@@ -158,6 +172,10 @@ pub enum ControlsError {
     ShareAudioNotOffered { scope: AudioScope },
     #[error("switching the share's audio failed")]
     ShareAudio(#[source] audio::ShareAudioStartError),
+    #[error("this call cannot share a stream from another app")]
+    StreamUnavailable,
+    #[error("listening for the stream failed")]
+    StreamOpen(#[source] EncodedShareOpenError),
     #[error("leaving the call failed")]
     Leave(#[source] CallSessionError),
 }
@@ -221,6 +239,7 @@ pub struct CallControls<A, C> {
     cameras: Vec<MediaDevice>,
     follow_active_tab: bool,
     follower: Follower,
+    streams: Option<StreamShares>,
 }
 
 impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
@@ -250,7 +269,15 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             cameras: Vec::new(),
             follow_active_tab: false,
             follower: Follower::default(),
+            streams: None,
         }
+    }
+
+    /// Let the user share the stream `streams` provides (OBS over WHIP).
+    #[must_use]
+    pub fn with_stream_shares(mut self, streams: StreamShares) -> Self {
+        self.streams = Some(streams);
+        self
     }
 
     /// Have `tap` told where frames go, and asked for counters. The sinks given to
@@ -349,6 +376,9 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
         self.indicator.clear();
         self.share_audio_choices.clear();
         self.follower.reset();
+        if let Some(streams) = self.streams.as_mut() {
+            streams.cancel().await;
+        }
         if let Some(share) = self.share.take()
             && let Err(error) = share.stop(session, reason).await
         {
@@ -422,6 +452,63 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
         self.share = Some(share);
         self.follower.reset();
         Ok(())
+    }
+
+    /// Opens the stream provider and shows what will go out. The share goes live on a later
+    /// [`Self::start_stream_share_if_ready`]. Nothing to do while a share is live or a stream
+    /// already waits.
+    ///
+    /// # Errors
+    /// [`ControlsError::StreamUnavailable`] without a provider; [`ControlsError::StreamOpen`]
+    /// when it is turned off or cannot listen. Nothing is shown or listening after an error.
+    pub async fn start_stream_share(&mut self) -> Result<(), ControlsError> {
+        let Some(streams) = self.streams.as_mut() else {
+            return Err(ControlsError::StreamUnavailable);
+        };
+        if self.share.is_some() || streams.waiting() {
+            return Ok(());
+        }
+        streams.open().await.map_err(ControlsError::StreamOpen)?;
+        self.indicator
+            .show(ShareIndicator::for_stream(streams.name()));
+        Ok(())
+    }
+
+    /// Publishes a waiting stream share once the stream has sent a picture, or reports the
+    /// stream ending or the call refusing it in [`ControlsStatus::screen_error`]. Returns
+    /// whether anything changed, so the caller can report.
+    pub async fn start_stream_share_if_ready<M, G, S>(
+        &mut self,
+        session: &mut CallSession<M, G, S>,
+    ) -> bool
+    where
+        M: CallMediaBackend,
+        G: SfuGrantProvider,
+        S: MembershipPort,
+    {
+        let Some(streams) = self.streams.as_mut() else {
+            return false;
+        };
+        let writer = session.media_writer();
+        let name = streams.name().to_owned();
+        match streams.poll_start(session, writer).await {
+            StreamStep::Idle | StreamStep::Waiting => false,
+            StreamStep::Started(share) => {
+                self.share = Some(share);
+                self.screen_error = None;
+                true
+            }
+            StreamStep::Ended(end) => {
+                self.indicator.clear();
+                self.screen_error = Some(format!("{name} ended before sharing: {end}"));
+                true
+            }
+            StreamStep::Failed(error) => {
+                self.indicator.clear();
+                self.screen_error = Some(error_chain(&ControlsError::ScreenStart(error)));
+                true
+            }
+        }
     }
 
     /// Switches what the live share's audio carries: the old audio stops, the indicator shows
@@ -586,7 +673,9 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             screen_indicator: self.indicator.current().cloned(),
             screen_error: self.screen_error.clone(),
             follow_active_tab: self.follow_active_tab,
-            screen_audio_choices: if self.share.is_some() {
+            stream_waiting: self.streams.as_ref().is_some_and(StreamShares::waiting),
+            // A stream brings its own mix: there is nothing to choose.
+            screen_audio_choices: if self.share.as_ref().is_some_and(|s| s.source().is_some()) {
                 std::iter::once(AudioScope::NoAudio)
                     .chain(self.share_audio_choices.iter().cloned())
                     .collect()
@@ -802,6 +891,11 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             }
             CallControlRequest::StartScreenShare => {
                 let started = self.start_screen_share(session).await;
+                self.screen_error = started.as_ref().err().map(error_chain);
+                started
+            }
+            CallControlRequest::StartStreamShare => {
+                let started = self.start_stream_share().await;
                 self.screen_error = started.as_ref().err().map(error_chain);
                 started
             }

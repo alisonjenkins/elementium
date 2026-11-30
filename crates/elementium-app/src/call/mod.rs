@@ -24,6 +24,7 @@ pub mod screen;
 pub mod session;
 pub mod stage;
 pub mod state;
+pub mod stream_share;
 pub mod tiles;
 pub mod unsupported;
 #[cfg(target_arch = "wasm32")]

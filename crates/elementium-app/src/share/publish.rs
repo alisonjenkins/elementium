@@ -19,7 +19,8 @@ use elementium_platform::call_media::{
 };
 use elementium_platform::encoded_share::EncodedShareSource;
 use elementium_platform::{
-    CaptureStartError, CaptureStopError, ScreenCaptureBackend, ShareSource, VideoFrameSink,
+    BoxFuture, CaptureStartError, CaptureStopError, ScreenCaptureBackend, ShareSource,
+    VideoFrameSink,
 };
 use elementium_types::CorrelationId;
 use thiserror::Error;
@@ -228,7 +229,7 @@ impl ScreenShare {
         source: Arc<dyn EncodedShareSource>,
         size: (u32, u32),
         writer: Arc<dyn MediaWriter>,
-    ) -> Result<(Self, impl Future<Output = ()> + Send + 'static), ShareStartError> {
+    ) -> Result<(Self, BoxFuture<'static, ()>), ShareStartError> {
         let call_id = transport.call_id().to_string();
         let span = tracing::info_span!(
             "share.start",

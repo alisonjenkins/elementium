@@ -70,6 +70,18 @@ impl FakeEncodedShareSource {
         }
     }
 
+    /// The size becomes known, as when the first SPS arrives.
+    pub fn set_size(&self, size: (u32, u32)) {
+        *lock(&self.size) = Some(size);
+    }
+
+    /// Ends the source at once with `end`, whether or not anyone is reading: the stream app
+    /// went away before or while it was shared.
+    pub fn end(&self, end: EncodedShareEnd) {
+        lock(&self.ended).get_or_insert(end.clone());
+        self.finish(end);
+    }
+
     /// End after the frames already pushed, with `end`.
     pub fn finish(&self, end: EncodedShareEnd) {
         lock(&self.planned_end).get_or_insert(end);

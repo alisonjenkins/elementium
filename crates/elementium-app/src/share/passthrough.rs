@@ -36,7 +36,7 @@ impl PassthroughFeed {
     pub fn start(
         source: Arc<dyn EncodedShareSource>,
         writer: Arc<dyn MediaWriter>,
-    ) -> (Self, impl Future<Output = ()> + Send + 'static) {
+    ) -> (Self, BoxFuture<'static, ()>) {
         let ended = Arc::new(Mutex::new(None));
         let (abort, registration) = AbortHandle::new_pair();
         let pump = Abortable::new(
@@ -48,10 +48,13 @@ impl PassthroughFeed {
             abort,
             ended,
         };
-        (feed, async move {
-            // Aborted is the normal end of a stopped share.
-            let _ = pump.await;
-        })
+        (
+            feed,
+            Box::pin(async move {
+                // Aborted is the normal end of a stopped share.
+                let _ = pump.await;
+            }),
+        )
     }
 
     /// Why the source ended, once it has.
