@@ -178,6 +178,13 @@ impl RemoteVideoRouter {
         self.sending(TrackSource::Camera)
     }
 
+    /// The identities of the participants publishing an unmuted microphone, sorted. A
+    /// microphone muted or unpublished, or never published, is not in the list.
+    #[must_use]
+    pub fn microphone_senders(&self) -> Vec<String> {
+        self.sending(TrackSource::Microphone)
+    }
+
     /// The identities of the participants publishing an unmuted `source` track, sorted.
     fn sending(&self, source: TrackSource) -> Vec<String> {
         let inner = self.lock();
@@ -726,6 +733,32 @@ mod tests {
 
         router.forget_participant(&a);
         assert!(router.camera_senders().is_empty());
+    }
+
+    #[test]
+    fn microphone_senders_are_participants_with_an_unmuted_microphone_track() {
+        let router = RemoteVideoRouter::default();
+        let a = participant("PA_a", "@a:x:A", &[("TR_ac", camera()), ("TR_am", mic())]);
+        router.note_participant(&a);
+        // Joined without ever publishing a microphone, as Element Call does when it joins muted.
+        router.note_participant(&participant("PA_b", "@b:x:B", &[("TR_bc", camera())]));
+        assert_eq!(router.microphone_senders(), vec!["@a:x:A".to_owned()]);
+
+        // Muted the way Element Call mutes: the track stays, flagged muted.
+        router.note_participant(&muted(a.clone(), "TR_am"));
+        assert!(router.microphone_senders().is_empty());
+
+        router.note_participant(&a);
+        assert_eq!(router.microphone_senders(), vec!["@a:x:A".to_owned()]);
+
+        // Muted the way Photon mutes: the track is unpublished.
+        router.note_participant(&participant("PA_a", "@a:x:A", &[("TR_ac", camera())]));
+        assert!(router.microphone_senders().is_empty());
+
+        router.note_participant(&participant("PA_b", "@b:x:B", &[("TR_bm", mic())]));
+        assert_eq!(router.microphone_senders(), vec!["@b:x:B".to_owned()]);
+        router.forget_participant(&participant("PA_b", "@b:x:B", &[]));
+        assert!(router.microphone_senders().is_empty());
     }
 
     #[test]

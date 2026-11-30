@@ -32,6 +32,7 @@ use bevy::prelude::*;
 use elementium_app::call::CallStatus;
 use elementium_app::call::controls::{CallControlRequest, ControlsStatus};
 use elementium_app::call::members::{CallMembers, Speaking};
+use elementium_app::call::mic_muted::MicMuted;
 use elementium_app::call::remote::{RemoteMedia, RemotePlayback};
 use elementium_app::call::state::CallState;
 use elementium_app::call::tiles::{TileRoster, TileTrack};
@@ -809,6 +810,7 @@ fn fake_call(
     mut controls: ResMut<ControlsStatus>,
     mut members: ResMut<CallMembers>,
     mut speaking: ResMut<Speaking>,
+    mut mic_muted: ResMut<MicMuted>,
     mut roster: ResMut<TileRoster>,
     mut remote: ResMut<RemoteMedia>,
 ) {
@@ -841,6 +843,10 @@ fn fake_call(
         others,
     };
     *speaking = Speaking::new(vec![participant("@alex:example.org")]);
+    // sam, and every third extra person, have their microphone off.
+    let mut muted = vec!["@sam:example.org".to_owned()];
+    muted.extend(more_people().into_iter().step_by(3));
+    *mic_muted = MicMuted::new(muted);
     let mut playback = RemotePlayback::default();
     playback.set_volume("@alex:example.org", 150);
     playback.set_watching("@alex:example.org", true);

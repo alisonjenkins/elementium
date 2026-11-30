@@ -347,6 +347,13 @@ where
         self.media.as_ref()?.camera_senders()
     }
 
+    /// The other devices sending microphone audio now; `None` when the media cannot tell or
+    /// the call has no media yet.
+    #[must_use]
+    pub fn microphone_senders(&self) -> Option<Vec<ParticipantId>> {
+        self.media.as_ref()?.microphone_senders()
+    }
+
     /// The SFU identities each member may join under, from their memberships.
     pub fn set_participant_identities(&mut self, identities: Vec<(String, ParticipantId)>) {
         if identities == self.identities {

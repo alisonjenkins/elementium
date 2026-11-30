@@ -326,6 +326,10 @@ impl<B: MediaSession> MediaSession for Traced<B> {
         self.inner.camera_senders()
     }
 
+    fn microphone_senders(&self) -> Option<Vec<ParticipantId>> {
+        self.inner.microphone_senders()
+    }
+
     fn set_volume(&self, user_id: &str, gain: f32) {
         tracing::debug!(user_id, gain, "call.set_volume");
         self.inner.set_volume(user_id, gain);
@@ -529,6 +533,10 @@ mod media_session_tests {
         fn camera_senders(&self) -> Option<Vec<ParticipantId>> {
             None
         }
+
+        fn microphone_senders(&self) -> Option<Vec<ParticipantId>> {
+            Some(Vec::new())
+        }
     }
 
     #[test]
@@ -539,5 +547,11 @@ mod media_session_tests {
             device_id: "DEVICE".to_owned(),
         };
         assert_eq!(traced.on_sfu(&someone), Some(false));
+    }
+
+    #[test]
+    fn the_wrapper_passes_who_sends_a_microphone_through() {
+        let traced = Traced::new(Emptied, CorrelationId::new());
+        assert_eq!(traced.microphone_senders(), Some(Vec::new()));
     }
 }

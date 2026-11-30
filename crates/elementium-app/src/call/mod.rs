@@ -9,6 +9,7 @@ pub mod keys;
 #[cfg(target_os = "linux")]
 pub mod media_pipeline;
 pub mod members;
+pub mod mic_muted;
 pub mod owner;
 pub mod participants;
 pub mod picture;

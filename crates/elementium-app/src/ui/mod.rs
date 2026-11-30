@@ -25,6 +25,7 @@ pub mod links;
 pub mod logo;
 pub mod media;
 pub mod mentions;
+pub mod mic_badge;
 pub mod panel;
 pub mod quiet_panels;
 pub mod panel_pointer;
@@ -85,6 +86,7 @@ use room_switcher::{RoomSwitcherPlugin, RoomSwitcherViewPlugin};
 use sign_in::{SignInPlugin, SignInViewPlugin};
 use sign_out::{SignOutPlugin, SignOutViewPlugin};
 use stage_avatars::StageAvatarsViewPlugin;
+use mic_badge::MicBadgePlugin;
 use stage_chrome::StageChromeViewPlugin;
 use start_dm::{StartDmPlugin, StartDmViewPlugin};
 use sync_banner::{SyncBannerPlugin, SyncBannerViewPlugin};
@@ -180,6 +182,7 @@ impl Plugin for ChatViewPlugin {
             (
                 StageAvatarsViewPlugin,
                 StageChromeViewPlugin,
+                MicBadgePlugin,
                 watch_idle::WatchCalmPlugin,
                 share_zoom::ShareZoomPlugin,
                 chat_fold::ChatFoldPlugin,
