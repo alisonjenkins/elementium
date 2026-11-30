@@ -543,6 +543,28 @@ impl Drop for Executor {
     }
 }
 
+/// True when this module was loaded by the browser build's E2EE worker rather than a page.
+///
+/// The worker reuses the application's wasm module, which runs `main` as it loads.
+#[must_use]
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    allow(
+        clippy::missing_const_for_fn,
+        reason = "the browser body asks the page"
+    )
+)]
+pub fn in_worker() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        elementium_web::e2ee_worker::in_worker()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        false
+    }
+}
+
 /// Ask the system for a GPU adapter, as Bevy's renderer will, before Bevy starts.
 ///
 /// The browser build cannot probe synchronously; it reports [`GpuProbe::Unchecked`].

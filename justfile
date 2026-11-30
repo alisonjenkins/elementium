@@ -179,6 +179,12 @@ web-build features="":
 web-build-test:
     just web-build test-control
 
+# T153: the browser build chats with Element Web (US1) and calls Element Call (US2), in Chromium.
+test-web-client:
+    just web-build-test
+    cd frontend && ELEMENTIUM_WEB_CLIENT=1 ELEMENTIUM_SKIP_PUBLISHER_BUILD=1 pnpm exec playwright test \
+        tests/web/web-client.spec.ts --reporter=list --workers=1 --retries=0
+
 # Format code
 fmt:
     cargo fmt --all
