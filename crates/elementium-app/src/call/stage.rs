@@ -11,7 +11,7 @@
 use bevy::prelude::*;
 use elementium_platform::call_media::{ParticipantId, TrackId, TrackKind};
 
-use super::members::CallMembers;
+use super::members::{CallMembers, Speaking};
 use super::picture::{PictureLayout, TileMaterial, TilePicture};
 use super::tiles::{TileRoster, TileTrack, VideoTile};
 use crate::ui::fit::PlacedChat;
@@ -106,6 +106,77 @@ impl StageFocus {
             Self(Some(slot.clone()))
         }
     }
+}
+
+/// The focus the stage is laid out with: the tile the user clicked, or in a call with many
+/// videos the one who is speaking. See [`shown_focus`].
+#[derive(Resource, Debug, Default, Clone, PartialEq, Eq)]
+pub struct ShownFocus(pub StageFocus);
+
+/// More videos than this, and the stage follows whoever speaks: their video large, the rest in
+/// the filmstrip, until someone else speaks.
+pub const SPEAKER_VIEW_FROM: usize = 9;
+
+/// The video to show large for whoever is speaking: `last` while its person still speaks or
+/// no one does, else the camera (or, without one, the screen) of someone speaking.
+#[must_use]
+pub fn speaker_slot(
+    tracks: &[TileTrack],
+    own_user: Option<&str>,
+    speaking: &Speaking,
+    last: Option<&StageSlot>,
+) -> Option<StageSlot> {
+    let user_of = |track: &TileTrack| track_user(track, own_user).map(str::to_owned);
+    let last_track = last.and_then(|slot| match slot {
+        StageSlot::Video(id) => tracks.iter().find(|track| &track.track_id == id),
+        StageSlot::Avatar(_) => None,
+    });
+    let still_speaking = last_track
+        .is_some_and(|track| user_of(track).is_some_and(|user| speaking.user_is_speaking(&user)));
+    if still_speaking || (last_track.is_some() && speaking.participants().is_empty()) {
+        return last.cloned();
+    }
+    let speakers_video = |kind: TrackKind| {
+        tracks.iter().find(|track| {
+            track.kind == kind
+                && user_of(track).is_some_and(|user| speaking.user_is_speaking(&user))
+        })
+    };
+    speakers_video(TrackKind::Camera)
+        .or_else(|| speakers_video(TrackKind::Screen))
+        .or(last_track)
+        .map(|track| StageSlot::Video(track.track_id.clone()))
+}
+
+/// Whose a tile is: its participant's, or this user's for the local preview.
+fn track_user<'a>(track: &'a TileTrack, own_user: Option<&'a str>) -> Option<&'a str> {
+    track
+        .participant
+        .as_ref()
+        .map(|who| who.user_id.as_str())
+        .or(own_user)
+}
+
+/// The focus to lay the stage out with: the user's own pick when they made one; else, past
+/// [`SPEAKER_VIEW_FROM`] videos, the speaker's video, or the first video until anyone speaks.
+#[must_use]
+pub fn shown_focus(
+    pin: &StageFocus,
+    slots: &StageSlots,
+    speaker: Option<&StageSlot>,
+) -> StageFocus {
+    if pin.0.is_some() {
+        return pin.clone();
+    }
+    let mut videos = slots
+        .0
+        .iter()
+        .filter(|slot| matches!(slot, StageSlot::Video(_)));
+    let first = videos.next();
+    if videos.count() < SPEAKER_VIEW_FROM {
+        return StageFocus(None);
+    }
+    StageFocus(speaker.or(first).cloned())
 }
 
 /// The share of the stage's height the filmstrip takes under a focused tile.
@@ -484,14 +555,14 @@ fn shown_layout(tile: &VideoTile) -> PictureLayout {
 )]
 fn lay_out(
     slots: Res<StageSlots>,
-    focus: Res<StageFocus>,
+    focus: Res<ShownFocus>,
     placed: Option<Res<PlacedChat>>,
     mut tiles: Query<(&VideoTile, &mut Transform), With<Mesh3d>>,
 ) {
     let chat = placed.map_or_else(layout::ChatLayout::design, |placed| placed.0);
     let stage = chat.stage;
     let centre = layout::fitted(&stage, chat.scale).translation;
-    let cells = stage_cells(&slots, &focus, stage.world);
+    let cells = stage_cells(&slots, &focus.0, stage.world);
     for (tile, mut transform) in &mut tiles {
         let Some(cell) = slots
             .video_index(&tile.track_id)
@@ -576,6 +647,32 @@ fn drop_stale_focus(slots: Res<StageSlots>, mut focus: ResMut<StageFocus>) {
     }
 }
 
+/// Keeps [`ShownFocus`] current: on a click, a change of tiles, or a change of speaker.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn update_shown_focus(
+    (slots, pin): (Res<StageSlots>, Res<StageFocus>),
+    (roster, members, speaking): (Res<TileRoster>, Res<CallMembers>, Res<Speaking>),
+    mut speaker: Local<Option<StageSlot>>,
+    mut shown: ResMut<ShownFocus>,
+) {
+    if !(slots.is_changed() || pin.is_changed() || speaking.is_changed() || roster.is_changed()) {
+        return;
+    }
+    let own = members.own.as_ref().map(|own| own.user_id.as_str());
+    *speaker = speaker_slot(roster.tracks(), own, &speaking, speaker.as_ref())
+        .filter(|slot| slots.0.contains(slot));
+    let wanted = ShownFocus(shown_focus(&pin, &slots, speaker.as_ref()));
+    if *shown != wanted {
+        tracing::debug!(
+            pinned = pin.0.is_some(),
+            focused = wanted.0.0.is_some(),
+            "stage focus shown"
+        );
+        *shown = wanted;
+    }
+}
+
 /// Shows the tiles in the scene. Needs `Assets<Mesh>`; registers the tile material.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct StagePlugin;
@@ -586,11 +683,14 @@ impl Plugin for StagePlugin {
         app.init_resource::<CallMembers>()
             .init_resource::<StageSlots>()
             .init_resource::<StageFocus>()
+            .init_resource::<ShownFocus>()
+            .init_resource::<Speaking>()
             .add_systems(
                 Update,
                 (
                     update_slots,
                     drop_stale_focus,
+                    update_shown_focus,
                     add_quads,
                     lay_out,
                     refresh_resized,
@@ -952,6 +1052,77 @@ mod tests {
         );
         assert_eq!(layout[3].1, CellKind::Chip);
         assert!(layout[3].0.max.y <= others.min.y + 1e-4);
+    }
+
+    fn speaking(users: &[&str]) -> Speaking {
+        Speaking::new(users.iter().map(|user| person(user, "D")).collect())
+    }
+
+    fn calls() -> Vec<TileTrack> {
+        vec![
+            track("mine", TrackKind::Camera, None),
+            track("a-cam", TrackKind::Camera, Some(person("@a:x", "D"))),
+            track("b-screen", TrackKind::Screen, Some(person("@b:x", "D"))),
+            track("b-cam", TrackKind::Camera, Some(person("@b:x", "D"))),
+        ]
+    }
+
+    #[test]
+    fn the_speakers_camera_is_shown_and_kept_until_someone_else_speaks() {
+        let tracks = calls();
+        let own = Some("@me:x");
+        let first = speaker_slot(&tracks, own, &speaking(&["@b:x"]), None);
+        assert_eq!(first, Some(video("b-cam")), "the camera, not the screen");
+        let quiet = speaker_slot(&tracks, own, &speaking(&[]), first.as_ref());
+        assert_eq!(quiet, first, "a pause keeps them");
+        let both = speaker_slot(&tracks, own, &speaking(&["@a:x", "@b:x"]), first.as_ref());
+        assert_eq!(both, first, "still speaking, still shown");
+        let next = speaker_slot(&tracks, own, &speaking(&["@me:x"]), first.as_ref());
+        assert_eq!(
+            next,
+            Some(video("mine")),
+            "this user's own camera has no participant"
+        );
+    }
+
+    #[test]
+    fn a_speaker_with_only_a_screen_shows_the_screen() {
+        let tracks = vec![track(
+            "b-screen",
+            TrackKind::Screen,
+            Some(person("@b:x", "D")),
+        )];
+        assert_eq!(
+            speaker_slot(&tracks, None, &speaking(&["@b:x"]), None),
+            Some(video("b-screen"))
+        );
+    }
+
+    #[test]
+    fn the_stage_follows_the_speaker_only_in_a_call_with_many_videos() {
+        let few = big_call(SPEAKER_VIEW_FROM, 2);
+        let speaker = video("v3");
+        assert_eq!(
+            shown_focus(&StageFocus(None), &few, Some(&speaker)),
+            StageFocus(None)
+        );
+        let many = big_call(SPEAKER_VIEW_FROM + 1, 2);
+        assert_eq!(
+            shown_focus(&StageFocus(None), &many, Some(&speaker)),
+            StageFocus(Some(speaker.clone()))
+        );
+        assert_eq!(
+            shown_focus(&StageFocus(None), &many, None),
+            StageFocus(Some(video("v0"))),
+            "the first video until anyone speaks"
+        );
+        let pin = StageFocus(Some(video("v7")));
+        assert_eq!(
+            shown_focus(&pin, &many, Some(&speaker)),
+            pin,
+            "a click wins"
+        );
+        assert_eq!(shown_focus(&pin, &few, None), pin);
     }
 
     #[test]

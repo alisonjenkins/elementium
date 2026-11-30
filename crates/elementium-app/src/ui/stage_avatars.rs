@@ -15,7 +15,7 @@ use elementium_client::Media;
 use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
 use crate::call::stage::{
-    CellKind, StageFocus, StageSlots, cell_in_pixels, chip_in, fit, stage_layout,
+    CellKind, ShownFocus, StageFocus, StageSlots, cell_in_pixels, chip_in, fit, stage_layout,
 };
 use crate::client_bridge::RoomsState;
 use crate::ui::avatars::picture_layer;
@@ -91,6 +91,7 @@ impl Plugin for StageAvatarsViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<StageSlots>()
             .init_resource::<StageFocus>()
+            .init_resource::<ShownFocus>()
             .init_resource::<RoomsState>()
             .init_resource::<PlacedChat>()
             .add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
@@ -211,7 +212,7 @@ fn show_cards(
     mut commands: Commands,
     slots: Res<StageSlots>,
     rooms: Res<RoomsState>,
-    (placed, focus): (Res<PlacedChat>, Res<StageFocus>),
+    (placed, focus): (Res<PlacedChat>, Res<ShownFocus>),
     root: Single<Entity, With<AvatarCards>>,
 ) {
     if !slots.is_changed() && !rooms.is_changed() && !placed.is_changed() && !focus.is_changed() {
@@ -223,7 +224,7 @@ fn show_cards(
         .flat_map(|room| &room.call)
         .filter_map(|member| Some((member.user_id.as_str(), member.avatar.as_ref()?)))
         .collect();
-    let cards = avatar_cards(&placed.0.stage, &slots, &focus);
+    let cards = avatar_cards(&placed.0.stage, &slots, &focus.0);
     tracing::debug!(count = cards.len(), "avatar tiles rebuilt");
     commands.entity(*root).despawn_children();
     commands.entity(*root).with_children(|root| {

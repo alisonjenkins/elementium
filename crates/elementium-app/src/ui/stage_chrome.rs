@@ -21,7 +21,8 @@ use crate::call::controls::{CallControlRequest, ControlsStatus};
 use crate::call::members::{CallMembers, Speaking};
 use crate::call::remote::RemoteMedia;
 use crate::call::stage::{
-    CellKind, StageFocus, StageSlot, StageSlots, cell_in_pixels, chip_in, fit, stage_layout,
+    CellKind, ShownFocus, StageFocus, StageSlot, StageSlots, cell_in_pixels, chip_in, fit,
+    stage_layout,
 };
 use crate::call::tiles::VideoTile;
 use crate::client_bridge::RoomsState;
@@ -188,6 +189,7 @@ pub struct StageChromeViewPlugin;
 impl Plugin for StageChromeViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<StageSlots>()
+            .init_resource::<ShownFocus>()
             .init_resource::<Speaking>()
             .init_resource::<PlacedChat>()
             .init_resource::<CallMembers>()
@@ -406,7 +408,7 @@ fn spawn_tile(root: &mut ChildSpawnerCommands, chrome: &TileChrome) {
 #[allow(clippy::needless_pass_by_value)]
 fn rebuild_chrome(
     mut commands: Commands,
-    (slots, focus): (Res<StageSlots>, Res<StageFocus>),
+    (slots, focus): (Res<StageSlots>, Res<ShownFocus>),
     (members, rooms): (Res<CallMembers>, Res<RoomsState>),
     tiles: Query<&VideoTile>,
     placed: Res<PlacedChat>,
@@ -434,7 +436,7 @@ fn rebuild_chrome(
     let wanted = tile_chrome(
         &placed.0.stage,
         &slots,
-        &focus,
+        &focus.0,
         &videos,
         &call_names(&rooms),
     );
