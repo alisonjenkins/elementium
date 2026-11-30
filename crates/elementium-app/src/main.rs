@@ -103,6 +103,10 @@ fn main() -> AppExit {
     app.insert_resource(elementium_app::ui::panel_sizes::PanelPrefsFile(
         elementium_app::platform::default_panel_prefs_path(),
     ));
+    // The emoji last reacted with from the picker, offered first next time.
+    app.insert_resource(elementium_app::ui::emoji_picker::RecentEmojiFile(
+        elementium_app::platform::default_recent_emoji_path(),
+    ));
     assembly::build(
         &mut app,
         handle,

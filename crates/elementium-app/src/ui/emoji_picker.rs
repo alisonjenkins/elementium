@@ -1,13 +1,22 @@
 //! The emoji picker: every emoji, searchable, to react to a message with.
 //!
 //! The "+" on a message's hover bar asks for an [`OpenEmojiPickerRequested`]. The picker holds
-//! the keyboard ([`FocusStop::EmojiPicker`]) with its search field focused: typing narrows the
-//! grid by name or shortcode, the arrows and Page Up/Down move the highlight, Enter or a click
-//! reacts with the highlighted emoji and closes, and Escape closes without reacting. Moving to
-//! another room or into a thread closes it too.
+//! the keyboard ([`FocusStop::EmojiPicker`]) with its search field focused. With nothing typed
+//! the grid lists the recently used emoji ([`RecentEmoji`]) and then every emoji by category,
+//! each under its header; the wheel scrolls it, and the category tabs (or Tab and Shift+Tab)
+//! jump between categories. Typing narrows the grid by name or shortcode, the arrows and Page
+//! Up/Down move the highlight, Enter or a click reacts with the highlighted emoji and closes,
+//! and Escape or a click outside the card closes without reacting. Moving to another room or
+//! into a thread closes it too.
+//!
+//! Only the rows on the card are drawn: [`grid::Grid`] lays the results out in rows and the
+//! view fills its few row entities from [`EmojiPicker::top_row`] down.
 
+pub mod grid;
+pub mod recent;
 mod view;
 
+use bevy::input::mouse::MouseScrollUnit;
 use bevy::input_focus::{FocusCause, InputFocus};
 use bevy::prelude::*;
 use bevy::text::EditableText;
@@ -18,12 +27,12 @@ use crate::client_bridge::{
 };
 use crate::ui::focus::{FocusSet, FocusStop, GateStops, OpenPanels, UiFocus};
 
+pub use grid::{COLUMNS, Grid, Section};
+pub use recent::{RecentEmoji, RecentEmojiFile};
 pub use view::EmojiPickerViewPlugin;
 
-/// Emoji on one row of the grid.
-pub const COLUMNS: usize = 10;
-/// Rows of the grid on the card at once; the window follows the highlight.
-pub const GRID_ROWS: usize = 6;
+/// Rows of emoji a wheel notch scrolls.
+const ROWS_PER_NOTCH: f32 = 2.0;
 
 /// Marks the picker's search field.
 #[derive(Component, Debug, Clone, Copy, Default)]
@@ -43,6 +52,10 @@ pub struct CloseEmojiPicker;
 #[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PickEmoji(pub usize);
 
+/// Scroll the grid to a section, as its tab does. A search is cleared first.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JumpToSection(pub Section);
+
 /// The message the picker reacts to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReactTarget {
@@ -56,12 +69,17 @@ pub struct EmojiPicker {
     pub target: Option<ReactTarget>,
     /// The search as typed.
     pub query: String,
-    /// What the search matches, best first.
+    /// What the search matches, best first; with no search, the recent emoji and then every
+    /// emoji by category.
     pub results: Vec<&'static Emoji>,
+    /// The results laid out in rows, under their sections' headers.
+    pub grid: Grid,
     /// The highlighted result.
     pub selected: usize,
-    /// The grid's first row on the card.
+    /// The row of [`Self::grid`] at the top of the card.
     pub top_row: usize,
+    /// Part of a row scrolled by a touchpad, not yet a whole row.
+    wheel_rest: f32,
 }
 
 impl EmojiPicker {
@@ -71,36 +89,109 @@ impl EmojiPicker {
         self.results.get(self.selected).copied()
     }
 
-    /// The result index the grid's first slot shows.
+    /// The section at the top of the card, which its tab shows as current.
     #[must_use]
-    pub const fn first_shown(&self) -> usize {
-        self.top_row.saturating_mul(COLUMNS)
+    pub fn current_section(&self) -> Option<Section> {
+        let span = self.grid.span_at(self.top_row)?;
+        self.grid.spans.get(span).map(|span| span.section)
     }
 
-    fn show(&mut self, query: &str) {
+    /// Lists what `query` finds, or with no query the `recent` emoji and then every emoji by
+    /// category, from the top.
+    pub fn show(&mut self, query: &str, recent: &[&'static Emoji]) {
         query.clone_into(&mut self.query);
-        self.results = search(query);
+        let spans = if query.trim().is_empty() {
+            let (results, spans) = grid::browse(recent);
+            self.results = results;
+            spans
+        } else {
+            self.results = search(query);
+            vec![grid::Span {
+                section: Section::Matches,
+                start: 0,
+                len: self.results.len(),
+            }]
+        };
+        self.grid = Grid::new(spans);
         self.selected = 0;
         self.top_row = 0;
+        self.wheel_rest = 0.0;
     }
 
     /// Move the highlight by `by` results, stopping at either end, and scroll it into view.
     fn step(&mut self, by: isize) {
         let last = self.results.len().saturating_sub(1);
         self.selected = self.selected.saturating_add_signed(by).min(last);
-        self.top_row = keep_in_view(self.top_row, self.selected / COLUMNS, GRID_ROWS);
+        self.reveal_selected();
     }
-}
 
-/// The first row of a window `rows` tall that shows `row`, moving `top` as little as it can.
-#[must_use]
-pub const fn keep_in_view(top: usize, row: usize, rows: usize) -> usize {
-    if row < top {
-        row
-    } else if row >= top.saturating_add(rows) {
-        row.saturating_sub(rows.saturating_sub(1))
-    } else {
-        top
+    /// Move the highlight `by` rows of emoji up (negative) or down, and scroll it into view.
+    fn step_rows(&mut self, by: isize) {
+        self.selected = self.grid.vertical(self.selected, by);
+        self.reveal_selected();
+    }
+
+    fn reveal_selected(&mut self) {
+        if let Some((row, _)) = self.grid.locate(self.selected) {
+            self.top_row = self.grid.keep_in_view(self.top_row, row);
+        }
+    }
+
+    /// Scroll the card `rows` rows down (negative: up), stopping at either end. The highlight
+    /// stays where it is.
+    pub fn scroll(&mut self, rows: isize) {
+        let top = self.grid.scrolled(self.top_row, rows);
+        if top != self.top_row {
+            self.top_row = top;
+        }
+    }
+
+    /// Scroll by a wheel move of `y` in `unit` (positive `y` is up, as Bevy reports it).
+    pub fn wheel(&mut self, unit: MouseScrollUnit, y: f32) {
+        let rows = match unit {
+            MouseScrollUnit::Line => (-y).mul_add(ROWS_PER_NOTCH, self.wheel_rest),
+            MouseScrollUnit::Pixel => -y / grid::CELL_ROW_HEIGHT + self.wheel_rest,
+        };
+        let whole = rows.trunc();
+        self.wheel_rest = rows - whole;
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::as_conversions,
+            reason = "a wheel move is a handful of rows, clamped below"
+        )]
+        let whole = whole.clamp(-1000.0, 1000.0) as isize;
+        if whole != 0 {
+            self.scroll(whole);
+        }
+    }
+
+    /// Scroll the section that holds `section` to the top and highlight its first emoji.
+    /// Returns whether the grid has that section.
+    fn jump_to(&mut self, section: Section) -> bool {
+        let Some(span) = self
+            .grid
+            .spans
+            .iter()
+            .position(|span| span.section == section)
+        else {
+            return false;
+        };
+        let (Some(row), Some(start)) = (
+            self.grid.first_row_of(span),
+            self.grid.spans.get(span).map(|span| span.start),
+        ) else {
+            return false;
+        };
+        self.top_row = row.min(self.grid.max_top());
+        self.selected = start;
+        self.wheel_rest = 0.0;
+        true
+    }
+
+    /// The section `by` sections after (negative: before) the one whose tab is lit, if any.
+    fn section_beside(&self, by: isize) -> Option<Section> {
+        let span = self.grid.span_at(self.top_row)?.checked_add_signed(by)?;
+        self.grid.spans.get(span).map(|span| span.section)
     }
 }
 
@@ -153,7 +244,11 @@ impl Plugin for EmojiPickerPlugin {
         app.add_message::<OpenEmojiPickerRequested>()
             .add_message::<CloseEmojiPicker>()
             .add_message::<PickEmoji>()
+            .add_message::<JumpToSection>()
             .init_resource::<EmojiPicker>()
+            .init_resource::<RecentEmoji>()
+            .init_resource::<RecentEmojiFile>()
+            .add_systems(Startup, recent::load_recent)
             .add_systems(
                 Update,
                 (
@@ -161,7 +256,9 @@ impl Plugin for EmojiPickerPlugin {
                         .chain()
                         .after(BridgeSet)
                         .before(FocusSet),
-                    (follow_search, handle_keys, pick).chain().after(FocusSet),
+                    (follow_search, handle_keys, jump, pick, recent::save_recent)
+                        .chain()
+                        .after(FocusSet),
                 ),
             );
     }
@@ -246,6 +343,7 @@ fn open_picker(
     mut focus: ResMut<UiFocus>,
     mut input: ResMut<InputFocus>,
     mut fields: Query<(Entity, &mut EditableText), With<EmojiSearchField>>,
+    recent: Res<RecentEmoji>,
 ) {
     let Some(request) = requests.read().last() else {
         return;
@@ -269,7 +367,7 @@ fn open_picker(
         room_id: room.room_id.clone(),
         event_id: request.event_id.clone(),
     });
-    picker.show("");
+    picker.show("", &recent.emoji());
     panels.emoji_picker = true;
     focus.stop = FocusStop::EmojiPicker;
     let mut field = None;
@@ -289,6 +387,7 @@ fn open_picker(
 #[allow(clippy::needless_pass_by_value)]
 fn follow_search(
     panels: Res<OpenPanels>,
+    recent: Res<RecentEmoji>,
     mut picker: ResMut<EmojiPicker>,
     fields: Query<&EditableText, With<EmojiSearchField>>,
 ) {
@@ -300,22 +399,12 @@ fn follow_search(
     };
     let typed = field.value().to_string();
     if typed != picker.query {
-        picker.show(&typed);
+        picker.show(&typed, &recent.emoji());
     }
 }
 
-/// A page of the grid, as a step.
-const PAGE: isize = {
-    let cells = COLUMNS.saturating_mul(GRID_ROWS);
-    if cells > isize::MAX.unsigned_abs() {
-        isize::MAX
-    } else {
-        cells.cast_signed()
-    }
-};
-
-/// A row of the grid, as a step.
-const ROW: isize = COLUMNS.cast_signed();
+/// A page of the grid, in rows of emoji.
+const PAGE: isize = 6;
 
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
@@ -325,6 +414,7 @@ fn handle_keys(
     focus: Res<UiFocus>,
     mut picker: ResMut<EmojiPicker>,
     mut picks: MessageWriter<PickEmoji>,
+    mut jumps: MessageWriter<JumpToSection>,
 ) {
     let Some(keys) = keys else {
         return;
@@ -332,17 +422,26 @@ fn handle_keys(
     if !panels.emoji_picker || focus.stop != FocusStop::EmojiPicker {
         return;
     }
-    let steps = [
-        (KeyCode::ArrowLeft, -1),
-        (KeyCode::ArrowRight, 1),
-        (KeyCode::ArrowUp, -ROW),
-        (KeyCode::ArrowDown, ROW),
+    for (key, by) in [(KeyCode::ArrowLeft, -1), (KeyCode::ArrowRight, 1)] {
+        if keys.just_pressed(key) {
+            picker.step(by);
+        }
+    }
+    let rows = [
+        (KeyCode::ArrowUp, -1),
+        (KeyCode::ArrowDown, 1),
         (KeyCode::PageUp, -PAGE),
         (KeyCode::PageDown, PAGE),
     ];
-    for (key, by) in steps {
+    for (key, by) in rows {
         if keys.just_pressed(key) {
-            picker.step(by);
+            picker.step_rows(by);
+        }
+    }
+    if keys.just_pressed(KeyCode::Tab) {
+        let back = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+        if let Some(section) = picker.section_beside(if back { -1 } else { 1 }) {
+            jumps.write(JumpToSection(section));
         }
     }
     if keys.just_pressed(KeyCode::Enter) && picker.highlighted().is_some() {
@@ -350,8 +449,35 @@ fn handle_keys(
     }
 }
 
+/// A tab (or Tab) scrolls to its section. A search is cleared first, so every section is there.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
+fn jump(
+    mut jumps: MessageReader<JumpToSection>,
+    panels: Res<OpenPanels>,
+    recent: Res<RecentEmoji>,
+    mut picker: ResMut<EmojiPicker>,
+    mut fields: Query<&mut EditableText, With<EmojiSearchField>>,
+) {
+    let Some(JumpToSection(section)) = jumps.read().last().copied() else {
+        return;
+    };
+    if !panels.emoji_picker {
+        return;
+    }
+    if !picker.query.is_empty() {
+        for mut field in &mut fields {
+            field.clear();
+        }
+        picker.show("", &recent.emoji());
+    }
+    if !picker.jump_to(section) {
+        tracing::debug!(?section, "no such section in the picker");
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)]
 #[tracing::instrument(name = "emoji_picker.pick", skip_all)]
 fn pick(
     mut picks: MessageReader<PickEmoji>,
@@ -361,6 +487,7 @@ fn pick(
     mut input: ResMut<InputFocus>,
     mut fields: Query<&mut EditableText, With<EmojiSearchField>>,
     mut toggles: MessageWriter<ToggleReactionRequested>,
+    mut recent: ResMut<RecentEmoji>,
 ) {
     let Some(PickEmoji(index)) = picks.read().last().copied() else {
         return;
@@ -371,6 +498,7 @@ fn pick(
         return;
     };
     tracing::info!(event_id = %target.event_id, emoji = emoji.name(), "reacting from the picker");
+    recent.remember(emoji.as_str());
     toggles.write(ToggleReactionRequested {
         room_id: target.room_id,
         event_id: target.event_id,
@@ -437,27 +565,92 @@ mod tests {
         assert_eq!(glyphs("🎉"), ["🎉"]);
     }
 
-    #[test]
-    fn the_window_moves_only_to_keep_the_highlight_in_view() {
-        assert_eq!(keep_in_view(0, 3, 6), 0);
-        assert_eq!(keep_in_view(0, 6, 6), 1);
-        assert_eq!(keep_in_view(4, 2, 6), 2);
-        assert_eq!(keep_in_view(4, 9, 6), 4);
+    fn browsing() -> EmojiPicker {
+        let mut picker = EmojiPicker::default();
+        picker.show("", &[]);
+        picker
     }
 
     #[test]
     fn steps_stop_at_either_end() {
-        let mut picker = EmojiPicker::default();
-        picker.show("");
+        let mut picker = browsing();
         picker.step(-1);
         assert_eq!((picker.selected, picker.top_row), (0, 0));
-        picker.step(ROW);
+        picker.step_rows(1);
         assert_eq!(picker.selected, COLUMNS);
         picker.step(isize::MAX);
         assert_eq!(picker.selected, picker.results.len() - 1);
+        assert_eq!(picker.top_row, picker.grid.max_top());
+    }
+
+    #[test]
+    fn browsing_shows_every_category_under_a_header() {
+        let picker = browsing();
+        assert_eq!(picker.results.len(), emojis::iter().count());
         assert_eq!(
-            picker.top_row,
-            (picker.results.len() - 1) / COLUMNS + 1 - GRID_ROWS
+            picker.grid.spans.len(),
+            9,
+            "no recent section when there are none"
+        );
+        assert_eq!(picker.grid.rows.first(), Some(&grid::Row::Header(0)));
+        assert_eq!(
+            picker.current_section(),
+            Some(Section::Category(emojis::Group::SmileysAndEmotion))
+        );
+    }
+
+    #[test]
+    fn recent_emoji_come_first_and_a_search_leaves_them_out() {
+        let rocket = emojis::get("🚀");
+        assert!(rocket.is_some());
+        let Some(rocket) = rocket else { return };
+        let mut picker = EmojiPicker::default();
+        picker.show("", &[rocket]);
+        assert_eq!(picker.current_section(), Some(Section::Recent));
+        assert_eq!(picker.highlighted(), Some(rocket));
+        picker.show("rocket", &[rocket]);
+        assert_eq!(picker.results, [rocket]);
+        assert_eq!(picker.current_section(), Some(Section::Matches));
+    }
+
+    #[test]
+    fn the_wheel_scrolls_without_moving_the_highlight_and_stops_at_the_ends() {
+        let mut picker = browsing();
+        picker.wheel(MouseScrollUnit::Line, -1.0);
+        assert_eq!(picker.top_row, 2);
+        assert_eq!(picker.selected, 0);
+        picker.wheel(MouseScrollUnit::Line, 5.0);
+        assert_eq!(picker.top_row, 0);
+        picker.wheel(MouseScrollUnit::Pixel, -50.0);
+        assert_eq!(picker.top_row, 0, "less than a row waits");
+        picker.wheel(MouseScrollUnit::Pixel, -50.0);
+        assert_eq!(picker.top_row, 1);
+        picker.wheel(MouseScrollUnit::Line, -100_000.0);
+        assert_eq!(picker.top_row, picker.grid.max_top());
+    }
+
+    #[test]
+    fn a_jump_puts_the_section_on_top_and_highlights_its_first_emoji() {
+        let mut picker = browsing();
+        let food = Section::Category(emojis::Group::FoodAndDrink);
+        assert!(picker.jump_to(food));
+        assert_eq!(picker.current_section(), Some(food));
+        assert_eq!(
+            picker.highlighted().map(Emoji::group),
+            Some(emojis::Group::FoodAndDrink)
+        );
+        assert_eq!(
+            picker.section_beside(1),
+            Some(Section::Category(emojis::Group::TravelAndPlaces))
+        );
+        assert!(!picker.jump_to(Section::Recent), "none yet");
+        let flags = Section::Category(emojis::Group::Flags);
+        assert!(picker.jump_to(flags));
+        assert_eq!(picker.current_section(), Some(flags));
+        assert_eq!(picker.section_beside(1), None);
+        assert_eq!(
+            picker.section_beside(-1),
+            Some(Section::Category(emojis::Group::Symbols))
         );
     }
 }

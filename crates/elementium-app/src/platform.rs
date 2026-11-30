@@ -1108,6 +1108,12 @@ pub fn default_panel_prefs_path() -> Option<std::path::PathBuf> {
     default_session_meta_path().map(|path| path.with_file_name("panels.json"))
 }
 
+/// Where the emoji picker keeps the recently used emoji, beside the panel sizes.
+#[must_use]
+pub fn default_recent_emoji_path() -> Option<std::path::PathBuf> {
+    default_session_meta_path().map(|path| path.with_file_name("recent_emoji.json"))
+}
+
 /// Waits `duration` on this target's timer: tokio natively, `setTimeout` in the browser.
 pub async fn sleep(duration: std::time::Duration) {
     #[cfg(not(target_arch = "wasm32"))]
