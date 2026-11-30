@@ -41,8 +41,7 @@ impl Default for OpenRetry {
 /// A probe entry name no other opener uses. With one shared name, two launches opening at the
 /// same moment deleted each other's probe, and the loser reported the keyring as unusable.
 fn probe_key() -> String {
-    use rand::Rng as _;
-    let nonce: u64 = rand::thread_rng().r#gen();
+    let nonce: u64 = rand::random();
     format!("__elementium_probe_{}_{nonce:016x}", std::process::id())
 }
 
