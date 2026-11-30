@@ -131,7 +131,8 @@ async fn joined_with(
         video_sink,
     )
     .with_stream_shares(
-        StreamShares::new(Arc::clone(&provider) as _).with_spawner(pumps.spawner()),
+        StreamShares::new(Arc::<FakeEncodedShareProvider>::clone(&provider))
+            .with_spawner(pumps.spawner()),
     );
     session.join(Duration::ZERO).await.unwrap();
     Harness {

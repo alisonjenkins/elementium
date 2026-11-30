@@ -58,7 +58,8 @@ fn main() -> AppExit {
     app.add_plugins(platform::default_plugins(&logging));
     // The sign-in form offers the last server signed in to, which outlives a sign-out.
     app.insert_resource(elementium_app::ui::sign_in::RememberedServer(
-        platform::default_session_meta_path().map(elementium_app::session_meta::SessionMetaFile::new),
+        platform::default_session_meta_path()
+            .map(elementium_app::session_meta::SessionMetaFile::new),
     ));
     assembly::add_call_plugins(&mut app);
     app.add_plugins(elementium_app::xr::XrPlugin);
@@ -71,10 +72,17 @@ fn main() -> AppExit {
     app.add_plugins(elementium_app::call::owner::CallOwnerPlugin::new(
         elementium_app::call::owner::fake::FakeCallBuilder,
     ));
+    // What the user chose for sharing from OBS, read by each call when a share is asked for.
+    let obs = elementium_app::obs::ObsWhipShared::default();
     #[cfg(all(not(feature = "fake"), target_os = "linux"))]
     app.add_plugins(elementium_app::call::owner::CallOwnerPlugin::new(
-        elementium_app::call::real::RealCallBuilder::new(handle.port()),
+        elementium_app::call::real::RealCallBuilder::new(handle.port()).with_stream_provider(
+            std::sync::Arc::new(elementium_app::obs::provider::WhipShareProvider::new(
+                obs.clone(),
+            )),
+        ),
     ));
+    app.insert_resource(obs);
     #[cfg(all(not(feature = "fake"), target_arch = "wasm32"))]
     app.add_plugins(elementium_app::call::owner::CallOwnerPlugin::new(
         client.calls,

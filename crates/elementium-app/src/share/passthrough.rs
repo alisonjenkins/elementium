@@ -238,7 +238,8 @@ mod tests {
             EncodedShareEnd::SourceStopped,
         ));
         media.request_keyframe(TrackKind::Screen);
-        let (_feed, pump) = PassthroughFeed::start(Arc::clone(&source) as _, writer);
+        let (_feed, pump) =
+            PassthroughFeed::start(Arc::<FakeEncodedShareSource>::clone(&source), writer);
         bevy::tasks::block_on(pump);
         assert_eq!(
             source.keyframe_requests(),
@@ -256,7 +257,8 @@ mod tests {
         assert!(writer.is_some(), "the fake session has a writer");
         let Some(writer) = writer else { return };
         let source = Arc::new(FakeEncodedShareSource::open());
-        let (feed, pump) = PassthroughFeed::start(Arc::clone(&source) as _, writer);
+        let (feed, pump) =
+            PassthroughFeed::start(Arc::<FakeEncodedShareSource>::clone(&source), writer);
         let feed: Box<dyn crate::share::feed::ShareFeed> = Box::new(feed);
         assert!(bevy::tasks::block_on(feed.stop()).is_ok());
         bevy::tasks::block_on(pump);

@@ -10,6 +10,7 @@ pub mod diagnostics_export;
 pub mod logging;
 pub mod network;
 pub mod notifications;
+pub mod obs;
 #[cfg(all(feature = "otlp", not(target_arch = "wasm32")))]
 pub mod otlp;
 pub mod platform;

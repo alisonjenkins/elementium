@@ -129,7 +129,8 @@ elementium-codec = { workspace = true }
 elementium-keyring = { workspace = true }
 elementium-media = { workspace = true }
 elementium-screen = { workspace = true }
-elementium-webrtc = { workspace = true }
+# `whip-ingest`: the loopback endpoint OBS streams to (spec 012).
+elementium-webrtc = { workspace = true, features = ["whip-ingest"] }
 
 # The browser build renders through WebGPU only, with no WebGL2 fallback (R1 criterion 3).
 [target.'cfg(target_arch = "wasm32")'.dependencies]

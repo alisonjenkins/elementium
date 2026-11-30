@@ -72,6 +72,9 @@ pub enum EncodedShareOpenError {
     /// The feature is switched off in settings.
     #[error("sharing from this source is turned off in settings")]
     Disabled,
+    /// It needs a secret the user has not made yet (OBS's stream key).
+    #[error("it is not set up yet; make a stream key in settings first")]
+    NotSetUp,
     /// The port it listens on is taken or not allowed.
     #[error("port {port} cannot be used; pick another in settings")]
     PortUnavailable {
