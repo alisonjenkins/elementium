@@ -548,19 +548,18 @@ mod tests {
 
     #[test]
     fn across_texts_covers_the_tail_the_middles_and_the_head() {
-        let e = entities(4);
-        let [a, b, c, d] = e.as_slice() else {
-            panic!("four entities");
-        };
-        let lens = |entity: Entity| if entity == *a { 6 } else { 4 };
+        let order = entities(4);
+        let [first, second, third, fourth] = [0, 1, 2, 3]
+            .map(|i| order.get(i).copied().unwrap_or(Entity::PLACEHOLDER));
+        let lens = |entity: Entity| if entity == first { 6 } else { 4 };
         assert_eq!(
-            covered(&e, at(*c, 1), at(*a, 2), lens),
-            vec![(*a, 2..6), (*b, 0..4), (*c, 0..1)]
+            covered(&order, at(third, 1), at(first, 2), lens),
+            vec![(first, 2..6), (second, 0..4), (third, 0..1)]
         );
         assert!(
-            !covered(&e, at(*a, 0), at(*c, 1), lens)
+            !covered(&order, at(first, 0), at(third, 1), lens)
                 .iter()
-                .any(|(x, _)| x == d)
+                .any(|(entity, _)| *entity == fourth)
         );
     }
 
