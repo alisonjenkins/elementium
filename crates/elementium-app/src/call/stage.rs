@@ -407,7 +407,10 @@ pub fn stage_layout(slots: &StageSlots, focus: &StageFocus, area: Vec2) -> Vec<(
 }
 
 /// A floating face's width while watching, as a share of the stage's.
-const FACE_WIDTH_SHARE: f32 = 0.13;
+const FACE_WIDTH_SHARE: f32 = 0.09;
+/// The narrowest a floating face gets, in world units, so a small stage keeps its faces
+/// readable; never more than a fifth of the picture.
+const FACE_MIN_WIDTH: f32 = 0.15;
 /// The most of the stage's height one column of floating faces takes before the next column
 /// starts to its left.
 const FACE_COLUMN_SHARE: f32 = 0.8;
@@ -426,7 +429,9 @@ fn watch_cells(count: usize, watched: usize, area: Vec2) -> Vec<Rect> {
         area.x.min(area.y * TILE_SHAPE),
         area.y.min(area.x / TILE_SHAPE),
     );
-    let width = picture.x * FACE_WIDTH_SHARE;
+    let width = (picture.x * FACE_WIDTH_SHARE)
+        .max(FACE_MIN_WIDTH)
+        .min(picture.x / 5.0);
     let face = Vec2::new(width, width / TILE_SHAPE) + GAP;
     let per_column = (1..=u16::MAX)
         .take_while(|rows| f32::from(*rows) * face.y <= picture.y * FACE_COLUMN_SHARE)
