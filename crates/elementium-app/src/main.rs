@@ -94,6 +94,10 @@ fn main() -> AppExit {
     if let Some(vault) = vault {
         app.insert_resource(VaultHandle(vault));
     }
+    // The panel sizes the user dragged and whether they hid the room list.
+    app.insert_resource(elementium_app::ui::panel_sizes::PanelPrefsFile(
+        elementium_app::platform::default_panel_prefs_path(),
+    ));
     assembly::build(
         &mut app,
         handle,
