@@ -6,6 +6,8 @@
 //! [`NotificationPlugin`] writes a [`ShowNotification`]. The first list after sign-in only sets
 //! the baseline, so start-up does not replay rooms that were already unread.
 //!
+//! The settings screen's [`NotificationPrefs`] turns them off.
+//!
 //! Showing them is the platform's job: [`DesktopNotificationsPlugin`] on desktop.
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -18,6 +20,7 @@ use bevy::window::Window;
 use elementium_client::{Membership, RoomKind, RoomSummary, UnreadCounts};
 
 use crate::client_bridge::{AuthState, BridgeSet, RoomOpenState, RoomsState};
+use crate::settings::sections::notifications::NotificationPrefs;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use desktop::DesktopNotificationsPlugin;
@@ -132,9 +135,13 @@ fn watch_rooms(
     rooms: Res<RoomsState>,
     open: Res<RoomOpenState>,
     windows: Query<&Window>,
+    prefs: Option<Res<NotificationPrefs>>,
     mut watch: ResMut<NotificationWatch>,
     mut shows: MessageWriter<ShowNotification>,
 ) {
+    // Turned off in settings: the rooms are still watched, so turning it back on does not
+    // replay what came in meanwhile.
+    let enabled = prefs.is_none_or(|prefs| prefs.desktop);
     if !matches!(*auth, AuthState::SignedIn(_)) {
         if watch.primed || !watch.seen.is_empty() {
             *watch = NotificationWatch::default();
@@ -150,6 +157,7 @@ fn watch_rooms(
     for room in &rooms.rooms {
         let before = watch.seen.get(&room.room_id).copied();
         if primed
+            && enabled
             && reading != Some(room.room_id.as_str())
             && let Some(body) = notice(before, room)
         {
