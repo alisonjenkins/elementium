@@ -23,8 +23,8 @@ dev-hot endpoint="http://127.0.0.1:4318" jobs="2":
         dx serve --hot-patch --platform linux -p elementium-app --features hot
 
 # As dev-hot, and keeps following main: each PR the merge queue lands is patched into the
-# running app when it only edits system bodies, and restarts it otherwise (a call has to be
-# rejoined). Prints one `event=update` line per change. See scripts/dev-hot-follow.sh.
+# running app when it only edits system bodies, and restarts it otherwise, waiting until any
+# call has ended. Prints one `event=update` line per change. See scripts/dev-hot-follow.sh.
 dev-hot-follow endpoint="http://127.0.0.1:4318" jobs="2":
     FOLLOW_OTLP_ENDPOINT={{endpoint}} FOLLOW_JOBS={{jobs}} scripts/dev-hot-follow.sh
 

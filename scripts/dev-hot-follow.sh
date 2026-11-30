@@ -8,7 +8,9 @@
 #   - Rust edits inside the app crate that add no types, fields, attributes, systems or
 #     plugins, and stay out of the call media threads: dx patches them into the running app;
 #   - anything else, or a patch dx does not report within FOLLOW_PATCH_TIMEOUT seconds:
-#     dx is stopped and started again, which restarts the app (a call has to be rejoined).
+#     dx is stopped and started again, which restarts the app. While the app is in a call
+#     (it is recording from a microphone), the restart waits, checking again every
+#     FOLLOW_INTERVAL, so a merge never drops a call.
 # A worktree with uncommitted changes to tracked files is left alone until it is clean.
 #
 # Each change prints one line to stdout, and a desktop notification when notify-send exists:
@@ -28,6 +30,7 @@
 #                          instead of starting one
 #   FOLLOW_JOBS            cargo jobs for dx builds (default: 2)
 #   FOLLOW_OTLP_ENDPOINT   OTLP endpoint for the app (default: http://127.0.0.1:4318)
+#   FOLLOW_WAIT_FOR_CALL   1 to hold restarts while the app is in a call (default: 1)
 set -euo pipefail
 
 worktree="${FOLLOW_WORKTREE:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -38,6 +41,7 @@ patch_timeout="${FOLLOW_PATCH_TIMEOUT:-240}"
 log="${FOLLOW_LOG:-$worktree/target/dev-hot-follow.log}"
 jobs="${FOLLOW_JOBS:-2}"
 otlp_endpoint="${FOLLOW_OTLP_ENDPOINT:-http://127.0.0.1:4318}"
+wait_for_call="${FOLLOW_WAIT_FOR_CALL:-1}"
 
 app_src="crates/elementium-app/src/"
 # Code here runs on threads the call starts, not in Bevy systems, so a patch never reaches it.
@@ -113,11 +117,8 @@ start_dx() {
 
 # The app is a child of dx: stop the whole tree, so no old app is left on screen.
 stop_dx() {
-    local pids=("$dx_pid") i=0 child
-    while [[ $i -lt ${#pids[@]} ]]; do
-        for child in $(pgrep -P "${pids[$i]}" || true); do pids+=("$child"); done
-        i=$((i + 1))
-    done
+    local pids
+    mapfile -t pids < <(dx_tree)
     kill -TERM "${pids[@]}" 2>/dev/null || true
     for _ in $(seq 1 30); do
         kill -0 "$dx_pid" 2>/dev/null || break
@@ -145,6 +146,28 @@ wait_for_patch() {
     return 1
 }
 
+# dx and every process under it, the app included.
+dx_tree() {
+    local pids=("$dx_pid") i=0 child
+    while [[ $i -lt ${#pids[@]} ]]; do
+        for child in $(pgrep -P "${pids[$i]}" || true); do pids+=("$child"); done
+        i=$((i + 1))
+    done
+    printf '%s\n' "${pids[@]}"
+}
+
+# Whether the app is in a call, judged by whether it records from a microphone: a call keeps
+# its microphone stream open, muted or not, and nothing else in the app opens one. Without
+# pactl (pipewire-pulse) this cannot tell, and says no, which restarts as before.
+in_call() {
+    [[ "$wait_for_call" == 1 ]] || return 1
+    command -v pactl >/dev/null || return 1
+    local pids
+    pids="$(dx_tree | paste -sd'|')"
+    pactl list source-outputs 2>/dev/null |
+        grep -qE "application\.process\.id = \"($pids)\""
+}
+
 report() {
     local mode="$1" from="$2" to="$3" reason="$4"
     printf 'event=update mode=%s from=%s to=%s reason=%q\n' \
@@ -155,9 +178,15 @@ report() {
     fi
 }
 
+# Applies FROM..TO. Returns 1, leaving the worktree at FROM, when a restart has to wait for a
+# call to end; the caller tries again on its next round.
 apply() {
     local from="$1" to="$2" mode reason since
     read -r mode reason < <(classify "$from" "$to")
+    if [[ "$mode" == restart ]] && in_call; then
+        say "event=skip reason=in-call to=${to:0:9} wanted=restart"
+        return 1
+    fi
     if [[ "$mode" == patch ]]; then
         since="$(wc -l <"$log")"
         git -C "$worktree" checkout -q --detach "$to"
@@ -227,7 +256,7 @@ main() {
             say "event=skip reason=uncommitted-changes worktree=$worktree"
             continue
         fi
-        apply "$head" "$target"
+        apply "$head" "$target" || true
     done
 }
 
