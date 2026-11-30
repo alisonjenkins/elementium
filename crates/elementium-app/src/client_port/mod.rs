@@ -361,6 +361,17 @@ pub trait ClientPort: MaybeSend + MaybeSync {
         })
     }
 
+    /// Send a read receipt for the latest event in the open room `room_id`. Its unread counts
+    /// clear through [`Self::poll_room_list`] once the homeserver has it.
+    fn mark_read(&self, room_id: String) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        drop(room_id);
+        Box::pin(async {
+            Err(ClientPortError::Unsupported {
+                operation: "Marking a room read",
+            })
+        })
+    }
+
     /// Send `bytes` as the file `filename` to the open room `room_id`: a picture when the name
     /// says it is one, a file card otherwise. Its echo arrives through [`Self::poll_timeline`].
     fn send_file(

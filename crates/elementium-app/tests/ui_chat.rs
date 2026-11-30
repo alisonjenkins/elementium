@@ -17,9 +17,10 @@ use bevy::prelude::*;
 use bevy::text::EditableText;
 use elementium_app::client_bridge::{
     AuthState, ClientHandle, CloseThreadRequested, HistoryState, LoadOlderRequested,
-    OpenRoomRequested, OpenThreadRequested, OutgoingState, ReactionState, RestoreRequested,
-    RoomOpenState, RoomsState, SendFileRequested, SendMessageRequested, SignInError,
-    SignInRequested, ThreadRef, ThreadState, TimelineState, ToggleReactionRequested, TypingState,
+    OpenRoomRequested, OpenThreadRequested, OutgoingState, ReactionState, ReadReceiptState,
+    RestoreRequested, RoomOpenState, RoomsState, SendFileRequested, SendMessageRequested,
+    SignInError, SignInRequested, ThreadRef, ThreadState, TimelineState, ToggleReactionRequested,
+    TypingState, latest_remote_event,
 };
 use elementium_app::client_port::{ClientPortError, FakePort, Password, PasswordSignIn};
 use elementium_app::runtime::RuntimePlugin;
@@ -2445,6 +2446,76 @@ fn the_picker_does_not_open_over_the_delete_card() {
 
     assert!(!app.world().resource::<OpenPanels>().emoji_picker);
     assert_eq!(stop(&app), FocusStop::DeleteConfirm);
+}
+
+// ---- read receipts ----------------------------------------------------------------------------
+
+fn unread_room() -> FakeClient {
+    FakeClient::new().with_account(USER, PASSWORD).with_room(
+        room("!a:example.org", "General", 4),
+        vec![message("1", "alice", "hello"), message("2", "bob", "hi")],
+    )
+}
+
+fn unread_of(app: &App, room_id: &str) -> u64 {
+    app.world()
+        .resource::<RoomsState>()
+        .rooms
+        .iter()
+        .find(|room| room.room_id == room_id)
+        .map_or(u64::MAX, |room| room.unread.notifications)
+}
+
+#[test]
+fn opening_a_room_marks_it_read_once_and_clears_its_count() {
+    let client = unread_room();
+    let mut app = signed_in_app(&client);
+    assert_eq!(unread_of(&app, "!a:example.org"), 4);
+
+    open(&mut app, "!a:example.org");
+
+    assert!(run_until(&mut app, |w| {
+        w.resource::<RoomsState>()
+            .rooms
+            .iter()
+            .any(|room| room.room_id == "!a:example.org" && room.unread.notifications == 0)
+    }));
+    for _ in 0..10 {
+        app.update();
+    }
+    assert_eq!(client.receipts_sent("!a:example.org"), 1);
+    let receipts = app.world().resource::<ReadReceiptState>();
+    assert_eq!(receipts.marked.as_deref(), Some("$2"));
+    assert!(receipts.error.is_none());
+}
+
+#[test]
+fn a_receipt_that_fails_is_kept_as_the_error_and_the_count_stays() {
+    let client = unread_room();
+    let mut app = signed_in_app(&client);
+    client.fail_next(Operation::MarkRead, "homeserver unreachable");
+
+    open(&mut app, "!a:example.org");
+
+    assert!(run_until(&mut app, |w| {
+        w.resource::<ReadReceiptState>().error.is_some()
+    }));
+    assert_eq!(unread_of(&app, "!a:example.org"), 4);
+    assert_eq!(client.receipts_sent("!a:example.org"), 0);
+}
+
+#[test]
+fn the_latest_event_to_mark_skips_messages_still_sending() {
+    let mut sending = message("3", "tester1", "on my way");
+    if let ItemBody::Event(event) = &mut sending.body {
+        event.event_ref = EventRef::LocalEcho {
+            transaction_id: "t1".to_owned(),
+        };
+    }
+    let items = vec![message("1", "alice", "hello"), sending];
+
+    assert_eq!(latest_remote_event(&items), Some("$1"));
+    assert_eq!(latest_remote_event(&[]), None);
 }
 
 fn set_composer(app: &mut App, composer: Entity, text: &str) {
