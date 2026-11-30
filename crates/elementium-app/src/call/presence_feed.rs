@@ -133,11 +133,16 @@ async fn watch(participants: RoomParticipants, room_id: String, slot: Slot) {
             room_id: room_id.clone(),
             people: people(&known),
         };
-        let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
         // Only a different reading is worth a frame.
-        if held.as_ref() != Some(&reading) {
-            *held = Some(reading);
-            drop(held);
+        let changed = {
+            let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            let changed = held.as_ref() != Some(&reading);
+            if changed {
+                *held = Some(reading);
+            }
+            changed
+        };
+        if changed {
             elementium_platform::ui_wake::request();
         }
         known = participants.next(Some(&known)).await;

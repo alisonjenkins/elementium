@@ -34,7 +34,7 @@ use elementium_platform::call_media::{FrameSlot, ParticipantId, TrackKind};
 use elementium_platform::capture::{AudioFrameSink, VideoFrameSink};
 use elementium_platform::local_actor::LocalActor;
 use elementium_platform::{BoxFuture, Traced};
-use elementium_types::{CorrelationId, VideoFrame};
+use elementium_types::{CorrelationId, VideoPicture};
 use elementium_web::call_capture::CallCapture;
 use elementium_web::call_media::WebCallMedia;
 use elementium_web::e2ee::E2eeOptions;
@@ -252,12 +252,12 @@ fn assemble(
     let camera_preview = FrameSlot::default();
     let video_sink: VideoFrameSink = {
         let preview = camera_preview.clone();
-        Rc::new(move |frame: VideoFrame| preview.put(frame))
+        Rc::new(move |frame: VideoPicture| preview.put(frame))
     };
     let screen_preview = FrameSlot::default();
     let screen_sink: VideoFrameSink = {
         let preview = screen_preview.clone();
-        Rc::new(move |frame: VideoFrame| preview.put(frame))
+        Rc::new(move |frame: VideoPicture| preview.put(frame))
     };
     let screen_audio_sink: AudioFrameSink = Rc::new(|_| {});
     let (screen, share_audio) = web_screen_backends();
