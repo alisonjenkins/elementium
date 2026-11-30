@@ -3,6 +3,7 @@
 //! card, which Escape closes without the panel behind it seeing the key.
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(
+    clippy::arithmetic_side_effects,
     clippy::expect_used,
     clippy::indexing_slicing,
     clippy::panic,
