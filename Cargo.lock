@@ -4051,6 +4051,7 @@ dependencies = [
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "openxr",
+ "parley",
  "regex",
  "serde",
  "serde_json",

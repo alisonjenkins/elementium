@@ -10,6 +10,7 @@ use bevy::window::{CursorIcon, PrimaryWindow, SystemCursorIcon};
 
 use super::{BODY_FONT, KeepFromBottom, MESSAGE_TEXT, TimelineRows, font, wrap_anywhere};
 use crate::ui::links::{CopyLinkRequested, JumpTarget, OpenLinkRequested, Segment, linkify};
+use crate::ui::text_select::SelectableText;
 use crate::ui::wheel_scroll::max_scroll;
 
 /// Links read as links: a clear blue, underlined.
@@ -59,6 +60,7 @@ pub(super) fn spawn_text_body(parent: &mut ChildSpawnerCommands, body: &str) -> 
         font(BODY_FONT),
         TextColor(MESSAGE_TEXT),
         wrap_anywhere(),
+        SelectableText,
     ));
     text.with_children(|runs| {
         for segment in linkify(body) {

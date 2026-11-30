@@ -43,6 +43,7 @@ pub mod start_dm;
 pub mod startup_error;
 pub mod style;
 pub mod sync_banner;
+pub mod text_select;
 pub mod tile_menu;
 pub mod timeline;
 pub mod typing;
@@ -174,6 +175,7 @@ impl Plugin for ChatViewPlugin {
                 chat_fold::ChatFoldPlugin,
                 chat_cards::ChatCardsPlugin,
                 panel_sizes::PanelSizesPlugin,
+                text_select::TextSelectPlugin,
             ),
             PanelPointerPlugin,
         ));

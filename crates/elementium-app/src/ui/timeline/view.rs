@@ -52,6 +52,7 @@ use crate::ui::style::{
     EDGE_COLOR, LINE, LINE_2, LIVE, MUTED_TEXT, PRIMARY_BUTTON, SECONDARY_BUTTON, TEXT, TEXT_3,
     avatar_color, card, initial, radius, rounded, size, text_font,
 };
+use crate::ui::text_select::CopyTextRequested;
 use crate::ui::typing::typing_line;
 use crate::ui::wheel_scroll::{max_scroll, scroll_with_wheel};
 use bevy::text::FontWeight;
@@ -983,8 +984,13 @@ pub struct MessageActions;
 const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
 
 /// A bar at the message's top right, shown while the pointer is over the message: a quick
-/// reaction for each of [`QUICK_REACTIONS`], "+" for the emoji picker, then "Reply", "Copy link", then "Edit" on this account's own
-/// text and "Delete" on any of its own messages. Only a sent message of the room's own timeline can be acted on.
+/// reaction for each of [`QUICK_REACTIONS`], "+" for the emoji picker, then "Reply", "Copy" on
+/// text (the whole message), "Copy link", then "Edit" on this account's own text and "Delete"
+/// on any of its own messages. Only a sent message of the room's own timeline can be acted on.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pill per action, in the order the bar shows them"
+)]
 fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool) {
     let Some(event_id) = row.event_id.clone().filter(|_| can_act) else {
         return;
@@ -992,6 +998,7 @@ fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool)
     let editable = row.editable;
     let deletable = row.deletable;
     let attachment = row.attachment.clone();
+    let text = attachment.is_none().then(|| row.body.clone());
     let mut bar = Entity::PLACEHOLDER;
     message.with_children(|message| {
         bar = message
@@ -1025,6 +1032,13 @@ fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool)
                         });
                     },
                 );
+                if let Some(text) = text {
+                    action_pill(bar, "Copy").observe(
+                        move |_: On<PointerClick>, mut copies: MessageWriter<CopyTextRequested>| {
+                            copies.write(CopyTextRequested(text.clone()));
+                        },
+                    );
+                }
                 action_pill(bar, "Copy link").observe(links::copy_link(event_id.clone()));
                 if let Some((media, name)) = attachment.as_ref().map(saveable) {
                     for (label, open) in [("Save", false), ("Open", true)] {
