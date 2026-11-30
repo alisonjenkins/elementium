@@ -275,7 +275,8 @@ async fn audio_survives_real_publish_subscribe_round_trip() {
     clippy::expect_used,
     clippy::as_conversions,
     clippy::arithmetic_side_effects,
-    clippy::indexing_slicing
+    clippy::indexing_slicing,
+    clippy::too_many_lines
 )]
 async fn encrypted_h264_survives_our_own_publish_subscribe_round_trip() {
     silence_speakers();
