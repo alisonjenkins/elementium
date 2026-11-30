@@ -16,7 +16,7 @@
 //! a picture as if picked in the file chooser. With
 //! `PREVIEW_CALL=1 PREVIEW_SHARE=1` the call also carries our own share of a tab's audio,
 //! followed. With `PREVIEW_CALL=1 PREVIEW_CALL_PEOPLE=6` six more people with no camera join, for
-//! a big call's layout. With `PREVIEW_MANY_ROOMS=1` the space holds more rooms than its list can show.
+//! a big call's layout; adding `PREVIEW_CALL_CAMERAS=10` turns ten of their cameras on. With `PREVIEW_MANY_ROOMS=1` the space holds more rooms than its list can show.
 //! `PREVIEW_WINDOW=1920x1080` sizes the window, for screenshots.
 
 use std::sync::Arc;
@@ -696,12 +696,28 @@ fn fake_call(
     );
     let slot = FrameSlot::default();
     slot.put(camera_frame());
-    roster.set(vec![TileTrack {
+    let mut tracks = vec![TileTrack {
         track_id: TrackId("preview-camera".to_owned()),
         kind: TrackKind::Camera,
         participant: Some(participant("@alex:example.org")),
         slot,
-    }]);
+    }];
+    // `PREVIEW_CALL_CAMERAS` of the extra people have their camera on.
+    let cameras = std::env::var("PREVIEW_CALL_CAMERAS")
+        .ok()
+        .and_then(|count| count.parse::<usize>().ok())
+        .unwrap_or(0);
+    for user in more_people().iter().take(cameras) {
+        let slot = FrameSlot::default();
+        slot.put(camera_frame());
+        tracks.push(TileTrack {
+            track_id: TrackId(format!("preview-camera-{user}")),
+            kind: TrackKind::Camera,
+            participant: Some(participant(user)),
+            slot,
+        });
+    }
+    roster.set(tracks);
     *shown = true;
 }
 
