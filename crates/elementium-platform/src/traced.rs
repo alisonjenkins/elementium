@@ -344,6 +344,11 @@ impl<B: MediaSession> MediaSession for Traced<B> {
     fn on_sfu(&self, participant: &ParticipantId) -> Option<bool> {
         self.inner.on_sfu(participant)
     }
+
+    fn set_participant_identities(&self, identities: Vec<(String, ParticipantId)>) {
+        tracing::debug!(count = identities.len(), "call.set_participant_identities");
+        self.inner.set_participant_identities(identities);
+    }
 }
 
 impl<B: CallMediaBackend> CallMediaBackend for Traced<B> {
