@@ -862,7 +862,17 @@ impl elementium_platform::ShareAudioBackend for PipewireShareAudio {
             std::thread::Builder::new()
                 .name("share-audio".to_owned())
                 .spawn(move || {
+                    let mut reported_failure = false;
                     while pump_running.load(Ordering::SeqCst) {
+                        if !reported_failure && capture.failed() {
+                            // The session manager could not link the stream to its target and,
+                            // told not to fall back, failed it: the share now carries silence.
+                            tracing::warn!(
+                                node_id,
+                                "share audio capture failed; no audio is being sent"
+                            );
+                            reported_failure = true;
+                        }
                         if let Some(frame) = capture.try_recv() {
                             sink(frame);
                         } else {
