@@ -74,6 +74,8 @@ pub struct InCall {
     pub others: Vec<ParticipantId>,
     /// The earliest expiry among `others`, in Unix milliseconds. `None` when none expires.
     pub next_expiry_ms: Option<u64>,
+    /// Each SFU identity the others may join under, with whose it is. Sorted.
+    pub identities: Vec<(String, ParticipantId)>,
 }
 
 /// The other devices in the call at `now_ms`, from the room's membership state events. `own` is
@@ -83,8 +85,10 @@ pub fn participants_from(events: &[Value], now_ms: u64, own: &ParticipantId) -> 
     let state: Vec<StateEvent<'_>> = events.iter().filter_map(state_event).collect();
     let mut next_expiry_ms = None;
     let mut others = Vec::new();
+    let mut identities = Vec::new();
     for member in active_members(&state, now_ms).members {
         let expiry = member.expires_at_ms();
+        let backend_identities = member.backend_identities();
         let Membership {
             user_id, device_id, ..
         } = member;
@@ -92,6 +96,11 @@ pub fn participants_from(events: &[Value], now_ms: u64, own: &ParticipantId) -> 
         if participant == *own {
             continue;
         }
+        identities.extend(
+            backend_identities
+                .into_iter()
+                .map(|identity| (identity, participant.clone())),
+        );
         next_expiry_ms = match (next_expiry_ms, expiry) {
             (Some(soonest), Some(expiry)) => Some(u64::min(soonest, expiry)),
             (soonest, expiry) => soonest.or(expiry),
@@ -100,9 +109,12 @@ pub fn participants_from(events: &[Value], now_ms: u64, own: &ParticipantId) -> 
     }
     others.sort_by(|a, b| (&a.user_id, &a.device_id).cmp(&(&b.user_id, &b.device_id)));
     others.dedup();
+    identities.sort_by(|a, b| a.0.cmp(&b.0));
+    identities.dedup();
     InCall {
         others,
         next_expiry_ms,
+        identities,
     }
 }
 
@@ -179,5 +191,17 @@ impl<S: CallMemberSource> SyncParticipants<S> {
 impl<S: CallMemberSource> ParticipantsPort for SyncParticipants<S> {
     fn changed<'a>(&'a self, known: &'a [ParticipantId]) -> BoxFuture<'a, Vec<ParticipantId>> {
         Box::pin(self.next(Some(known)))
+    }
+
+    fn identities(&self) -> BoxFuture<'_, Vec<(String, ParticipantId)>> {
+        Box::pin(async move {
+            match self.read().await {
+                Ok(in_call) => in_call.identities,
+                Err(error) => {
+                    tracing::warn!(%error, "reading the members' SFU identities failed");
+                    Vec::new()
+                }
+            }
+        })
     }
 }
