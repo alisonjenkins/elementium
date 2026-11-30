@@ -56,7 +56,7 @@ use elementium_app::{assembly, platform};
 use elementium_client::fake::FakeClient;
 use elementium_client::{
     Decryption, EventItem, EventRef, ItemBody, ItemContent, Media, Membership, QuotedEvent,
-    Reaction, ReplyQuote, RoomSummary, SendState, Sender, TimelineItem, UnreadCounts,
+    Reaction, ReplyQuote, RoomMember, RoomSummary, SendState, Sender, TimelineItem, UnreadCounts,
 };
 use elementium_platform::AudioScope;
 use elementium_platform::call_media::{FrameSlot, ParticipantId, TrackId, TrackKind};
@@ -434,6 +434,7 @@ fn client() -> FakeClient {
     client
         .with_account(USER, PASSWORD)
         .with_room(room("!general:example.org", "General", 0), conversation())
+        .with_members("!general:example.org", general_members())
         .with_room(
             with_avatar(room("!design:example.org", "Design", 4), AVATARS[1].0),
             vec![],
@@ -479,6 +480,25 @@ fn client() -> FakeClient {
             ),
             vec![],
         )
+}
+
+/// Who is in General, for the `@` mention list.
+fn general_members() -> Vec<RoomMember> {
+    [
+        (USER, Some("Preview")),
+        ("@ada:example.org", Some("Ada")),
+        ("@grace:example.org", Some("Grace")),
+        ("@linus:example.org", Some("Linus")),
+        ("@robin:example.org", Some("Robin")),
+        ("@alexandra:example.org", Some("Alexandra Hale")),
+        ("@quiet:example.org", None),
+    ]
+    .into_iter()
+    .map(|(user_id, name)| RoomMember {
+        user_id: user_id.to_owned(),
+        display_name: name.map(ToOwned::to_owned),
+    })
+    .collect()
 }
 
 /// Sizes the window from `PREVIEW_WINDOW` ("1920x1080"), for screenshots at a known size.

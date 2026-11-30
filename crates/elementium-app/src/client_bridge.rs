@@ -17,7 +17,7 @@ use elementium_client::{
 };
 
 use crate::client_port::{
-    AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, SsoSignIn,
+    AccountInfo, ClientPort, ClientPortError, OpenedRoom, OutgoingText, PasswordSignIn, SsoSignIn,
 };
 use crate::runtime::AsyncBridge;
 
@@ -91,6 +91,8 @@ pub struct SendMessageRequested {
     /// The event id of the room message this answers, or `None` for a plain message. Ignored
     /// inside a thread.
     pub in_reply_to: Option<String>,
+    /// The people the message mentions, by where their names sit in `body`.
+    pub mentions: Vec<elementium_client::Mention>,
 }
 
 /// Ask to add this account's `key` reaction to an event of the open room, or take it back.
@@ -752,13 +754,13 @@ fn handle_send_message(
         }
         outgoing.in_flight = true;
         outgoing.error = None;
-        let room_id = request.room_id.clone();
-        let body = request.body.clone();
-        let send = match (request.thread_root.clone(), request.in_reply_to.clone()) {
-            (Some(root), _) => client.0.send_thread_text(room_id, root, body),
-            (None, Some(event_id)) => client.0.send_reply(room_id, event_id, body),
-            (None, None) => client.0.send_text(room_id, body),
-        };
+        let send = client.0.send_message(OutgoingText {
+            room_id: request.room_id.clone(),
+            body: request.body.clone(),
+            thread_root: request.thread_root.clone(),
+            in_reply_to: request.in_reply_to.clone(),
+            mentions: request.mentions.clone(),
+        });
         bridge.spawn(
             send,
             |result, world: &mut World| {

@@ -6,13 +6,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use elementium_client::fake::{FakeClient, FakeError, FakeSession};
 use elementium_client::{
     EncryptionStatus, EventRef, ItemBody, ListDiff, Media, MediaSize, NewRoom, RecoveryKey,
-    RoomSummary, SyncStatus, TimelineItem, VerificationState,
+    RoomMember, RoomSummary, SyncStatus, TimelineItem, VerificationState,
 };
 use elementium_platform::BoxFuture;
 
 use super::{
-    AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, SsoSignIn, ThreadUpdate,
-    TimelineUpdate, TypingUpdate, VerificationCommand, VerificationUpdate,
+    AccountInfo, ClientPort, ClientPortError, OpenedRoom, OutgoingText, PasswordSignIn, SsoSignIn,
+    ThreadUpdate, TimelineUpdate, TypingUpdate, VerificationCommand, VerificationUpdate,
 };
 
 /// How many older items one [`ClientPort::paginate_back`] reveals; small, so a test can page
@@ -28,6 +28,7 @@ pub struct FakePort {
     timeline: Arc<Mutex<OpenTimeline>>,
     thread: Arc<Mutex<OpenThread>>,
     verification: Arc<Mutex<VecDeque<VerificationUpdate>>>,
+    sent: Arc<Mutex<Vec<OutgoingText>>>,
 }
 
 /// The open room and the diffs not yet polled.
@@ -53,6 +54,7 @@ impl FakePort {
             timeline: Arc::default(),
             thread: Arc::default(),
             verification: Arc::default(),
+            sent: Arc::default(),
         }
     }
 
@@ -60,6 +62,15 @@ impl FakePort {
     #[must_use]
     pub const fn client(&self) -> &FakeClient {
         &self.client
+    }
+
+    /// Every text message asked of [`ClientPort::send_message`], oldest first, mentions and all.
+    #[must_use]
+    pub fn sent_messages(&self) -> Vec<OutgoingText> {
+        self.sent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -142,6 +153,41 @@ async fn report_room_list(
 }
 
 impl ClientPort for FakePort {
+    fn send_message(
+        &self,
+        message: OutgoingText,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        self.sent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(message.clone());
+        let OutgoingText {
+            room_id,
+            body,
+            thread_root,
+            in_reply_to,
+            ..
+        } = message;
+        match (thread_root, in_reply_to) {
+            (Some(root), _) => self.send_thread_text(room_id, root, body),
+            (None, Some(event_id)) => self.send_reply(room_id, event_id, body),
+            (None, None) => self.send_text(room_id, body),
+        }
+    }
+
+    fn room_members(
+        &self,
+        room_id: String,
+    ) -> BoxFuture<'static, Result<Vec<RoomMember>, ClientPortError>> {
+        let client = self.client.clone();
+        Box::pin(async move {
+            client
+                .members(&room_id)
+                .await
+                .map_err(|error| map_error("Reading the room's members", error))
+        })
+    }
+
     fn sign_in_password(
         &self,
         request: PasswordSignIn,

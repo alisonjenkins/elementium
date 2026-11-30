@@ -1023,6 +1023,7 @@ fn start(world: &mut World, command: Command) -> Result<Started, ControlError> {
                 body,
                 thread_root: None,
                 in_reply_to: None,
+                mentions: Vec::new(),
             });
             Ok(Started::Wait(Wait::Send { sent_before }))
         }
