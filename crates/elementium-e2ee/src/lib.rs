@@ -487,6 +487,17 @@ pub struct E2eeContext {
     /// One call produced 897 of them in thirteen seconds -- 897 warnings for a connection
     /// that never carried the call, drowning the encrypt failures that do mean something.
     no_identity_frames: Arc<std::sync::atomic::AtomicU64>,
+    /// Per inbound stream (a `mid`), the participant whose key last decrypted it.
+    ///
+    /// The SFU does not say who sent a frame, so without this every frame is tried against
+    /// every participant's key until one authenticates: in an N-person call, up to N
+    /// AES-GCM passes per frame, of which all but one are wasted. With it, a stream's
+    /// frames go to its sender's key first and the rest are tried only when that fails.
+    /// The hint only orders the attempts; authentication still decides what is accepted.
+    stream_hints: Arc<Mutex<HashMap<String, ParticipantId>>>,
+    /// Key attempts that did not decrypt the frame they were tried on. See
+    /// [`E2eeContext::wasted_key_tries`].
+    wasted_key_tries: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// How often to report outbound frames refused for want of a local identity.
@@ -522,6 +533,8 @@ impl Clone for E2eeContext {
             first_use: Arc::clone(&self.first_use),
             awaiting_first_use: Arc::clone(&self.awaiting_first_use),
             no_identity_frames: Arc::clone(&self.no_identity_frames),
+            stream_hints: Arc::clone(&self.stream_hints),
+            wasted_key_tries: Arc::clone(&self.wasted_key_tries),
         }
     }
 }
@@ -541,6 +554,8 @@ impl E2eeContext {
             first_use: Arc::new(Mutex::new(HashMap::new())),
             awaiting_first_use: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             no_identity_frames: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            stream_hints: Arc::new(Mutex::new(HashMap::new())),
+            wasted_key_tries: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -878,13 +893,93 @@ impl E2eeContext {
         frame: &WireMedia,
         kind: MediaKind,
     ) -> Result<Option<PlaintextMedia>, E2eeError> {
+        Ok(self
+            .decrypt_frame_trying(frame, kind, None)?
+            .map(|(media, _)| media))
+    }
+
+    /// [`Self::decrypt_frame_any`] for a frame of inbound stream `stream` (its `mid`).
+    ///
+    /// Tries the participant that last decrypted this stream first, and remembers whoever
+    /// decrypts it now. In steady state that is one key attempt per frame however many
+    /// people are in the call. A wrong or stale hint costs one extra attempt, then every
+    /// key is tried as before.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::decrypt_frame_any`].
+    pub fn decrypt_frame_from_stream(
+        &self,
+        frame: &WireMedia,
+        kind: MediaKind,
+        stream: &str,
+    ) -> Result<Option<PlaintextMedia>, E2eeError> {
+        let hint = self
+            .stream_hints
+            .lock()
+            .ok()
+            .and_then(|hints| hints.get(stream).cloned());
+        let decrypted = self.decrypt_frame_trying(frame, kind, hint.as_ref())?;
+        if let Some((_, Some(sender))) = &decrypted
+            && hint.as_ref() != Some(sender)
+            && let Ok(mut hints) = self.stream_hints.lock()
+        {
+            hints.insert(stream.to_owned(), sender.clone());
+        }
+        Ok(decrypted.map(|(media, _)| media))
+    }
+
+    /// Key attempts so far that did not decrypt the frame they were tried on.
+    ///
+    /// Each is a wasted AES-GCM pass over a frame. Near zero on a healthy call once every
+    /// stream's sender is known; climbing steadily means frames are being tried against
+    /// the wrong keys.
+    #[must_use]
+    pub fn wasted_key_tries(&self) -> u64 {
+        self.wasted_key_tries
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn note_wasted_try(&self) {
+        self.wasted_key_tries
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Decrypt `frame` with `first`'s key if given, then every other remote participant's.
+    /// On success, also names the participant whose key worked (`None` for a frame the SFU
+    /// injected in the clear).
+    fn decrypt_frame_trying(
+        &self,
+        frame: &WireMedia,
+        kind: MediaKind,
+        first: Option<&ParticipantId>,
+    ) -> Result<Option<(PlaintextMedia, Option<ParticipantId>)>, E2eeError> {
         // The SFU's own frames carry no encryption, because the SFU holds no key. Checked
         // before anything else: feeding one to AES-GCM cannot succeed, and the failure is
         // indistinguishable from a missing key.
         if self.is_server_injected(frame.as_bytes()) {
-            return Ok(Some(PlaintextMedia::assume_peer_sends_unencrypted(
-                WireMedia::from_network(frame.as_bytes().to_vec()),
+            return Ok(Some((
+                PlaintextMedia::assume_peer_sends_unencrypted(WireMedia::from_network(
+                    frame.as_bytes().to_vec(),
+                )),
+                None,
             )));
+        }
+
+        // The hinted sender first, before anything is collected: on a healthy call this is
+        // the only attempt, and it costs no allocation. Never our own identity, for the
+        // reason given below.
+        if let Some(sender) = first {
+            let is_local = {
+                let inner = self.lock_read()?;
+                inner.key_manager.local_identity.as_ref() == Some(sender)
+            };
+            if !is_local {
+                if let Ok(Some(decrypted)) = self.decrypt_frame(frame, sender.as_str(), kind) {
+                    return Ok(Some((decrypted, Some(sender.clone()))));
+                }
+                self.note_wasted_try();
+            }
         }
 
         let (participants, local_identity): (Vec<ParticipantId>, Option<ParticipantId>) = {
@@ -909,10 +1004,14 @@ impl E2eeContext {
         // `local_identity` and silently becoming the key we encrypt outbound media with.
         // The emptiness check above still covers "we know no keys at all"; this only
         // narrows which of the known keys are candidates for an *inbound* frame.
-        for participant in participants.iter().filter(|id| Some(*id) != local_identity.as_ref()) {
+        for participant in participants
+            .iter()
+            .filter(|id| Some(*id) != local_identity.as_ref() && Some(*id) != first)
+        {
             if let Ok(Some(decrypted)) = self.decrypt_frame(frame, participant.as_str(), kind) {
-                return Ok(Some(decrypted));
+                return Ok(Some((decrypted, Some(participant.clone()))));
             }
+            self.note_wasted_try();
         }
 
         // This frame is genuinely lost: no key we hold authenticates it. Report the key
@@ -1943,6 +2042,121 @@ mod tests {
         assert!(
             result.is_err(),
             "a frame encrypted under our own key must never be accepted as inbound"
+        );
+    }
+
+    /// A sender context for `who`, holding only its own key.
+    #[allow(clippy::expect_used)]
+    fn sender(who: &str, key: &[u8]) -> E2eeContext {
+        let ctx = E2eeContext::new(E2eeOptions::default());
+        ctx.set_local_identity(who);
+        ctx.set_key(who, 0, key);
+        ctx
+    }
+
+    /// A receiver that holds bob's, carol's and dave's keys.
+    fn receiver() -> E2eeContext {
+        let ctx = E2eeContext::new(E2eeOptions::default());
+        ctx.set_local_identity("alice");
+        ctx.set_key("bob", 0, b"bob-key-material-0123456789abcde");
+        ctx.set_key("carol", 0, b"carol-key-material-0123456789abc");
+        ctx.set_key("dave", 0, b"dave-key-material-0123456789abcd");
+        ctx
+    }
+
+    /// Once a stream's sender is known, its frames go to that sender's key first, so a
+    /// healthy call spends one AES-GCM pass per frame instead of one per participant.
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn a_streams_sender_is_tried_first_once_known() {
+        let dave = sender("dave", b"dave-key-material-0123456789abcd");
+        let rx = receiver();
+        let frame = |n: u8| {
+            dave.encrypt_frame(&PlaintextMedia::from_encoder(vec![n; 64]), MediaKind::Audio)
+                .expect("encrypts")
+        };
+
+        let first = rx
+            .decrypt_frame_from_stream(&frame(1), MediaKind::Audio, "mid-3")
+            .expect("decrypts")
+            .expect("a key");
+        assert_eq!(first.as_bytes(), &[1_u8; 64][..]);
+
+        let wasted_before = rx.wasted_key_tries();
+        for n in 2..10 {
+            let out = rx
+                .decrypt_frame_from_stream(&frame(n), MediaKind::Audio, "mid-3")
+                .expect("decrypts")
+                .expect("a key");
+            assert_eq!(out.as_bytes(), &[n; 64][..]);
+        }
+        assert_eq!(
+            rx.wasted_key_tries(),
+            wasted_before,
+            "no wrong key tried after the first"
+        );
+    }
+
+    /// A stream id that moves to another sender still decrypts: the hint orders the keys
+    /// tried, it never decides which frame is accepted.
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn a_stale_stream_hint_falls_back_to_every_key() {
+        let dave = sender("dave", b"dave-key-material-0123456789abcd");
+        let carol = sender("carol", b"carol-key-material-0123456789abc");
+        let rx = receiver();
+        let from = |ctx: &E2eeContext| {
+            ctx.encrypt_frame(
+                &PlaintextMedia::from_encoder(b"payload".to_vec()),
+                MediaKind::Audio,
+            )
+            .expect("encrypts")
+        };
+
+        assert!(
+            rx.decrypt_frame_from_stream(&from(&dave), MediaKind::Audio, "mid-3")
+                .expect("ok")
+                .is_some()
+        );
+        assert!(
+            rx.decrypt_frame_from_stream(&from(&carol), MediaKind::Audio, "mid-3")
+                .expect("ok")
+                .is_some()
+        );
+        let wasted = rx.wasted_key_tries();
+        assert!(
+            rx.decrypt_frame_from_stream(&from(&carol), MediaKind::Audio, "mid-3")
+                .expect("ok")
+                .is_some()
+        );
+        assert_eq!(
+            rx.wasted_key_tries(),
+            wasted,
+            "the hint follows the stream to carol"
+        );
+    }
+
+    /// The hint never makes our own key a candidate for inbound media.
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn a_stream_hint_never_admits_the_local_identity() {
+        let ctx = E2eeContext::new(E2eeOptions::default());
+        ctx.set_local_identity("alice");
+        ctx.set_key("alice", 0, b"alices-own-key-material-1234567");
+        ctx.set_key("bob", 0, b"bobs-completely-different-key12");
+        let own = ctx
+            .encrypt_frame(
+                &PlaintextMedia::from_encoder(b"outbound".to_vec()),
+                MediaKind::Audio,
+            )
+            .expect("encrypts");
+        assert!(
+            ctx.decrypt_frame_from_stream(&own, MediaKind::Audio, "mid-0")
+                .is_err()
+        );
+        assert!(
+            ctx.decrypt_frame_from_stream(&own, MediaKind::Audio, "mid-0")
+                .is_err()
         );
     }
 

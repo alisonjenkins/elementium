@@ -281,8 +281,10 @@ fn passthrough(event: WirePcEvent) -> Option<PcEvent> {
 
 /// Attempt to decrypt an inbound audio/video event if E2EE is active.
 ///
-/// Uses `decrypt_frame_any` which tries all known participant keys, since we don't know
-/// which participant sent a particular RTP frame via the SFU.
+/// Uses `decrypt_frame_from_stream`, which tries all known participant keys, since the SFU
+/// does not say which participant sent a frame -- but tries the one that last decrypted the
+/// same `mid` first, so a healthy call spends one key attempt per frame, not one per
+/// participant.
 ///
 /// Returns `None` to drop the event (E2EE active but decryption failed) rather than passing
 /// through still-encrypted/undecryptable bytes as if they were valid media -- feeding
@@ -341,7 +343,7 @@ pub(crate) fn maybe_decrypt_event(
             data,
             contiguous,
         } => {
-            match ctx.decrypt_frame_any(&data, E2eeMediaKind::Audio) {
+            match ctx.decrypt_frame_from_stream(&data, E2eeMediaKind::Audio, &mid) {
                 Ok(Some(decrypted)) => Some(PcEvent::AudioData {
                     mid,
                     data: decrypted,
@@ -382,7 +384,7 @@ pub(crate) fn maybe_decrypt_event(
                 }
                 return None;
             };
-            match ctx.decrypt_frame_any(&data, kind) {
+            match ctx.decrypt_frame_from_stream(&data, kind, &mid) {
                 Ok(Some(decrypted)) => {
                     track.record_decrypted();
                     Some(PcEvent::VideoData {

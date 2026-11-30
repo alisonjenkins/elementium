@@ -149,44 +149,8 @@ fn stages(c: &mut Criterion) {
         b.iter(|| decode_jpeg_as(&jpeg, zune_core::colorspace::ColorSpace::YCbCr));
     });
 
-    // libjpeg-turbo, decoding to RGBA -- a like-for-like comparison against zune.
-    group.bench_function("turbo_decode_to_rgba", |b| {
-        b.iter(|| turbojpeg::decompress(&jpeg, turbojpeg::PixelFormat::RGBA).expect("turbo rgba"));
-    });
-
-    // libjpeg-turbo straight to I420 planes: the encoder's input format, and the JPEG's
-    // own storage format, so no colour conversion happens in either direction.
-    group.bench_function("turbo_decode_to_i420", |b| {
-        b.iter(|| turbojpeg::decompress_to_yuv(&jpeg).expect("turbo yuv"));
-    });
-
-    // Half-size decode. JPEG can be decoded at 1/2 scale for far less than full size,
-    // which is what the self-view needs -- replacing a full decode followed by a separate
-    // downscale.
-    group.bench_function("turbo_decode_half_scale", |b| {
-        b.iter(|| {
-            let mut d = turbojpeg::Decompressor::new().expect("decompressor");
-            // Checked, not ignored: a refused scaling factor would silently decode at
-            // full size and report the result as the half-scale cost.
-            d.set_scaling_factor(turbojpeg::ScalingFactor::ONE_HALF)
-                .expect("half-scale decode is supported");
-            let header = d.read_header(&jpeg).expect("header");
-            let (w, h) = (
-                turbojpeg::ScalingFactor::ONE_HALF.scale(header.width),
-                turbojpeg::ScalingFactor::ONE_HALF.scale(header.height),
-            );
-            let mut img = turbojpeg::Image {
-                pixels: vec![0_u8; w * h * 4],
-                width: w,
-                pitch: w * 4,
-                height: h,
-                format: turbojpeg::PixelFormat::RGBA,
-            };
-            d.decompress(&jpeg, img.as_deref_mut())
-                .expect("half decode");
-            img
-        });
-    });
+    // The camera's own decode path (parallel restart bands, I420 out) is benchmarked in
+    // elementium-media's `mjpeg` bench, which owns it.
 
     // Camera RGBA to the encoder's input format.
     group.bench_function("rgba_to_i420", |b| {
@@ -273,25 +237,6 @@ fn whole_frame(c: &mut Criterion) {
             let (rgba, w, h) = elementium_media_decode(&jpeg).expect("decode");
             let _preview = halve_rgba(w, h, &rgba);
             let i420 = rgba_to_i420(w, h, &rgba);
-            enc.encode(&i420)
-        });
-    });
-
-    // What it does now: decode straight to the encoder's input format, and derive the
-    // preview from that. No colour conversion happens in either direction.
-    group.bench_function("capture_to_encoded_frame_via_i420", |b| {
-        let mut enc = Vp8Encoder::new(W, H, 2764, 30).expect("encoder");
-        for f in &moving_sequence(4) {
-            let _ = enc.encode(f);
-        }
-        b.iter(|| {
-            let yuv = turbojpeg::decompress_to_yuv(&jpeg).expect("decode");
-            // Adopted, not repacked: the decoder's buffer becomes the frame.
-            let (w, h) = (yuv.width as u32, yuv.height as u32);
-            let (y_stride, uv_stride) = (yuv.y_size().0, yuv.uv_size().0);
-            let i420 = I420Frame::from_padded(w, h, yuv.pixels, y_stride, uv_stride, 0)
-                .expect("adopt the decoder buffer");
-            let _preview = halve_i420(&i420).as_ref().map(i420_to_rgba);
             enc.encode(&i420)
         });
     });

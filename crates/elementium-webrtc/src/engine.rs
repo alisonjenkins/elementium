@@ -932,7 +932,7 @@ fn io_loop(
 // elementium_platform::CallMediaBackend over LiveKit signalling and str0m.
 // ---------------------------------------------------------------------------------------
 
-use elementium_platform::{BoxFuture, call_media as platform};
+use elementium_platform::{BoxFuture, call_media as platform, codec as platform_codec};
 
 /// How long [`LiveKitCallMedia::connect`] waits for the SFU before reporting
 /// [`platform::ConnectError::TimedOut`]: the websocket handshake plus the join response.
@@ -1031,7 +1031,6 @@ impl platform::CallMediaBackend for LiveKitCallMedia {
             let attempt = LiveKitRoom::connect(
                 &sfu.url,
                 &sfu.token,
-                VideoFrameBuffer::default(),
                 elementium_types::CorrelationId::new(),
                 EncryptionPolicy::Encrypted(ctx.clone()),
             );
@@ -1050,8 +1049,48 @@ impl platform::CallMediaBackend for LiveKitCallMedia {
     }
 }
 
-/// Video published without a caller-chosen format: what the trait's `publish` can say.
+/// Video written before its track's codec is known: what every peer decodes.
 const DEFAULT_VIDEO_CODEC: elementium_codec::VideoCodec = elementium_codec::VideoCodec::Vp8;
+
+/// The codec to publish a video track in: H.264 when this machine encodes it in hardware
+/// and the SFU allows it, otherwise VP8.
+///
+/// Only those two, because they are what the app's encoders produce; a hardware AV1 encoder
+/// ranked first is passed over for the H.264 behind it. Fixed for the track's life: the SFU
+/// is told the codec when the track is added, so an encoder that later fails to start falls
+/// back to software H.264, never to VP8.
+fn publish_codec(
+    width: u32,
+    height: u32,
+    server_allows: &[elementium_codec::VideoCodec],
+) -> elementium_codec::VideoCodec {
+    use elementium_codec::VideoCodec;
+    let hardware_h264 =
+        elementium_codec::hardware::best_backend(VideoCodec::H264, width, height).is_hardware();
+    choose_publish_codec(hardware_h264, server_allows)
+}
+
+/// [`publish_codec`] with the hardware probe taken out, so it can be tested.
+fn choose_publish_codec(
+    hardware_h264: bool,
+    server_allows: &[elementium_codec::VideoCodec],
+) -> elementium_codec::VideoCodec {
+    use elementium_codec::VideoCodec;
+    let allowed = |codec| server_allows.is_empty() || server_allows.contains(&codec);
+    if hardware_h264 && allowed(VideoCodec::H264) {
+        VideoCodec::H264
+    } else {
+        VideoCodec::Vp8
+    }
+}
+
+const fn to_platform_codec(codec: elementium_codec::VideoCodec) -> platform_codec::VideoCodec {
+    match codec {
+        elementium_codec::VideoCodec::Vp8 => platform_codec::VideoCodec::Vp8,
+        elementium_codec::VideoCodec::H264 => platform_codec::VideoCodec::H264,
+        elementium_codec::VideoCodec::Av1 => platform_codec::VideoCodec::Av1,
+    }
+}
 
 /// The size announced in `AddTrack`, which goes out before the first frame exists: the most
 /// the app's encoders send for the track (see `media_pipeline`'s profiles). The encoder
@@ -1167,6 +1206,24 @@ struct LiveKitWriter {
     media: mpsc::Sender<IoCommand>,
     keyframes: Arc<platform::KeyframeRequests>,
     sizes: crate::livekit::room::VideoSizeAnnouncer,
+    /// The codec each video track was published with; a track not in it writes VP8.
+    codecs: Mutex<HashMap<MediaTrackKey, elementium_codec::VideoCodec>>,
+}
+
+impl LiveKitWriter {
+    fn codec_of(&self, key: MediaTrackKey) -> elementium_codec::VideoCodec {
+        self.codecs
+            .lock()
+            .ok()
+            .and_then(|codecs| codecs.get(&key).copied())
+            .unwrap_or(DEFAULT_VIDEO_CODEC)
+    }
+
+    fn published_as(&self, key: MediaTrackKey, codec: elementium_codec::VideoCodec) {
+        if let Ok(mut codecs) = self.codecs.lock() {
+            codecs.insert(key, codec);
+        }
+    }
 }
 
 impl platform::MediaWriter for LiveKitWriter {
@@ -1178,7 +1235,7 @@ impl platform::MediaWriter for LiveKitWriter {
         let key = track_key(track);
         let command = if publishes_video(key) {
             // Same codec `publish` declared to the SFU.
-            IoCommand::WriteVideo(key, media, DEFAULT_VIDEO_CODEC)
+            IoCommand::WriteVideo(key, media, self.codec_of(key))
         } else {
             IoCommand::WriteAudio(key, media)
         };
@@ -1200,6 +1257,10 @@ impl platform::MediaWriter for LiveKitWriter {
         if let Err(error) = self.sizes.announce(key, width, height) {
             tracing::warn!(%error, ?track, "could not report a video size to the SFU");
         }
+    }
+
+    fn video_codec(&self, track: platform::TrackKind) -> platform_codec::VideoCodec {
+        to_platform_codec(self.codec_of(track_key(track)))
     }
 }
 
@@ -1274,6 +1335,7 @@ impl LiveKitMediaSession {
             media: room.media_sender(),
             keyframes: room.keyframe_requests(),
             sizes: room.video_size_announcer(),
+            codecs: Mutex::default(),
         });
         let mut speakers = Speakers::default();
         speakers.joined(room.local_sid.clone(), room.local_identity.clone());
@@ -1333,13 +1395,21 @@ impl platform::MediaSession for LiveKitMediaSession {
             let room = state.room.as_mut().ok_or(platform::SessionError::Closed)?;
             let sent = if publishes_video(key) {
                 let (width, height) = initial_video_size(track);
-                room.publish_video_track(key, DEFAULT_VIDEO_CODEC, width, height)
+                let codec = publish_codec(width, height, room.publish_codecs());
+                tracing::info!(?track, codec = codec.sdp_name(), "publishing video");
+                room.publish_video_track(key, codec, width, height)
+                    .map(|()| Some(codec))
             } else {
-                room.publish_track(key)
+                room.publish_track(key).map(|()| None)
             };
-            sent.map_err(|e| platform::SessionError::Transport {
+            let codec = sent.map_err(|e| platform::SessionError::Transport {
                 source: Box::new(e),
             })?;
+            if let Some(codec) = codec {
+                // Before `publish` returns, so the encoder, which starts after, asks and is
+                // told the codec the SFU was.
+                self.writer.published_as(key, codec);
+            }
             let id = platform::TrackId(key.cid_suffix());
             state.published.insert(id.clone(), key);
             drop(state);
@@ -1523,6 +1593,7 @@ mod media_writer_tests {
             media: tx,
             keyframes: Arc::default(),
             sizes: crate::livekit::room::VideoSizeAnnouncer::for_test().0,
+            codecs: std::sync::Mutex::default(),
         };
         writer.write(TrackKind::Microphone, media()).expect("room");
         writer.write(TrackKind::Camera, media()).expect("room");
@@ -1535,6 +1606,57 @@ mod media_writer_tests {
             rx.try_recv(),
             Ok(IoCommand::WriteVideo(key, _, VideoCodec::Vp8)) if key == MediaTrackKey::camera()
         ));
+    }
+
+    /// A track published as H.264 is written, and reported to its encoder, as H.264; the
+    /// other video track stays VP8.
+    #[test]
+    fn video_is_written_in_the_codec_its_track_was_published_with() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let writer = LiveKitWriter {
+            media: tx,
+            keyframes: Arc::default(),
+            sizes: crate::livekit::room::VideoSizeAnnouncer::for_test().0,
+            codecs: std::sync::Mutex::default(),
+        };
+        writer.published_as(MediaTrackKey::screen_share(), VideoCodec::H264);
+        assert_eq!(
+            writer.video_codec(TrackKind::Screen),
+            elementium_platform::codec::VideoCodec::H264
+        );
+        assert_eq!(
+            writer.video_codec(TrackKind::Camera),
+            elementium_platform::codec::VideoCodec::Vp8
+        );
+        writer.write(TrackKind::Screen, media()).expect("room");
+        writer.write(TrackKind::Camera, media()).expect("room");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(IoCommand::WriteVideo(_, _, VideoCodec::H264))
+        ));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(IoCommand::WriteVideo(_, _, VideoCodec::Vp8))
+        ));
+    }
+
+    #[test]
+    fn h264_is_published_only_with_a_hardware_encoder_and_the_sfus_leave() {
+        use super::choose_publish_codec;
+        assert_eq!(choose_publish_codec(true, &[]), VideoCodec::H264);
+        assert_eq!(
+            choose_publish_codec(true, &[VideoCodec::Vp8, VideoCodec::H264]),
+            VideoCodec::H264
+        );
+        assert_eq!(
+            choose_publish_codec(true, &[VideoCodec::Vp8]),
+            VideoCodec::Vp8
+        );
+        assert_eq!(choose_publish_codec(false, &[]), VideoCodec::Vp8);
+        assert_eq!(
+            choose_publish_codec(false, &[VideoCodec::H264]),
+            VideoCodec::Vp8
+        );
     }
 
     /// A video size reaches the SFU as an update for the video track; audio has no size.
@@ -1550,6 +1672,7 @@ mod media_writer_tests {
             media: mpsc::channel(1).0,
             keyframes: Arc::default(),
             sizes,
+            codecs: std::sync::Mutex::default(),
         };
         writer.announce_video_size(TrackKind::Microphone, 640, 360);
         assert!(requests.try_recv().is_err());
@@ -1569,6 +1692,7 @@ mod media_writer_tests {
             media: mpsc::channel(1).0,
             keyframes: Arc::clone(&keyframes),
             sizes: crate::livekit::room::VideoSizeAnnouncer::for_test().0,
+            codecs: std::sync::Mutex::default(),
         };
         assert!(!writer.take_keyframe_request(TrackKind::Camera));
         keyframes.request(TrackKind::Camera);
@@ -1583,6 +1707,7 @@ mod media_writer_tests {
             media: tx,
             keyframes: Arc::default(),
             sizes: crate::livekit::room::VideoSizeAnnouncer::for_test().0,
+            codecs: std::sync::Mutex::default(),
         };
         writer.write(TrackKind::Microphone, media()).expect("room");
         assert_eq!(
@@ -1981,6 +2106,7 @@ mod livekit_session_tests {
                 media: mpsc::channel(1).0,
                 keyframes: Arc::default(),
                 sizes: crate::livekit::room::VideoSizeAnnouncer::for_test().0,
+                codecs: std::sync::Mutex::default(),
             }),
         };
         (tx, session)
@@ -1993,7 +2119,7 @@ mod livekit_session_tests {
             .expect("a valid response");
         WebRtcError::Signaling(SignalingError {
             operation: SignalingOperation::Connect,
-            source: SignalError::Handshake(Box::new(WsError::Http(resp))),
+            source: SignalError::Handshake(Box::new(WsError::Http(Box::new(resp)))),
         })
     }
 
@@ -2339,8 +2465,8 @@ mod livekit_session_tests {
 
         assert!(before.is_same_slot(&after));
         assert!(!before.is_same_slot(&bobs));
-        assert_eq!(after.take().map(|f| f.timestamp_us), Some(1));
-        assert_eq!(bobs.take().map(|f| f.timestamp_us), Some(2));
+        assert_eq!(after.take().map(|f| f.timestamp_us()), Some(1));
+        assert_eq!(bobs.take().map(|f| f.timestamp_us()), Some(2));
     }
 
     #[test]

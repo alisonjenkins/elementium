@@ -410,6 +410,9 @@ impl Executor {
     pub fn new() -> std::io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .thread_name("elementium-async")
+            // One worker per core (tokio's default) is 32 threads on a big desktop, each with
+            // its own malloc arena; Matrix sync and call signalling need a few.
+            .worker_threads(ASYNC_WORKERS)
             .enable_all()
             .build()?;
         Ok(Self {
@@ -730,6 +733,7 @@ pub fn default_plugins(logging: &Logging) -> PluginGroupBuilder {
     if logging.tracing.is_some() {
         return DefaultPlugins
             .build()
+            .set(task_pools())
             .disable::<bevy::log::LogPlugin>()
             .add(emoji_font::EmojiFontPlugin);
     }
@@ -743,7 +747,26 @@ pub fn default_plugins(logging: &Logging) -> PluginGroupBuilder {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        DefaultPlugins.build().add(emoji_font::EmojiFontPlugin)
+        DefaultPlugins
+            .build()
+            .set(task_pools())
+            .add(emoji_font::EmojiFontPlugin)
+    }
+}
+
+/// Worker threads of the async runtime.
+#[cfg(not(target_arch = "wasm32"))]
+const ASYNC_WORKERS: usize = 4;
+
+/// Bevy's task pools. Its default is a thread per core, which suits a game; a chat client that
+/// draws only on change needs a few, and each idle thread still costs memory and wake-ups.
+#[cfg(not(target_arch = "wasm32"))]
+fn task_pools() -> bevy::app::TaskPoolPlugin {
+    bevy::app::TaskPoolPlugin {
+        task_pool_options: bevy::app::TaskPoolOptions {
+            max_total_threads: 4,
+            ..default()
+        },
     }
 }
 

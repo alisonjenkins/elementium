@@ -556,8 +556,8 @@ fn submit(
     let handle = display.handle();
     let ctx = context.id().raw();
 
-    // SAFETY: the surface belongs to this decoder's pool and the context is live.
     check(
+        // SAFETY: the surface belongs to this decoder's pool and the context is live.
         unsafe { va::vaBeginPicture(handle, ctx, surface.raw()) },
         "vaBeginPicture",
     )?;
@@ -584,8 +584,8 @@ fn submit(
 
     // SAFETY: a picture is in progress on this context.
     check(unsafe { va::vaEndPicture(handle, ctx) }, "vaEndPicture")?;
-    // SAFETY: the surface was just submitted.
     check(
+        // SAFETY: the surface was just submitted.
         unsafe { va::vaSyncSurface(handle, surface.raw()) },
         "vaSyncSurface",
     )

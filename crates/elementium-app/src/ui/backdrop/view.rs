@@ -262,12 +262,22 @@ fn spawn_logo(
     reason = "the filters keep the four transform queries disjoint"
 )]
 fn animate(
+    auth: Res<AuthState>,
+    next: Option<ResMut<crate::redraw::NextFrame>>,
     time: Res<Time>,
     mut photons: Query<(&PhotonOf, &mut Transform), (Without<Prism>, Without<Ring>, Without<Beam>)>,
     mut prisms: Query<&mut Transform, (With<Prism>, Without<Ring>, Without<Beam>)>,
     mut rings: Query<(&Ring, &mut Transform), (Without<Prism>, Without<Beam>)>,
     mut beams: Query<&mut Transform, (With<Beam>, Without<Prism>)>,
 ) {
+    // Behind the chat the photons hold still: moving them would mean drawing every frame
+    // for as long as the app is open, which is most of a laptop's battery.
+    if !signed_out(&auth) {
+        return;
+    }
+    if let Some(mut next) = next {
+        next.asap();
+    }
     let t = time.elapsed_secs();
     for (photon, mut transform) in &mut photons {
         let (at, radius) = photon_pose(&photon.0, t);

@@ -123,11 +123,16 @@ fn restart_failed_sync(
     time: Res<Time<Real>>,
     connection: Res<SyncConnection>,
     mut retry: ResMut<SyncRetry>,
+    next: Option<ResMut<crate::redraw::NextFrame>>,
 ) {
     if !matches!(*connection, SyncConnection::Failed { .. }) {
         return;
     }
     let now = time.elapsed();
+    if let (Some(due), Some(mut next)) = (retry.due, next) {
+        // Wake for the retry even if nothing else happens until then.
+        next.within(due.saturating_sub(now));
+    }
     if retry.due.is_none_or(|due| now < due) {
         return;
     }

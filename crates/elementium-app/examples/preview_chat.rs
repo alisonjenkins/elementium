@@ -12,10 +12,13 @@
 //! `PREVIEW_DELETE=1` it asks to delete one message, so the delete card shows. With
 //! `PREVIEW_EMOJI=1` it opens the emoji picker on one message. With
 //! `PREVIEW_MEDIA=1` the room ends with a picture and a file; adding `PREVIEW_SAVE=1` saves the
-//! file to Downloads, so the composer shows the saved notice. With
-//! `PREVIEW_TYPING=1` two people are typing in the room. With
+//! file to Downloads, so the composer shows the saved notice. With `PREVIEW_ATTACH=1` it sends
+//! a picture as if picked in the file chooser. With `PREVIEW_TYPING=1` two people are typing
+//! in the room. With
 //! `PREVIEW_CALL=1 PREVIEW_SHARE=1` the call also carries our own share of a tab's audio,
-//! followed. With `PREVIEW_MANY_ROOMS=1` the space holds more rooms than its list can show.
+//! followed. With `PREVIEW_CALL=1 PREVIEW_CALL_PEOPLE=6` six more people with no camera join, for
+//! a big call's layout; adding `PREVIEW_CALL_CAMERAS=10` turns ten of their cameras on. With
+//! `PREVIEW_CALL=1 PREVIEW_WATCH=1` alex's share is on the stage, for the watch party. With `PREVIEW_MANY_ROOMS=1` the space holds more rooms than its list can show.
 //! `PREVIEW_WINDOW=1920x1080` sizes the window, for screenshots.
 
 use std::sync::Arc;
@@ -29,7 +32,7 @@ use elementium_app::call::state::CallState;
 use elementium_app::call::tiles::{TileRoster, TileTrack};
 use elementium_app::client_bridge::{
     AuthState, ClientHandle, OpenRoomRequested, OpenThreadRequested, RoomOpenState, RoomsState,
-    SignInRequested,
+    SendFileRequested, SignInRequested,
 };
 use elementium_app::client_port::{FakePort, Password, PasswordSignIn};
 use elementium_app::share::indicator::{AudioIndicator, ShareIndicator, VideoIndicator};
@@ -593,6 +596,32 @@ fn save_the_file(
     *asked = true;
 }
 
+/// Where the fake client keeps the picture `PREVIEW_ATTACH` sends.
+const ATTACHED_PICTURE: &str = "mxc://fake.local/sent-gradient.png";
+
+/// Sends a picture to the room once its timeline is on screen, as the file chooser would.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn attach_a_picture(
+    room: Res<RoomOpenState>,
+    view: Res<TimelineView>,
+    mut sent: Local<bool>,
+    mut requests: MessageWriter<SendFileRequested>,
+) {
+    let RoomOpenState::Open(room) = &*room else {
+        return;
+    };
+    if *sent || view.rows.is_empty() {
+        return;
+    }
+    requests.write(SendFileRequested {
+        room_id: room.room_id.clone(),
+        filename: "gradient.png".to_owned(),
+        bytes: picture_bytes(),
+    });
+    *sent = true;
+}
+
 /// Opens the room's thread once the room is open.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
@@ -646,12 +675,14 @@ fn fake_call(
     if std::env::var_os("PREVIEW_SHARE").is_some() {
         share_a_tab(&mut controls);
     }
+    let mut others = vec![
+        participant("@alex:example.org"),
+        participant("@sam:example.org"),
+    ];
+    others.extend(more_people().iter().map(|user| participant(user)));
     *members = CallMembers {
         own: Some(participant(USER)),
-        others: vec![
-            participant("@alex:example.org"),
-            participant("@sam:example.org"),
-        ],
+        others,
     };
     *speaking = Speaking::new(vec![participant("@alex:example.org")]);
     let mut playback = RemotePlayback::default();
@@ -667,13 +698,64 @@ fn fake_call(
     );
     let slot = FrameSlot::default();
     slot.put(camera_frame());
-    roster.set(vec![TileTrack {
+    let mut tracks = vec![TileTrack {
         track_id: TrackId("preview-camera".to_owned()),
         kind: TrackKind::Camera,
         participant: Some(participant("@alex:example.org")),
         slot,
-    }]);
+    }];
+    // `PREVIEW_WATCH` puts the share being watched on the stage: a watch party.
+    if std::env::var_os("PREVIEW_WATCH").is_some() {
+        let slot = FrameSlot::default();
+        slot.put(game_frame());
+        tracks.push(TileTrack {
+            track_id: TrackId("preview-screen".to_owned()),
+            kind: TrackKind::Screen,
+            participant: Some(participant("@alex:example.org")),
+            slot,
+        });
+    }
+    // `PREVIEW_CALL_CAMERAS` of the extra people have their camera on.
+    let cameras = std::env::var("PREVIEW_CALL_CAMERAS")
+        .ok()
+        .and_then(|count| count.parse::<usize>().ok())
+        .unwrap_or(0);
+    for user in more_people().iter().take(cameras) {
+        let slot = FrameSlot::default();
+        slot.put(camera_frame());
+        tracks.push(TileTrack {
+            track_id: TrackId(format!("preview-camera-{user}")),
+            kind: TrackKind::Camera,
+            participant: Some(participant(user)),
+            slot,
+        });
+    }
+    roster.set(tracks);
     *shown = true;
+}
+
+/// `PREVIEW_CALL_PEOPLE` more people with no camera in the call, for a big call's layout.
+fn more_people() -> Vec<String> {
+    const NAMES: [&str; 12] = [
+        "robin", "jules", "kit", "noor", "ash", "mika", "rowan", "sasha", "eli", "tam", "remy",
+        "lou",
+    ];
+    let count = std::env::var("PREVIEW_CALL_PEOPLE")
+        .ok()
+        .and_then(|count| count.parse::<usize>().ok())
+        .unwrap_or(0);
+    (0..count)
+        .map(|n| {
+            let name = NAMES
+                .get(n.checked_rem(NAMES.len()).unwrap_or(0))
+                .copied()
+                .unwrap_or("guest");
+            match n.checked_div(NAMES.len()).unwrap_or(0) {
+                0 => format!("@{name}:example.org"),
+                round => format!("@{name}{round}:example.org"),
+            }
+        })
+        .collect()
 }
 
 /// Our own share of a browser tab's audio, followed, so the bar shows every button it can.
@@ -698,6 +780,44 @@ fn share_a_tab(controls: &mut ControlsStatus) {
         tab("Tab two", "12"),
     ];
     controls.follow_active_tab = true;
+}
+
+/// A shared game for `PREVIEW_WATCH`: a sky over green hills with a sun, at 16:9.
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    clippy::as_conversions,
+    clippy::many_single_char_names,
+    reason = "a fixed small picture, every value in range"
+)]
+fn game_frame() -> VideoFrame {
+    const WIDTH: u32 = 960;
+    const HEIGHT: u32 = 540;
+    let mut data = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let (u, v) = (x as f32 / WIDTH as f32, y as f32 / HEIGHT as f32);
+            let hill = 0.06f32.mul_add((u * 7.0).sin(), 0.55);
+            let sun = ((u - 0.72) * 1.78).hypot(v - 0.25) < 0.07;
+            let [r, g, b] = if sun {
+                [1.0, 0.85, 0.45]
+            } else if v > hill {
+                [0.12, 0.25f32.mul_add(1.0 - v, 0.30), 0.14]
+            } else {
+                [0.35f32.mul_add(v, 0.30), 0.30f32.mul_add(v, 0.50), 0.85]
+            };
+            data.extend([r, g, b].map(|c| (c * 255.0) as u8));
+            data.push(255);
+        }
+    }
+    VideoFrame {
+        width: WIDTH,
+        height: HEIGHT,
+        data,
+        timestamp_us: 0,
+    }
 }
 
 /// A still that reads as a camera picture: a lit figure against a dim room.
@@ -759,6 +879,7 @@ fn main() -> AppExit {
             for (mxc, colour) in AVATARS {
                 client.set_media(mxc, avatar_bytes(colour));
             }
+            client.set_media(ATTACHED_PICTURE, picture_bytes());
             client
         }))),
         logging.diagnostics(),
@@ -786,6 +907,9 @@ fn main() -> AppExit {
     }
     if std::env::var_os("PREVIEW_SAVE").is_some() {
         app.add_systems(Update, save_the_file.after(open_first_room));
+    }
+    if std::env::var_os("PREVIEW_ATTACH").is_some() {
+        app.add_systems(Update, attach_a_picture.after(open_first_room));
     }
     if std::env::var_os("PREVIEW_THREAD").is_some() {
         app.add_systems(Update, open_the_thread.after(open_first_room));

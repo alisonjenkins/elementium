@@ -91,7 +91,10 @@ pub fn decode_within(bytes: &[u8], max_side: u32) -> Result<Image, DecodeError> 
     Ok(Image::from_dynamic(
         fitted,
         true,
-        RenderAssetUsages::default(),
+        // Render world only: once uploaded, the pixels live on the GPU alone. With the
+        // default every picture shown would keep a CPU-side copy for life. Only the size
+        // is read back, and that survives the upload.
+        RenderAssetUsages::RENDER_WORLD,
     ))
 }
 
@@ -211,6 +214,14 @@ mod tests {
     fn a_large_picture_shrinks_to_the_longest_side_keeping_its_shape() {
         let image = decode(&png(2048, 1024)).expect("decodes");
         assert_eq!(image.size(), UVec2::new(MAX_SIDE, MAX_SIDE / 2));
+    }
+
+    /// A decoded picture lives on the GPU only. Kept in the main world too, every picture
+    /// the timeline has shown would hold a second, CPU-side copy of its pixels for life.
+    #[test]
+    fn a_decoded_picture_is_not_kept_on_the_cpu() {
+        let image = decode(&png(40, 30)).expect("decodes");
+        assert_eq!(image.asset_usage, RenderAssetUsages::RENDER_WORLD);
     }
 
     #[test]

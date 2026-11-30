@@ -1,6 +1,8 @@
 //! The view: draws the conversation and the composer on one texture-backed quad, as a glass
 //! card over the backdrop. Needs the render plugins.
 
+use std::collections::{HashMap, HashSet};
+
 use bevy::input_focus::InputFocus;
 use bevy::picking::events::{PointerClick, PointerEnter, PointerLeave};
 use bevy::prelude::*;
@@ -9,12 +11,12 @@ use bevy::ui::{UiSystems, UiTargetCamera};
 use bevy::ui_widgets::{Activate, Button};
 use elementium_client::Media;
 
+use super::arrive::{Arrive, ArrivePlugin};
 use super::history::{kept_from_bottom, near_top, prepended};
 use super::{
     Attachment, ThreadLink, TimelineRow, TimelineView, format_size, heading, image_box, note,
     starts_group,
 };
-use crate::call::controls::ControlsStatus;
 use crate::call::presence::CallPresence;
 use crate::call::{CallJoinRequested, CallStatus};
 use crate::client_bridge::{
@@ -22,8 +24,9 @@ use crate::client_bridge::{
     LoadOlderRequested, OpenRoomRequested, OpenThreadRequested, OutgoingState, RoomOpenState,
     RoomsState, TimelineState, ToggleReactionRequested, TypingState,
 };
+use crate::ui::attach::OpenAttachRequested;
 use crate::ui::avatars::{AvatarImage, picture_layer};
-use crate::ui::call_bar::{back_to_call_request, join_label, join_request, view_model};
+use crate::ui::call_bar::{back_to_call_request, join_label, join_request};
 use crate::ui::composer::{
     self, ComposerInput, ComposerPlaceholder, composer_notice, placeholder, thread_placeholder,
 };
@@ -31,7 +34,7 @@ use crate::ui::delete::DeleteRequested;
 use crate::ui::edit::{CancelEdit, EditDraft, EditRequested};
 use crate::ui::emoji_picker::OpenEmojiPickerRequested;
 use crate::ui::files::{FileNotice, SaveFileRequested};
-use crate::ui::fit::{FitChat, PlacedChat};
+use crate::ui::fit::FitChat;
 use crate::ui::focus::{FocusStop, UiFocus};
 use crate::ui::focus_ring::{focus_on, ring};
 use crate::ui::layout::{self, ChatPanel};
@@ -152,7 +155,8 @@ pub struct TimelineViewPlugin;
 
 impl Plugin for TimelineViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
+        app.add_plugins(ArrivePlugin)
+            .add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
             .add_systems(
                 Update,
                 (
@@ -164,7 +168,6 @@ impl Plugin for TimelineViewPlugin {
                     (show_send_notice, show_typing),
                     show_diagnostics_status,
                     show_only_with_a_room,
-                    clear_the_call_card,
                     show_header_call_button,
                     join_from_the_header,
                     show_composer_placeholder,
@@ -178,7 +181,8 @@ impl Plugin for TimelineViewPlugin {
                     show_message_images,
                 ),
             )
-            .add_systems(PostUpdate, keep_from_bottom.after(UiSystems::Layout));
+            .add_systems(PostUpdate, keep_from_bottom.after(UiSystems::Layout))
+            .add_plugins(crate::redraw::DrawWhile::<KeepFromBottom>::default());
     }
 }
 
@@ -273,7 +277,17 @@ fn spawn_view(
                         TypingText
                     ),
                     reply_pill(),
-                    (composer::input_bundle(font(BODY_FONT)), ComposerBox),
+                    (
+                        Node {
+                            width: percent(100),
+                            align_items: AlignItems::Center,
+                            column_gap: px(8),
+                            flex_shrink: 0.0,
+                            ..default()
+                        },
+                        ComposerBox,
+                        children![attach_button(), composer::input_bundle(font(BODY_FONT))],
+                    ),
                     (
                         Text::new(""),
                         font(NOTE_FONT),
@@ -290,6 +304,32 @@ fn spawn_view(
             ),
         ],
     ));
+}
+
+/// "Attach" to the composer's left: opens the file chooser, as Ctrl+Shift+U does.
+fn attach_button() -> impl Bundle {
+    (
+        rounded(
+            Node {
+                padding: UiRect::axes(px(14), px(8)),
+                flex_shrink: 0.0,
+                ..default()
+            },
+            999.0,
+        ),
+        BackgroundColor(SECONDARY_BUTTON),
+        children![(
+            Text::new("Attach"),
+            font(NOTE_FONT),
+            TextColor(EDGE_COLOR.with_alpha(1.0)),
+            Pickable::IGNORE,
+        )],
+        bevy::ui_widgets::observe(
+            |_: On<PointerClick>, mut open: MessageWriter<OpenAttachRequested>| {
+                open.write(OpenAttachRequested);
+            },
+        ),
+    )
 }
 
 /// The room's avatar and name over a thin rule.
@@ -634,7 +674,12 @@ fn circle(size: f32) -> Node {
     clippy::arithmetic_side_effects,
     reason = "f32 layout has no overflow to guard"
 )]
-fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool, can_reply: bool) {
+fn spawn_message(
+    rows: &mut ChildSpawnerCommands,
+    row: &TimelineRow,
+    first: bool,
+    can_reply: bool,
+) -> Entity {
     let status = note(row).map(|note| (Text::new(note), font(NOTE_FONT), TextColor(MUTED_TEXT)));
     if !first {
         let mut line = rows.spawn(Node {
@@ -655,7 +700,7 @@ fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool
             spawn_reactions(line, row, can_reply);
         });
         offer_actions(&mut line, row, can_reply);
-        return;
+        return line.id();
     }
     let colour = avatar_color(&row.sender);
     let mut message = rows.spawn(Node {
@@ -715,6 +760,7 @@ fn spawn_message(rows: &mut ChildSpawnerCommands, row: &TimelineRow, first: bool
             });
     });
     offer_actions(&mut message, row, can_reply);
+    message.id()
 }
 
 /// A message's content: its picture, its file card, or its text.
@@ -1211,7 +1257,7 @@ fn spawn_thread_link(parent: &mut ChildSpawnerCommands, link: &ThreadLink) {
 }
 
 /// A day's name between two faint rules, above its first message.
-fn spawn_day_divider(rows: &mut ChildSpawnerCommands, day: &str) {
+fn spawn_day_divider(rows: &mut ChildSpawnerCommands, day: &str) -> Entity {
     let rule = || {
         (
             Node {
@@ -1238,36 +1284,8 @@ fn spawn_day_divider(rows: &mut ChildSpawnerCommands, day: &str) {
             TextLayout::no_wrap(),
         ));
         divider.spawn(rule());
-    });
-}
-
-/// While a call is held its participants card sits over the top of the timeline, so the
-/// contents start below it.
-// Bevy systems take their parameters by value.
-#[allow(
-    clippy::needless_pass_by_value,
-    clippy::arithmetic_side_effects,
-    reason = "f32 layout has no overflow to guard"
-)]
-fn clear_the_call_card(
-    call: Res<CallStatus>,
-    controls: Res<ControlsStatus>,
-    placed: Option<Res<PlacedChat>>,
-    mut root: Single<&mut Node, With<TimelineRoot>>,
-) {
-    let hidden = if view_model(&call, &controls).is_some() {
-        let chat = placed.map_or_else(layout::ChatLayout::design, |placed| placed.0);
-        // Both specs are at full size; scaling them alike leaves the share covered unchanged.
-        layout::covered_from_top(&chat.timeline, &chat.participants)
-            * f32::from(u16::try_from(PANEL.pixels.y).unwrap_or(u16::MAX))
-    } else {
-        0.0
-    };
-    // The header sits flush with the card's top out of a call.
-    let wanted = px(hidden);
-    if root.padding.top != wanted {
-        root.padding.top = wanted;
-    }
+    })
+    .id()
 }
 
 /// The rows node is spawned inside `children!`, where it cannot be given an observer.
@@ -1357,7 +1375,9 @@ fn rebuild_rows(
     mut commands: Commands,
     view: Res<TimelineView>,
     container: Single<(Entity, &mut ScrollPosition, &ComputedNode), With<TimelineRows>>,
+    arriving: Query<&Arrive>,
     mut shown: Local<(String, bool, Option<String>)>,
+    mut seen: Local<HashSet<String>>,
 ) {
     if !view.is_changed() {
         return;
@@ -1382,11 +1402,19 @@ fn rebuild_rows(
         commands.entity(container).remove::<KeepFromBottom>();
         shown.0.clone_from(&view.title);
         shown.1 = view.in_thread;
+        // A new list: every row in it is new to the reader, loaded before or not.
+        seen.clear();
     }
+    // Rows rebuilt mid-arrival carry on where they were.
+    let in_flight: HashMap<&str, f32> = arriving
+        .iter()
+        .map(|arrive| (arrive.key.as_str(), arrive.elapsed_ms))
+        .collect();
     shown.2 = view.rows.first().map(|row| row.id.clone());
     let container = &container;
     // Rebuilt whole: a timeline holds the loaded window, a few hundred rows at most.
     commands.entity(*container).despawn_children();
+    let mut drawn = Vec::new();
     commands.entity(*container).with_children(|rows| {
         rows.spawn(Node {
             flex_grow: 1.0,
@@ -1395,12 +1423,25 @@ fn rebuild_rows(
         let mut previous = None;
         for row in &view.rows {
             if let Some(day) = &row.day {
-                spawn_day_divider(rows, day);
+                drawn.push((format!("day:{day}"), spawn_day_divider(rows, day)));
             }
-            spawn_message(rows, row, starts_group(previous, row), !view.in_thread);
+            drawn.push((
+                row.id.clone(),
+                spawn_message(rows, row, starts_group(previous, row), !view.in_thread),
+            ));
             previous = Some(row);
         }
     });
+    // Each row fades in the first time it is drawn in this list: all of a room's rows together
+    // when it opens, then each message as it is received.
+    for (key, row) in drawn {
+        let arrive = match in_flight.get(key.as_str()) {
+            Some(&elapsed_ms) => Arrive::resumed(key, elapsed_ms),
+            None if seen.insert(key.clone()) => Arrive::new(key),
+            None => continue,
+        };
+        commands.entity(row).insert(arrive);
+    }
 }
 
 // Bevy systems take their parameters by value.

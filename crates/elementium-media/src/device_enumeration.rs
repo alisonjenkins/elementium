@@ -39,6 +39,17 @@ pub fn audio_devices_from_names(
         .collect()
 }
 
+/// The human-readable name of `device`, as the device picker and the logs show it.
+///
+/// cpal 0.18 dropped `Device::name()`; the name now comes from the device's description.
+/// `None` when the backend cannot describe the device.
+pub(crate) fn device_label(device: &cpal::Device) -> Option<String> {
+    device
+        .description()
+        .ok()
+        .map(|description| description.name().to_owned())
+}
+
 /// Enumerate all available audio input and output devices.
 #[must_use]
 pub fn enumerate_audio_devices() -> Vec<MediaDevice> {
@@ -49,7 +60,7 @@ pub fn enumerate_audio_devices() -> Vec<MediaDevice> {
     match host.input_devices() {
         Ok(inputs) => {
             for (i, device) in inputs.enumerate() {
-                let label = device.name().unwrap_or_else(|_| format!("Microphone {i}"));
+                let label = device_label(&device).unwrap_or_else(|| format!("Microphone {i}"));
                 devices.push(MediaDevice {
                     id: format!("audio-input-{i}"),
                     label,
@@ -70,7 +81,7 @@ pub fn enumerate_audio_devices() -> Vec<MediaDevice> {
     match host.output_devices() {
         Ok(outputs) => {
             for (i, device) in outputs.enumerate() {
-                let label = device.name().unwrap_or_else(|_| format!("Speaker {i}"));
+                let label = device_label(&device).unwrap_or_else(|| format!("Speaker {i}"));
                 devices.push(MediaDevice {
                     id: format!("audio-output-{i}"),
                     label,
@@ -93,7 +104,7 @@ pub fn default_input_config() -> Option<(u32, u16)> {
     let host = cpal::default_host();
     let device = host.default_input_device()?;
     let config = device.default_input_config().ok()?;
-    Some((config.sample_rate().0, config.channels()))
+    Some((config.sample_rate(), config.channels()))
 }
 
 /// Get the default output device config.
@@ -102,22 +113,22 @@ pub fn default_output_config() -> Option<(u32, u16)> {
     let host = cpal::default_host();
     let device = host.default_output_device()?;
     let config = device.default_output_config().ok()?;
-    Some((config.sample_rate().0, config.channels()))
+    Some((config.sample_rate(), config.channels()))
 }
 
 /// The names of every device of one audio direction, in enumeration order.
 ///
 /// A failure of the host to enumerate is an error here, not an empty list: the trait reserves
 /// "no devices" for a host that answered with none.
-fn device_names(kind: MediaDeviceKind) -> Result<Vec<Option<String>>, cpal::DevicesError> {
+fn device_names(kind: MediaDeviceKind) -> Result<Vec<Option<String>>, cpal::Error> {
     match kind {
         MediaDeviceKind::AudioInput => Ok(cpal::default_host()
             .input_devices()?
-            .map(|device| device.name().ok())
+            .map(|device| device_label(&device))
             .collect()),
         MediaDeviceKind::AudioOutput => Ok(cpal::default_host()
             .output_devices()?
-            .map(|device| device.name().ok())
+            .map(|device| device_label(&device))
             .collect()),
         MediaDeviceKind::VideoInput => Ok(Vec::new()),
     }
@@ -127,8 +138,8 @@ fn device_names(kind: MediaDeviceKind) -> Result<Vec<Option<String>>, cpal::Devi
 ///
 /// # Errors
 ///
-/// [`cpal::DevicesError`] when the host refuses to enumerate that direction.
-pub fn list_audio_devices(kind: MediaDeviceKind) -> Result<Vec<MediaDevice>, cpal::DevicesError> {
+/// [`cpal::Error`] when the host refuses to enumerate that direction.
+pub fn list_audio_devices(kind: MediaDeviceKind) -> Result<Vec<MediaDevice>, cpal::Error> {
     Ok(audio_devices_from_names(kind, &device_names(kind)?))
 }
 

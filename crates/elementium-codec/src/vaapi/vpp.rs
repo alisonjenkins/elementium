@@ -124,8 +124,8 @@ impl Converter {
         let handle = self.display.handle();
         let context = self.context.id().raw();
 
-        // SAFETY: the output belongs to this converter's pool and the context is live.
         check(
+            // SAFETY: the output belongs to this converter's pool and the context is live.
             unsafe { va::vaBeginPicture(handle, context, output.raw()) },
             "vaBeginPicture",
         )?;
@@ -154,8 +154,8 @@ impl Converter {
         check(unsafe { va::vaEndPicture(handle, context) }, "vaEndPicture")?;
         // Waited for here: the surface is handed straight to an encoder, and one that read
         // it before the conversion landed would encode the previous frame.
-        // SAFETY: the surface was just written.
         check(
+            // SAFETY: the surface was just written.
             unsafe { va::vaSyncSurface(handle, output.raw()) },
             "vaSyncSurface",
         )

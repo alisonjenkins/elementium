@@ -98,22 +98,31 @@ impl WebClientPort {
         }
         let inbox = Arc::clone(&self.inbox);
         let posted = self.actor.post(move |port| async move {
+            let mut found = false;
             while let Some(batch) = port.poll_room_list() {
                 locked(&inbox.rooms).push_back(batch);
+                found = true;
             }
             while let Some(update) = port.poll_timeline() {
                 locked(&inbox.timeline).push_back(update);
+                found = true;
             }
             while let Some(update) = port.poll_thread() {
                 locked(&inbox.thread).push_back(update);
+                found = true;
             }
             while let Some(update) = port.poll_typing() {
                 locked(&inbox.typing).push_back(update);
             }
             while let Some(update) = port.poll_verification() {
                 locked(&inbox.verification).push_back(update);
+                found = true;
             }
             inbox.pumping.store(false, Ordering::Release);
+            if found {
+                // The UI drew the frame that asked; it needs another to show these.
+                elementium_platform::ui_wake::request();
+            }
         });
         if !posted {
             self.inbox.pumping.store(false, Ordering::Release);
@@ -215,6 +224,17 @@ impl ClientPort for WebClientPort {
     ) -> BoxFuture<'static, Result<(), ClientPortError>> {
         self.forward("Editing a message", move |port| {
             port.edit_message(room_id, event_id, body)
+        })
+    }
+
+    fn send_file(
+        &self,
+        room_id: String,
+        filename: String,
+        bytes: Vec<u8>,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        self.forward("Sending a file", move |port| {
+            port.send_file(room_id, filename, bytes)
         })
     }
 

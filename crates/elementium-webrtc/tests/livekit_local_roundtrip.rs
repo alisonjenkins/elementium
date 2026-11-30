@@ -25,8 +25,6 @@
 //! --workspace` and CI stay hermetic; this is a manual/local diagnostic tool, not a
 //! regression gate.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use elementium_observability_test::LogCapture;
@@ -152,18 +150,12 @@ async fn audio_survives_real_publish_subscribe_round_trip() {
             .as_millis()
     );
 
-    let video_frames_alice: elementium_webrtc::engine::VideoFrameBuffer =
-        Arc::new(Mutex::new(HashMap::new()));
-    let video_frames_bob: elementium_webrtc::engine::VideoFrameBuffer =
-        Arc::new(Mutex::new(HashMap::new()));
-
     let alice_token = mint_token("alice", &room_name);
     let bob_token = mint_token("bob", &room_name);
 
     let (mut alice, _alice_events) = LiveKitRoom::connect(
         SFU_URL,
         &alice_token,
-        video_frames_alice,
         CorrelationId::new(),
         elementium_webrtc::EncryptionPolicy::ExplicitlyUnencrypted,
     )
@@ -173,7 +165,6 @@ async fn audio_survives_real_publish_subscribe_round_trip() {
     let (_bob, _bob_events) = LiveKitRoom::connect(
         SFU_URL,
         &bob_token,
-        video_frames_bob,
         CorrelationId::new(),
         elementium_webrtc::EncryptionPolicy::ExplicitlyUnencrypted,
     )
@@ -288,25 +279,18 @@ async fn encrypted_h264_survives_our_own_publish_subscribe_round_trip() {
         ctx
     };
 
-    let frames_alice: elementium_webrtc::engine::VideoFrameBuffer =
-        Arc::new(Mutex::new(HashMap::new()));
-    let frames_bob: elementium_webrtc::engine::VideoFrameBuffer =
-        Arc::new(Mutex::new(HashMap::new()));
-
     let (mut alice, _ae) = LiveKitRoom::connect(
         SFU_URL,
         &mint_token("alice", &room_name),
-        frames_alice,
         CorrelationId::new(),
         elementium_webrtc::EncryptionPolicy::Encrypted(context("alice")),
     )
     .await
     .expect("alice connects");
 
-    let (_bob, _be) = LiveKitRoom::connect(
+    let (bob, _be) = LiveKitRoom::connect(
         SFU_URL,
         &mint_token("bob", &room_name),
-        Arc::clone(&frames_bob),
         CorrelationId::new(),
         elementium_webrtc::EncryptionPolicy::Encrypted(context("bob")),
     )
@@ -363,19 +347,25 @@ async fn encrypted_h264_survives_our_own_publish_subscribe_round_trip() {
 
     tokio::time::sleep(Duration::from_millis(500)).await;
 
-    // A decoded frame reaching the frame buffer is the whole assertion: it means the packets
-    // were reassembled, the frame decrypted, and the picture decoded, by our own code end to
-    // end through a real SFU.
-    let decoded = frames_bob.lock().map_or(0, |b| b.len());
+    // A decoded picture on an inbound video track is the whole assertion: it means the
+    // packets were reassembled, the frame decrypted, and the picture decoded, by our own code
+    // end to end through a real SFU.
+    let decoded: u64 = bob
+        .video_router()
+        .inbound_tracks()
+        .iter()
+        .filter(|t| t.count.is_video)
+        .map(|t| t.count.decoded)
+        .sum();
     let events = capture.events();
     let dropped: Vec<_> = events
         .iter()
         .filter(|e| e.message().is_some_and(|m| m.contains("E2EE dropping inbound")))
         .collect();
-    eprintln!("decoded tracks: {decoded}, inbound E2EE drops: {}", dropped.len());
+    eprintln!("decoded pictures: {decoded}, inbound E2EE drops: {}", dropped.len());
     assert!(
         decoded > 0,
-        "no H.264 picture reached the frame buffer; {} inbound E2EE drops",
+        "no H.264 picture was decoded; {} inbound E2EE drops",
         dropped.len()
     );
 }

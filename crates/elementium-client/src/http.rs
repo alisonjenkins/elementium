@@ -123,7 +123,7 @@ impl HttpPort for ClientHttp {
             None
         };
 
-        let http = self.client.http_client();
+        let http = self.client.http_client().raw();
         let builder = match request.method {
             Method::Get => http.get(url),
             Method::Post => http.post(url),

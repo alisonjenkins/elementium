@@ -17,16 +17,16 @@ pub enum CaptureError {
     #[error("No input device available")]
     NoDevice,
     #[error("Failed to get device config: {0}")]
-    Config(#[source] cpal::DefaultStreamConfigError),
+    Config(#[source] cpal::Error),
     /// The device's sample format has no decode path in [`build_stream`]. Not a `cpal`
     /// failure -- `cpal` reported the format successfully; this crate just does not handle
     /// it (only `F32`/`I16`/`U16` are, `F64` and others are not).
     #[error("Unsupported audio sample format: {0:?}")]
     UnsupportedSampleFormat(SampleFormat),
     #[error("Failed to build audio stream: {0}")]
-    BuildStream(#[source] cpal::BuildStreamError),
+    BuildStream(#[source] cpal::Error),
     #[error("Failed to start audio stream: {0}")]
-    Play(#[source] cpal::PlayStreamError),
+    Play(#[source] cpal::Error),
 }
 
 /// Captures audio from the default input device.
@@ -157,11 +157,12 @@ impl AudioCapturer {
             })?,
         };
 
-        let device_id = device.name().unwrap_or_else(|_| "unknown".to_string());
+        let device_id = crate::device_enumeration::device_label(&device)
+            .unwrap_or_else(|| "unknown".to_string());
 
         let config = input_config(&device, &device_id)?;
 
-        let sample_rate = config.sample_rate().0;
+        let sample_rate = config.sample_rate();
         let channels = config.channels();
         let sample_format = config.sample_format();
         let (tx, rx) = mpsc::channel();
@@ -170,7 +171,7 @@ impl AudioCapturer {
         // whatever it defaults to. See `opus_frame_buffer_size` for why this is not
         // cosmetic.
         let buffer_size = opus_frame_buffer_size(config.buffer_size(), sample_rate);
-        let mut stream_config: cpal::StreamConfig = config.clone().into();
+        let mut stream_config: cpal::StreamConfig = config.into();
         stream_config.buffer_size = buffer_size;
         tracing::info!(
             device_id = %device_id,
@@ -328,7 +329,8 @@ fn build_stream<T: cpal::Sample + cpal::SizedSample + Into<f32>>(
     sample_rate: u32,
     channels: u16,
 ) -> Result<Stream, CaptureError> {
-    let device_id = device.name().unwrap_or_else(|_| "unknown".to_string());
+    let device_id =
+        crate::device_enumeration::device_label(device).unwrap_or_else(|| "unknown".to_string());
     let device_id_for_zero_check = device_id.clone();
     let err_fn = move |err| {
         tracing::error!(
@@ -354,7 +356,7 @@ fn build_stream<T: cpal::Sample + cpal::SizedSample + Into<f32>>(
     let zero_streak_reported = std::sync::atomic::AtomicBool::new(false);
     let stream = device
         .build_input_stream(
-            config,
+            *config,
             move |data: &[T], _info: &cpal::InputCallbackInfo| {
                 let samples: Vec<f32> = data.iter().map(|&s| s.into()).collect();
                 note_zero_streak(
@@ -431,7 +433,9 @@ fn note_zero_streak(
         return;
     };
     let started = *guard.get_or_insert_with(std::time::Instant::now);
-    let streak = buffers.fetch_add(1, std::sync::atomic::Ordering::Relaxed).saturating_add(1);
+    let streak = buffers
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .saturating_add(1);
     let elapsed = started.elapsed();
     if elapsed >= ZERO_STREAK_WARN_AFTER
         && !reported.swap(true, std::sync::atomic::Ordering::Relaxed)
@@ -943,10 +947,10 @@ mod capture_error_tests {
     use super::CaptureError;
 
     /// Pins the split of the old single `Config(String)`: a `cpal` config failure must carry
-    /// the real `DefaultStreamConfigError` as its source, not just a rendered message.
+    /// the real `cpal::Error` as its source, not just a rendered message.
     #[test]
     fn config_failure_carries_the_cpal_error_as_its_source() {
-        let err = CaptureError::Config(cpal::DefaultStreamConfigError::DeviceNotAvailable);
+        let err = CaptureError::Config(cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
         assert!(matches!(err, CaptureError::Config(_)));
         assert!(std::error::Error::source(&err).is_some());
     }
@@ -966,7 +970,7 @@ mod capture_error_tests {
     /// distinguishable -- `BuildStream` for the former.
     #[test]
     fn build_stream_failure_carries_the_cpal_error_as_its_source() {
-        let err = CaptureError::BuildStream(cpal::BuildStreamError::DeviceNotAvailable);
+        let err = CaptureError::BuildStream(cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
         assert!(matches!(err, CaptureError::BuildStream(_)));
         assert!(std::error::Error::source(&err).is_some());
     }
@@ -974,7 +978,7 @@ mod capture_error_tests {
     /// The other half of the same split: starting an already-built stream (`Stream::play`).
     #[test]
     fn play_failure_carries_the_cpal_error_as_its_source() {
-        let err = CaptureError::Play(cpal::PlayStreamError::DeviceNotAvailable);
+        let err = CaptureError::Play(cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
         assert!(matches!(err, CaptureError::Play(_)));
         assert!(std::error::Error::source(&err).is_some());
     }

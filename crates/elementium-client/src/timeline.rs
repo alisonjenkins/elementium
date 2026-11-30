@@ -16,9 +16,10 @@ use matrix_sdk::ruma::events::room::message::{
 use matrix_sdk::ruma::{EventId, RoomId, UserId};
 use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk_ui::timeline::{
-    EncryptedMessage, EventSendState, EventTimelineItem, InReplyToDetails, MsgLikeKind,
-    RoomExt as _, Timeline, TimelineDetails, TimelineEventItemId, TimelineEventShieldState,
-    TimelineFocus, TimelineItemContent, TimelineItemKind, VirtualTimelineItem,
+    AttachmentConfig, AttachmentSource, EncryptedMessage, EventSendState, EventTimelineItem,
+    InReplyToDetails, MsgLikeKind, RoomExt as _, Timeline, TimelineDetails, TimelineEventItemId,
+    TimelineEventShieldState, TimelineFocus, TimelineItemContent, TimelineItemKind,
+    VirtualTimelineItem,
 };
 use tokio::sync::mpsc;
 
@@ -164,6 +165,9 @@ pub enum UtdReason {
     WithheldUnverifiedDevice,
     WithheldBySender,
     HistoricalUnverifiedDevice,
+    /// The event itself is broken: a malformed payload, mismatched identity keys, a failed
+    /// Megolm decryption or a sender that does not match its device. No key will fix it.
+    Malformed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,6 +212,7 @@ pub const fn map_utd_reason(cause: UtdCause) -> UtdReason {
         UtdCause::WithheldForUnverifiedOrInsecureDevice => UtdReason::WithheldUnverifiedDevice,
         UtdCause::WithheldBySender => UtdReason::WithheldBySender,
         UtdCause::HistoricalMessageAndDeviceIsUnverified => UtdReason::HistoricalUnverifiedDevice,
+        UtdCause::Malformed => UtdReason::Malformed,
     }
 }
 
@@ -395,7 +400,7 @@ fn map_event_item(item: &EventTimelineItem, own_user_id: &UserId) -> EventItem {
     let (in_reply_to, reactions) = match item.content() {
         TimelineItemContent::MsgLike(msg) => (
             msg.in_reply_to.as_ref().map(map_reply),
-            msg.reactions
+            item.reactions()
                 .iter()
                 .map(|(key, senders)| Reaction {
                     key: key.clone(),
@@ -523,7 +528,7 @@ impl TimelineHandle {
         let timeline = room
             .timeline_builder()
             .with_focus(TimelineFocus::Thread {
-                root_event_id: thread_root,
+                thread_id: thread_root,
             })
             .build()
             .await
@@ -759,6 +764,32 @@ impl TimelineSender {
             .map(|_handle| ())
             .map_err(|source| TimelineError::Send {
                 room_id: self.room_id.clone(),
+                source,
+            })
+    }
+
+    /// Upload `bytes` and send them as the file `filename`: a picture when the name says it
+    /// is one, a file card otherwise. It shows up at once as a local echo like
+    /// [`Self::send_text`] while the upload runs.
+    ///
+    /// # Errors
+    /// Returns [`TimelineError::SendFile`] when the file cannot even be queued.
+    #[tracing::instrument(name = "timeline.send_file", skip_all, fields(room_id = %self.room_id, session_id = %self.session_id, bytes = bytes.len()))]
+    pub async fn send_file(&self, filename: &str, bytes: Vec<u8>) -> Result<(), TimelineError> {
+        let mime_type = crate::content_type(filename)
+            .parse()
+            .unwrap_or(mime::APPLICATION_OCTET_STREAM);
+        let source = AttachmentSource::Data {
+            bytes,
+            filename: filename.to_owned(),
+        };
+        self.timeline
+            .send_attachment(source, mime_type, AttachmentConfig::default())
+            .use_send_queue()
+            .await
+            .map_err(|source| TimelineError::SendFile {
+                room_id: self.room_id.clone(),
+                name: filename.to_owned(),
                 source,
             })
     }
