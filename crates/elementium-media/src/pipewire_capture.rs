@@ -945,6 +945,9 @@ fn attach_and_connect(
     // Owned by the process callback and reused every frame, so taking a snapshot of the
     // mapped buffer costs no allocation.
     let mut snapshot: Vec<u8> = Vec::new();
+    // Where a DMA-BUF frame is copied into cached memory before anything reads it; reused
+    // for the same reason. See `copy_from_device`.
+    let mut device_copy: Vec<u8> = Vec::new();
     // A dma-buf this process cannot read fails the same way on every frame; the warning is
     // worth exactly once per stream.
     let mut dma_warned = false;
@@ -1193,7 +1196,6 @@ fn attach_and_connect(
             // way in. A screencast on this compositor hands over a DMA-BUF: a DRM PRIME
             // file descriptor that `MAP_BUFFERS` leaves alone, so `data()` is `None` and
             // the frame has to be mapped here. See `DmaBufMapping`.
-            let dma_map;
             let mapped: &[u8] = if data.type_().as_raw() == libspa::sys::SPA_DATA_DmaBuf {
                 // A DMA-BUF does not describe its own extent the way a mapped buffer does.
                 // Measured on this compositor: `chunk.size` and `maxsize` are *both* 1 --
@@ -1210,9 +1212,13 @@ fn attach_and_connect(
                     size = stride.checked_mul(rows).unwrap_or(0).max(max_size);
                 }
                 match DmaBufMapping::map(data.fd(), chunk_offset, size) {
+                    // Copied out whole, with streaming loads, while the read is still
+                    // bracketed by the sync ioctls; the mapping is released at the end of
+                    // this arm. Every later read is then from cached memory, where the
+                    // conversion is a fraction of a millisecond instead of tens.
                     Ok(m) => {
-                        dma_map = m;
-                        dma_map.bytes()
+                        copy_from_device(m.bytes(), &mut device_copy);
+                        &device_copy
                     }
                     Err(reason) => {
                         timing.dropped(DropReason::Unusable);
@@ -1259,6 +1265,11 @@ fn attach_and_connect(
             // for a race window of precisely the same shape. They read the mapped buffer
             // directly. Only MJPEG, whose decode reads the buffer over milliseconds, is
             // snapshotted.
+            //
+            // A DMA-BUF is not an exception to the exception: it has already been copied
+            // into `device_copy` above, because reading GPU memory in place costs 73 ms a
+            // frame against 8 ms for the copy. That copy is what makes "read directly"
+            // cheap, not a second one in disguise.
             let copy_len = if size > 0 {
                 size.min(mapped.len())
             } else {
@@ -1772,6 +1783,85 @@ impl Drop for DmaBufMapping {
     }
 }
 
+/// Copy a frame out of device memory into `dst`, replacing what it held.
+///
+/// A screencast DMA-BUF is mapped write-combined (uncached) memory on the GPU, and ordinary
+/// loads from it are each a round trip across the bus. Measured on an RX 9070 for a
+/// 1280x707 linear `BGRx` buffer: converting to I420 straight from the mapping took 73 ms,
+/// `memcpy` out of it 40 ms, and SSE4.1 streaming loads (`movntdqa`, which fetch a whole
+/// line per request) 8 ms -- after which the conversion from cached memory took 0.3 ms.
+/// That 73 ms was the whole of the 13 fps ceiling on shared screens.
+#[allow(
+    unsafe_code,
+    reason = "calls the SSE4.1 copy once the CPU is known to have it"
+)]
+fn copy_from_device(src: &[u8], dst: &mut Vec<u8>) {
+    dst.clear();
+    dst.reserve(src.len());
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("sse4.1") {
+        // SAFETY: the CPU was just checked for SSE4.1, the only feature it enables.
+        unsafe { stream_copy_sse41(src, dst) };
+        return;
+    }
+    dst.extend_from_slice(src);
+}
+
+/// The SSE4.1 half of [`copy_from_device`]: plain copies for the unaligned head and the
+/// tail short of a block, streaming loads for every aligned 64-byte block between.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse4.1")]
+#[allow(
+    unsafe_code,
+    reason = "streaming loads and stores through raw pointers"
+)]
+#[allow(
+    clippy::cast_ptr_alignment,
+    reason = "loads are from 16-byte-aligned blocks; stores are `storeu`, which need none"
+)]
+fn stream_copy_sse41(src: &[u8], dst: &mut Vec<u8>) {
+    use std::arch::x86_64::{__m128i, _mm_storeu_si128, _mm_stream_load_si128};
+
+    /// `movntdqa` requires a 16-byte-aligned address.
+    const LANE: usize = 16;
+    /// One cache line: four loads in flight fill the streaming buffer a line at a time.
+    const BLOCK: usize = 64;
+
+    let head_len = src.as_ptr().align_offset(LANE).min(src.len());
+    let (head, rest) = src.split_at(head_len);
+    let (body, tail) = rest.split_at(rest.len().saturating_sub(rest.len() % BLOCK));
+    dst.extend_from_slice(head);
+
+    let spare = dst.spare_capacity_mut();
+    for (block, out) in body.chunks_exact(BLOCK).zip(spare.chunks_exact_mut(BLOCK)) {
+        let from = block.as_ptr().cast::<__m128i>();
+        let to = out.as_mut_ptr().cast::<__m128i>();
+        // SAFETY: `block` is 64 readable bytes starting 16-byte aligned (`head` took the
+        // source up to alignment and blocks are a multiple of 16), so each load reads four
+        // in-bounds aligned lanes; `out` is 64 bytes of `dst`'s reserved capacity, which
+        // `storeu` writes without needing alignment. SSE4.1 is enabled for this function.
+        unsafe {
+            let (a, b) = (
+                _mm_stream_load_si128(from),
+                _mm_stream_load_si128(from.add(1)),
+            );
+            let (c, d) = (
+                _mm_stream_load_si128(from.add(2)),
+                _mm_stream_load_si128(from.add(3)),
+            );
+            _mm_storeu_si128(to, a);
+            _mm_storeu_si128(to.add(1), b);
+            _mm_storeu_si128(to.add(2), c);
+            _mm_storeu_si128(to.add(3), d);
+        }
+    }
+    // SAFETY: the loop above initialised exactly `body.len()` bytes past the current length:
+    // `copy_from_device` reserved `src.len()`, which covers head, body and tail, so every
+    // block of `body` had a matching block of spare capacity.
+    unsafe { dst.set_len(dst.len().saturating_add(body.len())) };
+    dst.extend_from_slice(tail);
+}
+
 /// `DRM_FORMAT_MOD_LINEAR`: the DRM modifier for a plain row-major buffer with no tiling or
 /// compression. One of the two non-hardware-specific modifiers a compositor can offer.
 const DRM_FORMAT_MOD_LINEAR: i64 = 0;
@@ -2014,29 +2104,66 @@ fn serialize(obj: libspa::pod::Object) -> Vec<u8> {
 )]
 mod tests {
     use super::{
-        DmaBufMapError, DmaBufMapping, PlanarFormat, SourceFormat, dropped_connection,
-        planar_to_i420, raw_to_i420, to_rgba,
+        DmaBufMapError, DmaBufMapping, PlanarFormat, SourceFormat, copy_from_device,
+        dropped_connection, planar_to_i420, raw_to_i420, to_rgba,
     };
+
+    /// The device-memory copy takes its bulk in aligned 64-byte blocks, so every way the
+    /// source can sit against that grid -- misaligned start, short of a block, ragged tail --
+    /// has to come out byte for byte, and replace whatever the buffer held before.
+    #[test]
+    fn copying_out_of_device_memory_is_exact_at_any_alignment_and_length() {
+        // A prime period, so no block boundary lines up with a repeat of the pattern.
+        let source: Vec<u8> = (0..251_u8).cycle().take(600).collect();
+        let mut out = vec![0xAA_u8; 1000];
+        for start in 0..20 {
+            for len in [0, 1, 15, 16, 17, 63, 64, 65, 127, 128, 200, 513] {
+                let src = &source[start..start + len];
+                copy_from_device(src, &mut out);
+                assert_eq!(out, src, "start {start}, len {len}");
+            }
+        }
+    }
 
     #[test]
     fn a_camera_held_at_a_bigger_or_faster_format_is_noticed() {
         use libspa::utils::{Fraction, Rectangle};
         let request = super::CaptureRequest {
             target_fps: 30,
-            target_size: Rectangle { width: 1280, height: 720 },
+            target_size: Rectangle {
+                width: 1280,
+                height: 720,
+            },
             target: elementium_codec::EncodeTarget::software(),
             profile: super::SourceProfile::Camera,
             deliver_mjpeg: true,
         };
-        let asked = Rectangle { width: 1280, height: 720 };
-        let full_hd = Rectangle { width: 1920, height: 1080 };
+        let asked = Rectangle {
+            width: 1280,
+            height: 720,
+        };
+        let full_hd = Rectangle {
+            width: 1920,
+            height: 1080,
+        };
         let thirty = Fraction { num: 30, denom: 1 };
         let sixty = Fraction { num: 60, denom: 1 };
         assert!(!super::larger_than_asked(request, asked, thirty));
         assert!(super::larger_than_asked(request, full_hd, thirty));
         assert!(super::larger_than_asked(request, asked, sixty));
-        assert!(!super::larger_than_asked(request, Rectangle { width: 640, height: 480 }, Fraction { num: 15, denom: 1 }));
-        assert!(!super::larger_than_asked(request, asked, Fraction { num: 0, denom: 0 }));
+        assert!(!super::larger_than_asked(
+            request,
+            Rectangle {
+                width: 640,
+                height: 480
+            },
+            Fraction { num: 15, denom: 1 }
+        ));
+        assert!(!super::larger_than_asked(
+            request,
+            asked,
+            Fraction { num: 0, denom: 0 }
+        ));
     }
 
     #[test]
