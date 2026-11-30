@@ -492,6 +492,13 @@ where
         participant: ParticipantId,
         track: TrackKind,
     ) -> Result<TrackId, CallSessionError> {
+        if let Some((_, _, track_id)) = self
+            .subscribed
+            .iter()
+            .find(|(who, kind, _)| *who == participant && *kind == track)
+        {
+            return Ok(track_id.clone());
+        }
         let Some(media) = self.media.as_ref() else {
             return Err(CallSessionError::NotConnected { participant, track });
         };
