@@ -25,6 +25,7 @@ pub mod links;
 pub mod logo;
 pub mod media;
 pub mod panel;
+pub mod quiet_panels;
 pub mod panel_pointer;
 pub mod panel_sizes;
 pub mod participants;
@@ -195,5 +196,7 @@ pub fn plugin(app: &mut App) {
             panel::sleep_hidden_panels
                 .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
         ),
-    );
+    )
+    // Last, so it sees every change this frame made before the render world extracts it.
+    .add_systems(Last, quiet_panels::draw_changed_panels);
 }

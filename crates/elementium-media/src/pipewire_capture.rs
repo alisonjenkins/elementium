@@ -1090,6 +1090,26 @@ fn attach_and_connect(
                 ?encoding,
                 "PipeWire capture format negotiated"
             );
+            let rate = info.framerate();
+            if request.profile == SourceProfile::Camera
+                && larger_than_asked(request, size, rate)
+            {
+                // Silent until now: a camera another program already streams from keeps
+                // the format that program fixed, and PipeWire hands it over without a
+                // word. Every extra pixel and frame is decoded on the CPU and then thrown
+                // away by the scaler and the rate limit.
+                tracing::warn!(
+                    asked_width = request.target_size.width,
+                    asked_height = request.target_size.height,
+                    asked_fps = request.target_fps,
+                    width = size.width,
+                    height = size.height,
+                    fps_num = rate.num,
+                    fps_denom = rate.denom,
+                    "the camera runs larger or faster than asked, probably because another \
+                     program holds it at that format; the extra is decoded and discarded"
+                );
+            }
             // Rounded down to even, and this is load-bearing rather than tidy.
             //
             // VP8 refuses odd dimensions outright -- "VP8 requires even dimensions, got
@@ -1962,6 +1982,19 @@ fn mjpeg_format_param(request: CaptureRequest, size: SizePolicy) -> Vec<u8> {
     serialize(obj)
 }
 
+/// Whether a negotiated camera format is bigger or faster than `request` asked for.
+fn larger_than_asked(
+    request: CaptureRequest,
+    size: libspa::utils::Rectangle,
+    rate: libspa::utils::Fraction,
+) -> bool {
+    let bigger = size.width > request.target_size.width || size.height > request.target_size.height;
+    // A zero denominator is a variable rate, which says nothing about speed.
+    let faster = rate.denom != 0
+        && u64::from(rate.num) > u64::from(request.target_fps).saturating_mul(u64::from(rate.denom));
+    bigger || faster
+}
+
 /// Serialise a format object into the bytes `PipeWire` takes, empty if it cannot be built.
 fn serialize(obj: libspa::pod::Object) -> Vec<u8> {
     libspa::pod::serialize::PodSerializer::serialize(
@@ -1984,6 +2017,27 @@ mod tests {
         DmaBufMapError, DmaBufMapping, PlanarFormat, SourceFormat, dropped_connection,
         planar_to_i420, raw_to_i420, to_rgba,
     };
+
+    #[test]
+    fn a_camera_held_at_a_bigger_or_faster_format_is_noticed() {
+        use libspa::utils::{Fraction, Rectangle};
+        let request = super::CaptureRequest {
+            target_fps: 30,
+            target_size: Rectangle { width: 1280, height: 720 },
+            target: elementium_codec::EncodeTarget::software(),
+            profile: super::SourceProfile::Camera,
+            deliver_mjpeg: true,
+        };
+        let asked = Rectangle { width: 1280, height: 720 };
+        let full_hd = Rectangle { width: 1920, height: 1080 };
+        let thirty = Fraction { num: 30, denom: 1 };
+        let sixty = Fraction { num: 60, denom: 1 };
+        assert!(!super::larger_than_asked(request, asked, thirty));
+        assert!(super::larger_than_asked(request, full_hd, thirty));
+        assert!(super::larger_than_asked(request, asked, sixty));
+        assert!(!super::larger_than_asked(request, Rectangle { width: 640, height: 480 }, Fraction { num: 15, denom: 1 }));
+        assert!(!super::larger_than_asked(request, asked, Fraction { num: 0, denom: 0 }));
+    }
 
     #[test]
     fn only_a_connected_stream_returning_to_unconnected_dropped_its_connection() {
