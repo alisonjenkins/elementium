@@ -22,7 +22,7 @@ jobs:
   # never take a home runner slot.
   light:
     name: light (boundaries + clippy)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     if: github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'queue:ready')
     timeout-minutes: 90
     steps:
@@ -62,7 +62,7 @@ jobs:
   # point: it is how we hear about one.
   deny:
     name: deny (advisories, licences, bans, sources)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     if: github.event_name == 'push' || github.event.action != 'labeled' || github.event.label.name == 'queue:ready'
     timeout-minutes: 15
     steps:

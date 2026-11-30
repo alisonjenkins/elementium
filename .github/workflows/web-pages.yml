@@ -37,7 +37,7 @@ jobs:
     name: build the browser app
     # GitHub-hosted (free for a public repo), so it never takes a home
     # runner slot.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:
       - name: Free disk space
@@ -85,7 +85,7 @@ jobs:
     name: deploy to GitHub Pages
     needs: build
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       pages: write
       id-token: write
