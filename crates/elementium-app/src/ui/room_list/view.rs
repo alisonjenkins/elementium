@@ -650,8 +650,8 @@ fn rebuild_rows(
     });
 }
 
-/// Shown while signed in, except during a call in a window too narrow to keep it beside the
-/// stage.
+/// Shown while signed in, except where the layout has no room for it: hidden by the user, or
+/// during a call in a window too narrow to keep it beside the stage.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 fn show_when_signed_in_out_of_a_call(
@@ -663,8 +663,9 @@ fn show_when_signed_in_out_of_a_call(
 ) {
     let signed_in = matches!(*auth, AuthState::SignedIn(_));
     let in_call = view_model(&call, &controls).is_some();
-    let room_for_it = placed.is_some_and(|placed| placed.0.rooms_shown);
-    let wanted = if room_list_shown(signed_in, in_call, room_for_it) {
+    let room_for_it = placed.map_or(!in_call, |placed| placed.0.rooms_shown);
+    // The layout also drops it where the user hid it, out of a call too.
+    let wanted = if room_list_shown(signed_in, in_call, room_for_it) && room_for_it {
         Visibility::Inherited
     } else {
         Visibility::Hidden

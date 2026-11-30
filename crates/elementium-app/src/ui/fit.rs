@@ -14,13 +14,16 @@
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
-use super::layout::{self, ChatLayout, ChatPanel, SIGNED_OUT};
+use super::layout::{self, ChatLayout, ChatPanel, PanelSizes, SIGNED_OUT};
 use super::panel::{PanelSpec, PanelSurface};
 use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
 use crate::call::stage::ShownFocus;
+use crate::client_bridge::RoomOpenState;
+use crate::redraw::NextFrame;
 use crate::ui::call_bar::view_model;
 use crate::ui::chat_fold::{ChatFold, chat_folded};
+use crate::ui::panel_sizes::{PanelPrefs, RoomsDrawer, panel_sizes};
 use bevy::camera::NormalizedRenderTarget;
 use bevy::render::render_resource::Extent3d;
 
@@ -191,6 +194,31 @@ fn refresh_resized_materials(
     }
 }
 
+/// Whether a call is held: its status and the controls'.
+type CallShown<'w> = (Option<Res<'w, CallStatus>>, Option<Res<'w, ControlsStatus>>);
+
+/// Whether a watch party folds the chat away.
+type FoldShown<'w> = (Option<Res<'w, ShownFocus>>, Option<Res<'w, ChatFold>>);
+
+/// The user's panel sizes and room list choice, and whether a room is open.
+type ChosenSizes<'w> = (
+    Option<Res<'w, PanelPrefs>>,
+    Option<Res<'w, RoomsDrawer>>,
+    Option<Res<'w, RoomOpenState>>,
+);
+
+/// The sizes to lay out at: the user's, or the defaults where nothing chose any.
+fn chosen_sizes((prefs, drawer, open): ChosenSizes) -> PanelSizes {
+    let room_open = open.is_some_and(|open| !matches!(*open, RoomOpenState::Idle));
+    prefs.map_or_else(PanelSizes::default, |prefs| {
+        panel_sizes(
+            &prefs,
+            drawer.map_or_else(RoomsDrawer::default, |d| *d),
+            room_open,
+        )
+    })
+}
+
 type FittedQuad = (
     Entity,
     &'static FitChat,
@@ -205,9 +233,8 @@ type FittedQuad = (
 fn fit_chat_to_window(
     mut commands: Commands,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
-    (call, controls): (Option<Res<CallStatus>>, Option<Res<ControlsStatus>>),
-    fold: (Option<Res<ShownFocus>>, Option<Res<ChatFold>>),
-    mut placed: ResMut<PlacedChat>,
+    ((call, controls), fold, chosen): (CallShown, FoldShown, ChosenSizes),
+    (mut placed, mut next): (ResMut<PlacedChat>, Option<ResMut<NextFrame>>),
     mut images: Option<ResMut<Assets<Image>>>,
     mut quads: Query<FittedQuad>,
 ) {
@@ -221,15 +248,21 @@ fn fit_chat_to_window(
         (Some(view), Some(fold)) => chat_folded(&view, *fold),
         _ => false,
     };
+    let sizes = chosen_sizes(chosen);
     let chat = if in_call && folded {
-        layout::folded_call_islands(size)
+        layout::folded_call_islands_with(size, &sizes)
     } else if in_call {
-        layout::call_islands(size)
+        layout::call_islands_with(size, &sizes)
     } else {
-        layout::islands(size)
+        layout::islands_with(size, &sizes)
     };
     if placed.0 != chat {
         placed.0 = chat;
+        // The panels show or hide from the new layout in the next frame's Update; ask for that
+        // frame, or a hidden room list would linger until the next input.
+        if let Some(next) = next.as_mut() {
+            next.asap();
+        }
     }
     for (entity, fit, in_front, transform, surface, shown) in &mut quads {
         let spec = chat.spec(fit.0);
@@ -385,6 +418,33 @@ mod tests {
         let aimed = app.world().get::<PanelSurface>(timeline).map(|s| s.spec);
         assert_eq!(aimed.map(|s| s.pixels), Some(wanted.pixels));
         assert_eq!(aimed.map(|s| s.world), Some(layout::TIMELINE.world));
+    }
+
+    #[test]
+    fn a_new_layout_asks_for_the_frame_that_shows_or_hides_its_panels() {
+        let mut app = app_with_window(1920, 1080);
+        app.init_resource::<NextFrame>();
+        app.update();
+        *app.world_mut().resource_mut::<NextFrame>() = NextFrame::default();
+        app.update();
+        assert_eq!(
+            app.world().resource::<NextFrame>().wanted(),
+            None,
+            "an unchanged layout asks for nothing"
+        );
+        app.insert_resource(PanelPrefs {
+            rooms_hidden: true,
+            ..PanelPrefs::default()
+        });
+        app.insert_resource(RoomOpenState::Opening {
+            room_id: "!a:example.org".to_owned(),
+        });
+        app.update();
+        assert!(!app.world().resource::<PlacedChat>().0.rooms_shown);
+        assert_eq!(
+            app.world().resource::<NextFrame>().wanted(),
+            Some(std::time::Duration::ZERO)
+        );
     }
 
     #[test]

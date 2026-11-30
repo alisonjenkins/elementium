@@ -20,6 +20,7 @@ use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
 use crate::client_bridge::{AuthState, OpenRoomRequested, RoomsState};
 use crate::ui::call_bar::view_model;
+use crate::ui::fit::PlacedChat;
 use crate::ui::focus::{FocusSet, FocusStop, OpenPanels, UiFocus};
 use rail::{RailSelection, rail_entries, rail_moved, visible_rooms};
 
@@ -128,15 +129,19 @@ impl Plugin for RoomListPlugin {
     }
 }
 
-/// The call bar's call takes the room list's side of the screen; its stop goes with it.
+/// The call bar's call takes the room list's side of the screen, or the user hid it; its stop
+/// goes with it.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 fn hide_in_a_call(
     call: Res<CallStatus>,
     controls: Res<ControlsStatus>,
+    placed: Option<Res<PlacedChat>>,
     mut panels: ResMut<OpenPanels>,
 ) {
-    let hidden = view_model(&call, &controls).is_some();
+    // The user can hide it too.
+    let hidden = view_model(&call, &controls).is_some()
+        || placed.is_some_and(|placed| !placed.0.rooms_shown);
     if panels.room_list_hidden != hidden {
         panels.room_list_hidden = hidden;
     }

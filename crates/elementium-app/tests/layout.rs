@@ -401,7 +401,8 @@ fn a_wide_call_keeps_the_stage_as_large_as_a_square_timeline_left_it() {
 mod islands {
     use bevy::math::{Rect, Vec2};
     use elementium_app::ui::layout::{
-        ISLAND_GAP, ISLAND_MARGIN, ROOM_COLUMN, island_rects, islands, overlaps, seen_rect,
+        CHAT_MIN, ISLAND_GAP, ISLAND_MARGIN, PanelSizes, ROOM_COLUMN, ROOMS_MAX, ROOMS_MIN,
+        island_rects, island_rects_with, islands, islands_with, overlaps, seen_rect,
         world_per_pixel,
     };
 
@@ -450,6 +451,54 @@ mod islands {
         }
     }
 
+    #[test]
+    fn the_room_list_takes_the_dragged_width_within_its_bounds() {
+        for (wanted, got) in [(400.0, 400.0), (10.0, ROOMS_MIN), (5000.0, ROOMS_MAX)] {
+            let sizes = PanelSizes {
+                rooms_width: wanted,
+                ..PanelSizes::default()
+            };
+            let rects = island_rects_with(WIDE, &sizes);
+            let Some(rooms) = rects.rooms else {
+                return assert!(rects.rooms.is_some());
+            };
+            assert!(close(rooms.width(), got), "{wanted}: {rooms:?}");
+            assert!(close(rects.chat.min.x, rooms.max.x + ISLAND_GAP));
+            let gap = rects.divider.unwrap_or_default();
+            assert!(close(gap.min.x, rooms.max.x) && close(gap.max.x, rects.chat.min.x));
+        }
+    }
+
+    #[test]
+    fn the_chat_keeps_its_least_width_beside_a_wide_room_list() {
+        let window = Vec2::new(900.0, 800.0);
+        let sizes = PanelSizes {
+            rooms_width: ROOMS_MAX,
+            ..PanelSizes::default()
+        };
+        let rects = island_rects_with(window, &sizes);
+        assert!(rects.chat.width() >= CHAT_MIN - 0.5, "{rects:?}");
+    }
+
+    #[test]
+    fn a_hidden_room_list_gives_the_chat_the_whole_window_at_any_width() {
+        let sizes = PanelSizes {
+            rooms_hidden: true,
+            ..PanelSizes::default()
+        };
+        for window in [WIDE, TALL] {
+            let rects = island_rects_with(window, &sizes);
+            assert_eq!(rects.rooms, None);
+            assert_eq!(rects.divider, None);
+            assert!(
+                close(rects.chat.min.x, ISLAND_MARGIN) && close(rects.chat.min.y, ISLAND_MARGIN)
+            );
+            assert!(close(rects.chat.max.x, window.x - ISLAND_MARGIN));
+            let layout = islands_with(window, &sizes);
+            assert!(!layout.rooms_shown && layout.chat_shown);
+        }
+    }
+
     /// The panel's rectangle in window pixels, top left origin, from where the camera sees it.
     fn on_screen(seen: Rect, window: Vec2) -> Rect {
         let per = world_per_pixel(window.y);
@@ -478,8 +527,9 @@ mod islands {
 mod call_islands {
     use bevy::math::{Rect, Vec2};
     use elementium_app::ui::layout::{
-        CALL_CONTROLS_HEIGHT, CALL_ROOMS_FROM, ISLAND_GAP, ISLAND_MARGIN, ROOM_COLUMN, STAGE_Z,
-        call_island_rects, call_islands, folded_call_islands, overlaps, seen_rect, world_per_pixel,
+        CALL_CHAT_MIN, CALL_CONTROLS_HEIGHT, ISLAND_GAP, ISLAND_MARGIN, PanelSizes, ROOM_COLUMN,
+        ROOMS_MIN, STAGE_MIN, STAGE_Z, call_island_rects, call_island_rects_with, call_islands,
+        call_islands_with, folded_call_islands, overlaps, seen_rect, world_per_pixel,
     };
 
     const WIDE: Vec2 = Vec2::new(1920.0, 1080.0);
@@ -527,7 +577,16 @@ mod call_islands {
 
     #[test]
     fn a_middling_window_drops_the_rooms_for_the_call() {
-        const { assert!(MIDDLING.x < CALL_ROOMS_FROM) };
+        const {
+            assert!(
+                MIDDLING.x
+                    < ROOMS_MIN
+                        + CALL_CHAT_MIN
+                        + STAGE_MIN
+                        + 2.0 * ISLAND_GAP
+                        + 2.0 * ISLAND_MARGIN
+            );
+        };
         let rects = call_island_rects(MIDDLING);
         assert_eq!(rects.rooms, None);
         assert!(close(rects.card.min.x, ISLAND_MARGIN));
@@ -610,5 +669,90 @@ mod call_islands {
                 assert!(!overlaps(&layout.room_list, &layout.call_bar));
             }
         }
+    }
+
+    #[test]
+    fn a_hidden_room_list_gives_the_stage_its_column() {
+        let sizes = PanelSizes {
+            rooms_hidden: true,
+            ..PanelSizes::default()
+        };
+        let rects = call_island_rects_with(WIDE, &sizes);
+        assert_eq!(rects.rooms, None);
+        assert!(rects.rooms_fit, "it would fit; the user hid it");
+        assert!(close(rects.card.min.x, ISLAND_MARGIN));
+        assert_eq!(rects.rooms_divider, None);
+        assert!(rects.chat_divider.is_some());
+        assert!(!call_islands_with(WIDE, &sizes).rooms_shown);
+    }
+
+    #[test]
+    fn the_dragged_widths_are_used_and_the_gaps_sit_between_the_cards() {
+        let sizes = PanelSizes {
+            rooms_width: 400.0,
+            call_chat_width: Some(600.0),
+            ..PanelSizes::default()
+        };
+        let rects = call_island_rects_with(WIDE, &sizes);
+        let Some(rooms) = rects.rooms else {
+            return assert!(rects.rooms.is_some());
+        };
+        assert!(close(rooms.width(), 400.0));
+        assert!(close(rects.chat.width(), 600.0));
+        let (Some(left), Some(right)) = (rects.rooms_divider, rects.chat_divider) else {
+            return assert!(
+                rects.rooms_divider.is_some() && rects.chat_divider.is_some(),
+                "both gaps drag: {rects:?}"
+            );
+        };
+        assert!(close(left.min.x, rooms.max.x) && close(left.max.x, rects.card.min.x));
+        assert!(close(right.min.x, rects.card.max.x) && close(right.max.x, rects.chat.min.x));
+    }
+
+    #[test]
+    fn the_stage_keeps_its_least_width_as_the_window_narrows() {
+        let sizes = PanelSizes {
+            rooms_width: 560.0,
+            call_chat_width: Some(760.0),
+            ..PanelSizes::default()
+        };
+        for width in [1300.0, 1400.0, 1600.0, 1920.0] {
+            let rects = call_island_rects_with(Vec2::new(width, 900.0), &sizes);
+            assert!(rects.card.width() >= STAGE_MIN - 0.5, "{width}: {rects:?}");
+            assert!(rects.chat.width() >= CALL_CHAT_MIN - 0.5);
+            if let Some(rooms) = rects.rooms {
+                assert!(rooms.width() >= ROOMS_MIN - 0.5);
+            }
+        }
+    }
+
+    #[test]
+    fn where_the_rooms_have_no_column_the_drawer_opens_them_over_the_chat() {
+        for window in [MIDDLING, TALL] {
+            let closed = call_island_rects_with(window, &PanelSizes::default());
+            assert!(!closed.rooms_fit && closed.rooms.is_none() && closed.chat_shown);
+            let sizes = PanelSizes {
+                drawer: true,
+                ..PanelSizes::default()
+            };
+            let open = call_island_rects_with(window, &sizes);
+            assert_eq!(open.rooms, Some(open.chat), "{window}");
+            assert!(!open.chat_shown);
+            let layout = call_islands_with(window, &sizes);
+            assert!(layout.rooms_shown && !layout.chat_shown);
+            assert!(sits_on(seen_rect(&layout.room_list), open.chat, window));
+        }
+    }
+
+    #[test]
+    fn the_drawer_does_nothing_where_the_rooms_have_a_column() {
+        let sizes = PanelSizes {
+            drawer: true,
+            ..PanelSizes::default()
+        };
+        assert_eq!(
+            call_island_rects_with(WIDE, &sizes),
+            call_island_rects(WIDE)
+        );
     }
 }

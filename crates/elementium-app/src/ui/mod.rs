@@ -24,6 +24,7 @@ pub mod logo;
 pub mod media;
 pub mod panel;
 pub mod panel_pointer;
+pub mod panel_sizes;
 pub mod participants;
 pub mod passphrase;
 pub mod recovery;
@@ -162,6 +163,7 @@ impl Plugin for ChatViewPlugin {
                 share_zoom::ShareZoomPlugin,
                 chat_fold::ChatFoldPlugin,
                 chat_cards::ChatCardsPlugin,
+                panel_sizes::PanelSizesPlugin,
             ),
             PanelPointerPlugin,
         ));

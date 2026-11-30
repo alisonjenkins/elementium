@@ -24,7 +24,6 @@ use crate::client_bridge::{
     LoadOlderRequested, OpenRoomRequested, OpenThreadRequested, OutgoingState, RoomOpenState,
     RoomsState, TimelineState, ToggleReactionRequested, TypingState,
 };
-use crate::ui::fit::PlacedChat;
 use crate::ui::attach::OpenAttachRequested;
 use crate::ui::avatars::{AvatarImage, picture_layer};
 use crate::ui::call_bar::{back_to_call_request, join_label, join_request};
@@ -36,6 +35,7 @@ use crate::ui::edit::{CancelEdit, EditDraft, EditRequested};
 use crate::ui::emoji_picker::OpenEmojiPickerRequested;
 use crate::ui::files::{FileNotice, SaveFileRequested};
 use crate::ui::fit::FitChat;
+use crate::ui::fit::PlacedChat;
 use crate::ui::focus::{FocusStop, UiFocus};
 use crate::ui::focus_ring::{focus_on, ring};
 use crate::ui::layout::{self, ChatPanel};
@@ -43,6 +43,7 @@ use crate::ui::media::{MediaCache, MediaState};
 use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
 };
+use crate::ui::panel_sizes::ToggleRoomsRequested;
 use crate::ui::reply::{CancelReply, ReplyDraft, ReplyRequested};
 use crate::ui::room_list::RoomSelection;
 use crate::ui::save_diagnostics::{SaveDiagnosticsStatus, diagnostics_text};
@@ -157,6 +158,7 @@ pub struct TimelineViewPlugin;
 impl Plugin for TimelineViewPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(ArrivePlugin)
+            .add_message::<ToggleRoomsRequested>()
             .add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
             .add_systems(
                 Update,
@@ -235,7 +237,7 @@ fn spawn_view(
         UiTargetCamera(ui_camera),
         TimelineRoot,
         children![
-            title_bar(),
+            title_bar(rooms_icon(&mut images)),
             (
                 // Everything under the header, inset from the card's edge.
                 Node {
@@ -333,20 +335,89 @@ fn attach_button() -> impl Bundle {
     )
 }
 
-/// The room's avatar and name over a thin rule.
-fn title_bar() -> impl Bundle {
+/// The sidebar picture on the header's room list button: Lucide's `panel-left` (ISC licence,
+/// see `assets/icons/LICENSE-lucide`), white at 48 px so it can be tinted.
+fn rooms_icon(images: &mut Assets<Image>) -> Handle<Image> {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
+    Image::from_buffer(
+        include_bytes!("../../../assets/icons/panel-left.png"),
+        ImageType::Extension("png"),
+        CompressedImageFormats::NONE,
+        true,
+        ImageSampler::linear(),
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .inspect_err(|error| tracing::warn!(%error, "room list icon did not decode"))
+    .map(|image| images.add(image))
+    .unwrap_or_default()
+}
+
+/// The header's button that hides or shows the room list (Ctrl+Shift+B does the same).
+fn rooms_toggle(icon: Handle<Image>) -> impl Bundle {
+    (
+        rounded(
+            Node {
+                width: px(28),
+                height: px(28),
+                flex_shrink: 0.0,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            radius::CONTROL,
+        ),
+        BackgroundColor(Color::NONE),
+        children![(
+            ImageNode {
+                image: icon,
+                color: MUTED_TEXT,
+                ..default()
+            },
+            Node {
+                width: px(18),
+                height: px(18),
+                ..default()
+            },
+            Pickable::IGNORE,
+        )],
+        bevy::ui_widgets::observe(
+            |enter: On<PointerEnter>, mut fills: Query<&mut BackgroundColor>| {
+                if let Ok(mut fill) = fills.get_mut(enter.entity) {
+                    fill.0 = SECONDARY_BUTTON;
+                }
+            },
+        ),
+        bevy::ui_widgets::observe(
+            |leave: On<PointerLeave>, mut fills: Query<&mut BackgroundColor>| {
+                if let Ok(mut fill) = fills.get_mut(leave.entity) {
+                    fill.0 = Color::NONE;
+                }
+            },
+        ),
+        bevy::ui_widgets::observe(
+            |_: On<PointerClick>, mut toggles: MessageWriter<ToggleRoomsRequested>| {
+                toggles.write(ToggleRoomsRequested);
+            },
+        ),
+    )
+}
+
+/// The room's avatar and name over a thin rule, after the room list's button.
+fn title_bar(rooms_icon: Handle<Image>) -> impl Bundle {
     (
         Node {
             height: px(48),
             align_items: AlignItems::Center,
             column_gap: px(10),
-            padding: UiRect::new(px(18), px(12), px(0), px(0)),
+            padding: UiRect::new(px(10), px(12), px(0), px(0)),
             border: UiRect::bottom(px(1)),
             flex_shrink: 0.0,
             ..default()
         },
         BorderColor::all(LINE),
         children![
+            rooms_toggle(rooms_icon),
             (
                 rounded(
                     Node {
