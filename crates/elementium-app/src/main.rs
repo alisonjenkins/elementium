@@ -56,6 +56,10 @@ fn main() -> AppExit {
     let handle = client.handle;
     let mut app = App::new();
     app.add_plugins(platform::default_plugins(&logging));
+    // The sign-in form offers the last server signed in to, which outlives a sign-out.
+    app.insert_resource(elementium_app::ui::sign_in::RememberedServer(
+        platform::default_session_meta_path().map(elementium_app::session_meta::SessionMetaFile::new),
+    ));
     assembly::add_call_plugins(&mut app);
     app.add_plugins(elementium_app::xr::XrPlugin);
     // Decided overnight, review: only a `fake` build runs calls over the fakes. A real Linux
