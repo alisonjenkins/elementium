@@ -335,6 +335,13 @@ where
         media.screen_sharers()
     }
 
+    /// The other devices sending camera video now; `None` when the media cannot tell or the
+    /// call has no media yet.
+    #[must_use]
+    pub fn camera_senders(&self) -> Option<Vec<ParticipantId>> {
+        self.media.as_ref()?.camera_senders()
+    }
+
     /// Plays `user_id` at `percent` of their level, up to
     /// [`super::remote::MAX_VOLUME_PERCENT`].
     pub fn set_volume(&mut self, user_id: &str, percent: u16) {

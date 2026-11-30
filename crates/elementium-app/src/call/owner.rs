@@ -160,7 +160,10 @@ pub async fn run_call<M, G, S, A, C, P, T>(
     let (incoming, mut keys) = keys.split();
     let mut incoming = Some(incoming);
     keys.tag(session.call_id().clone());
+    // The camera senders the last report drew tiles for, so a tick spots a change since then.
+    let shown_cameras = Mutex::new(None);
     let report = |session: &CallSession<M, G, S>, controls: &CallControls<A, C>| {
+        *shown_cameras.lock().unwrap_or_else(PoisonError::into_inner) = camera_senders(session);
         status.set(CallSnapshot {
             call: CallStatus {
                 room_id: Some(room_id.clone()),
@@ -231,6 +234,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
                     changed |= controls.end_share_if_gone(&mut session).await;
                     changed |= controls.follow_share_audio(keys.now()).await;
                     changed |= sharers_changed(&mut session, &own, &mut sharing);
+                    changed |= cameras_changed(&session, &shown_cameras);
                     if changed {
                         report(&session, &controls);
                     }
@@ -334,6 +338,39 @@ where
     tracing::info!(sharing = ?now, "remote screen sharers changed");
     *last = now;
     true
+}
+
+/// Whether who sends a camera differs from what the last report drew, so a camera turned off
+/// or on changes the tiles.
+fn cameras_changed<M, G, S>(
+    session: &CallSession<M, G, S>,
+    shown: &Mutex<Option<Vec<ParticipantId>>>,
+) -> bool
+where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+{
+    let now = camera_senders(session);
+    if now == *shown.lock().unwrap_or_else(PoisonError::into_inner) {
+        return false;
+    }
+    tracing::info!(cameras = ?now, "remote camera senders changed");
+    true
+}
+
+/// Who is sending an unmuted camera, in a stable order so two readings compare equal.
+fn camera_senders<M, G, S>(session: &CallSession<M, G, S>) -> Option<Vec<ParticipantId>>
+where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+{
+    let mut now = session.camera_senders();
+    if let Some(senders) = now.as_mut() {
+        senders.sort_by(|a, b| (&a.user_id, &a.device_id).cmp(&(&b.user_id, &b.device_id)));
+    }
+    now
 }
 
 /// Refreshes `last` from the media and says whether it differs, logging each change once.
@@ -951,6 +988,9 @@ pub mod fake {
         subscribed: Vec<(ParticipantId, TrackKind)>,
         /// Participants the SFU does not have yet: subscribing to them is refused.
         off_sfu: Vec<ParticipantId>,
+        /// Participants whose camera is turned off: the media leaves them out of the camera
+        /// senders.
+        cameras_off: Vec<ParticipantId>,
         feed: Option<UnboundedSender<ReceivedToDevice>>,
     }
 
@@ -1098,7 +1138,15 @@ pub mod fake {
         }
 
         fn camera_senders(&self) -> Option<Vec<ParticipantId>> {
-            self.inner.camera_senders()
+            let state = lock(&self.state);
+            Some(
+                state
+                    .peers
+                    .iter()
+                    .filter(|peer| !state.cameras_off.contains(peer))
+                    .cloned()
+                    .collect(),
+            )
         }
 
         fn set_volume(&self, user_id: &str, gain: f32) {
@@ -1213,6 +1261,11 @@ pub mod fake {
         /// arrives before that device's SFU join.
         pub fn set_off_sfu(&self, participants: Vec<ParticipantId>) {
             lock(&self.state).off_sfu = participants;
+        }
+
+        /// Replaces whose camera is turned off, as when they mute or unpublish it.
+        pub fn set_cameras_off(&self, participants: Vec<ParticipantId>) {
+            lock(&self.state).cameras_off = participants;
         }
 
         /// Replaces who the call's media reports as speaking.

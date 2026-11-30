@@ -67,6 +67,9 @@ const fn is_video(kind: TrackKind) -> bool {
 }
 
 /// The session's video tracks that have a frame slot: published ones first, then subscribed.
+///
+/// A remote camera turned off is left out, so its owner shows as an avatar rather than as the
+/// last frame the camera sent.
 #[must_use]
 pub fn tracks_of<M, G, S>(session: &CallSession<M, G, S>) -> Vec<TileTrack>
 where
@@ -78,9 +81,13 @@ where
         .published()
         .iter()
         .map(|(kind, id)| (None, *kind, id));
+    let cameras_on = session.camera_senders();
     let remote = session
         .subscribed()
         .iter()
+        .filter(|(who, kind, _)| {
+            *kind != TrackKind::Camera || cameras_on.as_ref().is_none_or(|on| on.contains(who))
+        })
         .map(|(who, kind, id)| (Some(who.clone()), *kind, id));
     local
         .chain(remote)
