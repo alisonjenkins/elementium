@@ -56,7 +56,11 @@ pub enum AudioSourceKind {
     /// rather than failing to connect to a node with no readable output.
     SinkMonitor,
     /// A `Stream/Output/Audio` node: one application's own playback.
-    AppStream,
+    AppStream {
+        /// The stream's `object.serial`, or 0 when it reported none. Names the target to the
+        /// session manager; unlike the node id it is never reused for another node.
+        serial: u64,
+    },
 }
 
 /// Negotiated format, shared between the format callback and the process callback.
@@ -228,22 +232,7 @@ fn run_stream(
         }
     };
 
-    let mut props = pipewire::properties::properties! {
-        *pipewire::keys::MEDIA_TYPE => "Audio",
-        *pipewire::keys::MEDIA_CATEGORY => "Capture",
-        // Not "Communication": that role is for the microphone, which policy elsewhere
-        // (echo cancellation, ducking) treats specially. This is desktop or application
-        // audio being picked up for a call, not a voice source.
-        *pipewire::keys::MEDIA_ROLE => "Production",
-    };
-    if kind == AudioSourceKind::SinkMonitor {
-        // Without this, connecting to a sink node asks to read from a node that has no
-        // output for a client to read at all -- a sink consumes audio, it does not produce
-        // it. This flag is what redirects the connection to the sink's monitor ports, which
-        // mirror the mix being played to it.
-        props.insert(*pipewire::keys::STREAM_CAPTURE_SINK, "true");
-    }
-
+    let props = capture_props(kind);
     let stream = match pipewire::stream::StreamRc::new(core, "elementium-audio-capture", props) {
         Ok(s) => s,
         Err(e) => {
@@ -258,6 +247,38 @@ fn run_stream(
     }
     let _ = ready_tx.send(Ok(()));
     run_until_stopped(&mainloop, stop_rx, node_id);
+}
+
+/// The properties the capture stream is created with, which decide what the session manager
+/// links it to.
+fn capture_props(kind: AudioSourceKind) -> pipewire::properties::PropertiesBox {
+    let mut props = pipewire::properties::properties! {
+        *pipewire::keys::MEDIA_TYPE => "Audio",
+        *pipewire::keys::MEDIA_CATEGORY => "Capture",
+        // Not "Communication": that role is for the microphone, which policy elsewhere
+        // (echo cancellation, ducking) treats specially. This is desktop or application
+        // audio being picked up for a call, not a voice source.
+        *pipewire::keys::MEDIA_ROLE => "Production",
+    };
+    match kind {
+        AudioSourceKind::SinkMonitor => {
+            // Without this, connecting to a sink node asks to read from a node that has no
+            // output for a client to read at all -- a sink consumes audio, it does not produce
+            // it. This flag is what redirects the connection to the sink's monitor ports, which
+            // mirror the mix being played to it.
+            props.insert(*pipewire::keys::STREAM_CAPTURE_SINK, "true");
+        }
+        AudioSourceKind::AppStream { serial } => {
+            if serial != 0 {
+                props.insert("target.object", serial.to_string());
+            }
+            // An input stream whose target cannot be linked is otherwise linked to the default
+            // source -- the microphone -- and the share sends the user's voice as the
+            // application's audio. Failing the stream instead surfaces through `failed()`.
+            props.insert("node.dont-fallback", "true");
+        }
+    }
+    props
 }
 
 /// Attach the stream callbacks and connect to `node_id`.
@@ -544,7 +565,35 @@ fn audio_format_param() -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AudioFrame, EventCounter, bytes_to_f32_samples, enqueue, mpsc};
+    use super::{
+        AudioFrame, AudioSourceKind, EventCounter, bytes_to_f32_samples, capture_props, enqueue,
+        mpsc,
+    };
+
+    #[test]
+    fn an_app_stream_capture_names_its_target_by_serial_and_never_falls_back() {
+        let props = capture_props(AudioSourceKind::AppStream { serial: 51_343 });
+
+        assert_eq!(props.get("target.object"), Some("51343"));
+        assert_eq!(props.get("node.dont-fallback"), Some("true"));
+        assert_eq!(props.get("stream.capture.sink"), None);
+    }
+
+    #[test]
+    fn an_app_stream_without_a_serial_still_never_falls_back() {
+        let props = capture_props(AudioSourceKind::AppStream { serial: 0 });
+
+        assert_eq!(props.get("target.object"), None);
+        assert_eq!(props.get("node.dont-fallback"), Some("true"));
+    }
+
+    #[test]
+    fn a_sink_monitor_capture_reads_the_monitor() {
+        let props = capture_props(AudioSourceKind::SinkMonitor);
+
+        assert_eq!(props.get("stream.capture.sink"), Some("true"));
+        assert_eq!(props.get("node.dont-fallback"), None);
+    }
 
     fn frame() -> AudioFrame {
         AudioFrame {

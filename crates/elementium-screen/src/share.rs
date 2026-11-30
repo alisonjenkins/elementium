@@ -851,8 +851,11 @@ impl elementium_platform::ShareAudioBackend for PipewireShareAudio {
                 .map_err(|e| backend_error(Box::new(e)))?;
             let node = select_node(&scope, &nodes, self.own_pid)?;
             let node_id = node.node_id;
+            let kind = AudioSourceKind::AppStream {
+                serial: node.serial,
+            };
 
-            let capture = PipewireAudioCapture::start(node_id, AudioSourceKind::AppStream)
+            let capture = PipewireAudioCapture::start(node_id, kind)
                 .map_err(|e| backend_error(Box::new(e)))?;
             let running = std::sync::Arc::new(AtomicBool::new(true));
             let pump_running = std::sync::Arc::clone(&running);
