@@ -530,8 +530,8 @@ where
 /// Subscribes to every participant in `now_in_call` not yet in `known`. A Matrix membership
 /// often lands before that device has joined the SFU; those tracks go to `waiting` and
 /// [`retry_waiting`] tries them again. Any other failure is logged and not retried, so it
-/// cannot loop. Participants who leave are not unsubscribed yet: the session has no
-/// unsubscribe, but their waiting tracks are dropped.
+/// cannot loop. A participant missing from `now_in_call` has left: their tracks are dropped, so
+/// their tiles go.
 async fn subscribe_new<M, G, S>(
     session: &mut CallSession<M, G, S>,
     known: &mut Vec<ParticipantId>,
@@ -543,6 +543,9 @@ async fn subscribe_new<M, G, S>(
     S: MembershipPort,
 {
     waiting.retain(|(participant, _)| now_in_call.contains(participant));
+    for participant in known.iter().filter(|p| !now_in_call.contains(p)) {
+        session.forget(participant);
+    }
     for participant in &now_in_call {
         if known.contains(participant) {
             continue;
