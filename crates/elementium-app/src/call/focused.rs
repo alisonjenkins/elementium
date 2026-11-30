@@ -77,14 +77,14 @@ fn strip_tile_width(others: usize, size: Vec2) -> f32 {
         .map_or(0.0, |cell| fit(TILE_SHAPE, cell.size()).x)
 }
 
-/// How much of `size`, along `side`'s stacking axis, the drawn tiles of a filmstrip of
-/// `others` cover, with a gap's room around them.
+/// How much of the filmstrip, along `side`'s stacking axis, the drawn tiles of a filmstrip of
+/// `others` over `strip` cover, with a gap's room around them.
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "f32 geometry has no overflow to guard"
 )]
-fn used_along(side: StripSide, others: usize, size: Vec2) -> f32 {
-    let (low, high) = cells(others, size)
+fn used_along(side: StripSide, others: usize, strip: Vec2) -> f32 {
+    let (low, high) = cells(others, strip)
         .iter()
         .map(|cell| {
             let drawn = (fit(TILE_SHAPE, cell.size()) + GAP).min(cell.size());
@@ -126,7 +126,7 @@ pub fn focused_on(side: StripSide, others: usize, area: Vec2) -> Focused {
         // The largest filmstrip whose tiles stay within the cap.
         let (mut low, mut high) = (0.0, room);
         for _ in 0..24 {
-            let middle = (low + high) / 2.0;
+            let middle = f32::midpoint(low, high);
             if fits(middle) {
                 low = middle;
             } else {
@@ -177,7 +177,8 @@ pub fn focused(others: usize, area: Vec2) -> Focused {
 #[cfg(test)]
 #[allow(
     clippy::indexing_slicing,
-    reason = "tests index fixed-length layouts they just built"
+    clippy::arithmetic_side_effects,
+    reason = "tests index fixed-length layouts they just built, in f32 geometry"
 )]
 mod tests {
     use super::*;
