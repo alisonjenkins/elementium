@@ -14,14 +14,14 @@ use std::future::Future;
 use elementium_matrixrtc::sfu_grant::SfuGrantProvider;
 use elementium_platform::call_media::{CallMediaBackend, TrackId, TrackKind};
 use elementium_platform::{
-    CaptureHandle, CaptureStartError, CaptureStopError, ScreenCaptureBackend, ShareSource,
-    VideoFrameSink,
+    CaptureStartError, CaptureStopError, ScreenCaptureBackend, ShareSource, VideoFrameSink,
 };
 use elementium_types::CorrelationId;
 use thiserror::Error;
 use tracing::Instrument as _;
 
 use super::audio::{ShareAudio, ShareAudioStopError};
+use super::feed::{CapturedFeed, ShareFeed};
 use crate::call::session::{CallSession, CallSessionError, MembershipPort};
 
 /// The part of a call a share needs: publish and unpublish a track, and the call's id for
@@ -114,7 +114,7 @@ pub enum ShareStopError {
 pub struct ScreenShare {
     source: ShareSource,
     track_id: TrackId,
-    capture: CaptureHandle,
+    feed: Box<dyn ShareFeed>,
     call_id: String,
     audio: Option<ShareAudio>,
 }
@@ -179,7 +179,7 @@ impl ScreenShare {
         Ok(Self {
             source,
             track_id,
-            capture,
+            feed: Box::new(CapturedFeed::new(capture)),
             call_id,
             audio: None,
         })
@@ -223,11 +223,11 @@ impl ScreenShare {
         &self.track_id
     }
 
-    /// `Some(SourceGone)` once the backend has reported the shared source gone. The caller
+    /// `Some` once the source has ended by itself (for a capture, `SourceGone`). The caller
     /// then calls [`Self::stop`]; polling does not end anything itself.
     #[must_use]
     pub fn poll_end(&self) -> Option<ShareEnd> {
-        self.capture.source_ended().then_some(ShareEnd::SourceGone)
+        self.feed.ended()
     }
 
     /// End the share: stop capturing and unpublish the screen track. Both are attempted; the
@@ -253,20 +253,20 @@ impl ScreenShare {
                 Some(audio) => audio.stop(transport).await,
                 None => Ok(()),
             };
-            let captured = self.capture.stop();
+            let captured = self.feed.stop().await;
             let unpublished = transport.unpublish(TrackKind::Screen).await;
             if let Err(error) = &audio {
                 tracing::warn!(%error, "share audio did not stop cleanly");
             }
             if let Err(error) = &captured {
-                tracing::warn!(%error, "screen capture did not stop cleanly");
+                tracing::warn!(%error, "the share's source did not stop cleanly");
             }
             if let Err(error) = &unpublished {
                 tracing::warn!(%error, "screen track did not unpublish");
             }
             audio.map_err(ShareStopError::Audio)?;
             unpublished.map_err(ShareStopError::Unpublish)?;
-            captured.map_err(ShareStopError::Capture)?;
+            captured?;
             tracing::info!("share stopped");
             Ok(())
         }
