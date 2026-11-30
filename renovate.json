@@ -6,28 +6,60 @@
   "packageRules": [
     {
       "description": "bevy_oxr is pinned to an unreleased PR commit for Bevy 0.20; digest updates track upstream main, which is still on Bevy 0.19. Bump it by hand.",
-      "matchPackageNames": ["bevy_mod_openxr", "bevy_mod_xr"],
+      "matchPackageNames": [
+        "bevy_mod_openxr",
+        "bevy_mod_xr"
+      ],
       "enabled": false
     },
     {
       "description": "livekit-protocol re-exports prost types, so the two must move together.",
-      "matchPackageNames": ["livekit-protocol", "prost", "prost-types"],
+      "matchPackageNames": [
+        "livekit-protocol",
+        "prost",
+        "prost-types"
+      ],
       "groupName": "livekit-protocol and prost"
     },
     {
       "description": "The matrix-sdk crates are pinned to one exact release and must move together.",
-      "matchPackageNames": ["matrix-sdk", "matrix-sdk-base", "matrix-sdk-ui", "matrix-sdk-test"],
+      "matchPackageNames": [
+        "matrix-sdk",
+        "matrix-sdk-base",
+        "matrix-sdk-ui",
+        "matrix-sdk-test"
+      ],
       "groupName": "matrix-sdk"
     },
     {
       "description": "The RustCrypto crates, rand and getrandom share digest, crypto-common and rand_core majors, so a lone bump fails to build. Move them together.",
-      "matchPackageNames": ["aes-gcm", "argon2", "hkdf", "hmac", "sha2", "digest", "getrandom", "rand", "rand_core"],
+      "matchPackageNames": [
+        "aes-gcm",
+        "argon2",
+        "hkdf",
+        "hmac",
+        "sha2",
+        "digest",
+        "getrandom",
+        "rand",
+        "rand_core"
+      ],
       "groupName": "RustCrypto and rand"
     },
     {
       "description": "xcap turns on ashpd's async-io runtime, and ashpd refuses tokio and async-io together, so ashpd moves with xcap.",
-      "matchPackageNames": ["ashpd", "xcap"],
+      "matchPackageNames": [
+        "ashpd",
+        "xcap"
+      ],
       "groupName": "ashpd and xcap"
+    },
+    {
+      "description": "parley must be the same version bevy_text uses, or Bevy's text types do not match ours. It moves when Bevy moves; bump it by hand with Bevy.",
+      "matchPackageNames": [
+        "parley"
+      ],
+      "enabled": false
     }
   ]
 }

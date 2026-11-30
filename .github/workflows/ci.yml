@@ -54,6 +54,13 @@ jobs:
         env:
           CARGO_BUILD_JOBS: "4"
         run: nix develop --command bash -c 'just check-crate-boundaries && just lint'
+      # The browser build compiles different code (cfg wasm32), and the Pages
+      # workflow only builds it on PRs that touch web files, so a break in shared
+      # code reached main unseen. Checking it here gates every PR and the train.
+      - name: browser (wasm32) clippy
+        env:
+          CARGO_BUILD_JOBS: "4"
+        run: nix develop --command just web-check
 
   # `just deny` (deny.toml): RustSec advisories, licences, banned crates and
   # allowed sources. Reads only Cargo.lock and the manifests, so it compiles

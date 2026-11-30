@@ -31,14 +31,31 @@ pub const SETTLE: Duration = Duration::from_secs(1);
 ///
 /// Without a watch (a platform that has none, or one the OS refused) it does nothing, and recovery is
 /// left to timeouts.
-pub struct NetworkPlugin {
-    watch: Option<Box<dyn NetworkWatch>>,
-}
+///
+/// Not a [`Plugin`]: a plugin must be `Send + Sync`, and the browser's watch is neither, so
+/// the watch is handed straight to the app instead of being held by a plugin.
+pub struct NetworkPlugin;
 
 impl NetworkPlugin {
-    #[must_use]
-    pub fn new(watch: Option<Box<dyn NetworkWatch>>) -> Self {
-        Self { watch }
+    /// Adds the reconnect logic to `app` and starts `watch`, if there is one.
+    pub fn install(app: &mut App, watch: Option<Box<dyn NetworkWatch>>) {
+        let changes = NetworkChanges::default();
+        if let Some(watch) = watch {
+            match watch.watch(changes.sink()) {
+                Ok(guard) => {
+                    tracing::info!("watching the network for changes");
+                    app.insert_non_send(WatchGuard(guard));
+                }
+                Err(error) => tracing::warn!(
+                    %error,
+                    cause = ?std::error::Error::source(&error),
+                    "cannot watch the network; reconnecting after a change waits for timeouts"
+                ),
+            }
+        }
+        app.insert_resource(changes)
+            .add_message::<CallControlRequest>()
+            .add_systems(Update, react_to_network_change.after(BridgeSet));
     }
 }
 
@@ -71,28 +88,6 @@ impl NetworkChanges {
 ///
 /// Not `Send` on the browser, so kept as a non-send resource.
 struct WatchGuard(#[allow(dead_code, reason = "held only to keep the watch running")] BoxAny);
-
-impl Plugin for NetworkPlugin {
-    fn build(&self, app: &mut App) {
-        let changes = NetworkChanges::default();
-        if let Some(watch) = &self.watch {
-            match watch.watch(changes.sink()) {
-                Ok(guard) => {
-                    tracing::info!("watching the network for changes");
-                    app.insert_non_send(WatchGuard(guard));
-                }
-                Err(error) => tracing::warn!(
-                    %error,
-                    cause = ?std::error::Error::source(&error),
-                    "cannot watch the network; reconnecting after a change waits for timeouts"
-                ),
-            }
-        }
-        app.insert_resource(changes)
-            .add_message::<CallControlRequest>()
-            .add_systems(Update, react_to_network_change.after(BridgeSet));
-    }
-}
 
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
