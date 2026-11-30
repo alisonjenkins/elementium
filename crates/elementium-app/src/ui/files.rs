@@ -97,6 +97,16 @@ pub struct FileNotice {
     shown_at: f64,
 }
 
+impl FileNotice {
+    /// Show `text` from `now` (seconds since start) for the usual time. Other actions on a
+    /// message, such as copying its link, say how they went here too.
+    pub fn show(&mut self, text: String, failed: bool, now: f64) {
+        self.text = text;
+        self.failed = failed;
+        self.shown_at = now;
+    }
+}
+
 /// Saves being written to disk.
 #[derive(Resource, Default)]
 struct Writing(Vec<(Pending, Task<io::Result<PathBuf>>)>);
