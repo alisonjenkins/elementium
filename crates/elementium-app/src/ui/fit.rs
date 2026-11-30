@@ -248,13 +248,17 @@ fn fit_chat_to_window(
     let in_call = call
         .zip(controls)
         .is_some_and(|(call, controls)| view_model(&call, &controls).is_some());
+    let watching = fold.0.as_ref().is_some_and(|view| view.watch);
     let folded = match fold {
         (Some(view), Some(fold)) => chat_folded(&view, *fold),
         _ => false,
     };
     let sizes = chosen_sizes(chosen);
+    // While a screen is watched the controls float over the stream rather than take a strip.
     let chat = if in_call && folded {
-        layout::folded_call_islands_with(size, &sizes)
+        layout::folded_watch_islands_with(size, &sizes)
+    } else if in_call && watching {
+        layout::watch_islands_with(size, &sizes)
     } else if in_call {
         layout::call_islands_with(size, &sizes)
     } else {
