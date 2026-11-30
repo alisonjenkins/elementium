@@ -270,3 +270,47 @@ fn another_device_of_this_user_is_listed() {
 
     assert_eq!(found, vec![id("@me:example.test", "PHONE")]);
 }
+
+#[test]
+fn a_hashed_sfu_identity_is_listed_for_its_member_and_not_for_this_device() {
+    let own = id("@me:example.test", "MINE");
+    let hashed = |user: &str, device: &str, member_id: &str| {
+        json!({
+            "type": TYPE,
+            "state_key": format!("_{user}_{device}_m.call"),
+            "sender": user,
+            "origin_server_ts": now_ms(),
+            "content": {
+                "application": "m.call",
+                "call_id": "",
+                "scope": "m.room",
+                "device_id": device,
+                "membershipID": member_id,
+                "expires": 14_400_000,
+                "focus_active": {"type": "livekit", "focus_selection": "oldest_membership"},
+                "foci_preferred": [{
+                    "type": "livekit",
+                    "url": "wss://sfu.example.test",
+                    "livekit_alias": "!room:example.test",
+                }],
+            },
+        })
+    };
+    let events = [
+        hashed("@terra:example.test", "T1", "m1"),
+        hashed("@me:example.test", "MINE", "m2"),
+    ];
+
+    let found = participants_from(&events, now_ms(), &own);
+
+    let terra = id("@terra:example.test", "T1");
+    assert_eq!(found.others, std::slice::from_ref(&terra));
+    let [(identity, member)] = found.identities.as_slice() else {
+        panic!("one identity for Terra, got {:?}", found.identities);
+    };
+    assert_eq!(member, &terra);
+    assert_ne!(
+        identity, "@terra:example.test:T1",
+        "a `url` transport names the hashed identity"
+    );
+}

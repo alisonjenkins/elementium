@@ -10,7 +10,7 @@ use bevy::asset::uuid::Uuid;
 use bevy::camera::NormalizedRenderTarget;
 use bevy::input::ButtonState;
 use bevy::input::mouse::MouseWheel;
-use bevy::picking::PickingSystems;
+use bevy::picking::{PickingSettings, PickingSystems};
 use bevy::picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput};
 use bevy::prelude::*;
 use bevy::window::{PrimaryWindow, WindowEvent};
@@ -36,6 +36,15 @@ pub struct PanelPointerPlugin;
 
 impl Plugin for PanelPointerPlugin {
     fn build(&self, app: &mut App) {
+        // The window itself is not a pick target: the panel pointer stands for the mouse. A
+        // press picked on the window would clear the focused field ("click outside to blur")
+        // under every press on a panel, and the field losing focus drops its selection, so a
+        // word double-clicked in the composer was gone again by the time Ctrl+C came.
+        let settings = app.world().get_resource::<PickingSettings>().copied();
+        app.insert_resource(PickingSettings {
+            is_window_picking_enabled: false,
+            ..settings.unwrap_or_default()
+        });
         app.init_resource::<CursorRay>()
             .add_systems(Startup, |mut commands: Commands| {
                 commands.spawn(PANEL_POINTER);
@@ -209,6 +218,15 @@ mod tests {
 
     fn target(n: u128) -> NormalizedRenderTarget {
         NormalizedRenderTarget::Image(Handle::<Image>::Uuid(Uuid::from_u128(n), default()).into())
+    }
+
+    #[test]
+    fn the_window_is_not_a_pick_target() {
+        let mut app = App::new();
+        app.add_plugins(PanelPointerPlugin);
+        let settings = app.world().resource::<PickingSettings>();
+        assert!(!settings.is_window_picking_enabled);
+        assert!(settings.is_enabled, "picking itself stays on");
     }
 
     fn app() -> App {

@@ -846,6 +846,30 @@ fn parse_remote_stream_ids(sdp: &str) -> HashMap<String, String> {
     out
 }
 
+/// The already-announced mids whose stream id `fresh` sets or changes, with their kind and
+/// new id, in mid order.
+///
+/// A mid is announced once, when its media is added or first arrives. The SFU can give an
+/// announced mid its msid only in a later offer, or reuse the mid for another track; the
+/// announcement then carried no id, or the old one, and routing by it fails silently. These
+/// are the mids to announce again.
+fn restreamed_mids(
+    known: &HashMap<String, String>,
+    fresh: &HashMap<String, String>,
+    announced: &HashMap<Mid, MediaKind>,
+) -> Vec<(String, MediaKind, String)> {
+    let mut changed: Vec<_> = announced
+        .iter()
+        .filter_map(|(mid, kind)| {
+            let mid = mid.to_string();
+            let id = fresh.get(&mid)?;
+            (known.get(&mid) != Some(id)).then(|| (mid, *kind, id.clone()))
+        })
+        .collect();
+    changed.sort_by(|a, b| a.0.cmp(&b.0));
+    changed
+}
+
 /// Set the remote description (offer or answer).
 ///
 /// # Errors
@@ -868,6 +892,24 @@ pub fn set_remote_description(
     // Recorded before the description is applied, because applying it is what makes str0m
     // start delivering media, and the first media is what announces the track.
     let stream_ids = parse_remote_stream_ids(&desc.sdp);
+    for (mid, kind, stream_id) in
+        restreamed_mids(&pc.remote_stream_ids, &stream_ids, &pc.remote_mids)
+    {
+        tracing::info!(
+            pc_id = %pc.id,
+            %mid,
+            %stream_id,
+            "an announced mid has a new stream id; announcing it again"
+        );
+        pc.pending_events.push(PcEvent::RemoteTrackAdded {
+            mid,
+            kind: match kind {
+                MediaKind::Audio => "audio".to_string(),
+                MediaKind::Video => "video".to_string(),
+            },
+            stream_id: Some(stream_id),
+        });
+    }
     if !stream_ids.is_empty() {
         tracing::info!(
             pc_id = %pc.id,
@@ -4192,7 +4234,9 @@ mod error_variant_tests {
 
 #[cfg(test)]
 mod remote_stream_id_tests {
-    use super::parse_remote_stream_ids;
+    use super::{parse_remote_stream_ids, restreamed_mids};
+    use std::collections::HashMap;
+    use str0m::media::{MediaKind, Mid};
 
     /// The shape `LiveKit` actually sends: `<participantSid>|<trackSid>`.
     ///
@@ -4263,6 +4307,54 @@ a=recvonly\r\n";
     fn a_placeholder_msid_is_not_recorded() {
         let sdp = "m=audio 9 x 111\r\na=mid:0\r\na=msid:- TR_a\r\n";
         assert!(parse_remote_stream_ids(sdp).is_empty());
+    }
+
+    fn ids(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(mid, id)| ((*mid).to_owned(), (*id).to_owned()))
+            .collect()
+    }
+
+    /// The SFU can announce an m-line with no msid and give it one in a later offer, or
+    /// reuse a mid for another track. The mid's media arrived long ago, so nothing else
+    /// re-announces it: without this, its frames reach no tile. A watched screen share drew
+    /// black for exactly this reason.
+    #[test]
+    fn an_announced_mid_whose_stream_id_arrives_later_is_announced_again() {
+        let announced = HashMap::from([(Mid::from("3"), MediaKind::Video)]);
+        let changed = restreamed_mids(&HashMap::new(), &ids(&[("3", "PA_a|TR_s")]), &announced);
+        assert_eq!(
+            changed,
+            vec![("3".to_owned(), MediaKind::Video, "PA_a|TR_s".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_reused_mid_is_announced_again_with_its_new_track() {
+        let announced = HashMap::from([(Mid::from("3"), MediaKind::Video)]);
+        let changed = restreamed_mids(
+            &ids(&[("3", "PA_a|TR_old")]),
+            &ids(&[("3", "PA_b|TR_new")]),
+            &announced,
+        );
+        assert_eq!(
+            changed,
+            vec![("3".to_owned(), MediaKind::Video, "PA_b|TR_new".to_owned())]
+        );
+    }
+
+    /// An unchanged id needs nothing, and a mid whose media has not arrived yet is announced
+    /// with its id when it does.
+    #[test]
+    fn unchanged_or_unannounced_mids_are_left_alone() {
+        let announced = HashMap::from([(Mid::from("1"), MediaKind::Audio)]);
+        let changed = restreamed_mids(
+            &ids(&[("1", "PA_a|TR_m")]),
+            &ids(&[("1", "PA_a|TR_m"), ("2", "PA_a|TR_c")]),
+            &announced,
+        );
+        assert!(changed.is_empty(), "{changed:?}");
     }
 
     #[test]

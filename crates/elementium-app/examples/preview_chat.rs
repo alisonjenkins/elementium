@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use elementium_app::call::CallStatus;
-use elementium_app::call::controls::ControlsStatus;
+use elementium_app::call::controls::{CallControlRequest, ControlsStatus};
 use elementium_app::call::members::{CallMembers, Speaking};
 use elementium_app::call::remote::{RemoteMedia, RemotePlayback};
 use elementium_app::call::state::CallState;
@@ -890,6 +890,48 @@ fn fake_call(
     *shown = true;
 }
 
+/// Watching or no longer watching alex's share, as a call would, so the watch buttons and
+/// Escape can be tried without one.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn watch_or_stop(
+    mut requests: MessageReader<CallControlRequest>,
+    mut roster: ResMut<TileRoster>,
+    mut remote: ResMut<RemoteMedia>,
+) {
+    for request in requests.read() {
+        let CallControlRequest::WatchShare { user_id, watched } = request else {
+            continue;
+        };
+        remote.watching.retain(|user| user != user_id);
+        let mut tracks: Vec<TileTrack> = roster
+            .tracks()
+            .iter()
+            .filter(|track| {
+                track.kind != TrackKind::Screen
+                    || track.participant.as_ref().map(|who| &who.user_id) != Some(user_id)
+            })
+            .cloned()
+            .collect();
+        if *watched {
+            remote.watching.push(user_id.clone());
+            remote.watching.sort();
+            let slot = FrameSlot::default();
+            slot.put(game_frame());
+            tracks.push(TileTrack {
+                track_id: TrackId("preview-screen".to_owned()),
+                kind: TrackKind::Screen,
+                participant: Some(ParticipantId {
+                    user_id: user_id.clone(),
+                    device_id: "PREVIEW".to_owned(),
+                }),
+                slot,
+            });
+        }
+        roster.set(tracks);
+    }
+}
+
 /// `PREVIEW_CALL_PEOPLE` more people with no camera in the call, for a big call's layout.
 fn more_people() -> Vec<String> {
     const NAMES: [&str; 12] = [
@@ -1083,7 +1125,7 @@ fn main() -> AppExit {
     app.add_systems(Startup, (sign_in, size_window))
         .add_systems(Update, open_first_room);
     if std::env::var_os("PREVIEW_CALL").is_some() {
-        app.add_systems(Update, fake_call.after(open_first_room));
+        app.add_systems(Update, (fake_call.after(open_first_room), watch_or_stop));
     }
     if std::env::var_os("PREVIEW_CREATE_ROOM").is_some() {
         app.add_systems(Update, open_create_room.after(open_first_room));

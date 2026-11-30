@@ -109,6 +109,13 @@ pub trait ParticipantsPort: MaybeSend + MaybeSync {
     /// Resolves with the participants once they differ from `known`. Stateless, so dropping the
     /// future loses nothing.
     fn changed<'a>(&'a self, known: &'a [ParticipantId]) -> BoxFuture<'a, Vec<ParticipantId>>;
+
+    /// The SFU identities the participants may join under, with whose each is. A client that
+    /// joins under a hashed identity (MSC4195) is found only through these. Empty when the
+    /// source cannot tell.
+    fn identities(&self) -> BoxFuture<'_, Vec<(String, ParticipantId)>> {
+        Box::pin(async { Vec::new() })
+    }
 }
 
 /// Everything one call runs on.
@@ -212,6 +219,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
             match heard {
                 Heard::Request(request) => request,
                 Heard::Participants(now_in_call) => {
+                    session.set_participant_identities(participants.identities().await);
                     keys.participants_changed(&known, &now_in_call).await;
                     subscribe_new(&mut session, &mut known, &mut waiting, now_in_call).await;
                     report(&session, &controls);

@@ -52,6 +52,9 @@ struct Inner {
     /// Screen-share track sid -> whether the SFU was last told to send it. The room joins
     /// with `auto_subscribe`, so a track missing here is being sent.
     share_subscribed: HashMap<String, bool>,
+    /// `LiveKit` identity -> Matrix user id, for identities that are not `user:device`
+    /// (MSC4195 hashes), as the call memberships give them.
+    identity_users: HashMap<String, String>,
 }
 
 /// One remote track, as the latest participant update describes it.
@@ -102,10 +105,14 @@ fn source_of(raw: i32) -> Option<TrackSource> {
     }
 }
 
-/// The Matrix user a `LiveKit` identity, `user:device`, belongs to. A user id holds a `:`
-/// itself, so the device is what follows the last one.
-fn user_of(identity: &str) -> &str {
-    identity.rsplit_once(':').map_or(identity, |(user, _)| user)
+/// The Matrix user a `LiveKit` identity belongs to: the one `identity_users` names, else the
+/// `user` of `user:device`. A user id holds a `:` itself, so the device is what follows the
+/// last one.
+fn user_of<'a>(identity_users: &'a HashMap<String, String>, identity: &'a str) -> &'a str {
+    identity_users.get(identity).map_or_else(
+        || identity.rsplit_once(':').map_or(identity, |(user, _)| user),
+        String::as_str,
+    )
 }
 
 impl RemoteVideoRouter {
@@ -186,6 +193,12 @@ impl RemoteVideoRouter {
         senders
     }
 
+    /// Which Matrix user each `LiveKit` identity that is not `user:device` belongs to,
+    /// replacing what was set before.
+    pub fn set_identity_users(&self, identity_users: HashMap<String, String>) {
+        self.lock().identity_users = identity_users;
+    }
+
     /// Play `user_id`'s audio at `gain` times its volume. Takes a Matrix user id, so every
     /// device of that user follows it.
     pub fn set_volume(&self, user_id: &str, gain: f32) {
@@ -219,7 +232,7 @@ impl RemoteVideoRouter {
         let Some(identity) = inner.identities.get(participant) else {
             return 1.0;
         };
-        let user = user_of(identity);
+        let user = user_of(&inner.identity_users, identity);
         let gain_of = |gains: &HashMap<String, f32>| gains.get(user).copied().unwrap_or(1.0);
         match inner.tracks.get(track).map(|known| known.source) {
             Some(TrackSource::ScreenShareAudio) if inner.share_audio_heard.contains(user) => {
@@ -349,7 +362,9 @@ fn share_changes(inner: &mut Inner) -> (Vec<String>, Vec<String>) {
         })
         .filter_map(|(sid, known)| {
             let identity = inner.identities.get(&known.participant)?;
-            let watched = inner.share_audio_heard.contains(user_of(identity));
+            let watched = inner
+                .share_audio_heard
+                .contains(user_of(&inner.identity_users, identity));
             Some((sid.as_str(), watched))
         })
         .collect();
@@ -571,6 +586,35 @@ mod tests {
         assert!((router.audio_gain("0") - 1.5).abs() < f32::EPSILON);
         assert!((router.audio_gain("1") - 1.5).abs() < f32::EPSILON);
         assert!((router.audio_gain("2") - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_hashed_identity_follows_its_users_volume_once_named() {
+        let router = RemoteVideoRouter::default();
+        router.note_participant(&participant("PA_t", "aGFzaGVk", &[("TR_t", mic())]));
+        router.note_mid("0", Some("PA_t|TR_t"));
+        router.set_volume("@t:x", 0.5);
+        assert!((router.audio_gain("0") - 1.0).abs() < f32::EPSILON);
+
+        router.set_identity_users([("aGFzaGVk".to_owned(), "@t:x".to_owned())].into());
+
+        assert!((router.audio_gain("0") - 0.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_hashed_identitys_share_audio_is_heard_when_its_user_is_watched() {
+        let router = RemoteVideoRouter::default();
+        router.set_identity_users([("aGFzaGVk".to_owned(), "@t:x".to_owned())].into());
+        router.note_participant(&participant(
+            "PA_t",
+            "aGFzaGVk",
+            &[("TR_s", screen()), ("TR_sa", share_audio())],
+        ));
+        router.note_mid("0", Some("PA_t|TR_sa"));
+
+        router.set_share_audio_heard("@t:x", true);
+
+        assert!((router.audio_gain("0") - 1.0).abs() < f32::EPSILON);
     }
 
     #[test]

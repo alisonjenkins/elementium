@@ -212,6 +212,9 @@ pub struct CallSession<M, G, S> {
     local_previews: Vec<(TrackKind, FrameSlot)>,
     /// How the others play, kept so a later media session can be given it.
     playback: RemotePlayback,
+    /// The SFU identities the members may join under, kept so a later media session can be
+    /// given them.
+    identities: Vec<(String, ParticipantId)>,
 }
 
 impl<M, G, S> CallSession<M, G, S>
@@ -241,6 +244,7 @@ where
             leave_failures: Vec::new(),
             local_previews: Vec::new(),
             playback: RemotePlayback::default(),
+            identities: Vec::new(),
         }
     }
 
@@ -341,6 +345,17 @@ where
     #[must_use]
     pub fn camera_senders(&self) -> Option<Vec<ParticipantId>> {
         self.media.as_ref()?.camera_senders()
+    }
+
+    /// The SFU identities each member may join under, from their memberships.
+    pub fn set_participant_identities(&mut self, identities: Vec<(String, ParticipantId)>) {
+        if identities == self.identities {
+            return;
+        }
+        self.identities = identities;
+        if let Some(media) = self.media.as_ref() {
+            media.set_participant_identities(self.identities.clone());
+        }
     }
 
     /// Plays `user_id` at `percent` of their level, up to
@@ -457,6 +472,9 @@ where
         }
         for user_id in self.playback.watching() {
             media.set_share_audio_heard(user_id, true);
+        }
+        if !self.identities.is_empty() {
+            media.set_participant_identities(self.identities.clone());
         }
     }
 
