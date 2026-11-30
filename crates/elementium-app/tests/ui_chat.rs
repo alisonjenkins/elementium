@@ -1245,7 +1245,7 @@ fn rows_show_placeholders_for_what_cannot_be_read() {
         [
             "Unable to decrypt this message.",
             "Message deleted.",
-            "[m.sticker is not shown yet]",
+            "alice sent a sticker",
             "* alice waves"
         ]
     );
@@ -1277,6 +1277,7 @@ fn messages_in_a_row_from_one_sender_share_one_header() {
         editable: false,
         deletable: false,
         attachment: None,
+        kind: timeline::RowKind::Message,
     };
     let (ada, ada_again, grace) = (said("Ada"), said("Ada"), said("Grace"));
     assert!(timeline::starts_group(None, &ada));
