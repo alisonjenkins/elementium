@@ -10,6 +10,6 @@
   "devDependencies": {
     "@playwright/test": "^1.62.1",
     "livekit-client": "^2.21.0",
-    "vitest": "^4.1.10"
+    "vitest": "^5.0.0"
   }
 }
