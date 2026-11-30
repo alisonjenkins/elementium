@@ -43,9 +43,9 @@ fn app(client: &FakeClient, watch: &FakeNetworkWatch) -> App {
         .insert_resource(ClientHandle::new(Arc::new(FakePort::new(client.clone()))))
         .insert_resource(TimeUpdateStrategy::ManualDuration(TICK))
         .init_resource::<ButtonInput<KeyCode>>()
-        .add_plugins(NetworkPlugin::new(Some(Box::new(watch.clone()))))
         .init_resource::<CallRequests>()
         .add_systems(Last, record_call_requests);
+    NetworkPlugin::install(&mut app, Some(Box::new(watch.clone())));
     app
 }
 
