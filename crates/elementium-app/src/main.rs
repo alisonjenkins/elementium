@@ -17,6 +17,10 @@ fn explain(title: &str, body: &str) {
 }
 
 fn main() -> AppExit {
+    // The E2EE worker only wants this module's transform exports.
+    if platform::in_worker() {
+        return AppExit::Success;
+    }
     let logging = platform::init_logging();
 
     // Bevy panics when it finds no adapter, which would look like a crash. Say why instead.
@@ -36,8 +40,8 @@ fn main() -> AppExit {
     };
     let backends = builder.build();
     let vault = backends.vault;
-    let handle = match platform::real_client_handle(backends.secrets) {
-        Ok(handle) => handle,
+    let client = match platform::real_client(backends.secrets) {
+        Ok(client) => client,
         Err(error) => {
             tracing::error!(%error, "cannot start");
             explain(
@@ -49,13 +53,15 @@ fn main() -> AppExit {
         }
     };
 
+    let handle = client.handle;
     let mut app = App::new();
     app.add_plugins(platform::default_plugins(&logging));
     assembly::add_call_plugins(&mut app);
     app.add_plugins(elementium_app::xr::XrPlugin);
     // Decided overnight, review: only a `fake` build runs calls over the fakes. A real Linux
-    // build joins over the signed-in client; other targets have no media back-end yet and keep
-    // the builder that fails the call with a reason.
+    // build joins over the signed-in client, and so does the browser, on the client's own
+    // thread; other targets have no media back-end yet and keep the builder that fails the call
+    // with a reason.
     #[cfg(feature = "fake")]
     app.add_plugins(elementium_app::call::owner::CallOwnerPlugin::new(
         elementium_app::call::owner::fake::FakeCallBuilder,
@@ -64,7 +70,15 @@ fn main() -> AppExit {
     app.add_plugins(elementium_app::call::owner::CallOwnerPlugin::new(
         elementium_app::call::real::RealCallBuilder::new(handle.port()),
     ));
-    #[cfg(all(not(feature = "fake"), not(target_os = "linux")))]
+    #[cfg(all(not(feature = "fake"), target_arch = "wasm32"))]
+    app.add_plugins(elementium_app::call::owner::CallOwnerPlugin::new(
+        client.calls,
+    ));
+    #[cfg(all(
+        not(feature = "fake"),
+        not(target_os = "linux"),
+        not(target_arch = "wasm32")
+    ))]
     app.add_plugins(elementium_app::call::owner::CallOwnerPlugin::new(
         elementium_app::call::owner::UnwiredCallBuilder,
     ));
