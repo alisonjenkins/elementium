@@ -27,7 +27,10 @@ Photon already speaks WebRTC through str0m (pure Rust).
 
 ## Outcome required
 
-1. In a call, Alison can pick **"OBS (WHIP)"** in the share picker. Photon shows a WHIP URL
+1. The feature is **off by default**. Settings has an "OBS (WHIP) share" section: an
+   enable switch, the port (default 8189, editable, validated as a free unprivileged
+   port), the token with copy and regenerate buttons, and the full WHIP URL to paste into
+   OBS. Once enabled, Alison can pick **"OBS (WHIP)"** in the share picker. Photon shows a WHIP URL
    and a bearer token to paste into OBS (Settings → Stream → Service: WHIP), with copy
    buttons, and a status: waiting for OBS → live → stopped.
 2. When OBS starts streaming, its video becomes Photon's **screen share** track and its
@@ -43,9 +46,13 @@ Photon already speaks WebRTC through str0m (pure Rust).
    share cleanly and closes the WHIP session (HTTP DELETE or ICE timeout).
 6. When the call cannot carry OBS's stream as is (the server does not allow H.264, or OBS
    sends a profile receivers cannot decode), Photon says so in the setup panel and offers
-   the fallback: decode in the spec 010 sandboxed decoder and re-encode with the normal
-   share encoder. The fallback is explicit, never silent, because it costs what this
-   feature exists to save.
+   falls back automatically (Alison, 2026-11-30): decode in the spec 010 sandboxed decoder
+   and re-encode with the share encoder. The share card says "OBS → transcode" and why,
+   because it costs what this feature exists to save. Encoding in the fallback is
+   **opportunistic hardware**: it uses the best hardware encoder for the codec the call
+   needs (`elementium_codec::hardware::best_backend`, e.g. VAAPI H.264 or VP8 where the
+   GPU has them) and only uses software when no hardware encoder for that codec exists
+   or one fails to start.
 
 ## Measured targets
 
@@ -86,8 +93,8 @@ call, compared with the projector-window path on main at the time the plan is wr
   reordering is refused with a message telling the user to set B-frames to 0 in OBS.
 - **Track publish**: the screen-share track is added with H.264 as its codec and OBS's size,
   single layer (no simulcast). `backup_codec_policy` stays `PreferRegression`; if the SFU
-  asks for regression to VP8 mid-call, Photon switches to the explicit fallback of
-  outcome 6 and tells the user.
+  asks for regression to VP8 mid-call, Photon switches to the fallback of outcome 6
+  (opportunistic hardware encode) and shows it on the share card.
 - **Keyframes**: `MediaWriter::take_keyframe_request(Screen)` is polled by the WHIP task and
   turned into an RTCP PLI to OBS, rate-limited to one per 500 ms.
 - **Timestamps**: frames are re-timestamped onto the share track's clock from OBS's RTP
@@ -122,10 +129,11 @@ to Photon's playback nodes when the share starts and warns on the share card if 
 
 ### Security (constitution: memory safety first)
 
-- The endpoint binds **127.0.0.1 only** (and ::1), on the port chosen in question 3, and exists only while
-  "OBS (WHIP)" is selected in a call. It never listens otherwise.
-- Every session needs a **random 256-bit bearer token** (lifetime per question 3),
-  compared in constant time. One WHIP session at a time; a second POST gets 409.
+- The endpoint binds **127.0.0.1 only** (and ::1), on the configured port, and exists only
+  while the feature is enabled **and** "OBS (WHIP)" is selected in a call. It never
+  listens otherwise. If the port is taken, the share card says so and names the setting.
+- Every session needs a **random 256-bit bearer token**, stored in the keyring
+  (`SecretStore`) and kept until Alison regenerates it, compared in constant time. One WHIP session at a time; a second POST gets 409.
 - The HTTP parser is minimal and bounded: request line and headers under 8 KB, body
   (SDP offer) under 64 KB, one request per connection, 5 s read timeout. Fuzzed.
 - All RTP/RTCP and DTLS handling is str0m's (pure Rust). The depacketiser and SPS parser
@@ -150,6 +158,10 @@ overlay shows the share path as "OBS → passthrough (H.264)" or "OBS → transc
   fake `MediaWriter` are byte-identical to the clip's access units.
 - **Auth and limits.** Wrong or missing token → 401; second session → 409; oversized
   headers/body → 413/431; DELETE ends the share; idle socket closed after timeout.
+- **Settings.** Disabled by default: nothing listens and the picker has no OBS entry.
+  Changing the port takes effect on the next share; an invalid or busy port is reported.
+- **Fallback encoder.** With a hardware encoder probe that reports hardware, the transcode
+  path uses it; with one that fails to start, it falls back to software and says so.
 - **Codec gate.** Offers without H.264, with packetization-mode 0, with B-frames (SPS
   `max_num_reorder_frames > 0` / High profile with reordering), and a server that disallows
   H.264 each produce the right refusal or the fallback prompt.
@@ -171,16 +183,18 @@ overlay shows the share path as "OBS → passthrough (H.264)" or "OBS → transc
 - Remote WHIP sources (another machine on the LAN). Loopback only for now.
 - WHEP, SRT, RTMP, NDI ingest.
 
+## Decisions (Alison, 2026-11-30)
+
+1. **Fallback:** yes. When the call cannot take OBS's stream as is, decode and re-encode,
+   using hardware encoding opportunistically (outcome 6).
+2. **Port and token:** a fixed, configurable port (default 8189) and a token saved in the
+   keyring, so OBS is set up once. The whole feature is off by default.
+
 ## Open questions for Alison
 
-1. **Simulcast.** Recent OBS releases may offer WHIP simulcast (several encoded layers).
-   If the installed OBS supports it, forwarding all layers would let low-bandwidth viewers
-   get a smaller one. Plan: single layer first, check OBS's support during planning, and
-   add layers as a follow-up if it is there. OK?
-2. **Fallback.** When the call cannot take H.264 (outcome 6), should the fallback be offered
-   (decode + re-encode, costly but works), or should Photon just refuse and tell you to use
-   the projector-window share instead?
-3. **Port.** A random port each time means re-pasting the URL into OBS each call. A fixed
-   port (configurable, default e.g. 8189) with a token that stays the same until you
-   regenerate it means one-time OBS setup. The fixed port still only listens while the
-   source is selected. Recommendation: fixed port, persistent token stored in the keyring.
+1. **Simulcast.** Simulcast means the sender encodes the same video at several sizes at
+   once (for example 1080p, 540p and 270p), and the SFU gives each viewer the layer their
+   connection and window can take. Without it, a viewer on a slow link either gets the full
+   1080p stream or stalls. Recent OBS releases may be able to send WHIP simulcast. Plan:
+   single layer first, check OBS's support during planning, and forward all layers as a
+   follow-up if it is there.
