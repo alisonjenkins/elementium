@@ -21,6 +21,7 @@ pub mod focus_ring;
 pub mod image_viewer;
 pub mod invite;
 pub mod layout;
+pub mod links;
 pub mod logo;
 pub mod media;
 pub mod panel;
@@ -123,7 +124,13 @@ impl Plugin for ChatLogicPlugin {
                 MediaPlugin,
                 DeletePlugin,
                 EmojiPickerPlugin,
-                (FilesPlugin, AttachPlugin, AvatarsPlugin, ImageViewerPlugin),
+                (
+                    FilesPlugin,
+                    AttachPlugin,
+                    AvatarsPlugin,
+                    ImageViewerPlugin,
+                    links::LinksPlugin,
+                ),
                 (TypingBridgePlugin, TypingPlugin, ReadReceiptBridgePlugin),
             ),
         ));

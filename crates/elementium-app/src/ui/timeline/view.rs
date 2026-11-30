@@ -55,6 +55,10 @@ use crate::ui::typing::typing_line;
 use crate::ui::wheel_scroll::{max_scroll, scroll_with_wheel};
 use bevy::text::FontWeight;
 
+mod links;
+
+pub use links::{LINK_TEXT, MessageLink, MessageRow};
+
 const PANEL: PanelSpec = layout::TIMELINE;
 
 const TITLE_FONT: f32 = size::TITLE;
@@ -157,7 +161,7 @@ pub struct TimelineViewPlugin;
 
 impl Plugin for TimelineViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(ArrivePlugin)
+        app.add_plugins((ArrivePlugin, links::LinkViewPlugin))
             .add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
             .add_systems(
                 Update,
@@ -703,6 +707,7 @@ fn spawn_message(
             spawn_reactions(line, row, can_reply);
         });
         offer_actions(&mut line, row, can_reply);
+        mark_row(&mut line, row);
         return line.id();
     }
     let colour = avatar_color(&row.sender);
@@ -764,7 +769,15 @@ fn spawn_message(
             });
     });
     offer_actions(&mut message, row, can_reply);
+    mark_row(&mut message, row);
     message.id()
+}
+
+/// Names a drawn message by its event id, so a link to it can find it.
+fn mark_row(message: &mut EntityCommands, row: &TimelineRow) {
+    if let Some(event_id) = &row.event_id {
+        message.insert(MessageRow(event_id.clone()));
+    }
 }
 
 /// A message's content: its picture, its file card, or its text.
@@ -826,12 +839,7 @@ fn spawn_body(parent: &mut ChildSpawnerCommands, row: &TimelineRow) {
                 });
         }
         None => {
-            parent.spawn((
-                Text::new(row.body.clone()),
-                font(BODY_FONT),
-                TextColor(MESSAGE_TEXT),
-                wrap_anywhere(),
-            ));
+            links::spawn_text_body(parent, &row.body);
         }
     }
 }
@@ -902,7 +910,7 @@ pub struct MessageActions;
 const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
 
 /// A bar at the message's top right, shown while the pointer is over the message: a quick
-/// reaction for each of [`QUICK_REACTIONS`], "+" for the emoji picker, then "Reply", then "Edit" on this account's own
+/// reaction for each of [`QUICK_REACTIONS`], "+" for the emoji picker, then "Reply", "Copy link", then "Edit" on this account's own
 /// text and "Delete" on any of its own messages. Only a sent message of the room's own timeline can be acted on.
 fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool) {
     let Some(event_id) = row.event_id.clone().filter(|_| can_act) else {
@@ -944,6 +952,7 @@ fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool)
                         });
                     },
                 );
+                action_pill(bar, "Copy link").observe(links::copy_link(event_id.clone()));
                 if let Some((media, name)) = attachment.as_ref().map(saveable) {
                     for (label, open) in [("Save", false), ("Open", true)] {
                         let (media, name) = (media.clone(), name.clone());
