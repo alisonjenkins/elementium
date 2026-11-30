@@ -431,8 +431,11 @@
             ];
 
             postInstall = ''
-              mv $out/bin/elementium-app $out/bin/photon
-              wrapProgram $out/bin/photon \
+              # The real binary keeps the name photon (not .photon-wrapped): winit takes the
+              # window's app id and class from the executable's name.
+              install -Dm755 $out/bin/elementium-app $out/libexec/photon/photon
+              rm $out/bin/elementium-app
+              makeWrapper $out/libexec/photon/photon $out/bin/photon \
                 --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath runtimeLibs}
               install -Dm644 crates/elementium-app/assets/branding/photon-logo.png \
                 $out/share/icons/hicolor/1024x1024/apps/photon.png
