@@ -1552,6 +1552,10 @@ impl platform::MediaSession for LiveKitMediaSession {
         Some(self.participants_named(&self.video.camera_senders()))
     }
 
+    fn microphone_senders(&self) -> Option<Vec<platform::ParticipantId>> {
+        Some(self.participants_named(&self.video.microphone_senders()))
+    }
+
     fn on_sfu(&self, participant: &platform::ParticipantId) -> Option<bool> {
         let mut state = self.state.lock().ok()?;
         state.room.as_ref()?;
@@ -2564,6 +2568,40 @@ mod livekit_session_tests {
             1,
             "a `user:device` identity needs no alias"
         );
+    }
+
+    #[test]
+    fn microphone_senders_name_hashed_members_and_leave_out_the_muted() {
+        use platform::MediaSession as _;
+        let (_tx, session) = roomless_session(&[HASHED, "@b:x.test:B1"]);
+        let terra = participant("@t:x.test", "TDEV");
+        let microphone = |sid: &str, identity: &str, track: &str, muted: bool| {
+            session
+                .video
+                .note_participant(&livekit_protocol::ParticipantInfo {
+                    sid: sid.to_owned(),
+                    identity: identity.to_owned(),
+                    tracks: vec![livekit_protocol::TrackInfo {
+                        sid: track.to_owned(),
+                        source: i32::from(livekit_protocol::TrackSource::Microphone),
+                        muted,
+                        ..livekit_protocol::TrackInfo::default()
+                    }],
+                    ..livekit_protocol::ParticipantInfo::default()
+                });
+        };
+        microphone("PA_t", HASHED, "TR_tm", false);
+        microphone("PA_b", "@b:x.test:B1", "TR_bm", true);
+        session.set_participant_identities(vec![(HASHED.to_owned(), terra.clone())]);
+
+        assert_eq!(
+            session.microphone_senders(),
+            Some(vec![terra]),
+            "terra is named through her hash; bob is muted"
+        );
+
+        microphone("PA_t", HASHED, "TR_tm", true);
+        assert_eq!(session.microphone_senders(), Some(Vec::new()));
     }
 
     fn announce(
