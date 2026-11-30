@@ -18,8 +18,8 @@ use web_sys::{
     HtmlVideoElement, MediaStream, MediaStreamTrack,
 };
 
-use crate::track_pump::{TrackEvents, deinterleave, interleave, timestamp_us_from_ms, watch_end};
 use crate::time::monotonic_ms;
+use crate::track_pump::{TrackEvents, deinterleave, interleave, timestamp_us_from_ms, watch_end};
 
 /// Stops one pump and releases what it holds.
 pub type StopPump = Box<dyn FnOnce()>;

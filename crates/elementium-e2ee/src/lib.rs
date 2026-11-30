@@ -1782,7 +1782,12 @@ mod tests {
         receiver.set_key("carol", 0, b"carol-key-material-1234567890a");
         let result = receiver.decrypt_frame_any(&encrypted, MediaKind::Audio);
         assert!(
-            matches!(result, Err(E2eeError::AllKeysFailed { participants_tried: 1 })),
+            matches!(
+                result,
+                Err(E2eeError::AllKeysFailed {
+                    participants_tried: 1
+                })
+            ),
             "expected AllKeysFailed when every known participant's key fails, got {result:?}"
         );
     }

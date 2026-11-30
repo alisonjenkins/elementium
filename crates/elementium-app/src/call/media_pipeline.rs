@@ -982,7 +982,13 @@ impl MediaPipeline {
         pipeline.workers.push(worker(
             "call-video-encode",
             Box::new(move || {
-                run_video(&video, &video_shared, CAMERA_VIDEO, |s| &s.video, camera.as_ref());
+                run_video(
+                    &video,
+                    &video_shared,
+                    CAMERA_VIDEO,
+                    |s| &s.video,
+                    camera.as_ref(),
+                );
             }),
         )?);
         let screen_shared = Arc::clone(&shared);
@@ -990,7 +996,13 @@ impl MediaPipeline {
             "call-screen-encode",
             Box::new(move || {
                 let screen_preview = screen.as_ref();
-                run_video(&screen_queue, &screen_shared, SCREEN_VIDEO, |s| &s.screen, screen_preview);
+                run_video(
+                    &screen_queue,
+                    &screen_shared,
+                    SCREEN_VIDEO,
+                    |s| &s.screen,
+                    screen_preview,
+                );
             }),
         )?);
         pipeline.workers.push(worker(
@@ -1533,7 +1545,10 @@ mod tests {
     }
 
     fn planes(width: u32, height: u32) -> I420Frame {
-        let (w, h) = (usize::try_from(width).unwrap(), usize::try_from(height).unwrap());
+        let (w, h) = (
+            usize::try_from(width).unwrap(),
+            usize::try_from(height).unwrap(),
+        );
         let chroma = w.div_ceil(2).saturating_mul(h.div_ceil(2));
         let len = w.saturating_mul(h).saturating_add(chroma.saturating_mul(2));
         I420Frame::from_padded(width, height, vec![0x80; len], w, w.div_ceil(2), 0).unwrap()

@@ -681,7 +681,11 @@ mod audio_props_tests {
         globals.nodes.push((9, stream_global()));
         globals.nodes.push((10, stream_global()));
         globals.running.insert(10);
-        let running: Vec<_> = globals.assemble().iter().map(|s| (s.node_id, s.running)).collect();
+        let running: Vec<_> = globals
+            .assemble()
+            .iter()
+            .map(|s| (s.node_id, s.running))
+            .collect();
         assert_eq!(running, [(9, false), (10, true)]);
     }
 
@@ -695,10 +699,18 @@ mod audio_props_tests {
     fn a_virtual_node_or_a_filter_half_is_a_virtual_output() {
         let mut g = stream_global();
         g.insert("node.virtual".to_owned(), "true".to_owned());
-        assert!(audio_source_from_props(9, &g, None, None).unwrap().virtual_output);
+        assert!(
+            audio_source_from_props(9, &g, None, None)
+                .unwrap()
+                .virtual_output
+        );
         let mut g = stream_global();
         g.insert("node.link-group".to_owned(), "filter-chain-1-2".to_owned());
-        assert!(audio_source_from_props(9, &g, None, None).unwrap().virtual_output);
+        assert!(
+            audio_source_from_props(9, &g, None, None)
+                .unwrap()
+                .virtual_output
+        );
     }
 
     #[test]

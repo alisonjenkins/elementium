@@ -385,7 +385,14 @@ fn decode_whole_i420(jpeg: &[u8]) -> Option<I420Frame> {
         let (y, uv) = data.split_at_mut(luma);
         let (u, v) = uv.split_at_mut(chroma);
         pack_i420(pixels, w, y, u, v)?;
-        I420Frame::from_padded(u32::try_from(w).ok()?, u32::try_from(h).ok()?, data, w, cw, 0)
+        I420Frame::from_padded(
+            u32::try_from(w).ok()?,
+            u32::try_from(h).ok()?,
+            data,
+            w,
+            cw,
+            0,
+        )
     })
 }
 
@@ -412,7 +419,9 @@ fn decode_bands_i420(bands: &Bands<'_>, threads: usize) -> Option<I420Frame> {
             (y_rest, u_rest, v_rest) = (y_tail, u_tail, v_tail);
             workers.push(scope.spawn(move || -> Option<()> {
                 let jpeg = band_jpeg(bands, group, rows)?;
-                with_ycbcr(&jpeg, Some((w, rows)), |pixels, _, _| pack_i420(pixels, w, y, u, v))
+                with_ycbcr(&jpeg, Some((w, rows)), |pixels, _, _| {
+                    pack_i420(pixels, w, y, u, v)
+                })
             }));
         }
         workers

@@ -19,9 +19,9 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
+use bevy::app::{Inherited, Propagate};
 use bevy::asset::AssetId;
 use bevy::camera::NormalizedRenderTarget;
-use bevy::app::{Inherited, Propagate};
 use bevy::ecs::change_detection::Tick;
 use bevy::ecs::component::ComponentId;
 use bevy::ecs::message::{MessageCursor, Messages};
@@ -58,7 +58,13 @@ pub fn draw_changed_panels(world: &mut World, mut seen: Local<Seen>) {
     let mut dirty: HashSet<Entity> = HashSet::new();
     let mut shapes: HashMap<Entity, u64> = HashMap::new();
     for (root, camera) in roots {
-        let tree = walk(world, root, (last_run, this_run), &changed_images, &bookkeeping);
+        let tree = walk(
+            world,
+            root,
+            (last_run, this_run),
+            &changed_images,
+            &bookkeeping,
+        );
         let shape = shapes.entry(camera).or_default();
         *shape = shape.wrapping_add(tree.shape);
         if tree.changed {
@@ -146,7 +152,8 @@ fn walk(
         (entity, node.archetype().id()).hash(&mut hasher);
         tree.shape = tree.shape.wrapping_add(hasher.finish());
         if !tree.changed {
-            tree.changed = last_run.is_some_and(|last_run| entity_changed(&node, last_run, this_run, bookkeeping))
+            tree.changed = last_run
+                .is_some_and(|last_run| entity_changed(&node, last_run, this_run, bookkeeping))
                 || node
                     .get::<ImageNode>()
                     .is_some_and(|image| changed_images.contains(&image.image.id()));
@@ -169,7 +176,7 @@ fn entity_changed(
         !bookkeeping.contains(&id)
             && entity
                 .get_change_ticks_by_id(id)
-            .is_some_and(|ticks| ticks.is_changed(last_run, this_run))
+                .is_some_and(|ticks| ticks.is_changed(last_run, this_run))
     })
 }
 
@@ -251,7 +258,10 @@ mod tests {
                 InheritedVisibility::VISIBLE,
             ))
             .id();
-        let label = app.world_mut().spawn((Node::default(), Text::new("hi"))).id();
+        let label = app
+            .world_mut()
+            .spawn((Node::default(), Text::new("hi")))
+            .id();
         app.world_mut()
             .spawn((Node::default(), UiTargetCamera(camera)))
             .add_child(label);
@@ -323,9 +333,16 @@ mod tests {
         let mut scene = scene();
         scene.app.update();
         scene.app.update();
-        scene.app.world_mut().entity_mut(scene.label).remove::<Text>();
+        scene
+            .app
+            .world_mut()
+            .entity_mut(scene.label)
+            .remove::<Text>();
         scene.app.update();
-        assert!(scene.drawing(), "a removal leaves no change tick, but the shape differs");
+        assert!(
+            scene.drawing(),
+            "a removal leaves no change tick, but the shape differs"
+        );
         scene.app.update();
         assert!(!scene.drawing());
     }
@@ -407,7 +424,10 @@ mod tests {
         scene.app.update();
         scene.image_changed(elsewhere.id());
         scene.app.update();
-        assert!(!scene.drawing(), "a video frame on the stage is not this panel's");
+        assert!(
+            !scene.drawing(),
+            "a video frame on the stage is not this panel's"
+        );
         scene.image_changed(picture.id());
         scene.app.update();
         assert!(scene.drawing(), "an avatar that finished loading is");

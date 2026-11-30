@@ -845,7 +845,11 @@ fn fake_call(
         std::thread::spawn(move || {
             let frame = camera_frame();
             loop {
-                std::thread::sleep(std::time::Duration::from_secs(1).checked_div(fps).unwrap_or_default());
+                std::thread::sleep(
+                    std::time::Duration::from_secs(1)
+                        .checked_div(fps)
+                        .unwrap_or_default(),
+                );
                 live.put(frame.clone());
             }
         });

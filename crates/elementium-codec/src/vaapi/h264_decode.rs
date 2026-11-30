@@ -22,7 +22,9 @@ use elementium_types::media::{I420Frame, PlaintextMedia};
 use libva_sys::va_display_drm as va;
 
 use super::display::Display;
-use super::h264_params::{Pps, SliceHeader, Sps, nal_type, parse_pps, parse_slice_header, parse_sps, unescape_rbsp};
+use super::h264_params::{
+    Pps, SliceHeader, Sps, nal_type, parse_pps, parse_slice_header, parse_sps, unescape_rbsp,
+};
 use super::image::SurfaceDownload;
 use super::resource::{Buffer, Config, Context, SurfaceId, SurfacePool};
 use super::status::{Status, check};
@@ -102,7 +104,9 @@ impl H264Decoder {
     ///
     /// Returns [`Status`] if no VAAPI display can be opened.
     pub fn new() -> Result<Self, Status> {
-        let display = Arc::new(Display::open_any().ok_or(Status::detected("no VAAPI render node could be opened"))?);
+        let display = Arc::new(
+            Display::open_any().ok_or(Status::detected("no VAAPI render node could be opened"))?,
+        );
         Ok(Self {
             display,
             session: None,
@@ -158,7 +162,9 @@ impl H264Decoder {
             height,
             next: 0,
             references: Vec::new(),
-            max_references: usize::try_from(sps.max_num_ref_frames.max(1)).unwrap_or(1).min(SURFACE_COUNT.saturating_sub(2)),
+            max_references: usize::try_from(sps.max_num_ref_frames.max(1))
+                .unwrap_or(1)
+                .min(SURFACE_COUNT.saturating_sub(2)),
             prev_poc_lsb: 0,
         });
         tracing::info!(width, height, "VAAPI H.264 decode session started");
@@ -211,7 +217,9 @@ impl H264Decoder {
             match nal_unit_type {
                 nal_type::SPS => {
                     let Some(sps) = parse_sps(&rbsp) else {
-                        return Err(Status::detected("SPS uses features this decoder does not support"));
+                        return Err(Status::detected(
+                            "SPS uses features this decoder does not support",
+                        ));
                     };
                     // A resolution change invalidates every surface and the context. Torn
                     // down rather than reused: the old surfaces are the wrong size, and the
@@ -227,7 +235,9 @@ impl H264Decoder {
                 }
                 nal_type::PPS => {
                     let Some(pps) = parse_pps(&rbsp) else {
-                        return Err(Status::detected("PPS uses features this decoder does not support"));
+                        return Err(Status::detected(
+                            "PPS uses features this decoder does not support",
+                        ));
                     };
                     self.pps = Some(pps);
                 }
@@ -263,7 +273,9 @@ impl H264Decoder {
             return Ok(None);
         };
         let Some(header) = parse_slice_header(rbsp, nal_unit_type, nal_ref_idc, &sps, &pps) else {
-            return Err(Status::detected("slice header uses features this decoder does not support"));
+            return Err(Status::detected(
+                "slice header uses features this decoder does not support",
+            ));
         };
         if header.first_mb_in_slice != 0 {
             return Err(Status::detected("multi-slice pictures are not supported"));
@@ -284,7 +296,9 @@ impl H264Decoder {
         let poc = i32::try_from(header.pic_order_cnt_lsb).unwrap_or(0);
         session.prev_poc_lsb = header.pic_order_cnt_lsb;
 
-        let surface = session.free_surface().ok_or(Status::detected("no free surface for the picture"))?;
+        let surface = session
+            .free_surface()
+            .ok_or(Status::detected("no free surface for the picture"))?;
 
         let mut picture = picture_parameters(&sps, &pps, &header, session, surface, poc);
         let mut matrix = flat_iq_matrix();
@@ -329,10 +343,14 @@ impl H264Decoder {
         }
 
         let nv12 = session.download.read(surface)?;
-        let layout = session.download.layout().ok_or(Status::detected("the decoded image does not describe two planes"))?;
+        let layout = session.download.layout().ok_or(Status::detected(
+            "the decoded image does not describe two planes",
+        ))?;
         nv12_to_i420(&nv12, &layout, session.width, session.height)
             .map(Some)
-            .ok_or(Status::detected("the decoded image is smaller than its own geometry"))
+            .ok_or(Status::detected(
+                "the decoded image is smaller than its own geometry",
+            ))
     }
 }
 
@@ -391,30 +409,64 @@ fn picture_parameters(
     unsafe {
         seq_fields.bits.set_chroma_format_idc(sps.chroma_format_idc);
         seq_fields.bits.set_residual_colour_transform_flag(0);
-        seq_fields.bits.set_gaps_in_frame_num_value_allowed_flag(u32::from(sps.gaps_in_frame_num_value_allowed));
-        seq_fields.bits.set_frame_mbs_only_flag(u32::from(sps.frame_mbs_only));
+        seq_fields
+            .bits
+            .set_gaps_in_frame_num_value_allowed_flag(u32::from(
+                sps.gaps_in_frame_num_value_allowed,
+            ));
+        seq_fields
+            .bits
+            .set_frame_mbs_only_flag(u32::from(sps.frame_mbs_only));
         seq_fields.bits.set_mb_adaptive_frame_field_flag(0);
-        seq_fields.bits.set_direct_8x8_inference_flag(u32::from(sps.direct_8x8_inference));
+        seq_fields
+            .bits
+            .set_direct_8x8_inference_flag(u32::from(sps.direct_8x8_inference));
         seq_fields.bits.set_MinLumaBiPredSize8x8(0);
-        seq_fields.bits.set_log2_max_frame_num_minus4(sps.log2_max_frame_num.saturating_sub(4));
-        seq_fields.bits.set_pic_order_cnt_type(sps.pic_order_cnt_type);
-        seq_fields.bits.set_log2_max_pic_order_cnt_lsb_minus4(sps.log2_max_pic_order_cnt_lsb.saturating_sub(4));
+        seq_fields
+            .bits
+            .set_log2_max_frame_num_minus4(sps.log2_max_frame_num.saturating_sub(4));
+        seq_fields
+            .bits
+            .set_pic_order_cnt_type(sps.pic_order_cnt_type);
+        seq_fields.bits.set_log2_max_pic_order_cnt_lsb_minus4(
+            sps.log2_max_pic_order_cnt_lsb.saturating_sub(4),
+        );
         seq_fields.bits.set_delta_pic_order_always_zero_flag(0);
     }
 
     let mut pic_fields = va::_VAPictureParameterBufferH264__bindgen_ty_2 { value: 0 };
     // SAFETY: as above.
     unsafe {
-        pic_fields.bits.set_entropy_coding_mode_flag(u32::from(pps.entropy_coding_mode));
-        pic_fields.bits.set_weighted_pred_flag(u32::from(pps.weighted_pred));
-        pic_fields.bits.set_weighted_bipred_idc(pps.weighted_bipred_idc);
-        pic_fields.bits.set_transform_8x8_mode_flag(u32::from(pps.transform_8x8_mode));
+        pic_fields
+            .bits
+            .set_entropy_coding_mode_flag(u32::from(pps.entropy_coding_mode));
+        pic_fields
+            .bits
+            .set_weighted_pred_flag(u32::from(pps.weighted_pred));
+        pic_fields
+            .bits
+            .set_weighted_bipred_idc(pps.weighted_bipred_idc);
+        pic_fields
+            .bits
+            .set_transform_8x8_mode_flag(u32::from(pps.transform_8x8_mode));
         pic_fields.bits.set_field_pic_flag(0);
-        pic_fields.bits.set_constrained_intra_pred_flag(u32::from(pps.constrained_intra_pred));
-        pic_fields.bits.set_pic_order_present_flag(u32::from(pps.bottom_field_pic_order_in_frame_present));
-        pic_fields.bits.set_deblocking_filter_control_present_flag(u32::from(pps.deblocking_filter_control_present));
-        pic_fields.bits.set_redundant_pic_cnt_present_flag(u32::from(pps.redundant_pic_cnt_present));
-        pic_fields.bits.set_reference_pic_flag(u32::from(!header.is_intra() || header.idr_pic_id.is_some()));
+        pic_fields
+            .bits
+            .set_constrained_intra_pred_flag(u32::from(pps.constrained_intra_pred));
+        pic_fields
+            .bits
+            .set_pic_order_present_flag(u32::from(pps.bottom_field_pic_order_in_frame_present));
+        pic_fields
+            .bits
+            .set_deblocking_filter_control_present_flag(u32::from(
+                pps.deblocking_filter_control_present,
+            ));
+        pic_fields
+            .bits
+            .set_redundant_pic_cnt_present_flag(u32::from(pps.redundant_pic_cnt_present));
+        pic_fields
+            .bits
+            .set_reference_pic_flag(u32::from(!header.is_intra() || header.idr_pic_id.is_some()));
     }
 
     va::VAPictureParameterBufferH264 {
@@ -428,7 +480,8 @@ fn picture_parameters(
         },
         ReferenceFrames: reference_frames,
         picture_width_in_mbs_minus1: u16::try_from(sps.width_mbs.saturating_sub(1)).unwrap_or(0),
-        picture_height_in_mbs_minus1: u16::try_from(sps.height_map_units.saturating_sub(1)).unwrap_or(0),
+        picture_height_in_mbs_minus1: u16::try_from(sps.height_map_units.saturating_sub(1))
+            .unwrap_or(0),
         bit_depth_luma_minus8: 0,
         bit_depth_chroma_minus8: 0,
         num_ref_frames: u8::try_from(sps.max_num_ref_frames).unwrap_or(1),
@@ -519,11 +572,14 @@ fn slice_parameters(
         first_mb_in_slice: u16::try_from(header.first_mb_in_slice).unwrap_or(0),
         slice_type: u8::try_from(header.slice_type % 5).unwrap_or(0),
         direct_spatial_mv_pred_flag: 0,
-        num_ref_idx_l0_active_minus1: u8::try_from(header.num_ref_idx_l0_active_minus1).unwrap_or(0),
-        num_ref_idx_l1_active_minus1: u8::try_from(header.num_ref_idx_l1_active_minus1).unwrap_or(0),
+        num_ref_idx_l0_active_minus1: u8::try_from(header.num_ref_idx_l0_active_minus1)
+            .unwrap_or(0),
+        num_ref_idx_l1_active_minus1: u8::try_from(header.num_ref_idx_l1_active_minus1)
+            .unwrap_or(0),
         cabac_init_idc: u8::try_from(header.cabac_init_idc).unwrap_or(0),
         slice_qp_delta: i8::try_from(header.slice_qp_delta).unwrap_or(0),
-        disable_deblocking_filter_idc: u8::try_from(header.disable_deblocking_filter_idc).unwrap_or(0),
+        disable_deblocking_filter_idc: u8::try_from(header.disable_deblocking_filter_idc)
+            .unwrap_or(0),
         slice_alpha_c0_offset_div2: i8::try_from(header.slice_alpha_c0_offset_div2).unwrap_or(0),
         slice_beta_offset_div2: i8::try_from(header.slice_beta_offset_div2).unwrap_or(0),
         RefPicList0: list0,
@@ -607,7 +663,9 @@ fn nv12_to_i420(
 
     let mut luma = Vec::with_capacity(cols.checked_mul(rows)?);
     for row in 0..rows {
-        let start = layout.luma_offset.checked_add(row.checked_mul(layout.luma_pitch)?)?;
+        let start = layout
+            .luma_offset
+            .checked_add(row.checked_mul(layout.luma_pitch)?)?;
         luma.extend_from_slice(nv12.get(start..start.checked_add(cols)?)?);
     }
 
@@ -639,7 +697,12 @@ impl VideoDecoder for H264Decoder {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::indexing_slicing, clippy::as_conversions, clippy::arithmetic_side_effects)]
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::as_conversions,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::{H264Decoder, nal_units};
     use crate::video::{VideoDecoder, VideoEncoder};
@@ -655,7 +718,11 @@ mod tests {
         let stream = [0, 0, 1, 0x67, 0xAA, 0, 0, 0, 1, 0x68, 0xBB];
         let units = nal_units(&stream);
         assert_eq!(units.len(), 2, "two units");
-        assert_eq!(units[0], &[0x67, 0xAA], "the first must not keep the next unit's zero");
+        assert_eq!(
+            units[0],
+            &[0x67, 0xAA],
+            "the first must not keep the next unit's zero"
+        );
         assert_eq!(units[1], &[0x68, 0xBB]);
     }
 
@@ -671,7 +738,11 @@ mod tests {
         let mut luma = vec![0u8; cols * rows];
         for (i, px) in luma.iter_mut().enumerate() {
             let (col, row) = (i % cols, i / cols);
-            *px = if ((col + step * 8) / 16 + row / 16).is_multiple_of(2) { 210 } else { 30 };
+            *px = if ((col + step * 8) / 16 + row / 16).is_multiple_of(2) {
+                210
+            } else {
+                30
+            };
         }
         let chroma_b = vec![100u8; (cols / 2) * (rows / 2)];
         let chroma_r = vec![150u8; (cols / 2) * (rows / 2)];
@@ -714,8 +785,13 @@ mod tests {
                         return;
                     }
                 };
-                let sw = VideoDecoder::decode(&mut software, &packet.data).expect("software decode");
-                assert_eq!(hw.len(), sw.len(), "both decoders must complete the same pictures");
+                let sw =
+                    VideoDecoder::decode(&mut software, &packet.data).expect("software decode");
+                assert_eq!(
+                    hw.len(),
+                    sw.len(),
+                    "both decoders must complete the same pictures"
+                );
 
                 for (h, s) in hw.iter().zip(sw.iter()) {
                     assert_eq!((h.width(), h.height()), (s.width(), s.height()), "geometry");
@@ -739,6 +815,9 @@ mod tests {
                 }
             }
         }
-        assert!(compared >= 2, "expected several pictures, compared {compared}");
+        assert!(
+            compared >= 2,
+            "expected several pictures, compared {compared}"
+        );
     }
 }

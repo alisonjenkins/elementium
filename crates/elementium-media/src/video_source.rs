@@ -10,9 +10,9 @@
 //! through `PipeWire`, so the reverse order would work by luck on some machines and fail on
 //! others for reasons no log would explain.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::captured_frame::CapturedFrame;
@@ -82,7 +82,10 @@ impl PushCapturer {
     /// producer declared at start, and `(0, 0)` only if it declared nothing.
     #[must_use]
     pub fn size(&self) -> (u32, u32) {
-        (self.width.load(Ordering::Relaxed), self.height.load(Ordering::Relaxed))
+        (
+            self.width.load(Ordering::Relaxed),
+            self.height.load(Ordering::Relaxed),
+        )
     }
 
     /// Which producer this is, for logging.
@@ -106,7 +109,9 @@ impl PushCapturer {
     /// [`VideoSource::failed`] documents for the paths with no signal.
     #[must_use]
     fn failed(&self) -> bool {
-        self.failed.as_ref().is_some_and(|f| f.load(Ordering::Relaxed))
+        self.failed
+            .as_ref()
+            .is_some_and(|f| f.load(Ordering::Relaxed))
     }
 }
 
@@ -561,7 +566,11 @@ mod tests {
         if let Some(frame) = received {
             assert_eq!((frame.width(), frame.height()), (2, 2));
         }
-        assert_eq!(source.size(), (2, 2), "size must update from the received frame");
+        assert_eq!(
+            source.size(),
+            (2, 2),
+            "size must update from the received frame"
+        );
     }
 
     /// The producer thread has to be told to stop, both when `stop()` is called explicitly
@@ -581,10 +590,16 @@ mod tests {
             "test-push",
             (0, 0),
         );
-        assert!(!stopped.load(Ordering::Relaxed), "not stopped before either signal");
+        assert!(
+            !stopped.load(Ordering::Relaxed),
+            "not stopped before either signal"
+        );
 
         source.stop();
-        assert!(stopped.load(Ordering::Relaxed), "stop() must signal the producer");
+        assert!(
+            stopped.load(Ordering::Relaxed),
+            "stop() must signal the producer"
+        );
 
         drop(source);
         // stop() is idempotent (see `PushCapturer::stop`'s doc), so Drop calling it again is
@@ -609,10 +624,16 @@ mod tests {
             (0, 0),
             Arc::clone(&failed),
         );
-        assert!(!source.failed(), "must not report failure before the handle is set");
+        assert!(
+            !source.failed(),
+            "must not report failure before the handle is set"
+        );
 
         failed.store(true, Ordering::Relaxed);
-        assert!(source.failed(), "must report failure once the handle is set");
+        assert!(
+            source.failed(),
+            "must report failure once the handle is set"
+        );
     }
 
     /// Companion to the above: a plain `start_push` (no handle supplied -- every producer but
@@ -622,7 +643,10 @@ mod tests {
     fn a_push_source_with_no_health_handle_never_reports_failure() {
         let (_tx, rx) = std::sync::mpsc::channel::<CapturedFrame>();
         let source = VideoSource::start_push(rx, Box::new(|| {}), "test-push", (0, 0));
-        assert!(!source.failed(), "a producer with no health signal must not report failure");
+        assert!(
+            !source.failed(),
+            "a producer with no health signal must not report failure"
+        );
     }
 
     /// M6: a push source's geometry was unknowable until its first frame, so the line that
@@ -634,10 +658,21 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let source = VideoSource::start_push(rx, Box::new(|| {}), "test-push", (1280, 800));
 
-        assert_eq!(source.size(), (1280, 800), "the declared size stands in before any frame");
+        assert_eq!(
+            source.size(),
+            (1280, 800),
+            "the declared size stands in before any frame"
+        );
 
         let _ = tx.send(CapturedFrame::Planar(tiny_frame()));
-        assert!(source.try_recv().is_some(), "the pushed frame must be received");
-        assert_eq!(source.size(), (2, 2), "a real frame must override what was declared");
+        assert!(
+            source.try_recv().is_some(),
+            "the pushed frame must be received"
+        );
+        assert_eq!(
+            source.size(),
+            (2, 2),
+            "a real frame must override what was declared"
+        );
     }
 }

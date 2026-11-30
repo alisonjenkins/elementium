@@ -40,7 +40,10 @@ fn stap_a_tiles_exactly(payload: &[u8]) -> Result<usize, String> {
     let mut nalus = 0_usize;
     while !rest.is_empty() {
         if rest.len() < 2 {
-            return Err(format!("{} trailing byte(s), too few for a size", rest.len()));
+            return Err(format!(
+                "{} trailing byte(s), too few for a size",
+                rest.len()
+            ));
         }
         let size = usize::from(u16::from_be_bytes([rest[0], rest[1]]));
         rest = &rest[2..];
@@ -176,7 +179,10 @@ fn real_encrypted_keyframes_produce_well_formed_stap_a() {
                     let _ = write!(&mut acc, "{b:02x}");
                     acc
                 });
-                println!("frame {step}: {} bytes plain, NALs {plain_nalus:?}, head {head}", plain.len());
+                println!(
+                    "frame {step}: {} bytes plain, NALs {plain_nalus:?}, head {head}",
+                    plain.len()
+                );
                 println!("  plain packets:     {:?}", describe(&plain_packets));
                 println!(
                     "frame {step}: {} bytes encrypted, NALs {encrypted_nalus:?}",

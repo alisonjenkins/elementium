@@ -14,9 +14,9 @@ use elementium_client::{
     PermalinkError, RecoveryKey, RecoveryRestoreError, RecoverySetupError, RoomListUpdates,
     RoomSummary, SessionMeta, SessionRestoreError, SessionWatch, SignedIn, StartDmError,
     StateStream, StoreLocation, SyncHandle, SyncStatus, TimelineError, TimelineHandle,
-    TimelineSender, TypingWatch, VerificationHandle, accept_invite, create_room, decline_invite,
-    event_permalink, fetch_media, recovery, sign_in_with_oauth, sign_in_with_password, sign_out,
-    start_dm, verification,
+    TimelineSender, TypingWatch, VerificationHandle, accept_invite, carry_over_room_keys,
+    create_room, decline_invite, event_permalink, fetch_media, recovery, retire_ended_session,
+    sign_in_with_oauth, sign_in_with_password, sign_out, start_dm, verification,
 };
 use elementium_platform::{BoxFuture, SecretStore, ui_wake};
 
@@ -133,9 +133,18 @@ impl Drop for Inner {
     }
 }
 
+/// Why a live session stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    /// The user signed out: the device and everything on it go.
+    SignOut,
+    /// The homeserver ended the session: its room keys are kept for the next sign-in.
+    EndedByServer,
+}
+
 /// Stop `live`'s sync, sign out, and clear the saved session file. Every other handle on the
 /// client is dropped first: `sign_out` wipes the store and needs the client gone.
-async fn end_live(inner: &Inner, live: Live) -> Result<(), ClientPortError> {
+async fn end_live(inner: &Inner, live: Live, ending: Ending) -> Result<(), ClientPortError> {
     let Live {
         signed_in,
         watch,
@@ -147,7 +156,7 @@ async fn end_live(inner: &Inner, live: Live) -> Result<(), ClientPortError> {
         verification,
         incoming,
         pending,
-            call_keys: _,
+        call_keys: _,
         #[cfg(not(target_arch = "wasm32"))]
             runtime: _,
     } = live;
@@ -163,12 +172,16 @@ async fn end_live(inner: &Inner, live: Live) -> Result<(), ClientPortError> {
     ));
     sync.stop().await;
     drop(sync);
-    let signed_out = sign_out(signed_in, &*inner.config.secrets, &inner.config.store)
-        .await
-        .map_err(|error| ClientPortError::Failed {
-            operation: "Signing out",
-            source: cause(&error),
-        });
+    let secrets = &*inner.config.secrets;
+    let store = &inner.config.store;
+    let signed_out = match ending {
+        Ending::SignOut => sign_out(signed_in, secrets, store).await,
+        Ending::EndedByServer => retire_ended_session(signed_in, secrets, store).await,
+    }
+    .map_err(|error| ClientPortError::Failed {
+        operation: "Signing out",
+        source: cause(&error),
+    });
     let file_cleared = inner.config.session_file.as_ref().map_or(Ok(()), |file| {
         file.clear().map_err(|error| ClientPortError::Failed {
             operation: "Clearing the saved session",
@@ -222,6 +235,12 @@ impl Inner {
             .as_ref()
             .map(|live| live.signed_in.clone())
             .ok_or(ClientPortError::NotSignedIn)
+    }
+
+    /// Give a fresh sign-in the room keys of this account's session the homeserver ended, if
+    /// one was kept. Before sync starts, so the first timelines already decrypt with them.
+    async fn carry_over(&self, signed_in: &SignedIn) {
+        carry_over_room_keys(signed_in, &*self.config.secrets, &self.config.store).await;
     }
 
     /// Start syncing for `signed_in` and keep it as the live session.
@@ -373,6 +392,7 @@ impl ClientPort for RealPort {
             .map_err(|error| map_sign_in(&error))?;
             // The password has done its job; zero it before the slower sync start.
             drop(request);
+            inner.carry_over(&signed_in).await;
             inner.go_live(signed_in).await
         })
     }
@@ -397,6 +417,7 @@ impl ClientPort for RealPort {
             )
             .await
             .map_err(|error| map_sso(&error))?;
+            inner.carry_over(&signed_in).await;
             inner.go_live(signed_in).await
         })
     }
@@ -422,8 +443,8 @@ impl ClientPort for RealPort {
         Some(Box::pin(async move {
             let user_id = live.signed_in.session.meta.user_id.clone();
             // The tokens are dead, so the saved session could only fail the next launch the
-            // same way; sign-in starts clean.
-            if let Err(error) = end_live(&inner, live).await {
+            // same way; sign-in starts with a new device, which takes this one's room keys.
+            if let Err(error) = end_live(&inner, live, Ending::EndedByServer).await {
                 tracing::warn!(%error, cause = ?std::error::Error::source(&error), %user_id, "ended session not fully cleared");
             }
         }))
@@ -460,7 +481,7 @@ impl ClientPort for RealPort {
         Box::pin(async move {
             let live = live.ok_or(ClientPortError::NotSignedIn)?;
             let user_id = live.signed_in.session.meta.user_id.clone();
-            let result = end_live(&inner, live).await;
+            let result = end_live(&inner, live, Ending::SignOut).await;
             match &result {
                 Ok(()) => tracing::info!(%user_id, "signed out"),
                 Err(error) => {

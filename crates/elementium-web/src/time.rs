@@ -1,5 +1,8 @@
 //! Timers and clocks on the browser's event loop.
-#![allow(clippy::future_not_send, reason = "the browser has one thread and its promises are not Send")]
+#![allow(
+    clippy::future_not_send,
+    reason = "the browser has one thread and its promises are not Send"
+)]
 
 use js_sys::Promise;
 use wasm_bindgen_futures::JsFuture;

@@ -34,9 +34,7 @@ impl UnsupportedNotice {
                 format!("it uses the {codec} codec, which Photon cannot decode")
             }
             UnsupportedReason::Encryption { setting } => {
-                format!(
-                    "it uses the {setting} encryption setting, which Photon does not support"
-                )
+                format!("it uses the {setting} encryption setting, which Photon does not support")
             }
         };
         format!("Cannot show {}'s {what}: {why}.", self.who)

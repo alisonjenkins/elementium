@@ -86,7 +86,8 @@ fn the_last_homeserver_outlives_clearing_the_session() {
     let dir = tempfile::tempdir().unwrap();
     let file = file_in(&dir);
     file.save(&meta()).unwrap();
-    file.remember_homeserver("https://redwood.example\n").unwrap();
+    file.remember_homeserver("https://redwood.example\n")
+        .unwrap();
     file.clear().unwrap();
 
     assert!(file_in(&dir).load().unwrap().is_none());

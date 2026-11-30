@@ -199,7 +199,11 @@ impl<'a> BitReader<'a> {
     pub fn se(&mut self) -> Option<i32> {
         let mapped = self.ue()?;
         let half = i64::from(mapped.checked_add(1)? / 2);
-        let signed = if mapped % 2 == 1 { half } else { half.saturating_neg() };
+        let signed = if mapped % 2 == 1 {
+            half
+        } else {
+            half.saturating_neg()
+        };
         i32::try_from(signed).ok()
     }
 }

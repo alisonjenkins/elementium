@@ -227,7 +227,11 @@ mod tests {
         // Above the noise floor, so the gain really is driven at the cap rather than
         // simply never adapting.
         settle(&mut agc, 0.002, 2000);
-        assert!(agc.gain() <= MAX_GAIN, "gain exceeded its cap: {}", agc.gain());
+        assert!(
+            agc.gain() <= MAX_GAIN,
+            "gain exceeded its cap: {}",
+            agc.gain()
+        );
     }
 }
 
@@ -273,7 +277,10 @@ mod silence_after_speech_tests {
 
         // Then ten seconds of a room at the level the real dump measured.
         let room = 0.0006_f32;
-        assert!(room < NOISE_FLOOR, "the test's premise: this is under the gate");
+        assert!(
+            room < NOISE_FLOOR,
+            "the test's premise: this is under the gate"
+        );
         let mut loudest = 0.0_f32;
         for _ in 0..500 {
             let mut buf = buffer(room);
@@ -290,6 +297,9 @@ mod silence_after_speech_tests {
             agc.gain()
         );
         // The cap is what makes the 0.174 reading arithmetically impossible, so state it.
-        assert!(room * MAX_GAIN < 0.02, "the gain cap bounds what silence can become");
+        assert!(
+            room * MAX_GAIN < 0.02,
+            "the gain cap bounds what silence can become"
+        );
     }
 }

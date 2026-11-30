@@ -18,8 +18,12 @@ const RTC_STABLE_TYPE: &str = "m.rtc.member";
 const SLOT_TYPE: &str = "org.matrix.msc4143.rtc.slot";
 
 /// Every event type a membership can arrive as, so a reader can fetch just these from a store.
-pub const MEMBERSHIP_EVENT_TYPES: [&str; 4] =
-    [LEGACY_TYPE, LEGACY_UNPREFIXED_TYPE, RTC_TYPE, RTC_STABLE_TYPE];
+pub const MEMBERSHIP_EVENT_TYPES: [&str; 4] = [
+    LEGACY_TYPE,
+    LEGACY_UNPREFIXED_TYPE,
+    RTC_TYPE,
+    RTC_STABLE_TYPE,
+];
 const LIVEKIT: &str = "livekit";
 
 /// Which event type a membership arrived as.

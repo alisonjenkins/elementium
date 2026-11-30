@@ -7,11 +7,11 @@ use bevy::prelude::*;
 use bevy::ui::{ComputedNode, UiGlobalTransform, UiTargetCamera};
 use bevy::window::PrimaryWindow;
 
+use super::fade::{BarFrame, BarPill, FadingQuad};
 use super::{
     ButtonTone, CallBarAction, CallBarClick, CallBarHitAreas, CallBarNotice, CallBarTarget,
     CallIcon, join_hint, view_model,
 };
-use super::fade::{BarFrame, BarPill, FadingQuad};
 use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
 use crate::call::presence::CallPresence;
@@ -208,9 +208,12 @@ fn spawn_view(
         5,
         PanelLook::Glass,
     );
-    commands
-        .entity(quad)
-.insert((CallBarQuad, FadingQuad, FitChat(ChatPanel::CallBar), Visibility::Hidden));
+    commands.entity(quad).insert((
+        CallBarQuad,
+        FadingQuad,
+        FitChat(ChatPanel::CallBar),
+        Visibility::Hidden,
+    ));
     // The card fills the image; the stage's tiles are drawn over its top, and the pill hugs
     // its buttons at its foot.
     let (frame, frame_fill, frame_edge) = card(Node {
@@ -223,7 +226,13 @@ fn spawn_view(
         ..default()
     });
     let frame = commands
-        .spawn((frame, frame_fill, frame_edge, BarFrame, UiTargetCamera(ui_camera)))
+        .spawn((
+            frame,
+            frame_fill,
+            frame_edge,
+            BarFrame,
+            UiTargetCamera(ui_camera),
+        ))
         .id();
     let (bar, fill, edge) = card(Node {
         max_width: percent(100),

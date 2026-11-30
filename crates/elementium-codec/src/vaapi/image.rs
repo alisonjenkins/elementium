@@ -287,9 +287,8 @@ impl ImageView {
         // geometry does not fit `usize` on this platform), not merely a fact this crate
         // detected, and an audit found it discarded into the same unexplained `code: -1` as
         // everything else in this function.
-        let fail_caused = |what: &'static str, source: std::num::TryFromIntError| {
-            Status::caused_by(what, source)
-        };
+        let fail_caused =
+            |what: &'static str, source: std::num::TryFromIntError| Status::caused_by(what, source);
 
         if self.image.format.fourcc != FOURCC_NV12 {
             return Err(fail("derived image is not NV12"));

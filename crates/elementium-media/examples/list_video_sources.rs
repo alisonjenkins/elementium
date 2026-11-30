@@ -19,7 +19,10 @@ fn main() {
             println!("PipeWire enumerated no video sources at all");
         }
         Ok(sources) => {
-            println!("{} video source(s), in the order the page is offered them:", sources.len());
+            println!(
+                "{} video source(s), in the order the page is offered them:",
+                sources.len()
+            );
             for (index, s) in sources.iter().enumerate() {
                 println!(
                     "  [{index}] node {}  {}  ({})  path={}",

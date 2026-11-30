@@ -111,7 +111,10 @@ fn the_trailer_carries_the_key_index() {
     let wire = codec(&KEY, INDEX)
         .encrypt(&opus(), MediaKind::Audio)
         .unwrap();
-    assert_eq!(wire.get(wire.len().saturating_sub(2)..), Some(&[12, INDEX][..]));
+    assert_eq!(
+        wire.get(wire.len().saturating_sub(2)..),
+        Some(&[12, INDEX][..])
+    );
 }
 
 #[wasm_bindgen_test]

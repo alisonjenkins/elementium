@@ -27,10 +27,10 @@ use std::time::{Duration, Instant};
 /// unbounded, since a timeout would cancel a dialog someone was still reading.
 #[cfg(target_os = "linux")]
 async fn request_screencast_node() -> Result<u32, String> {
+    use ashpd::desktop::CreateSessionOptions;
     use ashpd::desktop::screencast::{
         CursorMode, Screencast, SelectSourcesOptions, SourceType, StartCastOptions,
     };
-    use ashpd::desktop::CreateSessionOptions;
 
     let proxy = Screencast::new().await.map_err(|e| e.to_string())?;
     let session = proxy
@@ -61,7 +61,9 @@ async fn request_screencast_node() -> Result<u32, String> {
         .streams()
         .first()
         .map(ashpd::desktop::screencast::Stream::pipe_wire_node_id)
-        .ok_or_else(|| "the portal returned no streams; the picker was probably cancelled".to_owned())
+        .ok_or_else(|| {
+            "the portal returned no streams; the picker was probably cancelled".to_owned()
+        })
 }
 
 #[cfg(target_os = "linux")]
@@ -150,9 +152,13 @@ fn mean_luma(frame: &elementium_media::captured_frame::CapturedFrame) -> f64 {
 ///
 /// Pulled out so `--screen` and the camera paths measure identically -- the point of this
 /// example is comparing the two, which is only valid if both are timed the same way.
-fn measure(try_recv: impl Fn() -> Option<elementium_media::captured_frame::CapturedFrame>) -> Measurement {
+fn measure(
+    try_recv: impl Fn() -> Option<elementium_media::captured_frame::CapturedFrame>,
+) -> Measurement {
     let cpu_before = cpu_seconds();
-    let deadline = Instant::now().checked_add(Duration::from_secs(seconds())).unwrap_or_else(Instant::now);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(seconds()))
+        .unwrap_or_else(Instant::now);
     let mut received = 0_u64;
     let started = Instant::now();
     let mut last_slot = u64::MAX;
@@ -221,7 +227,11 @@ fn measure(try_recv: impl Fn() -> Option<elementium_media::captured_frame::Captu
         (Some(first), Some(last)) => last.saturating_duration_since(first).as_secs_f64(),
         _ => 0.0,
     };
-    Measurement { received, span, cpu_used: cpu_seconds() - cpu_before }
+    Measurement {
+        received,
+        span,
+        cpu_used: cpu_seconds() - cpu_before,
+    }
 }
 
 #[allow(
@@ -320,7 +330,12 @@ fn cpu_seconds() -> f64 {
     let fields: Vec<&str> = rest.split_whitespace().collect();
     // utime and stime are fields 14 and 15 of the full line; the first two are consumed by
     // the pid and the name, so they sit at 11 and 12 here.
-    let ticks = |i: usize| fields.get(i).and_then(|f| f.parse::<u64>().ok()).unwrap_or(0);
+    let ticks = |i: usize| {
+        fields
+            .get(i)
+            .and_then(|f| f.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
     let clock_ticks = 100.0;
     ticks(11).saturating_add(ticks(12)) as f64 / clock_ticks
 }
@@ -375,7 +390,10 @@ fn run_camera(target: elementium_codec::EncodeTarget) {
 #[cfg(target_os = "linux")]
 fn run_screen_cycles(target: elementium_codec::EncodeTarget, cycles: u32) {
     let node_id = {
-        let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
             println!("could not build a runtime for the portal call");
             return;
         };

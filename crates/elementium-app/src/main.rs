@@ -44,10 +44,7 @@ fn main() -> AppExit {
         Ok(client) => client,
         Err(error) => {
             tracing::error!(%error, "cannot start");
-            explain(
-                "Photon cannot sign in on this system",
-                &error.to_string(),
-            );
+            explain("Photon cannot sign in on this system", &error.to_string());
             drop(logging);
             return AppExit::Error(NonZeroU8::MIN);
         }
@@ -58,7 +55,8 @@ fn main() -> AppExit {
     app.add_plugins(platform::default_plugins(&logging));
     // The sign-in form offers the last server signed in to, which outlives a sign-out.
     app.insert_resource(elementium_app::ui::sign_in::RememberedServer(
-        platform::default_session_meta_path().map(elementium_app::session_meta::SessionMetaFile::new),
+        platform::default_session_meta_path()
+            .map(elementium_app::session_meta::SessionMetaFile::new),
     ));
     assembly::add_call_plugins(&mut app);
     app.add_plugins(elementium_app::xr::XrPlugin);

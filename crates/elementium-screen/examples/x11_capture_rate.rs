@@ -51,9 +51,9 @@ fn main() {
     for _ in 0..FRAMES {
         let resolve_start = Instant::now();
         let monitors = xcap::Monitor::all().unwrap_or_default();
-        let found = monitors.into_iter().find(|m| {
-            m.id().is_ok_and(|id| source_id == format!("monitor-{id}"))
-        });
+        let found = monitors
+            .into_iter()
+            .find(|m| m.id().is_ok_and(|id| source_id == format!("monitor-{id}")));
         resolve_total = resolve_total.saturating_add(resolve_start.elapsed());
 
         let Some(monitor) = found else { continue };
@@ -76,9 +76,15 @@ fn main() {
     }
 
     let wall = started.elapsed();
-    println!("captured {captured}/{FRAMES} frames in {:.1}ms", wall.as_secs_f64() * 1000.0);
+    println!(
+        "captured {captured}/{FRAMES} frames in {:.1}ms",
+        wall.as_secs_f64() * 1000.0
+    );
     if captured > 0 {
-        println!("effective rate: {:.2}fps", f64::from(captured) / wall.as_secs_f64());
+        println!(
+            "effective rate: {:.2}fps",
+            f64::from(captured) / wall.as_secs_f64()
+        );
     }
     println!(
         "  resolve (Monitor::all + find): {:.1}ms total, {:.1}ms per frame",
@@ -100,5 +106,7 @@ fn main() {
 /// The id of whichever monitor enumerates first, in the `monitor-<id>` form the capturer takes.
 fn first_monitor_id() -> Option<String> {
     let monitors = xcap::Monitor::all().ok()?;
-    monitors.into_iter().find_map(|m| m.id().ok().map(|id| format!("monitor-{id}")))
+    monitors
+        .into_iter()
+        .find_map(|m| m.id().ok().map(|id| format!("monitor-{id}")))
 }

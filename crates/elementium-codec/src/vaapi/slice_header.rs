@@ -215,7 +215,11 @@ mod tests {
         let clear = &rewritten[payload_start..payload_start.saturating_add(1)];
         let mut r = BitReader::new(clear);
         assert_eq!(r.ue().unwrap(), 0, "first_mb_in_slice");
-        assert_eq!(r.ue().unwrap(), 2, "slice_type, no longer the seven-bit form");
+        assert_eq!(
+            r.ue().unwrap(),
+            2,
+            "slice_type, no longer the seven-bit form"
+        );
         assert_eq!(r.ue().unwrap(), 0, "pic_parameter_set_id, now readable");
     }
 

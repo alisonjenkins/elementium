@@ -35,7 +35,12 @@ fn vp8_encodes_a_full_ultrawide_monitor() {
     let (width, height) = ULTRAWIDE;
     let mut encoder = NegotiatedEncoder::new(
         VideoCodec::Vp8,
-        EncoderConfig { width, height, bitrate_kbps: 4000, max_framerate: 30 },
+        EncoderConfig {
+            width,
+            height,
+            bitrate_kbps: 4000,
+            max_framerate: 30,
+        },
     )
     .expect("VP8 must initialise at full monitor geometry");
 
@@ -65,7 +70,12 @@ fn a_frame_that_does_not_match_the_negotiated_size_is_refused() {
     let (width, height) = ULTRAWIDE;
     let mut encoder = NegotiatedEncoder::new(
         VideoCodec::Vp8,
-        EncoderConfig { width, height, bitrate_kbps: 4000, max_framerate: 30 },
+        EncoderConfig {
+            width,
+            height,
+            bitrate_kbps: 4000,
+            max_framerate: 30,
+        },
     )
     .expect("VP8 must initialise at full monitor geometry");
 

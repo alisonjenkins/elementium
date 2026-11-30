@@ -71,13 +71,17 @@ pub struct Wav {
 /// Little-endian `u32` at `at`, or `None` if the buffer is too short.
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     let end = at.checked_add(4)?;
-    <[u8; 4]>::try_from(bytes.get(at..end)?).ok().map(u32::from_le_bytes)
+    <[u8; 4]>::try_from(bytes.get(at..end)?)
+        .ok()
+        .map(u32::from_le_bytes)
 }
 
 /// Little-endian `u16` at `at`, or `None` if the buffer is too short.
 fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
     let end = at.checked_add(2)?;
-    <[u8; 2]>::try_from(bytes.get(at..end)?).ok().map(u16::from_le_bytes)
+    <[u8; 2]>::try_from(bytes.get(at..end)?)
+        .ok()
+        .map(u16::from_le_bytes)
 }
 
 /// Decode a 16-bit PCM WAV.
@@ -100,12 +104,22 @@ pub fn parse_wav(bytes: &[u8]) -> Result<Wav, FakeMicError> {
     let mut data: Option<&[u8]> = None;
 
     while let Some(id_end) = at.checked_add(4) {
-        let Some(id) = bytes.get(at..id_end) else { break };
-        let Some(size) = u32_at(bytes, id_end) else { break };
-        let Some(body) = id_end.checked_add(4) else { break };
+        let Some(id) = bytes.get(at..id_end) else {
+            break;
+        };
+        let Some(size) = u32_at(bytes, id_end) else {
+            break;
+        };
+        let Some(body) = id_end.checked_add(4) else {
+            break;
+        };
         let size = usize::try_from(size).unwrap_or(0);
-        let Some(end) = body.checked_add(size) else { break };
-        let Some(chunk) = bytes.get(body..end) else { break };
+        let Some(end) = body.checked_add(size) else {
+            break;
+        };
+        let Some(chunk) = bytes.get(body..end) else {
+            break;
+        };
 
         if id == b"fmt " {
             format = Some((
@@ -144,7 +158,11 @@ pub fn parse_wav(bytes: &[u8]) -> Result<Wav, FakeMicError> {
         return Err(FakeMicError::Format("the data chunk is empty"));
     }
 
-    Ok(Wav { sample_rate, channels, samples })
+    Ok(Wav {
+        sample_rate,
+        channels,
+        samples,
+    })
 }
 
 /// The path this run should play as its microphone, if any.
@@ -242,7 +260,12 @@ pub fn start(path: &std::path::Path) -> Result<Started, FakeMicError> {
 
             let timestamp_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
             if tx
-                .send(AudioFrame { sample_rate, channels, data, timestamp_us })
+                .send(AudioFrame {
+                    sample_rate,
+                    channels,
+                    data,
+                    timestamp_us,
+                })
                 .is_err()
             {
                 break;
@@ -258,7 +281,10 @@ pub fn start(path: &std::path::Path) -> Result<Started, FakeMicError> {
     });
 
     Ok(Started {
-        mic: FakeMic { running, thread: Some(thread) },
+        mic: FakeMic {
+            running,
+            thread: Some(thread),
+        },
         receiver: rx,
         sample_rate,
         channels,

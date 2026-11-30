@@ -527,9 +527,9 @@ mod islands {
 mod call_islands {
     use bevy::math::{Rect, Vec2};
     use elementium_app::ui::layout::{
-        CALL_CHAT_MIN, CALL_CONTROLS_HEIGHT, ISLAND_GAP, ISLAND_MARGIN, PanelSizes, ROOM_COLUMN,
-        ROOMS_MIN, STAGE_MIN, STAGE_Z, call_island_rects, call_island_rects_with, call_islands,
-        CONTROLS_OVER_VIDEO, STAGE_INSET, call_islands_with, folded_call_islands,
+        CALL_CHAT_MIN, CALL_CONTROLS_HEIGHT, CONTROLS_OVER_VIDEO, ISLAND_GAP, ISLAND_MARGIN,
+        PanelSizes, ROOM_COLUMN, ROOMS_MIN, STAGE_INSET, STAGE_MIN, STAGE_Z, call_island_rects,
+        call_island_rects_with, call_islands, call_islands_with, folded_call_islands,
         folded_watch_islands_with, overlaps, seen_rect, watch_islands_with, world_per_pixel,
     };
 
@@ -657,8 +657,14 @@ mod call_islands {
         let sizes = PanelSizes::default();
         for window in [WIDE, MIDDLING, TALL] {
             let cards = [
-                (watch_islands_with(window, &sizes), call_island_rects(window).card),
-                (folded_watch_islands_with(window, &sizes), window_rect(window)),
+                (
+                    watch_islands_with(window, &sizes),
+                    call_island_rects(window).card,
+                ),
+                (
+                    folded_watch_islands_with(window, &sizes),
+                    window_rect(window),
+                ),
             ];
             for (layout, card) in cards {
                 let stage = Rect::from_corners(card.min + STAGE_INSET, card.max - STAGE_INSET);
@@ -667,10 +673,12 @@ mod call_islands {
                     Vec2::new(card.min.x, card.max.y - CALL_CONTROLS_HEIGHT),
                     card.max,
                 );
-                assert!(sits_on(seen_rect(&layout.call_bar), strip, window), "{window}");
                 assert!(
-                    (layout.call_bar.transform.translation.z
-                        - (STAGE_Z + CONTROLS_OVER_VIDEO))
+                    sits_on(seen_rect(&layout.call_bar), strip, window),
+                    "{window}"
+                );
+                assert!(
+                    (layout.call_bar.transform.translation.z - (STAGE_Z + CONTROLS_OVER_VIDEO))
                         .abs()
                         < f32::EPSILON,
                     "the controls float in front of the video"

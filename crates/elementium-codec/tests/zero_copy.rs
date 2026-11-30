@@ -14,7 +14,8 @@
     clippy::expect_used,
     clippy::as_conversions,
     clippy::arithmetic_side_effects,
-    unsafe_code, reason = "a counting global allocator must implement GlobalAlloc"
+    unsafe_code,
+    reason = "a counting global allocator must implement GlobalAlloc"
 )]
 
 use elementium_codec::Vp8Encoder;

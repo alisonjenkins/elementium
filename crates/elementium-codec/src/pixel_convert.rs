@@ -799,7 +799,9 @@ fn scale_plane(
     let mut out = Vec::with_capacity(out_w.checked_mul(out_h)?);
     for oy in 0..out_h {
         let y0 = oy * height / out_h;
-        let y1 = (((oy + 1) * height).div_ceil(out_h)).max(y0 + 1).min(height);
+        let y1 = (((oy + 1) * height).div_ceil(out_h))
+            .max(y0 + 1)
+            .min(height);
         let rows = y1 - y0;
         for &(x0, x1) in &columns {
             let mut total: u32 = 0;
@@ -821,7 +823,12 @@ fn scale_plane(
 #[cfg(test)]
 // A test fixture builds plane buffers from literal dimensions, where a `try_from` dance for
 // each would obscure what the fixture is: a frame of a stated size filled with a stated value.
-#[allow(clippy::expect_used, clippy::indexing_slicing, clippy::as_conversions, clippy::arithmetic_side_effects)]
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::as_conversions,
+    clippy::arithmetic_side_effects
+)]
 mod scale_tests {
     use super::{scale_i420, scaled_dimensions};
     use elementium_types::I420Frame;
@@ -852,7 +859,11 @@ mod scale_tests {
             (720, 404),
             "the awkward ratio livekit actually asks for, rounded to even"
         );
-        assert_eq!(scaled_dimensions(640, 480, 1000.0), (2, 2), "never smaller than 2x2");
+        assert_eq!(
+            scaled_dimensions(640, 480, 1000.0),
+            (2, 2),
+            "never smaller than 2x2"
+        );
         for scale in [1.5_f32, 2.3, 3.7, 7.9] {
             let (w, h) = scaled_dimensions(1280, 720, scale);
             assert_eq!(w % 2, 0, "width must be even at scale {scale}");
@@ -866,7 +877,11 @@ mod scale_tests {
     #[test]
     fn a_scale_at_or_below_one_or_not_a_number_changes_nothing() {
         assert_eq!(scaled_dimensions(1280, 720, 1.0), (1280, 720));
-        assert_eq!(scaled_dimensions(1280, 720, 0.5), (1280, 720), "upscaling is not our job");
+        assert_eq!(
+            scaled_dimensions(1280, 720, 0.5),
+            (1280, 720),
+            "upscaling is not our job"
+        );
         assert_eq!(scaled_dimensions(1280, 720, f32::NAN), (1280, 720));
         assert_eq!(scaled_dimensions(1280, 720, f32::INFINITY), (1280, 720));
     }
@@ -891,7 +906,11 @@ mod scale_tests {
         let (w, h) = scaled_dimensions(1920, 1080, 2.666_666_7);
         let scaled = scale_i420(&flat(1920, 1080, 77), w, h).expect("a valid downscale");
         assert_eq!((scaled.width(), scaled.height()), (720, 404));
-        assert_eq!(scaled.y().len(), 720 * 404, "the luma plane must cover the frame");
+        assert_eq!(
+            scaled.y().len(),
+            720 * 404,
+            "the luma plane must cover the frame"
+        );
         assert!(scaled.y().iter().all(|&s| s == 77));
     }
 
@@ -932,10 +951,19 @@ mod scale_tests {
     #[test]
     fn an_upscale_or_a_degenerate_target_is_refused() {
         let frame = flat(64, 48, 10);
-        assert!(scale_i420(&frame, 128, 96).is_none(), "upscaling is refused");
-        assert!(scale_i420(&frame, 64, 96).is_none(), "so is a taller output");
+        assert!(
+            scale_i420(&frame, 128, 96).is_none(),
+            "upscaling is refused"
+        );
+        assert!(
+            scale_i420(&frame, 64, 96).is_none(),
+            "so is a taller output"
+        );
         assert!(scale_i420(&frame, 0, 0).is_none());
-        assert!(scale_i420(&frame, 1, 1).is_none(), "below 2x2 there is no chroma to carry");
+        assert!(
+            scale_i420(&frame, 1, 1).is_none(),
+            "below 2x2 there is no chroma to carry"
+        );
     }
 
     /// Same size in, same size out, without going through the averaging path at all -- a

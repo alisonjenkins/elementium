@@ -48,7 +48,10 @@ fn main() {
             return;
         }
     };
-    println!("preferred node: {}", preferred.map_or_else(|| "none".to_owned(), |n| n.to_string()));
+    println!(
+        "preferred node: {}",
+        preferred.map_or_else(|| "none".to_owned(), |n| n.to_string())
+    );
 
     // Size is separate from the node id because "which camera" and "how big" are different
     // questions and this example has been used to answer each without the other.
@@ -70,7 +73,10 @@ fn main() {
     ) {
         Ok(s) => s,
         Err(e) => {
-            println!("no camera started after {:.1}s: {e}", started.elapsed().as_secs_f64());
+            println!(
+                "no camera started after {:.1}s: {e}",
+                started.elapsed().as_secs_f64()
+            );
             return;
         }
     };
@@ -96,5 +102,10 @@ fn main() {
     source.stop();
 
     let seconds = watch_start.elapsed().as_secs_f64();
-    println!("{frames} frames in {seconds:.1}s ({:.1}fps), last {}x{}", f64::from(frames) / seconds, last.0, last.1);
+    println!(
+        "{frames} frames in {seconds:.1}s ({:.1}fps), last {}x{}",
+        f64::from(frames) / seconds,
+        last.0,
+        last.1
+    );
 }

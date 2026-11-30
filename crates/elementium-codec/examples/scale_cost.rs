@@ -24,7 +24,13 @@ fn main() {
     // sampling implementation and an averaging one cost the same, and where a compiler is
     // most able to help. This is closer to a picture.
     let cases = [
-        ("1080p -> 720p  (scale 1.5)", 1920_u32, 1080_u32, 1280_u32, 720_u32),
+        (
+            "1080p -> 720p  (scale 1.5)",
+            1920_u32,
+            1080_u32,
+            1280_u32,
+            720_u32,
+        ),
         ("1080p -> 540p  (scale 2, exact half)", 1920, 1080, 960, 540),
         ("1080p -> 405p  (scale 2.667)", 1920, 1080, 720, 404),
         ("720p  -> 360p  (scale 2, exact half)", 1280, 720, 640, 360),

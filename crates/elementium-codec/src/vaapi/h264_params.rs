@@ -49,7 +49,9 @@ impl Sps {
     #[must_use]
     pub const fn height(&self) -> u32 {
         let factor = if self.frame_mbs_only { 1 } else { 2 };
-        self.height_map_units.saturating_mul(16).saturating_mul(factor)
+        self.height_map_units
+            .saturating_mul(16)
+            .saturating_mul(factor)
     }
 }
 
@@ -145,8 +147,10 @@ pub fn parse_sps(rbsp: &[u8]) -> Option<Sps> {
     let id = r.ue()?;
 
     let mut chroma_format_idc = 1;
-    if matches!(profile_idc, 100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135)
-    {
+    if matches!(
+        profile_idc,
+        100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135
+    ) {
         chroma_format_idc = r.ue()?;
         if chroma_format_idc == 3 {
             let _separate_colour_plane = r.bit()?;
@@ -439,7 +443,11 @@ mod tests {
 /// real encoder's output, taken off the wire complete with whatever escaping it inserted --
 /// so a disagreement is about the parser, not about my idea of what an encoder emits.
 #[cfg(all(test, target_os = "linux", feature = "vaapi"))]
-#[allow(clippy::expect_used, clippy::as_conversions, clippy::arithmetic_side_effects)]
+#[allow(
+    clippy::expect_used,
+    clippy::as_conversions,
+    clippy::arithmetic_side_effects
+)]
 mod encoder_agreement_tests {
     use super::{nal_type, parse_pps, parse_sps, unescape_rbsp};
     use crate::video::VideoEncoder;

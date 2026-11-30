@@ -185,7 +185,8 @@ impl H264Encoder {
     /// generate its own headers, or if any resource cannot be created. Every one of those
     /// means the caller should fall back to software rather than fail the call.
     pub fn new(width: u32, height: u32, bitrate_kbps: u32) -> Result<Self, Status> {
-        let display = Arc::new(Display::open_any().ok_or(Status::detected("no usable render node"))?);
+        let display =
+            Arc::new(Display::open_any().ok_or(Status::detected("no usable render node"))?);
 
         let mut attributes = [
             va::VAConfigAttrib {
@@ -362,11 +363,14 @@ impl H264Encoder {
     fn build_mjpeg_path(&self, jpeg: &[u8]) -> Result<MjpegPath, Status> {
         // As in `jpeg::JpegDecoder::decode`: keep the real `ParseError` rather than
         // discarding it into an unexplained `code: -1`.
-        let headers = super::jpeg_headers::parse(jpeg).map_err(|e| Status::caused_by("not a baseline JPEG", e))?;
+        let headers = super::jpeg_headers::parse(jpeg)
+            .map_err(|e| Status::caused_by("not a baseline JPEG", e))?;
         if u32::from(headers.width) != self.width || u32::from(headers.height) != self.height {
             return Err(Status::detected("JPEG is not the negotiated size"));
         }
-        let subsampling = headers.subsampling().ok_or(Status::detected("unrecognised chroma subsampling"))?;
+        let subsampling = headers
+            .subsampling()
+            .ok_or(Status::detected("unrecognised chroma subsampling"))?;
 
         let display = self.context.display();
         let decoder = JpegDecoder::with_display(display, self.width, self.height, subsampling)?;
@@ -406,7 +410,9 @@ impl H264Encoder {
 
     /// Upload one frame and encode it.
     fn encode_frame(&mut self, frame: &I420Frame) -> Result<Vec<EncodedFrame>, Status> {
-        let source = self.input_for(self.frame_index).ok_or(Status::detected("no input surface available"))?;
+        let source = self
+            .input_for(self.frame_index)
+            .ok_or(Status::detected("no input surface available"))?;
 
         // Upload first: the surface must hold the picture before the encode is submitted.
         self.upload.upload(frame, source)?;
@@ -426,7 +432,9 @@ impl H264Encoder {
     fn submit_and_collect(&mut self, source: SurfaceId) -> Result<Vec<EncodedFrame>, Status> {
         let index = self.frame_index;
         let keyframe = self.wants_keyframe();
-        let reconstruction = self.reconstruction_for(index).ok_or(Status::detected("no reconstruction surface available"))?;
+        let reconstruction = self
+            .reconstruction_for(index)
+            .ok_or(Status::detected("no reconstruction surface available"))?;
 
         let coded = Buffer::empty(
             &self.context,
@@ -1076,7 +1084,8 @@ mod tests {
             0,
         )
         .expect("planes match the geometry");
-        let err = VideoEncoder::encode(&mut encoder, &small).expect_err("wrong size must be refused");
+        let err =
+            VideoEncoder::encode(&mut encoder, &small).expect_err("wrong size must be refused");
         assert_eq!(err.codec, crate::codec_error::Codec::H264Vaapi);
         assert!(
             matches!(

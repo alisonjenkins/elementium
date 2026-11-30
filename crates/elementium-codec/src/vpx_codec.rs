@@ -149,8 +149,8 @@ impl Vp8Encoder {
         use std::mem::MaybeUninit;
         use vpx_sys::{
             VPX_CODEC_OK, VPX_ENCODER_ABI_VERSION, vpx_codec_enc_config_default,
-            vpx_codec_enc_init_ver, vpx_codec_vp8_cx,
-            vpx_kf_mode::VPX_KF_AUTO, vpx_rc_mode::VPX_CBR,
+            vpx_codec_enc_init_ver, vpx_codec_vp8_cx, vpx_kf_mode::VPX_KF_AUTO,
+            vpx_rc_mode::VPX_CBR,
         };
 
         if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
@@ -502,7 +502,10 @@ impl Vp8Encoder {
                     vpx_error_code = ?ret,
                     "VP8 encode failed"
                 );
-                return Err(CodecError::new(Codec::Vp8, CodecErrorKind::Encode(VpxStatus(ret))));
+                return Err(CodecError::new(
+                    Codec::Vp8,
+                    CodecErrorKind::Encode(VpxStatus(ret)),
+                ));
             }
 
             // SAFETY: `self.ctx` was just encoded into above, and stays valid for the
@@ -691,7 +694,10 @@ impl Vp8Decoder {
                     vpx_error_code = ?ret,
                     "VP8 decode failed"
                 );
-                return Err(CodecError::new(Codec::Vp8, CodecErrorKind::Decode(VpxStatus(ret))));
+                return Err(CodecError::new(
+                    Codec::Vp8,
+                    CodecErrorKind::Decode(VpxStatus(ret)),
+                ));
             }
 
             let mut frames = Vec::new();
@@ -741,7 +747,10 @@ impl Vp8Decoder {
             CodecError::new(Codec::Vp8, CodecErrorKind::MalformedVpxImage { field })
         };
         let implausible = |field: &'static str, source: std::num::TryFromIntError| {
-            CodecError::new(Codec::Vp8, CodecErrorKind::ImplausibleGeometry { field, source })
+            CodecError::new(
+                Codec::Vp8,
+                CodecErrorKind::ImplausibleGeometry { field, source },
+            )
         };
 
         let (img_w, img_h) = (im.d_w, im.d_h);
@@ -946,7 +955,9 @@ mod tests {
             0,
         )
         .expect("planes match the geometry");
-        let err = encoder.encode(&frame).expect_err("size mismatch must be refused");
+        let err = encoder
+            .encode(&frame)
+            .expect_err("size mismatch must be refused");
         assert_eq!(err.codec, crate::codec_error::Codec::Vp8);
         assert!(
             matches!(
@@ -967,7 +978,9 @@ mod tests {
         let mut decoder = Vp8Decoder::new().expect("decoder creation");
         // Not a valid VP8 bitstream -- libvpx must reject it, not panic or hang.
         let garbage = PlaintextMedia::from_encoder(vec![0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
-        let err = decoder.decode(&garbage).expect_err("garbage must be refused");
+        let err = decoder
+            .decode(&garbage)
+            .expect_err("garbage must be refused");
         assert_eq!(err.codec, crate::codec_error::Codec::Vp8);
         assert!(
             matches!(err.kind, crate::codec_error::CodecErrorKind::Decode(_)),
@@ -1037,7 +1050,11 @@ mod tests {
     /// not change.
     #[test]
     fn the_keyframe_cap_tracks_the_frame_rate() {
-        assert_eq!(max_intra_bitrate_pct(30), 900, "600ms of buffer, halved, at 30fps");
+        assert_eq!(
+            max_intra_bitrate_pct(30),
+            900,
+            "600ms of buffer, halved, at 30fps"
+        );
         assert_eq!(max_intra_bitrate_pct(60), 1800);
         assert_eq!(max_intra_bitrate_pct(15), 450);
     }
@@ -1048,9 +1065,17 @@ mod tests {
     /// zero or wrap.
     #[test]
     fn the_keyframe_cap_never_falls_below_a_usable_keyframe() {
-        assert_eq!(max_intra_bitrate_pct(10), KEYFRAME_MIN_PCT, "600*10/20 = 300, at the floor");
+        assert_eq!(
+            max_intra_bitrate_pct(10),
+            KEYFRAME_MIN_PCT,
+            "600*10/20 = 300, at the floor"
+        );
         assert_eq!(max_intra_bitrate_pct(1), KEYFRAME_MIN_PCT);
-        assert_eq!(max_intra_bitrate_pct(0), KEYFRAME_MIN_PCT, "clamped before dividing");
+        assert_eq!(
+            max_intra_bitrate_pct(0),
+            KEYFRAME_MIN_PCT,
+            "clamped before dividing"
+        );
         assert_eq!(max_intra_bitrate_pct(u32::MAX), max_intra_bitrate_pct(240));
     }
 

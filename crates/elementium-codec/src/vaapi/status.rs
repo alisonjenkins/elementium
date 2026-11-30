@@ -53,7 +53,10 @@ impl Status {
     ///
     /// `code` stays `-1`: there is no `VAStatus` here, and `describe()` prefers `source`'s
     /// own `Display` over asking the driver to describe a code it never returned.
-    pub fn caused_by(operation: &'static str, source: impl std::error::Error + Send + Sync + 'static) -> Self {
+    pub fn caused_by(
+        operation: &'static str,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
         Self {
             operation,
             code: -1,

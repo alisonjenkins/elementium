@@ -19,7 +19,10 @@ fn round_trip(service: &'static str) {
     let backend = KeyringBackend::try_new_with_service(service).expect("open the Secret Service");
     let key = "mx_access_token";
     backend.set(key, "s3cret value").expect("set");
-    assert_eq!(backend.get(key).expect("get").as_deref(), Some("s3cret value"));
+    assert_eq!(
+        backend.get(key).expect("get").as_deref(),
+        Some("s3cret value")
+    );
     backend.delete(key).expect("delete");
     assert_eq!(backend.get(key).expect("get after delete"), None);
 }

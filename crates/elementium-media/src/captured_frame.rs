@@ -132,7 +132,11 @@ impl From<I420Frame> for CapturedFrame {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+    #![allow(
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
+    )]
 
     use super::CapturedFrame;
     use jpeg_encoder::{ColorType, Encoder};
@@ -157,7 +161,10 @@ mod tests {
         assert_eq!((rgba.width, rgba.height), (64, 48));
         assert_eq!(rgba.data.len(), 64 * 48 * 4);
         let px = &rgba.data[(24 * 64 + 32) * 4..][..4];
-        assert!(px[0] > 180 && px[1] < 70 && px[2] < 70 && px[3] == 255, "{px:?}");
+        assert!(
+            px[0] > 180 && px[1] < 70 && px[2] < 70 && px[3] == 255,
+            "{px:?}"
+        );
     }
 
     /// Consuming a planar frame hands over its buffer: no pixel is copied.

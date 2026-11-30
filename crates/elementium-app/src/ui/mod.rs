@@ -25,11 +25,11 @@ pub mod links;
 pub mod logo;
 pub mod media;
 pub mod panel;
-pub mod quiet_panels;
 pub mod panel_pointer;
 pub mod panel_sizes;
 pub mod participants;
 pub mod passphrase;
+pub mod quiet_panels;
 pub mod recovery;
 pub mod reply;
 pub mod room_list;
@@ -191,14 +191,15 @@ pub const SCENE_BACKGROUND: Color = Color::srgb(0.01, 0.015, 0.05);
 
 /// Registers the UI systems.
 pub fn plugin(app: &mut App) {
-    app.insert_resource(ClearColor(SCENE_BACKGROUND)).add_systems(
-        PostUpdate,
-        (
-            panel::wake_shown_panels.before(bevy::camera::CameraUpdateSystems),
-            panel::sleep_hidden_panels
-                .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
-        ),
-    )
-    // Last, so it sees every change this frame made before the render world extracts it.
-    .add_systems(Last, quiet_panels::draw_changed_panels);
+    app.insert_resource(ClearColor(SCENE_BACKGROUND))
+        .add_systems(
+            PostUpdate,
+            (
+                panel::wake_shown_panels.before(bevy::camera::CameraUpdateSystems),
+                panel::sleep_hidden_panels
+                    .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+            ),
+        )
+        // Last, so it sees every change this frame made before the render world extracts it.
+        .add_systems(Last, quiet_panels::draw_changed_panels);
 }

@@ -46,9 +46,7 @@ pub enum FakeCameraError {
 ///
 /// Returns [`FakeCameraError`] when it is set to something unusable.
 pub fn from_env() -> Result<Option<FakeCamera>, FakeCameraError> {
-    std::env::var_os(ENV_VAR).map_or(Ok(None), |value| {
-        parse(&value.to_string_lossy()).map(Some)
-    })
+    std::env::var_os(ENV_VAR).map_or(Ok(None), |value| parse(&value.to_string_lossy()).map(Some))
 }
 
 /// Interpret the switch's value.

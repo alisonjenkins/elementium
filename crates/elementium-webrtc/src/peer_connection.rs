@@ -539,24 +539,28 @@ impl TransceiverInfo {
         // tile and nothing in the camera tile.
         let key = match direction {
             Direction::RecvOnly | Direction::Inactive => None,
-            _ => Some(source.and_then(|s| key_for_source(kind, s)).unwrap_or_else(|| {
-                // The fallback is deliberate -- a track we cannot place is better sent on
-                // the default m-line than not at all, and the name comes from a frontend
-                // that may be older than this list -- but it is the exact rule that put the
-                // camera on the screen share's m-line, so a track taking it says so. If
-                // this line ever appears for a source that is not simply absent, the list
-                // below needs the name adding, not the fallback removing.
-                if let Some(name) = source {
-                    tracing::warn!(
-                        kind = ?kind,
-                        source = %name,
-                        reason = "unknown_track_source",
-                        "unrecognised track source; falling back to the default m-line for \
-                         its kind, which two tracks of one kind would then contend for"
-                    );
-                }
-                default_key_for(kind)
-            })),
+            _ => Some(
+                source
+                    .and_then(|s| key_for_source(kind, s))
+                    .unwrap_or_else(|| {
+                        // The fallback is deliberate -- a track we cannot place is better sent on
+                        // the default m-line than not at all, and the name comes from a frontend
+                        // that may be older than this list -- but it is the exact rule that put the
+                        // camera on the screen share's m-line, so a track taking it says so. If
+                        // this line ever appears for a source that is not simply absent, the list
+                        // below needs the name adding, not the fallback removing.
+                        if let Some(name) = source {
+                            tracing::warn!(
+                                kind = ?kind,
+                                source = %name,
+                                reason = "unknown_track_source",
+                                "unrecognised track source; falling back to the default m-line for \
+                                 its kind, which two tracks of one kind would then contend for"
+                            );
+                        }
+                        default_key_for(kind)
+                    }),
+            ),
         };
         Self {
             kind,
@@ -579,10 +583,13 @@ fn send_mid_for(
     key: MediaTrackKey,
     operation: crate::error::MediaWriteOperation,
 ) -> Result<Mid, crate::error::MediaWriteError> {
-    pc.send_mids.get(&key).copied().ok_or(crate::error::MediaWriteError {
-        operation,
-        kind: crate::error::MediaWriteErrorKind::TrackNotPublished(key),
-    })
+    pc.send_mids
+        .get(&key)
+        .copied()
+        .ok_or(crate::error::MediaWriteError {
+            operation,
+            kind: crate::error::MediaWriteErrorKind::TrackNotPublished(key),
+        })
 }
 
 /// The track a named source refers to, or `None` when the name is not one we publish.
@@ -620,7 +627,6 @@ const fn default_key_for(kind: MediaKind) -> MediaTrackKey {
 pub const fn request_ice_restart(pc: &mut PeerConnectionInner) {
     pc.ice_restart_requested = true;
 }
-
 
 /// Stop sending `key`: its section is offered `inactive` by the next [`create_offer`], and
 /// writes for it fail from now on. Returns the section, or `None` if `key` was never sent.
@@ -1096,14 +1102,20 @@ pub fn write_audio(
     let mid = send_mid_for(pc, key, OPERATION)?;
 
     let Some(writer) = pc.rtc.writer(mid) else {
-        return Err(Error { operation: OPERATION, kind: Kind::NoWriter(MediaKind::Audio) });
+        return Err(Error {
+            operation: OPERATION,
+            kind: Kind::NoWriter(MediaKind::Audio),
+        });
     };
 
     let pt = writer
         .payload_params()
         .find(|p| p.spec().codec == Codec::Opus)
         .map(str0m::format::PayloadParams::pt)
-        .ok_or(Error { operation: OPERATION, kind: Kind::CodecNotNegotiated { codec: "Opus" } })?;
+        .ok_or(Error {
+            operation: OPERATION,
+            kind: Kind::CodecNotNegotiated { codec: "Opus" },
+        })?;
     pc.audio_pt = Some(*pt);
 
     let clock = pc.audio_clocks.entry(key).or_default();
@@ -1114,7 +1126,10 @@ pub fn write_audio(
 
     writer
         .write(pt, wallclock, rtp_time, opus_data)
-        .map_err(|e| Error { operation: OPERATION, kind: Kind::Rtp(e) })?;
+        .map_err(|e| Error {
+            operation: OPERATION,
+            kind: Kind::Rtp(e),
+        })?;
 
     pc.audio_clocks.entry(key).or_default().advance();
     Ok(())
@@ -1145,17 +1160,19 @@ fn dump_frame_head(direction: &str, codec: &str, len: usize, bytes: &[u8]) {
     if std::env::var_os("ELEMENTIUM_FRAME_DUMP").is_none() {
         return;
     }
-    let head: String = bytes
-        .iter()
-        .take(16)
-        .fold(String::new(), |mut acc, b| {
-            use std::fmt::Write as _;
-            let _ = write!(&mut acc, "{b:02x}");
-            acc
-        });
-    tracing::info!(direction, codec, len, head, "frame at the packetiser boundary");
+    let head: String = bytes.iter().take(16).fold(String::new(), |mut acc, b| {
+        use std::fmt::Write as _;
+        let _ = write!(&mut acc, "{b:02x}");
+        acc
+    });
+    tracing::info!(
+        direction,
+        codec,
+        len,
+        head,
+        "frame at the packetiser boundary"
+    );
 }
-
 
 /// Write an encoded video frame to the peer connection.
 ///
@@ -1184,7 +1201,10 @@ pub fn write_video(
     let mid = send_mid_for(pc, key, OPERATION)?;
 
     let Some(writer) = pc.rtc.writer(mid) else {
-        return Err(Error { operation: OPERATION, kind: Kind::NoWriter(MediaKind::Video) });
+        return Err(Error {
+            operation: OPERATION,
+            kind: Kind::NoWriter(MediaKind::Video),
+        });
     };
 
     // The payload type follows the codec of the bytes in hand rather than an assumption
@@ -1210,10 +1230,14 @@ pub fn write_video(
     let fragmentable = params
         .iter()
         .find(|p| p.spec().format.packetization_mode != Some(0));
-    let chosen = fragmentable.or_else(|| params.first()).ok_or_else(|| Error {
-        operation: OPERATION,
-        kind: Kind::CodecNotNegotiated { codec: codec.sdp_name() },
-    })?;
+    let chosen = fragmentable
+        .or_else(|| params.first())
+        .ok_or_else(|| Error {
+            operation: OPERATION,
+            kind: Kind::CodecNotNegotiated {
+                codec: codec.sdp_name(),
+            },
+        })?;
     if fragmentable.is_none() {
         tracing::warn!(
             pc_id = %pc.id,
@@ -1249,7 +1273,10 @@ pub fn write_video(
 
     writer
         .write(pt, now, rtp_time, frame_data)
-        .map_err(|e| Error { operation: OPERATION, kind: Kind::Rtp(e) })?;
+        .map_err(|e| Error {
+            operation: OPERATION,
+            kind: Kind::Rtp(e),
+        })?;
 
     // Saturating for the same reason as `AudioClock`'s frame counter: overflow needs a
     // call lasting longer than any call does, so an error here was an unreachable path a
@@ -1320,7 +1347,9 @@ pub fn request_remote_keyframe(
     let (_, mid_text) = track_key
         .rsplit_once('-')
         .filter(|(_, mid)| !mid.is_empty())
-        .ok_or_else(|| Error::UnparseableTrackKey { key: track_key.to_owned() })?;
+        .ok_or_else(|| Error::UnparseableTrackKey {
+            key: track_key.to_owned(),
+        })?;
 
     let mid = Mid::from(mid_text);
     pc.rtc
@@ -1330,8 +1359,13 @@ pub fn request_remote_keyframe(
             source: str0m::RtcError::NotReceivingDirection,
         })?
         .request_keyframe(None, str0m::media::KeyframeRequestKind::Pli)
-        .map_err(|source| Error::NotReceiving { mid: mid_text.to_owned(), source })?;
-    pc.diagnostics.inbound(mid_text).record_keyframe_request_sent();
+        .map_err(|source| Error::NotReceiving {
+            mid: mid_text.to_owned(),
+            source,
+        })?;
+    pc.diagnostics
+        .inbound(mid_text)
+        .record_keyframe_request_sent();
     Ok(())
 }
 
@@ -1354,9 +1388,7 @@ pub fn poll_once(
     socket: &UdpSocket,
     _recv_buf: &mut [u8],
 ) -> Result<(Vec<WirePcEvent>, Instant), crate::error::IoLoopError> {
-    use crate::error::{
-        IoLoopError as Error, IoLoopErrorKind as Kind, IoLoopOperation as Op,
-    };
+    use crate::error::{IoLoopError as Error, IoLoopErrorKind as Kind, IoLoopOperation as Op};
     const OPERATION: Op = Op::PollOnce;
 
     // str0m's do_poll_output calls dtls.poll_output() which requires dimpl's
@@ -1385,7 +1417,10 @@ pub fn poll_once(
         // poll_output call, not just once per cycle. Feed a timeout each iteration.
         pc.rtc
             .handle_input(Input::Timeout(Instant::now()))
-            .map_err(|e| Error { operation: OPERATION, kind: Kind::Input(e) })?;
+            .map_err(|e| Error {
+                operation: OPERATION,
+                kind: Kind::Input(e),
+            })?;
 
         match pc.rtc.poll_output() {
             Ok(Output::Transmit(transmit)) => {
@@ -1459,7 +1494,10 @@ pub fn poll_once(
             }
             Err(e) => {
                 pc.alive = false;
-                return Err(Error { operation: OPERATION, kind: Kind::Str0mFatal(e) });
+                return Err(Error {
+                    operation: OPERATION,
+                    kind: Kind::Str0mFatal(e),
+                });
             }
         }
     }
@@ -1503,7 +1541,13 @@ pub fn recv_and_feed(
     recv_buf: &mut [u8],
     timeout: Duration,
 ) -> Result<bool, crate::error::IoLoopError> {
-    recv_and_feed_as(pc, socket, recv_buf, timeout, crate::error::IoLoopOperation::Receive)
+    recv_and_feed_as(
+        pc,
+        socket,
+        recv_buf,
+        timeout,
+        crate::error::IoLoopOperation::Receive,
+    )
 }
 
 /// The actual body of `recv_and_feed`, parameterised on the operation to attribute a
@@ -1547,7 +1591,12 @@ pub fn wait_for_datagram(
     recv_buf: &mut [u8],
     timeout: Duration,
 ) -> Result<SocketRead, crate::error::IoLoopError> {
-    wait_for_datagram_as(socket, recv_buf, timeout, crate::error::IoLoopOperation::Receive)
+    wait_for_datagram_as(
+        socket,
+        recv_buf,
+        timeout,
+        crate::error::IoLoopOperation::Receive,
+    )
 }
 
 fn wait_for_datagram_as(
@@ -1560,7 +1609,10 @@ fn wait_for_datagram_as(
 
     socket
         .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
-        .map_err(|e| Error { operation, kind: Kind::Socket(e) })?;
+        .map_err(|e| Error {
+            operation,
+            kind: Kind::Socket(e),
+        })?;
     Ok(socket.recv_from(recv_buf))
 }
 
@@ -1577,7 +1629,13 @@ pub fn feed_received(
     recv_buf: &[u8],
     received: SocketRead,
 ) -> Result<bool, crate::error::IoLoopError> {
-    feed_received_as(pc, socket, recv_buf, received, crate::error::IoLoopOperation::Receive)
+    feed_received_as(
+        pc,
+        socket,
+        recv_buf,
+        received,
+        crate::error::IoLoopOperation::Receive,
+    )
 }
 
 fn feed_received_as(
@@ -1624,7 +1682,10 @@ fn feed_received_as(
             // Resolve 0.0.0.0 → actual interface IP so str0m can match
             // the destination to our registered ICE candidate and generate
             // STUN Binding Responses.
-            let mut dest = socket.local_addr().map_err(|e| Error { operation, kind: Kind::Socket(e) })?;
+            let mut dest = socket.local_addr().map_err(|e| Error {
+                operation,
+                kind: Kind::Socket(e),
+            })?;
             if dest.ip().is_unspecified()
                 && let Some(real_ip) = get_local_ip()
             {
@@ -1658,7 +1719,10 @@ fn feed_received_as(
                     contents,
                 },
             );
-            pc.rtc.handle_input(input).map_err(|e| Error { operation, kind: Kind::Input(e) })?;
+            pc.rtc.handle_input(input).map_err(|e| Error {
+                operation,
+                kind: Kind::Input(e),
+            })?;
             return Ok(true);
         }
         Err(e)
@@ -1667,7 +1731,10 @@ fn feed_received_as(
         {
             pc.rtc
                 .handle_input(Input::Timeout(Instant::now()))
-                .map_err(|e| Error { operation, kind: Kind::Input(e) })?;
+                .map_err(|e| Error {
+                    operation,
+                    kind: Kind::Input(e),
+                })?;
         }
         Err(e) if is_routine_icmp_refusal(e.kind()) => {
             // Routine, but throttled and logged rather than silently swallowed: this is
@@ -1686,7 +1753,10 @@ fn feed_received_as(
             }
         }
         Err(e) => {
-            return Err(Error { operation, kind: Kind::Socket(e) });
+            return Err(Error {
+                operation,
+                kind: Kind::Socket(e),
+            });
         }
     }
     Ok(false)
@@ -2266,7 +2336,8 @@ fn handle_str0m_event(pc: &mut PeerConnectionInner, event: Event) -> Option<Wire
             tracing::info!(pc_id = %pc.id, %label, "Data channel open");
             pc.data_channels.insert(label.clone(), id);
             pc.data_channel_labels.insert(id, label.clone());
-            pc.data_channel_events.push(DataChannelEvent::Open { label });
+            pc.data_channel_events
+                .push(DataChannelEvent::Open { label });
             None
         }
         Event::ChannelData(data) => {
@@ -2289,7 +2360,8 @@ fn handle_str0m_event(pc: &mut PeerConnectionInner, event: Event) -> Option<Wire
             if let Some(label) = pc.data_channel_labels.remove(&id) {
                 pc.data_channels.remove(&label);
                 tracing::info!(pc_id = %pc.id, %label, "Data channel closed");
-                pc.data_channel_events.push(DataChannelEvent::Close { label });
+                pc.data_channel_events
+                    .push(DataChannelEvent::Close { label });
             }
             None
         }
@@ -2646,14 +2718,34 @@ mod tests {
         let video = Mid::from("n89");
         let audio = Mid::from("XPq");
 
-        assert!(is_first_media_for_mid(&mut announced, video, MediaKind::Video));
-        assert!(!is_first_media_for_mid(&mut announced, video, MediaKind::Video));
-        assert!(!is_first_media_for_mid(&mut announced, video, MediaKind::Video));
+        assert!(is_first_media_for_mid(
+            &mut announced,
+            video,
+            MediaKind::Video
+        ));
+        assert!(!is_first_media_for_mid(
+            &mut announced,
+            video,
+            MediaKind::Video
+        ));
+        assert!(!is_first_media_for_mid(
+            &mut announced,
+            video,
+            MediaKind::Video
+        ));
 
         // A second track on the same connection is its own announcement: on an SFU every
         // participant arrives on one connection, told apart only by mid.
-        assert!(is_first_media_for_mid(&mut announced, audio, MediaKind::Audio));
-        assert!(!is_first_media_for_mid(&mut announced, audio, MediaKind::Audio));
+        assert!(is_first_media_for_mid(
+            &mut announced,
+            audio,
+            MediaKind::Audio
+        ));
+        assert!(!is_first_media_for_mid(
+            &mut announced,
+            audio,
+            MediaKind::Audio
+        ));
     }
 
     /// A track the SDP announced must not be announced a second time when media arrives.
@@ -2663,7 +2755,11 @@ mod tests {
         let mid = Mid::from("n89");
         // What `Event::MediaAdded` does.
         announced.insert(mid, MediaKind::Video);
-        assert!(!is_first_media_for_mid(&mut announced, mid, MediaKind::Video));
+        assert!(!is_first_media_for_mid(
+            &mut announced,
+            mid,
+            MediaKind::Video
+        ));
     }
 
     /// Regression test for a real incident: a poisoned PC lock (a previous holder
@@ -2714,9 +2810,16 @@ mod tests {
         assert_eq!(pc.connection_state, PeerConnectionState::New);
 
         let ice = note_ice_transition(&mut pc, IceConnectionState::Checking);
-        assert!(matches!(ice, PcEvent::IceConnectionStateChange(IceState::Checking)));
+        assert!(matches!(
+            ice,
+            PcEvent::IceConnectionStateChange(IceState::Checking)
+        ));
         assert_eq!(pc.connection_state, PeerConnectionState::Connecting);
-        assert_eq!(pc.pending_events.len(), 1, "the derived change must be queued too");
+        assert_eq!(
+            pc.pending_events.len(),
+            1,
+            "the derived change must be queued too"
+        );
 
         pc.pending_events.clear();
         note_ice_transition(&mut pc, IceConnectionState::Connected);
@@ -2736,7 +2839,10 @@ mod tests {
         note_ice_transition(&mut pc, IceConnectionState::Completed);
 
         assert_eq!(pc.connection_state, PeerConnectionState::Connected);
-        assert!(pc.pending_events.is_empty(), "Completed after Connected is not a change");
+        assert!(
+            pc.pending_events.is_empty(),
+            "Completed after Connected is not a change"
+        );
     }
 
     /// The grace period existed, was started and cleared correctly, and had no caller:
@@ -2874,10 +2980,7 @@ mod tests {
             },
         ];
         for event in control_events {
-            assert!(
-                !event.is_media(),
-                "{event:?} should be undroppable control"
-            );
+            assert!(!event.is_media(), "{event:?} should be undroppable control");
         }
     }
 
@@ -2917,10 +3020,14 @@ mod tests {
     /// candidates that never answer, which is completely routine.
     #[test]
     fn is_routine_icmp_refusal_accepts_only_connection_refused() {
-        assert!(is_routine_icmp_refusal(std::io::ErrorKind::ConnectionRefused));
+        assert!(is_routine_icmp_refusal(
+            std::io::ErrorKind::ConnectionRefused
+        ));
         assert!(!is_routine_icmp_refusal(std::io::ErrorKind::WouldBlock));
         assert!(!is_routine_icmp_refusal(std::io::ErrorKind::TimedOut));
-        assert!(!is_routine_icmp_refusal(std::io::ErrorKind::PermissionDenied));
+        assert!(!is_routine_icmp_refusal(
+            std::io::ErrorKind::PermissionDenied
+        ));
         assert!(!is_routine_icmp_refusal(std::io::ErrorKind::Other));
     }
 
@@ -3412,12 +3519,8 @@ mod offer_track_id_tests {
     /// RTCP reporting zero loss.
     #[test]
     fn a_transceiver_built_from_js_keeps_the_tracks_id() {
-        let tc = TransceiverInfo::from_js(
-            "audio",
-            Some("sendrecv"),
-            Some("abc-123".to_owned()),
-            None,
-        );
+        let tc =
+            TransceiverInfo::from_js("audio", Some("sendrecv"), Some("abc-123".to_owned()), None);
         assert_eq!(tc.track_id.as_deref(), Some("abc-123"));
         assert_eq!(tc.kind, MediaKind::Audio);
         assert_eq!(tc.direction, Direction::SendRecv);
@@ -3481,10 +3584,8 @@ mod offer_track_id_tests {
     /// the screen-share tile and a black square where the camera belonged.
     #[test]
     fn a_named_source_decides_which_track_a_transceiver_sends() {
-        let camera =
-            TransceiverInfo::from_js("video", Some("sendonly"), None, Some("camera"));
-        let share =
-            TransceiverInfo::from_js("video", Some("sendonly"), None, Some("screen_share"));
+        let camera = TransceiverInfo::from_js("video", Some("sendonly"), None, Some("camera"));
+        let share = TransceiverInfo::from_js("video", Some("sendonly"), None, Some("screen_share"));
         assert_eq!(camera.key, Some(MediaTrackKey::camera()));
         assert_eq!(share.key, Some(MediaTrackKey::screen_share()));
         assert_ne!(camera.key, share.key, "two video tracks, two keys");
@@ -3930,7 +4031,10 @@ mod error_variant_tests {
             Some("microphone"),
         )];
         create_offer(&mut pc, &[], &tcs).expect("build a pending offer to answer against");
-        assert!(pc.pending_offer.is_some(), "precondition: a pending offer exists");
+        assert!(
+            pc.pending_offer.is_some(),
+            "precondition: a pending offer exists"
+        );
 
         let desc = SessionDescription {
             sdp_type: SdpType::Answer,
@@ -4109,8 +4213,14 @@ a=mid:1\r\n\
 a=msid:PA_def456|TR_video001 TR_video001\r\n";
 
         let ids = parse_remote_stream_ids(sdp);
-        assert_eq!(ids.get("0").map(String::as_str), Some("PA_abc123|TR_audio001"));
-        assert_eq!(ids.get("1").map(String::as_str), Some("PA_def456|TR_video001"));
+        assert_eq!(
+            ids.get("0").map(String::as_str),
+            Some("PA_abc123|TR_audio001")
+        );
+        assert_eq!(
+            ids.get("1").map(String::as_str),
+            Some("PA_def456|TR_video001")
+        );
     }
 
     /// The older per-SSRC spelling, which plenty of servers still send. Taking only the
@@ -4174,13 +4284,19 @@ mod keyframe_request_counting_tests {
     fn a_request_is_counted_against_the_track_sent_on_that_mid() {
         let mut pc = create_peer_connection("pc-test".to_owned());
         pc.send_mids.insert(MediaTrackKey::camera(), Mid::from("1"));
-        pc.send_mids.insert(MediaTrackKey::screen_share(), Mid::from("2"));
+        pc.send_mids
+            .insert(MediaTrackKey::screen_share(), Mid::from("2"));
 
         note_keyframe_request(&pc, Mid::from("2"), Instant::now());
         note_keyframe_request(&pc, Mid::from("2"), Instant::now());
         note_keyframe_request(&pc, Mid::from("9"), Instant::now());
 
-        let count = |key| pc.diagnostics.outbound(key).snapshot().keyframe_requests_received;
+        let count = |key| {
+            pc.diagnostics
+                .outbound(key)
+                .snapshot()
+                .keyframe_requests_received
+        };
         assert_eq!(count(MediaTrackKey::screen_share()), 2);
         assert_eq!(count(MediaTrackKey::camera()), 0);
     }

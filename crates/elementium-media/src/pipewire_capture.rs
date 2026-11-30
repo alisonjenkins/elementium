@@ -1091,9 +1091,7 @@ fn attach_and_connect(
                 "PipeWire capture format negotiated"
             );
             let rate = info.framerate();
-            if request.profile == SourceProfile::Camera
-                && larger_than_asked(request, size, rate)
-            {
+            if request.profile == SourceProfile::Camera && larger_than_asked(request, size, rate) {
                 // Silent until now: a camera another program already streams from keeps
                 // the format that program fixed, and PipeWire hands it over without a
                 // word. Every extra pixel and frame is decoded on the CPU and then thrown
@@ -1683,7 +1681,10 @@ enum DmaBufMapError {
     },
 }
 
-#[allow(unsafe_code, reason = "mmap/ioctl/munmap of a DMA-BUF; each block carries a SAFETY comment")]
+#[allow(
+    unsafe_code,
+    reason = "mmap/ioctl/munmap of a DMA-BUF; each block carries a SAFETY comment"
+)]
 impl DmaBufMapping {
     /// Map a DMA-BUF fd for reading, or return `None` if it cannot be read on the CPU.
     ///
@@ -1991,7 +1992,8 @@ fn larger_than_asked(
     let bigger = size.width > request.target_size.width || size.height > request.target_size.height;
     // A zero denominator is a variable rate, which says nothing about speed.
     let faster = rate.denom != 0
-        && u64::from(rate.num) > u64::from(request.target_fps).saturating_mul(u64::from(rate.denom));
+        && u64::from(rate.num)
+            > u64::from(request.target_fps).saturating_mul(u64::from(rate.denom));
     bigger || faster
 }
 
@@ -2023,20 +2025,40 @@ mod tests {
         use libspa::utils::{Fraction, Rectangle};
         let request = super::CaptureRequest {
             target_fps: 30,
-            target_size: Rectangle { width: 1280, height: 720 },
+            target_size: Rectangle {
+                width: 1280,
+                height: 720,
+            },
             target: elementium_codec::EncodeTarget::software(),
             profile: super::SourceProfile::Camera,
             deliver_mjpeg: true,
         };
-        let asked = Rectangle { width: 1280, height: 720 };
-        let full_hd = Rectangle { width: 1920, height: 1080 };
+        let asked = Rectangle {
+            width: 1280,
+            height: 720,
+        };
+        let full_hd = Rectangle {
+            width: 1920,
+            height: 1080,
+        };
         let thirty = Fraction { num: 30, denom: 1 };
         let sixty = Fraction { num: 60, denom: 1 };
         assert!(!super::larger_than_asked(request, asked, thirty));
         assert!(super::larger_than_asked(request, full_hd, thirty));
         assert!(super::larger_than_asked(request, asked, sixty));
-        assert!(!super::larger_than_asked(request, Rectangle { width: 640, height: 480 }, Fraction { num: 15, denom: 1 }));
-        assert!(!super::larger_than_asked(request, asked, Fraction { num: 0, denom: 0 }));
+        assert!(!super::larger_than_asked(
+            request,
+            Rectangle {
+                width: 640,
+                height: 480
+            },
+            Fraction { num: 15, denom: 1 }
+        ));
+        assert!(!super::larger_than_asked(
+            request,
+            asked,
+            Fraction { num: 0, denom: 0 }
+        ));
     }
 
     #[test]
@@ -2406,14 +2428,14 @@ mod tests {
             ("4:2:2", jpeg_encoder::SamplingFactor::F_2_1),
             ("4:2:0", jpeg_encoder::SamplingFactor::F_2_2),
         ] {
-            let frame = super::decode_mjpeg_half_scale(&jpeg_fixture(
-                1280,
-                720,
-                [200, 60, 60],
-                sampling,
-            ))
-            .unwrap_or_else(|| panic!("{name} must decode"));
-            assert_eq!((frame.width(), frame.height()), (640, 360), "{name}: half size");
+            let frame =
+                super::decode_mjpeg_half_scale(&jpeg_fixture(1280, 720, [200, 60, 60], sampling))
+                    .unwrap_or_else(|| panic!("{name} must decode"));
+            assert_eq!(
+                (frame.width(), frame.height()),
+                (640, 360),
+                "{name}: half size"
+            );
             assert_eq!(frame.u().len(), 320 * 180, "{name}: 4:2:0 chroma");
             let rgba = elementium_codec::i420_to_rgba(&frame);
             let (r, g, b) = (rgba.data[0], rgba.data[1], rgba.data[2]);

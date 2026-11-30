@@ -207,11 +207,7 @@ fn spawn_form(commands: &mut Commands, ui_camera: Entity, server: &str) {
         .id();
     commands.entity(root).with_children(|root| {
         root.spawn((Text::new("Sign in to Matrix"), font(40.0)));
-        root.spawn(field(
-            "Server",
-            SignInField::Homeserver,
-            server,
-        ));
+        root.spawn(field("Server", SignInField::Homeserver, server));
         root.spawn(field("User name", SignInField::Username, ""));
         root.spawn(field("Password", SignInField::Password, ""));
         root.spawn(Node {

@@ -139,9 +139,7 @@ fn material_modified(
     cursor: &mut MessageCursor<AssetEvent<TileMaterial>>,
     id: AssetId<TileMaterial>,
 ) -> bool {
-    let messages = app
-        .world()
-        .resource::<Messages<AssetEvent<TileMaterial>>>();
+    let messages = app.world().resource::<Messages<AssetEvent<TileMaterial>>>();
     cursor
         .read(messages)
         .fold(false, |seen, event| seen | event.is_modified(id))

@@ -9,11 +9,11 @@ use bevy::input_focus::InputFocus;
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::picking::{InteractionPlugin, PickingPlugin};
 use bevy::prelude::*;
+use bevy::text::EditableText;
 use bevy::text::TextPlugin;
 use bevy::ui::UiPlugin;
 use elementium_app::client_bridge::{AuthState, SignInError};
 use elementium_app::client_port::AccountInfo;
-use bevy::text::EditableText;
 use elementium_app::session_meta::SessionMetaFile;
 use elementium_app::ui::sign_in::{
     DEFAULT_SERVER, RememberedServer, SignInField, SignInFormError, SignInViewPlugin,
@@ -124,12 +124,19 @@ fn with_nothing_remembered_the_form_offers_the_default_server() {
 fn the_form_offers_the_last_server_signed_in_to_even_after_signing_out() {
     let dir = tempfile::tempdir().expect("temp dir");
     let file = SessionMetaFile::new(dir.path().join("session.json"));
-    file.remember_homeserver("https://redwood.example").expect("remember");
+    file.remember_homeserver("https://redwood.example")
+        .expect("remember");
     let mut app = app_remembering(RememberedServer(Some(file)));
-    assert_eq!(server_field(&mut app).as_deref(), Some("https://redwood.example"));
+    assert_eq!(
+        server_field(&mut app).as_deref(),
+        Some("https://redwood.example")
+    );
 
     set_auth(&mut app, signed_in());
     set_auth(&mut app, AuthState::SigningOut);
     set_auth(&mut app, AuthState::SignedOut);
-    assert_eq!(server_field(&mut app).as_deref(), Some("https://redwood.example"));
+    assert_eq!(
+        server_field(&mut app).as_deref(),
+        Some("https://redwood.example")
+    );
 }

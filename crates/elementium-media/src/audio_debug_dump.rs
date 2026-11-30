@@ -228,8 +228,14 @@ mod tests {
     /// thousands of failed writes a second once the disk is full.
     #[test]
     fn the_first_write_failure_and_every_throttle_interval_after_it_are_logged() {
-        assert!(should_log_dump_write_failure(1), "the first failure must always be logged");
-        assert!(!should_log_dump_write_failure(2), "the second failure must be throttled");
+        assert!(
+            should_log_dump_write_failure(1),
+            "the first failure must always be logged"
+        );
+        assert!(
+            !should_log_dump_write_failure(2),
+            "the second failure must be throttled"
+        );
         assert!(
             !should_log_dump_write_failure(WRITE_FAILURE_LOG_INTERVAL - 1),
             "not yet at the throttle interval"

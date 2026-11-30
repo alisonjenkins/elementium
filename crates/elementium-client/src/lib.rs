@@ -39,7 +39,8 @@ pub mod verification;
 
 pub use attachment::{content_type, is_image};
 pub use auth::{
-    OAuthSignInRequest, PasswordCredentials, sign_in_with_oauth, sign_in_with_password, sign_out,
+    CarriedOver, OAuthSignInRequest, PasswordCredentials, carry_over_room_keys,
+    retire_ended_session, sign_in_with_oauth, sign_in_with_password, sign_out,
 };
 pub use call_members::{CallMemberReadError, CallMemberWatch};
 pub use create_room::{CreateRoomError, NewRoom, RoomPrivacy, create_room};

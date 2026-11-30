@@ -83,7 +83,11 @@ impl H264Decoder {
                     );
                     if !self.reported {
                         self.reported = true;
-                        tracing::info!(width = pic_w, height = pic_h, "H264 decoder produced its first frame");
+                        tracing::info!(
+                            width = pic_w,
+                            height = pic_h,
+                            "H264 decoder produced its first frame"
+                        );
                     }
                     // Copied row by row, honouring openh264's strides.
                     //
@@ -118,11 +122,7 @@ impl H264Decoder {
                         ));
                     };
                     let frame = I420Frame::from_planes(
-                        pic_w,
-                        pic_h,
-                        &luma,
-                        &chroma_b,
-                        &chroma_r,
+                        pic_w, pic_h, &luma, &chroma_b, &chroma_r,
                         // Zero, as the VP8 decoder does. A decoded frame's presentation
                         // time comes from the RTP timestamp on the receive path, not from
                         // the codec, and inventing one here would put a second, disagreeing
@@ -352,7 +352,9 @@ mod tests {
     #[test]
     fn an_empty_packet_produces_nothing() {
         let mut d = H264Decoder::new().expect("decoder");
-        let out = d.decode(&packet(&[])).expect("empty packet is not an error");
+        let out = d
+            .decode(&packet(&[]))
+            .expect("empty packet is not an error");
         assert!(out.is_empty());
     }
 
@@ -455,7 +457,11 @@ mod tests {
 /// completes nothing, garbage. All of them would pass against a decoder that always returned
 /// no frames, which is precisely the black tile this decoder exists to remove.
 #[cfg(all(test, target_os = "linux", feature = "vaapi"))]
-#[allow(clippy::expect_used, clippy::arithmetic_side_effects, clippy::as_conversions)]
+#[allow(
+    clippy::expect_used,
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions
+)]
 mod roundtrip_tests {
     use super::H264Decoder;
     use crate::video::VideoEncoder;
@@ -470,7 +476,11 @@ mod roundtrip_tests {
         let mut luma = vec![0u8; cols * rows];
         for (i, px) in luma.iter_mut().enumerate() {
             let (col, row) = (i % cols, i / cols);
-            *px = if (col / 16 + row / 16) % 2 == 0 { 200 } else { 40 };
+            *px = if (col / 16 + row / 16) % 2 == 0 {
+                200
+            } else {
+                40
+            };
         }
         let chroma_b = vec![110u8; (cols / 2) * (rows / 2)];
         let chroma_r = vec![140u8; (cols / 2) * (rows / 2)];

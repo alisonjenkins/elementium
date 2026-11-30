@@ -175,9 +175,13 @@ impl PipewireAudioCapture {
     /// Negotiated `(sample_rate, channels)`, or `(0, 0)` before the format callback has run.
     #[must_use]
     pub fn format(&self) -> (u32, u16) {
-        self.negotiated
-            .lock()
-            .map_or((0, 0), |n| if n.known { (n.rate, n.channels) } else { (0, 0) })
+        self.negotiated.lock().map_or((0, 0), |n| {
+            if n.known {
+                (n.rate, n.channels)
+            } else {
+                (0, 0)
+            }
+        })
     }
 
     /// Buffers dropped so far because the consumer was not keeping up.
@@ -429,7 +433,9 @@ fn process_buffer(
     }
 
     let datas = buffer.datas_mut();
-    let Some(data) = datas.first_mut() else { return };
+    let Some(data) = datas.first_mut() else {
+        return;
+    };
     let size = usize::try_from(data.chunk().size()).unwrap_or(0);
     let Some(mapped) = data.data() else { return };
     let bytes = mapped.get(..size.min(mapped.len())).unwrap_or(mapped);

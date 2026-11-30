@@ -64,8 +64,18 @@ impl Picture {
 
 fn main() {
     for (label, width, height, target_kbps) in [
-        ("720p at 1700 kbps (what livekit asks for)", 1280_u32, 720_u32, 1700_u32),
-        ("720p at 2764 kbps (what bitrate_for picks)", 1280, 720, 2764),
+        (
+            "720p at 1700 kbps (what livekit asks for)",
+            1280_u32,
+            720_u32,
+            1700_u32,
+        ),
+        (
+            "720p at 2764 kbps (what bitrate_for picks)",
+            1280,
+            720,
+            2764,
+        ),
         ("1080p at 4000 kbps", 1920, 1080, 4000),
     ] {
         for picture in [Picture::CameraLike, Picture::Pathological] {
@@ -150,7 +160,11 @@ fn measure(label: &str, width: u32, height: u32, target_kbps: u32, picture: Pict
 ///
 /// A static picture compresses to almost nothing after its keyframe and would report a
 /// flattering number that says nothing about a call.
-#[allow(clippy::cast_possible_truncation, clippy::as_conversions, clippy::expect_used)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::as_conversions,
+    clippy::expect_used
+)]
 fn moving(width: u32, height: u32, tick: u32, picture: Picture) -> I420Frame {
     let w = width as usize;
     let h = height as usize;
