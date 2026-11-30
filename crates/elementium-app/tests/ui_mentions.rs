@@ -21,6 +21,7 @@ use elementium_app::client_bridge::{
 use elementium_app::client_port::{FakePort, Password, PasswordSignIn};
 use elementium_app::runtime::RuntimePlugin;
 use elementium_app::ui::ChatLogicPlugin;
+use elementium_app::ui::avatars::AvatarCache;
 use elementium_app::ui::composer::{ComposerInput, SubmitComposer};
 use elementium_app::ui::focus::{FocusStop, UiFocus};
 use elementium_app::ui::mentions::{MentionPicker, PickMention};
@@ -81,6 +82,7 @@ fn member(user_id: &str, name: &str) -> RoomMember {
     RoomMember {
         user_id: user_id.to_owned(),
         display_name: Some(name.to_owned()),
+        avatar: None,
     }
 }
 
@@ -339,4 +341,37 @@ fn another_room_offers_its_own_members() {
         !picker(&app).is_open(),
         "Releases has no members in the fake, so nothing is offered"
     );
+}
+
+#[test]
+fn the_list_fetches_the_pictures_of_the_people_it_shows() {
+    const PICTURE: &str = "mxc://example.org/albert";
+    let client = fake().with_members(
+        ROOM,
+        vec![
+            RoomMember {
+                avatar: Some(PICTURE.to_owned()),
+                ..member("@albert:example.org", "Albert")
+            },
+            member("@bob:example.org", "Bob"),
+        ],
+    );
+    let (mut app, _, composer) = app_in_room(&client);
+    assert!(
+        app.world().resource::<AvatarCache>().get(PICTURE).is_none(),
+        "nothing is fetched before the list opens"
+    );
+    type_text(&mut app, composer, "@al");
+    assert!(run_until(&mut app, |w| w
+        .resource::<MentionPicker>()
+        .is_open()));
+    assert_eq!(
+        picker(&app).results[0].avatar.as_deref(),
+        Some(PICTURE),
+        "the member's picture reaches the list"
+    );
+    assert!(run_until(&mut app, |w| w
+        .resource::<AvatarCache>()
+        .get(PICTURE)
+        .is_some()));
 }
