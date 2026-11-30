@@ -16,7 +16,9 @@ use livekit_protocol::{
     SignalTarget, TrackSource, TrackType, encryption,
 };
 
-use elementium_types::{CorrelationId, MediaTrackKey, SdpType, SessionDescription, TrackKind};
+use elementium_types::{
+    CorrelationId, MediaTrackKey, PeerConnectionState, SdpType, SessionDescription, TrackKind,
+};
 
 use crate::e2ee_io::EncryptionPolicy;
 use crate::engine::IoCommand;
@@ -1802,6 +1804,10 @@ fn process_transport_events(
             }
         };
 
+        if let Some(event) = event.as_ref() {
+            report_failed_peer_connection(event, room_id, event_tx);
+        }
+
         match event {
             Some(TransportEvent::SubscriberEvent(PcEvent::AudioData {
                 mid,
@@ -1881,6 +1887,46 @@ fn process_transport_events(
             }
         }
     }
+}
+
+/// Which peer connection, if either, this event reports as failed.
+///
+/// A network change (Wi-Fi drop, VPN up) kills the media path, but the signalling websocket
+/// can sit open on the dead route without ever erroring. ICE failing is then the only sign the
+/// SFU is gone, so it must end the room the same way a closed socket does.
+const fn failed_peer_connection(event: &TransportEvent) -> Option<&'static str> {
+    match event {
+        TransportEvent::PublisherEvent(PcEvent::ConnectionStateChange(
+            PeerConnectionState::Failed,
+        )) => Some("publisher"),
+        TransportEvent::SubscriberEvent(PcEvent::ConnectionStateChange(
+            PeerConnectionState::Failed,
+        )) => Some("subscriber"),
+        _ => None,
+    }
+}
+
+/// Ends the room when `event` says a peer connection failed, so the call layer reconnects.
+fn report_failed_peer_connection(
+    event: &TransportEvent,
+    room_id: &str,
+    event_tx: &mpsc::UnboundedSender<RoomEvent>,
+) {
+    let Some(side) = failed_peer_connection(event) else {
+        return;
+    };
+    tracing::warn!(
+        room_id = %room_id,
+        side,
+        "peer connection failed; reporting the room as disconnected"
+    );
+    send_room_event(
+        event_tx,
+        RoomEvent::ConnectionStateChanged {
+            room_id: room_id.to_string(),
+            state: "disconnected".to_string(),
+        },
+    );
 }
 
 fn generate_room_id() -> String {
@@ -2306,5 +2352,52 @@ mod share_subscription_tests {
         router.set_share_audio_heard("@a:x", true);
         shares.sync();
         assert_eq!(sent(&mut rx), vec![(true, vec!["TR_s".to_owned()])]);
+    }
+}
+
+#[cfg(test)]
+mod failed_peer_connection_tests {
+    use super::{
+        PcEvent, PeerConnectionState, RoomEvent, TransportEvent, failed_peer_connection,
+        report_failed_peer_connection,
+    };
+    use tokio::sync::mpsc;
+
+    #[test]
+    fn a_failed_publisher_or_subscriber_is_reported_by_side() {
+        let publisher = TransportEvent::PublisherEvent(PcEvent::ConnectionStateChange(
+            PeerConnectionState::Failed,
+        ));
+        let subscriber = TransportEvent::SubscriberEvent(PcEvent::ConnectionStateChange(
+            PeerConnectionState::Failed,
+        ));
+        assert_eq!(failed_peer_connection(&publisher), Some("publisher"));
+        assert_eq!(failed_peer_connection(&subscriber), Some("subscriber"));
+    }
+
+    #[test]
+    fn a_disconnected_connection_is_left_to_recover() {
+        let event = TransportEvent::SubscriberEvent(PcEvent::ConnectionStateChange(
+            PeerConnectionState::Disconnected,
+        ));
+        assert_eq!(failed_peer_connection(&event), None);
+    }
+
+    #[test]
+    fn a_failed_connection_tells_the_room_it_is_disconnected() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let failed = TransportEvent::PublisherEvent(PcEvent::ConnectionStateChange(
+            PeerConnectionState::Failed,
+        ));
+        report_failed_peer_connection(&failed, "lk-test", &tx);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(RoomEvent::ConnectionStateChanged { state, .. }) if state == "disconnected"
+        ));
+        let connected = TransportEvent::PublisherEvent(PcEvent::ConnectionStateChange(
+            PeerConnectionState::Connected,
+        ));
+        report_failed_peer_connection(&connected, "lk-test", &tx);
+        assert!(rx.try_recv().is_err());
     }
 }
