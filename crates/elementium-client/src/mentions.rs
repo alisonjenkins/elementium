@@ -32,6 +32,8 @@ pub struct RoomMember {
     pub user_id: String,
     /// The name they set in this room, if any.
     pub display_name: Option<String>,
+    /// Their picture's `mxc://` URI, if they set one. Profile pictures are never encrypted.
+    pub avatar: Option<String>,
 }
 
 /// Why a room's members were not read.
@@ -76,6 +78,7 @@ pub async fn room_members(
         .map(|member| RoomMember {
             user_id: member.user_id().to_string(),
             display_name: member.display_name().map(ToOwned::to_owned),
+            avatar: member.avatar_url().map(ToString::to_string),
         })
         .collect())
 }

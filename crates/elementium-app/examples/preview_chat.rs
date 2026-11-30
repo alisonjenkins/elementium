@@ -499,6 +499,8 @@ fn general_members() -> Vec<RoomMember> {
     .map(|(user_id, name)| RoomMember {
         user_id: user_id.to_owned(),
         display_name: name.map(ToOwned::to_owned),
+        // Grace has a picture, as in the timeline; the others keep their initials.
+        avatar: (user_id == "@grace:example.org").then(|| AVATARS[2].0.to_owned()),
     })
     .collect()
 }

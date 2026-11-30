@@ -4,6 +4,7 @@
 mod loopback;
 pub mod oauth;
 pub mod password;
+mod retired;
 
 use elementium_platform::SecretStore;
 use tracing::Instrument;
@@ -12,6 +13,7 @@ use crate::{SignOutError, SignedIn, StoreLocation};
 
 pub use oauth::{OAuthSignInRequest, sign_in_with_oauth};
 pub use password::{PasswordCredentials, sign_in_with_password};
+pub use retired::{CarriedOver, carry_over_room_keys, retire_ended_session};
 
 /// Sign out: log the device out of the homeserver, delete the session's secrets from `secrets`,
 /// and wipe the local store at `store`.
