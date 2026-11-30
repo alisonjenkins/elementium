@@ -98,15 +98,16 @@ fn encryption_introduces_no_start_codes_inside_a_nal() {
         if encrypted_codes != plain_codes {
             offenders += 1;
             if offenders == 1 {
-                let head: String = encrypted
-                    .as_bytes()
-                    .iter()
-                    .take(48)
-                    .fold(String::new(), |mut acc, b| {
-                        use std::fmt::Write as _;
-                        let _ = write!(&mut acc, "{b:02x}");
-                        acc
-                    });
+                let head: String =
+                    encrypted
+                        .as_bytes()
+                        .iter()
+                        .take(48)
+                        .fold(String::new(), |mut acc, b| {
+                            use std::fmt::Write as _;
+                            let _ = write!(&mut acc, "{b:02x}");
+                            acc
+                        });
                 println!(
                     "round {round}: plaintext had {plain_codes} start codes, ciphertext has \
                      {encrypted_codes}; header tail {tail:02x?}; first bytes {head}"
@@ -176,7 +177,10 @@ fn encryption_does_not_change_how_strom_splits_the_frame() {
         };
         let plain = annex_b_frame(96 + round, tail);
         let encrypted = ctx
-            .encrypt_frame(&PlaintextMedia::from_encoder(plain.clone()), MediaKind::VideoH264)
+            .encrypt_frame(
+                &PlaintextMedia::from_encoder(plain.clone()),
+                MediaKind::VideoH264,
+            )
             .expect("encrypts");
 
         let plain_packets = H264Packetizer::default()

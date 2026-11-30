@@ -1070,6 +1070,29 @@ fn publish_codec(
     choose_publish_codec(hardware_h264, server_allows)
 }
 
+/// The codec a caller that already holds encoded video may publish in: its own, when the SFU
+/// allows it, else `None`. There is no fallback here on purpose: the frames exist in that codec
+/// only, so publishing another would announce video nobody can decode. The caller transcodes.
+fn dictated_publish_codec(
+    dictated: platform_codec::VideoCodec,
+    server_allows: &[elementium_codec::VideoCodec],
+) -> Option<elementium_codec::VideoCodec> {
+    let codec = from_platform_codec(dictated)?;
+    (server_allows.is_empty() || server_allows.contains(&codec)).then_some(codec)
+}
+
+/// The codec this client can send for a platform codec; `None` for one it has no sender for.
+const fn from_platform_codec(
+    codec: platform_codec::VideoCodec,
+) -> Option<elementium_codec::VideoCodec> {
+    match codec {
+        platform_codec::VideoCodec::Vp8 => Some(elementium_codec::VideoCodec::Vp8),
+        platform_codec::VideoCodec::H264 => Some(elementium_codec::VideoCodec::H264),
+        platform_codec::VideoCodec::Av1 => Some(elementium_codec::VideoCodec::Av1),
+        platform_codec::VideoCodec::Vp9 => None,
+    }
+}
+
 /// [`publish_codec`] with the hardware probe taken out, so it can be tested.
 fn choose_publish_codec(
     hardware_h264: bool,
@@ -1441,14 +1464,31 @@ impl platform::MediaSession for LiveKitMediaSession {
         &self,
         track: platform::TrackKind,
     ) -> BoxFuture<'_, Result<platform::TrackId, platform::SessionError>> {
+        self.publish_with(track, platform::PublishSpec::default())
+    }
+
+    fn publish_with(
+        &self,
+        track: platform::TrackKind,
+        spec: platform::PublishSpec,
+    ) -> BoxFuture<'_, Result<platform::TrackId, platform::SessionError>> {
         Box::pin(async move {
             let key = track_key(track);
             let mut state = self.lock()?;
             let room = state.room.as_mut().ok_or(platform::SessionError::Closed)?;
             let sent = if publishes_video(key) {
-                let (width, height) = initial_video_size(track);
-                let codec = publish_codec(width, height, room.publish_codecs());
-                tracing::info!(?track, codec = codec.sdp_name(), "publishing video");
+                let (width, height) = spec.size.unwrap_or_else(|| initial_video_size(track));
+                let codec = match spec.codec {
+                    None => publish_codec(width, height, room.publish_codecs()),
+                    Some(dictated) => dictated_publish_codec(dictated, room.publish_codecs())
+                        .ok_or(platform::SessionError::CodecNotAllowed { codec: dictated })?,
+                };
+                tracing::info!(
+                    ?track,
+                    codec = codec.sdp_name(),
+                    dictated = spec.codec.is_some(),
+                    "publishing video"
+                );
                 room.publish_video_track(key, codec, width, height)
                     .map(|()| Some(codec))
             } else {
@@ -1750,6 +1790,32 @@ mod media_writer_tests {
         assert_eq!(
             choose_publish_codec(false, &[VideoCodec::H264]),
             VideoCodec::Vp8
+        );
+    }
+
+    /// A caller that already holds encoded video (OBS over WHIP) dictates the codec. It is
+    /// used when the SFU allows it, whatever the hardware probe says, and refused otherwise:
+    /// publishing anything else would announce a codec the frames are not in.
+    #[test]
+    fn a_dictated_codec_is_used_only_when_the_sfu_allows_it() {
+        use super::dictated_publish_codec;
+        use elementium_platform::codec::VideoCodec as Platform;
+        assert_eq!(
+            dictated_publish_codec(Platform::H264, &[]),
+            Some(VideoCodec::H264)
+        );
+        assert_eq!(
+            dictated_publish_codec(Platform::H264, &[VideoCodec::Vp8, VideoCodec::H264]),
+            Some(VideoCodec::H264)
+        );
+        assert_eq!(
+            dictated_publish_codec(Platform::H264, &[VideoCodec::Vp8]),
+            None
+        );
+        assert_eq!(
+            dictated_publish_codec(Platform::Vp9, &[]),
+            None,
+            "no VP9 sender"
         );
     }
 

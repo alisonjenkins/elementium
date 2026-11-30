@@ -270,7 +270,13 @@ async fn audio_survives_real_publish_subscribe_round_trip() {
 /// found here -- in Rust, in seconds, instead of through a browser.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs the local SFU; run with --ignored"]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::as_conversions, clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::as_conversions,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing
+)]
 async fn encrypted_h264_survives_our_own_publish_subscribe_round_trip() {
     silence_speakers();
     let capture = LogCapture::new();
@@ -316,7 +322,12 @@ async fn encrypted_h264_survives_our_own_publish_subscribe_round_trip() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     let (width, height) = (320, 240);
     alice
-        .publish_video_track(MediaTrackKey::camera(), elementium_codec::VideoCodec::H264, width, height)
+        .publish_video_track(
+            MediaTrackKey::camera(),
+            elementium_codec::VideoCodec::H264,
+            width,
+            height,
+        )
         .expect("publish the video track");
     tokio::time::sleep(Duration::from_secs(2)).await;
 
@@ -354,7 +365,11 @@ async fn encrypted_h264_survives_our_own_publish_subscribe_round_trip() {
         {
             for packet in packets {
                 let _ = alice
-                    .write_video(MediaTrackKey::camera(), packet.data, elementium_codec::VideoCodec::H264)
+                    .write_video(
+                        MediaTrackKey::camera(),
+                        packet.data,
+                        elementium_codec::VideoCodec::H264,
+                    )
                     .await;
             }
         }
@@ -376,9 +391,15 @@ async fn encrypted_h264_survives_our_own_publish_subscribe_round_trip() {
     let events = capture.events();
     let dropped: Vec<_> = events
         .iter()
-        .filter(|e| e.message().is_some_and(|m| m.contains("E2EE dropping inbound")))
+        .filter(|e| {
+            e.message()
+                .is_some_and(|m| m.contains("E2EE dropping inbound"))
+        })
         .collect();
-    eprintln!("decoded pictures: {decoded}, inbound E2EE drops: {}", dropped.len());
+    eprintln!(
+        "decoded pictures: {decoded}, inbound E2EE drops: {}",
+        dropped.len()
+    );
     assert!(
         decoded > 0,
         "no H.264 picture was decoded; {} inbound E2EE drops",

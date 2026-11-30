@@ -113,23 +113,42 @@ mod tests {
         request();
         request();
         request();
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "coalesced until the frame starts");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "coalesced until the frame starts"
+        );
 
         frame_started();
         request();
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "a new frame needs a new wake");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "a new frame needs a new wake"
+        );
 
         frame_started();
         waker().wake_by_ref();
-        assert_eq!(calls.load(Ordering::SeqCst), 3, "the waker asks for a frame");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            3,
+            "the waker asks for a frame"
+        );
 
         frame_started();
         assert_eq!(poll_once(|_| std::task::Poll::Ready(7)), Some(7));
-        assert_eq!(poll_once(|cx| {
-            cx.waker().wake_by_ref();
-            std::task::Poll::<()>::Pending
-        }), None);
-        assert_eq!(calls.load(Ordering::SeqCst), 4, "poll_once hands its waker on");
+        assert_eq!(
+            poll_once(|cx| {
+                cx.waker().wake_by_ref();
+                std::task::Poll::<()>::Pending
+            }),
+            None
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            4,
+            "poll_once hands its waker on"
+        );
 
         uninstall();
         frame_started();

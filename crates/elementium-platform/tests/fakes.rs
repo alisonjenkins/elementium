@@ -449,7 +449,9 @@ fn call_media_frames_reach_the_slot_of_their_track_and_only_the_newest_is_kept()
     assert!(slot.take().is_none(), "no frame before one is pushed");
     assert!(fake.push_frame(&track, frame_of(1)));
     assert!(fake.push_frame(&track, frame_of(2)));
-    assert!(matches!(slot.take(), Some(elementium_types::VideoPicture::Rgba(f)) if f.data == vec![2; 4]));
+    assert!(
+        matches!(slot.take(), Some(elementium_types::VideoPicture::Rgba(f)) if f.data == vec![2; 4])
+    );
     assert!(slot.take().is_none(), "a frame is taken once");
 
     let unknown = TrackId("nope".to_owned());

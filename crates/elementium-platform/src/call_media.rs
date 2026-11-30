@@ -111,6 +111,9 @@ pub enum SessionError {
     Unsupported { track: TrackKind },
     #[error("the transport rejected frame key {index}")]
     KeyRejected { index: u8 },
+    /// The caller dictated a video codec the SFU does not let this client publish.
+    #[error("the call does not allow publishing {codec:?}")]
+    CodecNotAllowed { codec: crate::codec::VideoCodec },
     #[error("the transport failed")]
     Transport {
         #[source]
@@ -351,6 +354,25 @@ impl KeyframeRequests {
     }
 }
 
+/// How a video track is published, when the caller rather than the transport decides.
+///
+/// The default leaves both to the transport, which is what every captured source wants: it
+/// encodes, so the transport picks what it can encode. A source that arrives already encoded
+/// (OBS over WHIP) cannot be re-encoded for free, so it names its codec and coded size.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PublishSpec {
+    pub codec: Option<crate::codec::VideoCodec>,
+    pub size: Option<(u32, u32)>,
+}
+
+impl PublishSpec {
+    /// Whether the transport is left to choose everything.
+    #[must_use]
+    pub const fn is_transport_choice(&self) -> bool {
+        self.codec.is_none() && self.size.is_none()
+    }
+}
+
 /// A joined call's media transport.
 pub trait MediaSession: MaybeSend + MaybeSync {
     /// Start sending `track`.
@@ -359,6 +381,27 @@ pub trait MediaSession: MaybeSend + MaybeSync {
     ///
     /// [`SessionError::Unsupported`] when the transport cannot carry it.
     fn publish(&self, track: TrackKind) -> BoxFuture<'_, Result<TrackId, SessionError>>;
+
+    /// Start sending `track` with the codec and size `spec` dictates.
+    ///
+    /// Transports that cannot honour a dictated codec keep the default, which publishes as
+    /// [`Self::publish`] does when nothing is dictated and refuses otherwise: announcing a
+    /// codec the frames are not in would leave every receiver with undecodable video.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::CodecNotAllowed`] when the codec cannot be published here, and the
+    /// errors of [`Self::publish`].
+    fn publish_with(
+        &self,
+        track: TrackKind,
+        spec: PublishSpec,
+    ) -> BoxFuture<'_, Result<TrackId, SessionError>> {
+        match spec.codec {
+            Some(codec) => Box::pin(async move { Err(SessionError::CodecNotAllowed { codec }) }),
+            None => self.publish(track),
+        }
+    }
 
     /// Stop sending a published track.
     ///
@@ -463,6 +506,14 @@ pub trait MediaSession: MaybeSend + MaybeSync {
 impl<T: MediaSession + ?Sized> MediaSession for Box<T> {
     fn publish(&self, track: TrackKind) -> BoxFuture<'_, Result<TrackId, SessionError>> {
         (**self).publish(track)
+    }
+
+    fn publish_with(
+        &self,
+        track: TrackKind,
+        spec: PublishSpec,
+    ) -> BoxFuture<'_, Result<TrackId, SessionError>> {
+        (**self).publish_with(track, spec)
     }
 
     fn unpublish(&self, track_id: TrackId) -> BoxFuture<'_, Result<(), SessionError>> {
@@ -584,5 +635,69 @@ mod keyframe_request_tests {
         let requests = KeyframeRequests::default();
         assert!(!requests.request(TrackKind::Microphone));
         assert!(!requests.take(TrackKind::Microphone));
+    }
+}
+
+#[cfg(test)]
+mod publish_spec_tests {
+    use super::{
+        BoxFuture, FrameKey, MediaSession, ParticipantId, PublishSpec, SessionError, TrackId,
+        TrackKind, TransportStats,
+    };
+    use crate::codec::VideoCodec;
+
+    /// A transport that knows only `publish`, as every transport did before `publish_with`.
+    struct PlainTransport;
+
+    impl MediaSession for PlainTransport {
+        fn publish(&self, track: TrackKind) -> BoxFuture<'_, Result<TrackId, SessionError>> {
+            Box::pin(async move { Ok(TrackId(format!("{track:?}"))) })
+        }
+        fn unpublish(&self, _: TrackId) -> BoxFuture<'_, Result<(), SessionError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn subscribe(
+            &self,
+            participant: ParticipantId,
+            _: TrackKind,
+        ) -> BoxFuture<'_, Result<TrackId, SessionError>> {
+            Box::pin(async move { Err(SessionError::ParticipantNotFound { participant }) })
+        }
+        fn set_frame_key(&self, _: ParticipantId, _: u8, _: FrameKey) -> Result<(), SessionError> {
+            Ok(())
+        }
+        fn stats(&self) -> TransportStats {
+            TransportStats::default()
+        }
+        fn camera_senders(&self) -> Option<Vec<ParticipantId>> {
+            None
+        }
+    }
+
+    /// Nothing dictated: the old path, unchanged.
+    #[test]
+    fn a_transport_choice_publishes_as_before() {
+        let published = futures_executor::block_on(
+            PlainTransport.publish_with(TrackKind::Screen, PublishSpec::default()),
+        );
+        assert_eq!(published.ok(), Some(TrackId("Screen".to_owned())));
+    }
+
+    /// A transport that cannot honour a dictated codec must say so rather than publish in a
+    /// codec of its own choosing, or receivers get frames they cannot decode.
+    #[test]
+    fn a_dictated_codec_is_refused_by_a_transport_that_cannot_honour_it() {
+        let spec = PublishSpec {
+            codec: Some(VideoCodec::H264),
+            size: Some((1920, 1080)),
+        };
+        let published =
+            futures_executor::block_on(PlainTransport.publish_with(TrackKind::Screen, spec));
+        assert!(matches!(
+            published,
+            Err(SessionError::CodecNotAllowed {
+                codec: VideoCodec::H264
+            })
+        ));
     }
 }

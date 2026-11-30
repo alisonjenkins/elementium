@@ -33,7 +33,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use elementium_types::{MediaTrackKey, AudioFrame, CorrelationId};
+use elementium_types::{AudioFrame, CorrelationId, MediaTrackKey};
 use elementium_webrtc::EncryptionPolicy;
 use elementium_webrtc::livekit::room::LiveKitRoom;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -194,8 +194,13 @@ async fn publish_tracks(room: &mut LiveKitRoom, codec: Option<elementium_codec::
         .expect("publish the audio track");
     if let Some(codec) = codec {
         tokio::time::sleep(Duration::from_secs(2)).await;
-        room.publish_video_track(MediaTrackKey::camera(), codec, video_size().0, video_size().1)
-            .expect("publish the video track");
+        room.publish_video_track(
+            MediaTrackKey::camera(),
+            codec,
+            video_size().0,
+            video_size().1,
+        )
+        .expect("publish the video track");
     }
     tokio::time::sleep(Duration::from_secs(2)).await;
 }
@@ -424,8 +429,8 @@ async fn main() {
 
         if let Some(encoder) = video_encoder.as_mut() {
             let codec = video_codec.unwrap_or(elementium_codec::VideoCodec::Vp8);
-            video_sent = video_sent
-                .saturating_add(send_video_frame(encoder, &room_conn, i, codec).await);
+            video_sent =
+                video_sent.saturating_add(send_video_frame(encoder, &room_conn, i, codec).await);
         }
 
         let frame = tone_frame(sample_index);
@@ -435,7 +440,10 @@ async fn main() {
             channels: CHANNELS,
             data: frame,
             timestamp_us: 0,
-        }) && room_conn.write_audio(MediaTrackKey::microphone(), packet).await.is_ok()
+        }) && room_conn
+            .write_audio(MediaTrackKey::microphone(), packet)
+            .await
+            .is_ok()
         {
             sent = sent.saturating_add(1);
         }
