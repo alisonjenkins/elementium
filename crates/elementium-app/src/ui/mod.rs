@@ -168,13 +168,12 @@ pub const SCENE_BACKGROUND: Color = Color::srgb(0.01, 0.015, 0.05);
 
 /// Registers the UI systems.
 pub fn plugin(app: &mut App) {
-    app.insert_resource(ClearColor(SCENE_BACKGROUND))
-        .add_systems(
-            PostUpdate,
-            (
-                panel::wake_shown_panels.before(bevy::camera::CameraUpdateSystems),
-                panel::sleep_hidden_panels
-                    .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
-            ),
-        );
+    app.insert_resource(ClearColor(SCENE_BACKGROUND)).add_systems(
+        PostUpdate,
+        (
+            panel::wake_shown_panels.before(bevy::camera::CameraUpdateSystems),
+            panel::sleep_hidden_panels
+                .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+        ),
+    );
 }
