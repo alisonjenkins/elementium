@@ -6,6 +6,8 @@ pub mod livekit;
 pub mod peer_connection;
 pub mod stun;
 pub mod video_pipeline;
+#[cfg(feature = "whip-ingest")]
+pub mod whip;
 
 pub use audio_pipeline::{
     start_playback as start_audio_playback,

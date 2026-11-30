@@ -27,6 +27,14 @@ futures-util = { workspace = true }
 prost = { workspace = true }
 url = { workspace = true }
 if-addrs = "0.15.0"
+# OBS over WHIP (spec 012): a loopback HTTP front end, a constant-time token check and SPS
+# parsing. Optional so a build without the feature listens on nothing and links none of it.
+httparse = { workspace = true, optional = true }
+subtle = { workspace = true, optional = true }
+h264-reader = { workspace = true, optional = true }
+
+[features]
+whip-ingest = ["dep:httparse", "dep:subtle", "dep:h264-reader"]
 
 [dev-dependencies]
 tracing-subscriber = { workspace = true }
