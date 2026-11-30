@@ -27,10 +27,10 @@ Photon already speaks WebRTC through str0m (pure Rust).
 
 ## Outcome required
 
-1. The feature is **off by default**. Settings has an "OBS (WHIP) share" section: an
+1. The feature is **on by default** and can be turned off. Settings has an "OBS (WHIP) share" section: an
    enable switch, the port (default 8189, editable, validated as a free unprivileged
    port), the token with copy and regenerate buttons, and the full WHIP URL to paste into
-   OBS. Once enabled, Alison can pick **"OBS (WHIP)"** in the share picker. Photon shows a WHIP URL
+   OBS. While enabled, Alison can pick **"OBS (WHIP)"** in the share picker. Photon shows a WHIP URL
    and a bearer token to paste into OBS (Settings → Stream → Service: WHIP), with copy
    buttons, and a status: waiting for OBS → live → stopped.
 2. When OBS starts streaming, its video becomes Photon's **screen share** track and its
@@ -158,7 +158,8 @@ overlay shows the share path as "OBS → passthrough (H.264)" or "OBS → transc
   fake `MediaWriter` are byte-identical to the clip's access units.
 - **Auth and limits.** Wrong or missing token → 401; second session → 409; oversized
   headers/body → 413/431; DELETE ends the share; idle socket closed after timeout.
-- **Settings.** Disabled by default: nothing listens and the picker has no OBS entry.
+- **Settings.** Enabled by default. Turned off: nothing listens and the picker has no OBS
+  entry. Enabled but not selected in a call: still nothing listens.
   Changing the port takes effect on the next share; an invalid or busy port is reported.
 - **Fallback encoder.** With a hardware encoder probe that reports hardware, the transcode
   path uses it; with one that fails to start, it falls back to software and says so.
@@ -188,7 +189,8 @@ overlay shows the share path as "OBS → passthrough (H.264)" or "OBS → transc
 1. **Fallback:** yes. When the call cannot take OBS's stream as is, decode and re-encode,
    using hardware encoding opportunistically (outcome 6).
 2. **Port and token:** a fixed, configurable port (default 8189) and a token saved in the
-   keyring, so OBS is set up once. The whole feature is off by default.
+   keyring, so OBS is set up once. The feature is on by default and can be turned off
+  in settings. Being on costs nothing until it is picked in a call (SC-6).
 
 ## Open questions for Alison
 
