@@ -198,7 +198,7 @@ fn spawn_view(
             ActionRow,
         ));
         root.spawn((
-            Text::new("Up and Down choose, Enter picks, Tab moves on, Ctrl+Shift+K closes."),
+            Text::new("Up and Down choose, Enter picks, Tab moves on, Ctrl+Alt+Shift+R closes."),
             font(HINT_FONT),
             TextColor(MUTED_TEXT),
         ));

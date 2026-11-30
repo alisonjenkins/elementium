@@ -1030,6 +1030,19 @@ pub fn show_startup_dialog(title: &str, body: &str) -> bool {
     false
 }
 
+/// Which key is "Ctrl" in the app's shortcuts: Command on Apple systems, Control elsewhere.
+///
+/// The browser build reads Control even on a Mac for now; telling a Mac browser apart needs the
+/// page's user agent.
+#[must_use]
+pub const fn modifier_style() -> crate::ui::keymap::ModifierStyle {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let style = crate::ui::keymap::ModifierStyle::Mac;
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    let style = crate::ui::keymap::ModifierStyle::Pc;
+    style
+}
+
 /// Open `url` in the user's web browser and return without waiting for them.
 ///
 /// # Errors

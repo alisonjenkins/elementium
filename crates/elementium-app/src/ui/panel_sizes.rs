@@ -20,13 +20,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::client_bridge::RoomOpenState;
 use crate::ui::fit::PlacedChat;
+use crate::ui::keymap::{Keymap, Shortcut};
 use crate::ui::layout::{
     CALL_CHAT_MAX, CALL_CHAT_MIN, ISLAND_GAP, ISLAND_MARGIN, PanelSizes, ROOM_COLUMN, ROOMS_MAX,
     ROOMS_MIN,
 };
-
-/// The letter after Ctrl+Shift that hides or shows the room list.
-pub const ROOMS_KEY: KeyCode = KeyCode::KeyB;
 
 /// How far past a gap's edges the pointer still grabs it, in window pixels, so the 10 px gap
 /// is easy to hit.
@@ -240,22 +238,18 @@ fn save_prefs(
     }
 }
 
-fn ctrl_shift(keys: &ButtonInput<KeyCode>) -> bool {
-    keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
-        && keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
-}
-
 /// Ctrl+Shift+B, or the header's button.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 fn toggle_on_request(
     keys: Option<Res<ButtonInput<KeyCode>>>,
+    keymap: Res<Keymap>,
     mut requests: MessageReader<ToggleRoomsRequested>,
     placed: Res<PlacedChat>,
     mut prefs: ResMut<PanelPrefs>,
     mut drawer: ResMut<RoomsDrawer>,
 ) {
-    let keyed = keys.is_some_and(|keys| ctrl_shift(&keys) && keys.just_pressed(ROOMS_KEY));
+    let keyed = keys.is_some_and(|keys| keymap.just_pressed(Shortcut::ToggleRoomList, &keys));
     // Two requests in a frame would cancel out; one press is one toggle.
     let asked = requests.read().count() > 0;
     if !(keyed || asked) {
@@ -335,6 +329,7 @@ pub struct PanelSizesPlugin;
 impl Plugin for PanelSizesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PanelPrefs>()
+            .init_resource::<Keymap>()
             .init_resource::<PanelPrefsFile>()
             .init_resource::<RoomsDrawer>()
             .init_resource::<DividerDrag>()
@@ -358,6 +353,7 @@ impl Plugin for PanelSizesPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::keymap::ModifierStyle;
 
     #[test]
     fn the_gap_right_of_the_rooms_grabs_with_a_little_slack() {
@@ -457,19 +453,20 @@ mod tests {
     fn app() -> App {
         let mut app = App::new();
         app.add_plugins(PanelSizesPlugin)
+            .insert_resource(Keymap::with_style(ModifierStyle::Pc))
             .init_resource::<ButtonInput<KeyCode>>();
         app.update();
         app
     }
 
     #[test]
-    fn ctrl_shift_b_hides_and_shows_the_room_list() {
+    fn its_shortcut_hides_and_shows_the_room_list() {
         let mut app = app();
         let press = |app: &mut App| {
             let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
             keys.press(KeyCode::ControlLeft);
             keys.press(KeyCode::ShiftLeft);
-            keys.press(ROOMS_KEY);
+            keys.press(KeyCode::KeyB);
         };
         let release = |app: &mut App| {
             app.world_mut()

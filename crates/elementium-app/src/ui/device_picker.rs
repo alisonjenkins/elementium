@@ -16,11 +16,9 @@ use crate::call::controls::{CallControlRequest, ControlsStatus};
 use crate::client_bridge::AuthState;
 use crate::ui::call_bar::held_call_room;
 use crate::ui::focus::{FocusSet, FocusStop, GateStops, OpenPanels, UiFocus};
+use crate::ui::keymap::{Keymap, Shortcut};
 
 pub use view::DevicePickerViewPlugin;
-
-/// The letter after Ctrl+Shift that opens and closes the picker.
-pub const PICKER_KEY: KeyCode = KeyCode::KeyG;
 
 /// Ask for the picker to open. Ignored out of a call, while signed out, while the passphrase
 /// prompt is up, or while another dialog is open.
@@ -132,6 +130,7 @@ impl Plugin for DevicePickerPlugin {
         app.add_message::<OpenDevicePickerRequested>()
             .add_message::<CloseDevicePicker>()
             .add_message::<CallControlRequest>()
+            .init_resource::<Keymap>()
             .init_resource::<DevicePicker>()
             .init_resource::<CallStatus>()
             .init_resource::<ControlsStatus>()
@@ -161,6 +160,7 @@ fn close(panels: &mut OpenPanels, focus: &mut UiFocus, input: &mut InputFocus) {
 #[allow(clippy::needless_pass_by_value)]
 fn shortcut_and_escape(
     keys: Option<Res<ButtonInput<KeyCode>>>,
+    keymap: Res<Keymap>,
     panels: Res<OpenPanels>,
     mut open: MessageWriter<OpenDevicePickerRequested>,
     mut cancel: MessageWriter<CloseDevicePicker>,
@@ -168,9 +168,7 @@ fn shortcut_and_escape(
     let Some(keys) = keys else {
         return;
     };
-    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    let toggle = ctrl && shift && keys.just_pressed(PICKER_KEY);
+    let toggle = keymap.just_pressed(Shortcut::DevicePicker, &keys);
     if panels.device_picker && (toggle || keys.just_pressed(KeyCode::Escape)) {
         cancel.write(CloseDevicePicker);
     } else if toggle {

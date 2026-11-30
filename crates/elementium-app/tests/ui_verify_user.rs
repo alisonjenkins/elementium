@@ -29,7 +29,12 @@ const USER: &str = "@tester1:example.org";
 const PASSWORD: &str = "correct horse battery staple";
 const FRIEND: &str = "@friend:example.org";
 
-const OPEN_VERIFICATION: [KeyCode; 3] = [KeyCode::ControlLeft, KeyCode::ShiftLeft, KeyCode::KeyE];
+const OPEN_VERIFICATION: [KeyCode; 4] = [
+    KeyCode::ControlLeft,
+    KeyCode::AltLeft,
+    KeyCode::ShiftLeft,
+    KeyCode::KeyV,
+];
 
 fn run_until(app: &mut App, done: impl Fn(&World) -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(5);

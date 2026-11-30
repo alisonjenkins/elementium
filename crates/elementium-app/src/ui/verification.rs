@@ -4,7 +4,7 @@
 //! [`view_model`] turns the bridge's [`VerificationFlow`] into text lines and a short list of
 //! actions, with no Bevy in it, so tests read what the user would read. The user moves
 //! through the actions with Up and Down and picks one with Enter, while the focus model
-//! ([`UiFocus`]) is on [`FocusStop::Verification`]. Ctrl+Shift+E opens or closes the panel;
+//! ([`UiFocus`]) is on [`FocusStop::Verification`]. Ctrl+Alt+Shift+V opens or closes the panel;
 //! an incoming request opens it by itself.
 //!
 //! Emoji comparison is the only method offered. A QR code the other side asks for is
@@ -22,6 +22,7 @@ use crate::client_bridge::{
 };
 use crate::client_port::VerificationCommand;
 use crate::ui::focus::{FocusSet, FocusStop, OpenPanels, UiFocus};
+use crate::ui::keymap::{Keymap, Shortcut};
 
 pub use view::VerificationViewPlugin;
 
@@ -255,20 +256,23 @@ pub struct VerificationPlugin;
 
 impl Plugin for VerificationPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<VerificationSelection>().add_systems(
-            Update,
-            (
-                open_panel.before(FocusSet),
-                (reset_selection, handle_keys).chain().after(FocusSet),
-            ),
-        );
+        app.init_resource::<VerificationSelection>()
+            .init_resource::<Keymap>()
+            .add_systems(
+                Update,
+                (
+                    open_panel.before(FocusSet),
+                    (reset_selection, handle_keys).chain().after(FocusSet),
+                ),
+            );
     }
 }
 
 // Bevy systems take their parameters by value.
-#[allow(clippy::needless_pass_by_value)]
+#[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)]
 fn open_panel(
     keys: Option<Res<ButtonInput<KeyCode>>>,
+    keymap: Res<Keymap>,
     auth: Res<AuthState>,
     flow: Res<VerificationFlow>,
     mut panels: ResMut<OpenPanels>,
@@ -282,11 +286,7 @@ fn open_panel(
     let pending = incoming_pending(&flow);
     let arrived = pending && !*was_pending;
     *was_pending = pending;
-    let shortcut = keys.is_some_and(|keys| {
-        let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
-        let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-        ctrl && shift && keys.just_pressed(KeyCode::KeyE)
-    });
+    let shortcut = keys.is_some_and(|keys| keymap.just_pressed(Shortcut::VerifyDevice, &keys));
     if shortcut && panels.verification {
         panels.verification = false;
         if focus.stop == FocusStop::Verification {

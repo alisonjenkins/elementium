@@ -1,6 +1,6 @@
 //! The start-chat dialog: one field for the other person's Matrix user id.
 //!
-//! Anything can open it with [`OpenStartDmRequested`]; Ctrl+Shift+P does too, and so does the
+//! Anything can open it with [`OpenStartDmRequested`]; Ctrl+Shift+K does too, and so does the
 //! rail's "+" while People is selected. While it is open it holds the keyboard
 //! ([`FocusStop::is_start_dm`]): Tab walks the field and the buttons, Enter in the field or on
 //! "Start chat" starts the chat, and Escape or "Cancel" closes it. The chat, new or already
@@ -15,6 +15,7 @@ use bevy::text::EditableText;
 
 use crate::client_bridge::{AuthState, StartDmFlow, StartDmRequested};
 use crate::ui::focus::{FocusSet, FocusStop, GateStops, OpenPanels, UiFocus};
+use crate::ui::keymap::{Keymap, Shortcut};
 
 pub use view::StartDmViewPlugin;
 
@@ -71,6 +72,7 @@ impl Plugin for StartDmPlugin {
         app.add_message::<OpenStartDmRequested>()
             .add_message::<SubmitStartDm>()
             .add_message::<CancelStartDm>()
+            .init_resource::<Keymap>()
             .init_resource::<StartDmForm>()
             .add_systems(
                 Update,
@@ -106,12 +108,13 @@ fn close(
     }
 }
 
-/// Ctrl+Shift+P opens or closes the dialog; Escape closes it. Runs before the focus model so
+/// Ctrl+Shift+K opens or closes the dialog; Escape closes it. Runs before the focus model so
 /// Escape's move to the room list lands on a screen without the dialog.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 fn shortcut_and_escape(
     keys: Option<Res<ButtonInput<KeyCode>>>,
+    keymap: Res<Keymap>,
     panels: Res<OpenPanels>,
     mut open: MessageWriter<OpenStartDmRequested>,
     mut cancel: MessageWriter<CancelStartDm>,
@@ -119,9 +122,7 @@ fn shortcut_and_escape(
     let Some(keys) = keys else {
         return;
     };
-    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    let toggle = ctrl && shift && keys.just_pressed(KeyCode::KeyP);
+    let toggle = keymap.just_pressed(Shortcut::StartChat, &keys);
     if panels.start_dm && (toggle || keys.just_pressed(KeyCode::Escape)) {
         cancel.write(CancelStartDm);
     } else if toggle {

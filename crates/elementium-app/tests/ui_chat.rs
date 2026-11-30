@@ -1753,24 +1753,34 @@ fn saves_requested(app: &mut App) -> usize {
 }
 
 #[test]
-fn ctrl_shift_d_asks_to_save_diagnostics() {
+fn ctrl_alt_shift_d_asks_to_save_diagnostics() {
     let mut app = signed_in_app(&fake());
 
     tap(
         &mut app,
-        &[KeyCode::ControlLeft, KeyCode::ShiftLeft, KeyCode::KeyD],
+        &[
+            KeyCode::ControlLeft,
+            KeyCode::AltLeft,
+            KeyCode::ShiftLeft,
+            KeyCode::KeyD,
+        ],
     );
 
     assert_eq!(saves_requested(&mut app), 1);
 }
 
 #[test]
-fn d_without_both_modifiers_does_not_save_diagnostics() {
+fn d_without_all_three_modifiers_does_not_save_diagnostics() {
     let mut app = signed_in_app(&fake());
 
     tap(&mut app, &[KeyCode::KeyD]);
     tap(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyD]);
     tap(&mut app, &[KeyCode::ShiftLeft, KeyCode::KeyD]);
+    // Ctrl+Shift+D is left for deafen.
+    tap(
+        &mut app,
+        &[KeyCode::ControlLeft, KeyCode::ShiftLeft, KeyCode::KeyD],
+    );
 
     assert_eq!(saves_requested(&mut app), 0);
 }
@@ -2034,6 +2044,34 @@ fn editing_fills_the_composer_and_sends_the_new_text_as_an_edit() {
     assert_eq!(editing(&app), None);
     assert_eq!(composer_text(&mut app), "");
     assert_eq!(app.world().resource::<OutgoingState>().sent, 0);
+}
+
+#[test]
+fn up_in_the_empty_composer_edits_the_last_own_message() {
+    let (mut app, composer) = app_with_composer_focused(&chatty(), "");
+
+    tap(&mut app, &[KeyCode::ArrowUp]);
+    app.update();
+
+    // The fake marks every message as sent from this account, so the newest is editable.
+    assert_eq!(
+        editing(&app).map(|edit| edit.event_id),
+        Some("$2".to_owned())
+    );
+    assert_eq!(composer_text(&mut app), "hi");
+
+    // Up again while editing moves in the text instead of starting over.
+    app.world_mut().write_message(CancelEdit);
+    app.update();
+    app.world_mut()
+        .entity_mut(composer)
+        .insert(EditableText::new("draft"));
+    tap(&mut app, &[KeyCode::ArrowUp]);
+    app.update();
+    assert_eq!(editing(&app), None, "only an empty composer");
+    tap(&mut app, &[KeyCode::ShiftLeft, KeyCode::ArrowUp]);
+    app.update();
+    assert_eq!(editing(&app), None);
 }
 
 #[test]

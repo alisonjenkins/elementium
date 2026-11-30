@@ -6,8 +6,9 @@
 //! comes from the controls' own status, never from a local guess: a press asks for the opposite
 //! of what the status says and the next status shows whether it happened.
 //!
-//! Decided overnight, review: Ctrl+Shift+M mutes, Ctrl+Shift+C is the camera, Ctrl+Shift+S the
-//! screen share, Ctrl+Shift+A the share's audio and Ctrl+Shift+L leaves. They work whatever has the focus, so a user typing a
+//! Each button has a [`Shortcut`] in the [`Keymap`]: by default Ctrl+Shift+M mutes, Ctrl+Shift+O
+//! is the camera, Ctrl+Shift+E the screen share, Ctrl+Shift+A the share's audio and
+//! Ctrl+Shift+H leaves (see below). They work whatever has the focus, so a user typing a
 //! message can still mute. A mouse click on a button does the same through [`press_request`],
 //! the one function both paths call; see [`CallBarClick`] for how a click reaches the bar.
 //!
@@ -22,13 +23,14 @@
 //! It is off until turned on and stays as set until the app closes.
 //!
 //! Decided overnight, review: with a room open and no call, the bar slot shows a join hint and
-//! Ctrl+Shift+J sends [`CallJoinRequested`] for that room. It is offered only while the call is
+//! the call shortcut (Ctrl+Shift+H, Slack's huddle key) sends [`CallJoinRequested`] for that room. It is offered only while the call is
 //! `Idle`. The hint also says whether the room already has a call going and how many people are
 //! in it, from [`CallPresence`]. Clicking the hint joins through [`join_request`], the same gate
 //! the shortcut uses.
 //!
-//! While a call is held and another room is open, Ctrl+Shift+J and the room header's
-//! "Back to call" button open the call's room again through [`back_to_call_request`]. The call
+//! While a call is held and another room is open, the call shortcut and the room header's
+//! "Back to call" button open the call's room again through [`back_to_call_request`]. With the
+//! call's own room open, or no room, the same shortcut leaves ([`call_shortcut_request`]). The call
 //! itself never follows the open room: it stays in its own room until it is left.
 //!
 //! [`CallBarPlugin`] also copies the controls' share indicator into [`ShareIndicatorState`], and
@@ -50,6 +52,7 @@ use crate::client_bridge::{OpenRoomRequested, RoomOpenState};
 use crate::share::audio::scope_shown;
 use crate::share::indicator::{AudioIndicator, ShareIndicatorState};
 use crate::ui::focus::{FocusSet, FocusStop, OpenPanels, UiFocus};
+use crate::ui::keymap::{Keymap, Shortcut};
 use elementium_platform::AudioScope;
 
 pub use view::CallBarViewPlugin;
@@ -109,28 +112,16 @@ impl CallBarAction {
         Self::Leave,
     ];
 
-    /// The letter after Ctrl+Shift.
+    /// The keymap entry that presses it. Leave shares the call shortcut with joining.
     #[must_use]
-    pub const fn key(self) -> KeyCode {
+    pub const fn shortcut(self) -> Shortcut {
         match self {
-            Self::Microphone => KeyCode::KeyM,
-            Self::Camera => KeyCode::KeyC,
-            Self::Share => KeyCode::KeyS,
-            Self::ShareAudio => KeyCode::KeyA,
-            Self::FollowTab => KeyCode::KeyF,
-            Self::Leave => KeyCode::KeyL,
-        }
-    }
-
-    #[must_use]
-    pub const fn shortcut(self) -> &'static str {
-        match self {
-            Self::Microphone => "Ctrl+Shift+M",
-            Self::Camera => "Ctrl+Shift+C",
-            Self::Share => "Ctrl+Shift+S",
-            Self::ShareAudio => "Ctrl+Shift+A",
-            Self::FollowTab => "Ctrl+Shift+F",
-            Self::Leave => "Ctrl+Shift+L",
+            Self::Microphone => Shortcut::ToggleMicrophone,
+            Self::Camera => Shortcut::ToggleCamera,
+            Self::Share => Shortcut::ToggleScreenShare,
+            Self::ShareAudio => Shortcut::ToggleShareAudio,
+            Self::FollowTab => Shortcut::FollowActiveTab,
+            Self::Leave => Shortcut::JoinOrLeaveCall,
         }
     }
 
@@ -303,9 +294,6 @@ pub fn view_model(call: &CallStatus, controls: &ControlsStatus) -> Option<CallBa
     })
 }
 
-/// The letter after Ctrl+Shift that joins the open room's call.
-pub const JOIN_KEY: KeyCode = KeyCode::KeyJ;
-
 /// The room a join would go to: the open room, while no call is held.
 #[must_use]
 pub const fn joinable_room<'a>(call: &CallStatus, room: &'a RoomOpenState) -> Option<&'a str> {
@@ -360,8 +348,10 @@ pub fn join_hint(
     call: &CallStatus,
     room: &RoomOpenState,
     presence: &CallPresence,
+    keymap: &Keymap,
 ) -> Option<String> {
-    joinable_room(call, room).map(|room_id| hint_text(presence.people_in(room_id)))
+    let keys = keymap.label(Shortcut::JoinOrLeaveCall);
+    joinable_room(call, room).map(|room_id| hint_text(presence.people_in(room_id), keys.as_deref()))
 }
 
 /// The label of the room header's call button, or `None` when it is hidden.
@@ -428,6 +418,35 @@ pub fn press_request(
         .then(|| action.request(controls))
 }
 
+/// What the call shortcut does now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallShortcut {
+    Join(CallJoinRequested),
+    /// Another room is open while the call is held: go back to the call's room.
+    BackToCall(OpenRoomRequested),
+    /// The call's own room is open, or no room is: leave.
+    Leave(CallControlRequest),
+}
+
+/// What the call shortcut asks for: join the open room's call, go back to the call from another
+/// room, or leave it from its own room. `None` while none of those is offered.
+#[must_use]
+pub fn call_shortcut_request(
+    call: &CallStatus,
+    room: &RoomOpenState,
+    controls: &ControlsStatus,
+) -> Option<CallShortcut> {
+    if let Some(join) = join_request(call, room) {
+        return Some(CallShortcut::Join(join));
+    }
+    if open_room_id(room).is_some()
+        && let Some(back) = back_to_call_request(call, room)
+    {
+        return Some(CallShortcut::BackToCall(back));
+    }
+    press_request(CallBarAction::Leave, call, controls).map(CallShortcut::Leave)
+}
+
 /// The join the open room allows, or `None` while [`joinable_room`] has no room. The shortcut and
 /// the click both go through this.
 #[must_use]
@@ -467,6 +486,7 @@ impl Plugin for CallBarPlugin {
             .init_resource::<ControlsStatus>()
             .init_resource::<ShareIndicatorState>()
             .init_resource::<CallBarNotice>()
+            .init_resource::<Keymap>()
             .init_resource::<CallBarHitAreas>()
             .init_resource::<OpenPanels>()
             .init_resource::<UiFocus>()
@@ -492,18 +512,15 @@ impl Plugin for CallBarPlugin {
 #[allow(clippy::needless_pass_by_value)]
 fn shortcuts(
     keys: Res<ButtonInput<KeyCode>>,
+    keymap: Res<Keymap>,
     call: Res<CallStatus>,
     controls: Res<ControlsStatus>,
     mut requests: MessageWriter<CallControlRequest>,
 ) {
-    let held = |left, right| keys.pressed(left) || keys.pressed(right);
-    if !(held(KeyCode::ControlLeft, KeyCode::ControlRight)
-        && held(KeyCode::ShiftLeft, KeyCode::ShiftRight))
-    {
-        return;
-    }
     for action in CallBarAction::ALL {
-        if keys.just_pressed(action.key())
+        // Leave goes with joining, in `join_shortcut`.
+        if action != CallBarAction::Leave
+            && keymap.just_pressed(action.shortcut(), &keys)
             && let Some(request) = press_request(action, &call, &controls)
         {
             requests.write(request);
@@ -515,22 +532,26 @@ fn shortcuts(
 #[allow(clippy::needless_pass_by_value)]
 fn join_shortcut(
     keys: Res<ButtonInput<KeyCode>>,
-    call: Res<CallStatus>,
-    room: Res<RoomOpenState>,
+    keymap: Res<Keymap>,
+    (call, room, controls): (Res<CallStatus>, Res<RoomOpenState>, Res<ControlsStatus>),
     mut joins: MessageWriter<CallJoinRequested>,
     mut opens: MessageWriter<OpenRoomRequested>,
+    mut requests: MessageWriter<CallControlRequest>,
 ) {
-    let held = |left, right| keys.pressed(left) || keys.pressed(right);
-    if !(held(KeyCode::ControlLeft, KeyCode::ControlRight)
-        && held(KeyCode::ShiftLeft, KeyCode::ShiftRight)
-        && keys.just_pressed(JOIN_KEY))
-    {
+    if !keymap.just_pressed(Shortcut::JoinOrLeaveCall, &keys) {
         return;
     }
-    if let Some(join) = join_request(&call, &room) {
-        joins.write(join);
-    } else if let Some(back) = back_to_call_request(&call, &room) {
-        opens.write(back);
+    match call_shortcut_request(&call, &room, &controls) {
+        Some(CallShortcut::Join(join)) => {
+            joins.write(join);
+        }
+        Some(CallShortcut::BackToCall(back)) => {
+            opens.write(back);
+        }
+        Some(CallShortcut::Leave(leave)) => {
+            requests.write(leave);
+        }
+        None => {}
     }
 }
 

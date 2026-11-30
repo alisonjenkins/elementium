@@ -2,7 +2,7 @@
 //!
 //! While a watch party is on and [`ChatFold`] is set, the stage card fills the window and the
 //! room list and the chat hide ([`crate::ui::layout::folded_call_islands`]). It starts folded.
-//! A pill at the top right of the stage, or Ctrl+Shift+H, shows or folds the chat; the choice
+//! A pill at the top right of the stage, or Ctrl+., shows or folds the chat; the choice
 //! holds for later watch parties until the app closes. The pill steps aside with the other
 //! controls while the mouse rests.
 
@@ -10,11 +10,10 @@ use bevy::picking::events::PointerClick;
 use bevy::prelude::*;
 
 use crate::call::stage::ShownFocus;
+use crate::ui::keymap::{Keymap, Shortcut};
 use crate::ui::style::{LINE_2, TEXT, text_font};
 use crate::ui::watch_idle::WatchCalm;
 
-/// The letter after Ctrl+Shift that shows or folds the chat in a watch party.
-pub const FOLD_KEY: KeyCode = KeyCode::KeyH;
 /// The height of the watch party's pills.
 pub const PILL_HEIGHT: f32 = 26.0;
 /// Space between the pills in the row.
@@ -100,13 +99,16 @@ pub fn spawn_fold_pill(commands: &mut Commands, ui_camera: Entity) -> Entity {
         .id()
 }
 
-/// Ctrl+Shift+H while a screen is watched.
+/// Ctrl+. while a screen is watched.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
-fn fold_key(keys: Res<ButtonInput<KeyCode>>, view: Res<ShownFocus>, mut fold: ResMut<ChatFold>) {
-    let chord = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
-        && keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    if view.watch && chord && keys.just_pressed(FOLD_KEY) {
+fn fold_key(
+    keys: Res<ButtonInput<KeyCode>>,
+    keymap: Res<Keymap>,
+    view: Res<ShownFocus>,
+    mut fold: ResMut<ChatFold>,
+) {
+    if view.watch && keymap.just_pressed(Shortcut::ToggleWatchChat, &keys) {
         fold.0 = !fold.0;
         tracing::debug!(folded = fold.0, "watch party chat");
     }
@@ -147,6 +149,7 @@ pub struct ChatFoldPlugin;
 impl Plugin for ChatFoldPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ChatFold>()
+            .init_resource::<Keymap>()
             .init_resource::<ShownFocus>()
             .init_resource::<WatchCalm>()
             .add_systems(Update, (fold_key, show_pill).chain());

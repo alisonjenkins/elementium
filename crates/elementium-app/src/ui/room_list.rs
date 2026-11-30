@@ -8,7 +8,9 @@
 //! The spaces rail ([`rail`]) picks which rooms the list shows: People (direct messages),
 //! Home, or one space. Up and Down walk that slice; Ctrl+Up and Ctrl+Down walk the rail.
 //!
-//! Keys apply while the focus model ([`UiFocus`]) is on the room list.
+//! Keys apply while the focus model ([`UiFocus`]) is on the room list. From anywhere, the
+//! keymap's room shortcuts (Alt+Up and Alt+Down, with Shift for unread rooms) open the room
+//! above or below the open one ([`step_room`]).
 
 pub mod rail;
 mod view;
@@ -18,10 +20,12 @@ use elementium_client::RoomSummary;
 
 use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
-use crate::client_bridge::{AuthState, OpenRoomRequested, RoomsState};
+use crate::client_bridge::{AuthState, OpenRoomRequested, RoomOpenState, RoomsState};
+use crate::ui::call_bar::open_room_id;
 use crate::ui::call_bar::view_model;
 use crate::ui::fit::PlacedChat;
-use crate::ui::focus::{FocusSet, FocusStop, OpenPanels, UiFocus};
+use crate::ui::focus::{FocusSet, FocusStop, GateStops, OpenPanels, UiFocus};
+use crate::ui::keymap::{Keymap, Shortcut};
 use rail::{RailSelection, rail_entries, rail_moved, visible_rooms};
 
 pub use view::RoomListViewPlugin;
@@ -102,6 +106,69 @@ pub fn moved_to<'a, R: std::borrow::Borrow<RoomSummary>>(
     rooms.get(index).map(std::borrow::Borrow::borrow)
 }
 
+/// A move to another room from anywhere in the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoomStep {
+    Previous,
+    Next,
+    /// The nearest room above with unread messages.
+    PreviousUnread,
+    /// The nearest room below with unread messages.
+    NextUnread,
+}
+
+impl RoomStep {
+    pub const ALL: [(Shortcut, Self); 4] = [
+        (Shortcut::PreviousRoom, Self::Previous),
+        (Shortcut::NextRoom, Self::Next),
+        (Shortcut::PreviousUnreadRoom, Self::PreviousUnread),
+        (Shortcut::NextUnreadRoom, Self::NextUnread),
+    ];
+}
+
+/// The room `step` opens from the `open` room, in room-list order, or `None` when there is
+/// none that way.
+///
+/// With no room open (or one the list does not show), Next starts at the top and Previous at
+/// the bottom. Moving past either end stops there, like Discord and Slack.
+#[must_use]
+pub fn step_room<'a, R: std::borrow::Borrow<RoomSummary>>(
+    rooms: &'a [R],
+    open: Option<&str>,
+    step: RoomStep,
+) -> Option<&'a RoomSummary> {
+    let current = open.and_then(|id| rooms.iter().position(|room| room.borrow().room_id == id));
+    let unread = |room: &&R| room.borrow().unread.notifications > 0;
+    let found = match (step, current) {
+        (RoomStep::Next, None) => rooms.first(),
+        (RoomStep::Previous, None) => rooms.last(),
+        (RoomStep::Next, Some(at)) => rooms.get(at.saturating_add(1)),
+        (RoomStep::Previous, Some(at)) => at.checked_sub(1).and_then(|at| rooms.get(at)),
+        (RoomStep::NextUnread, at) => {
+            let from = at.map_or(0, |at| at.saturating_add(1));
+            rooms.iter().skip(from).find(unread)
+        }
+        (RoomStep::PreviousUnread, at) => {
+            let before = at.unwrap_or(rooms.len());
+            rooms.iter().take(before).rev().find(unread)
+        }
+    };
+    found.map(std::borrow::Borrow::borrow)
+}
+
+/// Whether a card that holds the keyboard is open, so the room shortcuts leave it alone.
+const fn a_card_holds_the_keys(panels: &OpenPanels) -> bool {
+    !matches!(panels.gate, GateStops::Open)
+        || panels.create_room
+        || panels.start_dm
+        || panels.room_switcher
+        || panels.device_picker
+        || panels.sign_out
+        || panels.delete_confirm
+        || panels.emoji_picker
+        || panels.image_viewer
+}
+
 /// The room list logic: key mapping and navigation. No rendering.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct RoomListPlugin;
@@ -110,6 +177,9 @@ impl Plugin for RoomListPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<RoomNav>()
             .init_resource::<RoomSelection>()
+            .init_resource::<RoomOpenState>()
+            .init_resource::<Keymap>()
+            .add_message::<OpenRoomRequested>()
             .init_resource::<RailSelection>()
             .init_resource::<CallStatus>()
             .init_resource::<ControlsStatus>()
@@ -118,6 +188,9 @@ impl Plugin for RoomListPlugin {
                 Update,
                 (
                     hide_in_a_call.before(FocusSet),
+                    step_rooms
+                        .after(FocusSet)
+                        .run_if(resource_exists::<ButtonInput<KeyCode>>),
                     (
                         keys_to_nav.run_if(resource_exists::<ButtonInput<KeyCode>>),
                         navigate,
@@ -158,6 +231,10 @@ fn keys_to_nav(
     if !matches!(*auth, AuthState::SignedIn(_)) || focus.stop != FocusStop::RoomList {
         return;
     }
+    // Alt with an arrow is a room shortcut ([`step_rooms`]), not a move in the list.
+    if keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]) {
+        return;
+    }
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let (up, down) = if ctrl {
         (RoomNav::RailUp, RoomNav::RailDown)
@@ -174,6 +251,36 @@ fn keys_to_nav(
         if keys.just_pressed(key) {
             nav.write(action);
         }
+    }
+}
+
+/// The room shortcuts: open the room above or below the open one, in the list the rail shows.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn step_rooms(
+    keys: Res<ButtonInput<KeyCode>>,
+    keymap: Res<Keymap>,
+    (auth, panels, open): (Res<AuthState>, Res<OpenPanels>, Res<RoomOpenState>),
+    (rooms, rail): (Res<RoomsState>, Res<RailSelection>),
+    mut selection: ResMut<RoomSelection>,
+    mut opens: MessageWriter<OpenRoomRequested>,
+) {
+    if !matches!(*auth, AuthState::SignedIn(_)) || a_card_holds_the_keys(&panels) {
+        return;
+    }
+    let Some(step) = RoomStep::ALL
+        .iter()
+        .find_map(|&(shortcut, step)| keymap.just_pressed(shortcut, &keys).then_some(step))
+    else {
+        return;
+    };
+    let visible = visible_rooms(&rooms.rooms, &rail.entry);
+    if let Some(room) = step_room(&visible, open_room_id(&open), step) {
+        tracing::debug!(?step, "room shortcut");
+        selection.room_id = Some(room.room_id.clone());
+        opens.write(OpenRoomRequested {
+            room_id: room.room_id.clone(),
+        });
     }
 }
 
@@ -231,7 +338,92 @@ fn keep_in_view(
 
 #[cfg(test)]
 mod tests {
-    use super::room_list_shown;
+    use elementium_client::{Membership, RoomKind, UnreadCounts};
+
+    use super::{RoomStep, RoomSummary, room_list_shown, step_room};
+
+    fn room(id: &str, unread: u64) -> RoomSummary {
+        RoomSummary {
+            call: Vec::new(),
+            avatar: None,
+            room_id: id.to_owned(),
+            display_name: id.to_owned(),
+            encrypted: false,
+            unread: UnreadCounts {
+                notifications: unread,
+                highlights: 0,
+            },
+            membership: Membership::Joined,
+            kind: RoomKind::Room,
+        }
+    }
+
+    fn id(found: Option<&RoomSummary>) -> Option<String> {
+        Some(found?.room_id.clone())
+    }
+
+    #[test]
+    fn previous_and_next_step_through_the_list_and_stop_at_its_ends() {
+        let rooms = [room("a", 0), room("b", 0), room("c", 0)];
+        assert_eq!(
+            id(step_room(&rooms, Some("b"), RoomStep::Next)),
+            Some("c".to_owned())
+        );
+        assert_eq!(
+            id(step_room(&rooms, Some("b"), RoomStep::Previous)),
+            Some("a".to_owned())
+        );
+        assert_eq!(id(step_room(&rooms, Some("c"), RoomStep::Next)), None);
+        assert_eq!(id(step_room(&rooms, Some("a"), RoomStep::Previous)), None);
+        assert_eq!(
+            id(step_room(&rooms, None, RoomStep::Next)),
+            Some("a".to_owned())
+        );
+        assert_eq!(
+            id(step_room(&rooms, None, RoomStep::Previous)),
+            Some("c".to_owned())
+        );
+        assert_eq!(
+            id(step_room(&rooms, Some("gone"), RoomStep::Next)),
+            Some("a".to_owned())
+        );
+        assert_eq!(
+            id(step_room::<RoomSummary>(&[], None, RoomStep::Next)),
+            None
+        );
+    }
+
+    #[test]
+    fn the_unread_steps_skip_read_rooms() {
+        let rooms = [
+            room("a", 2),
+            room("b", 0),
+            room("c", 0),
+            room("d", 1),
+            room("e", 0),
+        ];
+        assert_eq!(
+            id(step_room(&rooms, Some("b"), RoomStep::NextUnread)),
+            Some("d".to_owned())
+        );
+        assert_eq!(
+            id(step_room(&rooms, Some("c"), RoomStep::PreviousUnread)),
+            Some("a".to_owned())
+        );
+        assert_eq!(id(step_room(&rooms, Some("d"), RoomStep::NextUnread)), None);
+        assert_eq!(
+            id(step_room(&rooms, Some("a"), RoomStep::PreviousUnread)),
+            None
+        );
+        assert_eq!(
+            id(step_room(&rooms, None, RoomStep::NextUnread)),
+            Some("a".to_owned())
+        );
+        assert_eq!(
+            id(step_room(&rooms, None, RoomStep::PreviousUnread)),
+            Some("d".to_owned())
+        );
+    }
 
     #[test]
     fn the_room_list_stays_beside_a_call_when_the_window_has_room() {

@@ -1,7 +1,7 @@
 //! The sign-out card: asks before signing out, and warns when this device holds the only copy
 //! of the keys to its encrypted history.
 //!
-//! Ctrl+Shift+O opens or closes it. While it is open it holds the keyboard
+//! Ctrl+Alt+Shift+O opens or closes it. While it is open it holds the keyboard
 //! ([`FocusStop::SignOut`]): Enter signs out and Escape keeps the session. In a call, the call is
 //! left first so the others see this account go.
 
@@ -18,11 +18,9 @@ use crate::call::controls::CallControlRequest;
 use crate::client_bridge::{AuthState, SignOutRequested};
 use crate::ui::call_bar::held_call_room;
 use crate::ui::focus::{FocusSet, FocusStop, GateStops, OpenPanels, UiFocus};
+use crate::ui::keymap::{Keymap, Shortcut};
 
 pub use view::SignOutViewPlugin;
-
-/// The letter after Ctrl+Shift that opens and closes the card. Q would quit the browser.
-pub const SIGN_OUT_KEY: KeyCode = KeyCode::KeyO;
 
 /// How long to wait for a call to end before signing out anyway.
 pub const LEAVE_CALL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -72,6 +70,7 @@ impl Plugin for SignOutPlugin {
             .add_message::<ConfirmSignOut>()
             .add_message::<SignOutRequested>()
             .add_message::<CallControlRequest>()
+            .init_resource::<Keymap>()
             .init_resource::<SignOutCard>()
             .init_resource::<CallStatus>()
             .add_systems(
@@ -96,13 +95,14 @@ fn close(panels: &mut OpenPanels, focus: &mut UiFocus, input: &mut InputFocus) {
     }
 }
 
-/// Ctrl+Shift+O opens or closes the card; Escape closes it. Once the user has said yes the card
+/// Ctrl+Alt+Shift+O opens or closes the card; Escape closes it. Once the user has said yes the card
 /// stays until the sign-out ends. Runs before the focus model so Escape's move lands on a
 /// screen without the card.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 fn shortcut_and_escape(
     keys: Option<Res<ButtonInput<KeyCode>>>,
+    keymap: Res<Keymap>,
     panels: Res<OpenPanels>,
     card: Res<SignOutCard>,
     mut open: MessageWriter<OpenSignOutRequested>,
@@ -111,9 +111,7 @@ fn shortcut_and_escape(
     let Some(keys) = keys else {
         return;
     };
-    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    let toggle = ctrl && shift && keys.just_pressed(SIGN_OUT_KEY);
+    let toggle = keymap.just_pressed(Shortcut::SignOut, &keys);
     if panels.sign_out {
         if *card == SignOutCard::Asking && (toggle || keys.just_pressed(KeyCode::Escape)) {
             cancel.write(CloseSignOut);

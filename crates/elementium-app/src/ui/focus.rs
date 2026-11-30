@@ -6,7 +6,7 @@
 //! also need Bevy's own [`InputFocus`], so the model sets it to match. Panels read
 //! [`UiFocus`] to decide whether a key is theirs; none of them looks at `InputFocus`.
 //!
-//! Ctrl+Shift+D asks for the diagnostics to be saved ([`SaveDiagnostics`]).
+//! Ctrl+Alt+Shift+D asks for the diagnostics to be saved ([`SaveDiagnostics`]).
 
 use bevy::input_focus::{FocusCause, InputFocus};
 use bevy::prelude::*;
@@ -15,6 +15,7 @@ use crate::client_bridge::{AuthState, BridgeSet, RoomOpenState};
 use crate::ui::composer::ComposerInput;
 use crate::ui::create_room::CreateRoomField;
 use crate::ui::emoji_picker::EmojiSearchField;
+use crate::ui::keymap::{Keymap, Shortcut};
 use crate::ui::passphrase::PassphraseField;
 use crate::ui::recovery::RecoveryInput;
 use crate::ui::save_diagnostics::SaveDiagnostics;
@@ -424,6 +425,7 @@ impl Plugin for FocusPlugin {
         app.init_resource::<UiFocus>()
             .init_resource::<OpenPanels>()
             .init_resource::<InputFocus>()
+            .init_resource::<Keymap>()
             .add_message::<SaveDiagnostics>()
             .add_systems(
                 Update,
@@ -436,10 +438,6 @@ impl Plugin for FocusPlugin {
 
 fn shift(keys: &ButtonInput<KeyCode>) -> bool {
     keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight)
-}
-
-fn ctrl(keys: &ButtonInput<KeyCode>) -> bool {
-    keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight)
 }
 
 // Bevy systems take their parameters by value.
@@ -562,8 +560,12 @@ fn update_focus(
 
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
-fn diagnostics_shortcut(keys: Res<ButtonInput<KeyCode>>, mut save: MessageWriter<SaveDiagnostics>) {
-    if ctrl(&keys) && shift(&keys) && keys.just_pressed(KeyCode::KeyD) {
+fn diagnostics_shortcut(
+    keys: Res<ButtonInput<KeyCode>>,
+    keymap: Res<Keymap>,
+    mut save: MessageWriter<SaveDiagnostics>,
+) {
+    if keymap.just_pressed(Shortcut::SaveDiagnostics, &keys) {
         save.write(SaveDiagnostics);
     }
 }
