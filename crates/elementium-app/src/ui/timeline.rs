@@ -588,12 +588,33 @@ const fn status(event: &EventItem) -> Option<&'static str> {
 
 /// Call membership state: one event per device joining or leaving a call. The call bar shows
 /// who is in a call; as messages they bury the conversation.
-const CALL_MEMBER_TYPES: [&str; 2] = ["org.matrix.msc3401.call.member", "m.call.member"];
+const CALL_MEMBER_TYPES: [&str; 4] = [
+    "org.matrix.msc3401.call.member",
+    "m.call.member",
+    "org.matrix.msc4143.rtc.member",
+    "m.rtc.member",
+];
 
 fn is_call_membership(event: &EventItem) -> bool {
     matches!(&event.content, ItemContent::Unsupported { event_type }
         if CALL_MEMBER_TYPES.contains(&event_type.as_str()))
 }
+
+/// Room state this client has no sentence for, such as call membership or another client's
+/// own settings. Like other clients, it is not shown: a line saying only "changed the room
+/// settings" tells the reader nothing.
+const fn is_unknown_room_state(event: &EventItem) -> bool {
+    matches!(
+        &event.content,
+        ItemContent::Room {
+            change: RoomChange::Other { .. }
+        }
+    )
+}
+
+/// Call notices this close together from one sender are one call to the reader: Element Call
+/// sends the current and the legacy notification together, and a rejoin sends another.
+const SAME_CALL_MS: u64 = 2 * 60 * 1_000;
 
 /// The rows of `items`, in order.
 ///
@@ -605,19 +626,29 @@ fn is_call_membership(event: &EventItem) -> bool {
 pub fn rows(items: &[TimelineItem]) -> Vec<TimelineRow> {
     let mut day = None;
     let mut rows: Vec<TimelineRow> = Vec::new();
+    // The sender and time of the last call notice shown, until a message comes between.
+    let mut last_call: Option<(String, u64)> = None;
     for item in items {
         match &item.body {
-            ItemBody::Event(event) if is_call_membership(event) || says_nothing(event) => {}
+            ItemBody::Event(event)
+                if is_call_membership(event)
+                    || is_unknown_room_state(event)
+                    || says_nothing(event) => {}
             ItemBody::Event(event) => {
                 let sender = sender_name(event);
                 let kind = row_kind(event);
-                let repeat = kind == RowKind::Call
-                    && day.is_none()
-                    && rows
-                        .last()
-                        .is_some_and(|last| last.kind == RowKind::Call && last.sender == sender);
-                if repeat {
-                    continue;
+                if kind == RowKind::Call {
+                    let repeat = day.is_none()
+                        && last_call.as_ref().is_some_and(|(who, when)| {
+                            *who == sender
+                                && event.timestamp_ms.saturating_sub(*when) <= SAME_CALL_MS
+                        });
+                    if repeat {
+                        continue;
+                    }
+                    last_call = Some((sender.clone(), event.timestamp_ms));
+                } else if kind == RowKind::Message || day.is_some() {
+                    last_call = None;
                 }
                 rows.push(TimelineRow {
                     id: item.id.clone(),
@@ -706,7 +737,8 @@ pub fn fold_state_runs<'a, S: BuildHasher>(
 }
 
 /// "Lace joined, rodji left and 3 more", or "Alison created and configured the room" for a
-/// run that opens with the room's creation and is all one person's doing.
+/// run that opens with the room's creation and is all one person's doing. A change made
+/// several times in a row is said once, with how many times.
 fn summary(run: &[TimelineRow]) -> String {
     if let Some(first) = run.first()
         && first.kind == RowKind::Created
@@ -714,14 +746,31 @@ fn summary(run: &[TimelineRow]) -> String {
     {
         return format!("{} created and configured the room", first.sender);
     }
-    let named: Vec<&str> = run
+    let mut said: Vec<(&str, usize)> = Vec::new();
+    for row in run {
+        match said.last_mut() {
+            Some((body, times)) if *body == row.body => *times = times.saturating_add(1),
+            _ => said.push((row.body.as_str(), 1)),
+        }
+    }
+    let named: Vec<String> = said
         .iter()
         .take(SUMMARY_NAMES)
-        .map(|row| row.body.as_str())
+        .map(|(body, times)| {
+            if *times > 1 {
+                format!("{body} ({times} times)")
+            } else {
+                (*body).to_owned()
+            }
+        })
         .collect();
-    let more = run.len().saturating_sub(SUMMARY_NAMES);
+    let more: usize = said
+        .iter()
+        .skip(SUMMARY_NAMES)
+        .map(|(_, times)| times)
+        .sum();
     if more == 0 {
-        named.join(" and ")
+        named.join(", ")
     } else {
         format!("{} and {more} more", named.join(", "))
     }

@@ -15,7 +15,10 @@ use crate::ui::watch_idle::WatchCalm;
 
 /// The letter after Ctrl+Shift that shows or folds the chat in a watch party.
 pub const FOLD_KEY: KeyCode = KeyCode::KeyH;
-const PILL_HEIGHT: f32 = 26.0;
+/// The height of the watch party's pills.
+pub const PILL_HEIGHT: f32 = 26.0;
+/// Space between the pills in the row.
+const PILL_GAP: f32 = 8.0;
 const PILL_INSET: f32 = 16.0;
 
 /// Whether a watch party folds the chat away. On until the user shows the chat.
@@ -54,8 +57,9 @@ fn toggle(mut click: On<PointerClick>, mut fold: ResMut<ChatFold>) {
     tracing::debug!(folded = fold.0, "watch party chat");
 }
 
-/// Spawns the pill on the stage chrome's image, hidden until a screen is watched.
-pub fn spawn_fold_pill(commands: &mut Commands, ui_camera: Entity) {
+/// Spawns the pill on the stage chrome's image, hidden until a screen is watched, in a row
+/// other watch party pills can join. Returns the row.
+pub fn spawn_fold_pill(commands: &mut Commands, ui_camera: Entity) -> Entity {
     let pill = commands
         .spawn((
             Node {
@@ -84,6 +88,7 @@ pub fn spawn_fold_pill(commands: &mut Commands, ui_camera: Entity) {
                 position_type: PositionType::Absolute,
                 top: px(PILL_INSET),
                 right: px(PILL_INSET),
+                column_gap: px(PILL_GAP),
                 ..default()
             },
             Pickable::IGNORE,
@@ -91,7 +96,8 @@ pub fn spawn_fold_pill(commands: &mut Commands, ui_camera: Entity) {
             FoldRow,
             UiTargetCamera(ui_camera),
         ))
-        .add_child(pill);
+        .add_child(pill)
+        .id()
 }
 
 /// Ctrl+Shift+H while a screen is watched.

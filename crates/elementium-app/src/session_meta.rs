@@ -81,6 +81,32 @@ impl SessionMetaFile {
         crate::platform::remove_session_meta(&self.path).map_err(|source| self.io(source))
     }
 
+    /// The homeserver of the last account that signed in here, kept after a sign-out so the
+    /// sign-in form can offer it again. `None` when there is none or it can't be read.
+    #[must_use]
+    pub fn last_homeserver(&self) -> Option<String> {
+        let bytes = crate::platform::read_session_meta(&self.last_homeserver_path()).ok()??;
+        let server = String::from_utf8(bytes).ok()?;
+        let server = server.trim();
+        (!server.is_empty()).then(|| server.to_owned())
+    }
+
+    /// Remember `homeserver` for [`Self::last_homeserver`]. [`Self::clear`] leaves it.
+    ///
+    /// # Errors
+    /// [`SessionMetaError`] when the file cannot be written.
+    pub fn remember_homeserver(&self, homeserver: &str) -> Result<(), SessionMetaError> {
+        let path = self.last_homeserver_path();
+        crate::platform::write_session_meta(&path, homeserver.trim().as_bytes())
+            .map_err(|source| SessionMetaError::Io { path, source })
+    }
+
+    /// Beside the metadata file, a plain-text file natively and a `localStorage` key in the
+    /// browser.
+    fn last_homeserver_path(&self) -> PathBuf {
+        self.path.with_file_name("last-homeserver")
+    }
+
     fn io(&self, source: std::io::Error) -> SessionMetaError {
         SessionMetaError::Io {
             path: self.path.clone(),

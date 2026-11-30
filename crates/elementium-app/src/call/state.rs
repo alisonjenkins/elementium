@@ -106,6 +106,11 @@ pub enum CallEvent {
     ReconnectFailed,
     /// Time passed; starts a waiting reconnect attempt once its delay is over.
     Tick,
+    /// The host's network changed (Wi-Fi dropped or came back, a VPN went up or down). A
+    /// connected call reconnects at once, since its SFU connection was made over the old
+    /// network and dies silently; a reconnect waiting out its back-off tries now; one that
+    /// gave up starts again. Harmless in every other state.
+    NetworkChanged,
     /// The user asked to leave.
     LeaveRequested,
     /// Our membership event was removed from the room.
@@ -152,7 +157,10 @@ impl Default for ReconnectPolicy {
         Self {
             base_delay: Duration::from_secs(1),
             max_delay: Duration::from_secs(30),
-            max_attempts: 6,
+            // About three and a half minutes of retrying: Wi-Fi that drops or a VPN that
+            // comes up can take well over a minute to settle. A network change (see
+            // `CallEvent::NetworkChanged`) retries at once whatever the back-off says.
+            max_attempts: 12,
         }
     }
 }
@@ -206,6 +214,7 @@ impl CallMachine {
             // A tick is a heartbeat, sent every frame whatever the state.
             (CallState::Reconnecting { .. }, CallEvent::Tick) => Some(self.on_tick(now)),
             (_, CallEvent::Tick) => Some((self.state.clone(), Vec::new())),
+            (_, CallEvent::NetworkChanged) => Some(self.on_network_changed()),
             (CallState::Idle, CallEvent::JoinRequested) => Some((
                 CallState::Joining(JoiningProgress::default()),
                 vec![CallAction::SendMembership, CallAction::FetchJwt],
@@ -303,6 +312,29 @@ impl CallMachine {
                     phase: ReconnectPhase::InFlight,
                 },
                 vec![CallAction::Reconnect { attempt }],
+            ),
+            _ => (self.state.clone(), Vec::new()),
+        }
+    }
+
+    fn on_network_changed(&self) -> (CallState, Vec<CallAction>) {
+        match self.state {
+            CallState::Reconnecting {
+                attempt,
+                phase: ReconnectPhase::Waiting { .. },
+            } => (
+                CallState::Reconnecting {
+                    attempt,
+                    phase: ReconnectPhase::InFlight,
+                },
+                vec![CallAction::Reconnect { attempt }],
+            ),
+            CallState::Connected | CallState::Failed(CallError::ReconnectGaveUp { .. }) => (
+                CallState::Reconnecting {
+                    attempt: 1,
+                    phase: ReconnectPhase::InFlight,
+                },
+                vec![CallAction::Reconnect { attempt: 1 }],
             ),
             _ => (self.state.clone(), Vec::new()),
         }
