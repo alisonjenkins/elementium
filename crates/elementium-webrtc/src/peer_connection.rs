@@ -194,6 +194,12 @@ pub struct PeerConnectionInner {
     /// A transceiver with no track is always new: `recvonly` placeholders have no track by
     /// construction, and there is nothing to distinguish two of them by.
     pub offered_tracks: Vec<(MediaKind, String)>,
+    /// Sections of tracks we stopped sending, to be offered `inactive` next time.
+    ///
+    /// Stopping is a negotiation, not a local fact: the SFU removes a published track when
+    /// an offer turns its section inactive, and keeps it -- muted, still listed to every
+    /// subscriber -- for as long as the section stays `sendrecv`. See [`stop_sending`].
+    pub stopped_mids: Vec<Mid>,
     pub pending_offer: Option<SdpPendingOffer>,
     /// The last offer this connection produced, returned again when a re-offer would change
     /// nothing. See `create_offer`.
@@ -353,6 +359,7 @@ pub fn create_peer_connection(id: String) -> PeerConnectionInner {
         send_mids: HashMap::new(),
         last_offer_sdp: None,
         offered_tracks: Vec::new(),
+        stopped_mids: Vec::new(),
         pending_offer: None,
         remote_mids: HashMap::new(),
         remote_stream_ids: HashMap::new(),
@@ -615,6 +622,20 @@ pub const fn request_ice_restart(pc: &mut PeerConnectionInner) {
 }
 
 
+/// Stop sending `key`: its section is offered `inactive` by the next [`create_offer`], and
+/// writes for it fail from now on. Returns the section, or `None` if `key` was never sent.
+///
+/// The section is not reused. A later publish of the same source announces a new track
+/// under a new id and gets a section of its own, the way a browser's `removeTrack` and
+/// `addTrack` do; the stopped one stays in the SDP, inactive, because m-lines are never
+/// removed from a session.
+pub fn stop_sending(pc: &mut PeerConnectionInner, key: MediaTrackKey) -> Option<Mid> {
+    let mid = pc.send_mids.remove(&key)?;
+    pc.stopped_mids.push(mid);
+    tracing::info!(pc_id = %pc.id, %mid, track = %key, "stopped sending a track");
+    Some(mid)
+}
+
 /// Create an SDP offer with the specified data channels and transceivers.
 ///
 /// Unlike the WebRTC browser API which implicitly includes all added transceivers
@@ -646,6 +667,11 @@ pub fn create_offer(
         pc.ice_restart_requested = false;
         api.ice_restart(true);
         tracing::info!(pc_id = %pc.id, "applying a requested ICE restart to this offer");
+    }
+
+    for mid in std::mem::take(&mut pc.stopped_mids) {
+        api.set_direction(mid, Direction::Inactive);
+        tracing::info!(pc_id = %pc.id, %mid, "offering a stopped track's section inactive");
     }
 
     // Add data channels (m=application)

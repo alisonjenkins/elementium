@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
 use cpal::Stream;
@@ -224,6 +224,16 @@ pub fn null_output_frames() -> u64 {
     NULL_OUTPUT_FRAMES.load(Ordering::Relaxed)
 }
 
+/// Set once [`install_null_shared_sink`] has taken effect.
+static NULL_OUTPUT_INSTALLED: AtomicBool = AtomicBool::new(false);
+
+/// Whether [`shared_sink`] is the null sink, so nothing this process plays can reach a
+/// speaker. A test that receives real audio checks this before it connects.
+#[must_use]
+pub fn shared_sink_is_null() -> bool {
+    NULL_OUTPUT_INSTALLED.load(Ordering::Acquire)
+}
+
 /// Make [`shared_sink`] a sink that discards what it is given, so no output device is ever
 /// opened. For tests that must not reach a speaker.
 ///
@@ -258,6 +268,7 @@ pub fn install_null_shared_sink() -> bool {
     };
     let installed = shared_cell().set(Some(sink)).is_ok();
     if installed {
+        NULL_OUTPUT_INSTALLED.store(true, Ordering::Release);
         tracing::warn!("audio output is a null sink: nothing will be played");
     }
     installed

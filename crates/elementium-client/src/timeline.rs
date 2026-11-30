@@ -11,16 +11,17 @@ use matrix_sdk::Room;
 use matrix_sdk::room::edit::EditedContent;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use matrix_sdk::ruma::events::room::MediaSource;
+use matrix_sdk::ruma::events::room::member::Change;
 use matrix_sdk::ruma::events::room::message::{
     MessageType, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
 };
 use matrix_sdk::ruma::{EventId, RoomId, UserId};
 use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk_ui::timeline::{
-    AttachmentConfig, AttachmentSource, EncryptedMessage, EventSendState, EventTimelineItem,
-    InReplyToDetails, MsgLikeKind, RoomExt as _, Timeline, TimelineDetails, TimelineEventItemId,
-    TimelineEventShieldState, TimelineFocus, TimelineItemContent, TimelineItemKind,
-    VirtualTimelineItem,
+    AnyOtherStateEventContentChange, AttachmentConfig, AttachmentSource, EncryptedMessage,
+    EventSendState, EventTimelineItem, InReplyToDetails, MembershipChange, MsgLikeKind,
+    RoomExt as _, Timeline, TimelineDetails, TimelineEventItemId, TimelineEventShieldState,
+    TimelineFocus, TimelineItemContent, TimelineItemKind, VirtualTimelineItem,
 };
 use tokio::sync::mpsc;
 
@@ -131,10 +132,241 @@ pub enum ItemContent {
         size: Option<u64>,
         media: Media,
     },
+    /// A `MatrixRTC` call notification (`m.rtc.notification`, MSC4075, or the legacy
+    /// `m.call.notify` some clients still send beside it): the sender started a call and
+    /// told the room.
+    CallNotice {
+        intent: CallIntent,
+    },
+    /// Someone's membership or profile changed (`m.room.member`). `user_id` is whose it
+    /// is; the event's sender is who made the change, which differs for an invite, a kick
+    /// or a ban.
+    Member {
+        user_id: String,
+        /// Their display name in this room, when the event carries one.
+        name: Option<String>,
+        change: MemberChange,
+    },
+    /// A change to the room itself: its name, topic, encryption, who can join, and so on.
+    Room {
+        change: RoomChange,
+    },
     /// Shown as a one-line placeholder naming the type.
     Unsupported {
         event_type: String,
     },
+}
+
+/// Whether a call was started for voice or video, as the sender's `m.call.intent` hints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallIntent {
+    Audio,
+    Video,
+    /// No hint, a legacy notification, or an intent this client does not know.
+    Unspecified,
+}
+
+/// What a room state event other than `m.room.member` changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoomChange {
+    Created,
+    /// `None` when the name was removed.
+    Name(Option<String>),
+    /// `None` when the topic was removed.
+    Topic(Option<String>),
+    /// `false` when the picture was removed.
+    Avatar {
+        set: bool,
+    },
+    Encryption,
+    JoinRule(JoinRule),
+    GuestAccess {
+        allowed: bool,
+    },
+    HistoryVisibility(HistoryVisibility),
+    PowerLevels,
+    PinnedEvents,
+    /// The main address; `None` when it was removed.
+    Address(Option<String>),
+    ServerAcl,
+    /// The room was replaced by a newer version.
+    Upgraded,
+    SpaceChild,
+    SpaceParent,
+    ThirdPartyInvite,
+    PolicyRule,
+    /// A state event with nothing more specific to say, or one whose content was redacted.
+    Other {
+        event_type: String,
+    },
+}
+
+/// Who can join the room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinRule {
+    Public,
+    Invite,
+    Knock,
+    /// Members of given rooms or spaces, with or without knocking.
+    Restricted,
+    Other,
+}
+
+/// Who can read the room's history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryVisibility {
+    Shared,
+    Invited,
+    Joined,
+    WorldReadable,
+    Other,
+}
+
+/// Map a room state change the SDK keeps as "other state".
+#[must_use]
+pub fn map_room_change(change: &AnyOtherStateEventContentChange) -> RoomChange {
+    use AnyOtherStateEventContentChange as Any;
+    use matrix_sdk::ruma::events::StateEventContentChange::Original;
+    use matrix_sdk::ruma::events::room::guest_access::GuestAccess;
+    use matrix_sdk::ruma::events::room::history_visibility::HistoryVisibility as Sdk;
+    use matrix_sdk::ruma::events::room::join_rules::JoinRule as SdkRule;
+    let other = || RoomChange::Other {
+        event_type: change.event_type().to_string(),
+    };
+    match change {
+        Any::RoomCreate(_) => RoomChange::Created,
+        Any::RoomName(Original { content, .. }) => {
+            RoomChange::Name(Some(content.name.clone()).filter(|name| !name.is_empty()))
+        }
+        Any::RoomTopic(Original { content, .. }) => {
+            RoomChange::Topic(Some(content.topic.clone()).filter(|topic| !topic.is_empty()))
+        }
+        Any::RoomAvatar(Original { content, .. }) => RoomChange::Avatar {
+            set: content.url.is_some(),
+        },
+        Any::RoomEncryption(_) => RoomChange::Encryption,
+        Any::RoomJoinRules(Original { content, .. }) => {
+            RoomChange::JoinRule(match content.join_rule {
+                SdkRule::Public => JoinRule::Public,
+                SdkRule::Invite => JoinRule::Invite,
+                SdkRule::Knock => JoinRule::Knock,
+                SdkRule::Restricted(_) | SdkRule::KnockRestricted(_) => JoinRule::Restricted,
+                _ => JoinRule::Other,
+            })
+        }
+        Any::RoomGuestAccess(Original { content, .. }) => RoomChange::GuestAccess {
+            allowed: content.guest_access == GuestAccess::CanJoin,
+        },
+        Any::RoomHistoryVisibility(Original { content, .. }) => {
+            RoomChange::HistoryVisibility(match content.history_visibility {
+                Sdk::Shared => HistoryVisibility::Shared,
+                Sdk::Invited => HistoryVisibility::Invited,
+                Sdk::Joined => HistoryVisibility::Joined,
+                Sdk::WorldReadable => HistoryVisibility::WorldReadable,
+                _ => HistoryVisibility::Other,
+            })
+        }
+        Any::RoomPowerLevels(_) => RoomChange::PowerLevels,
+        Any::RoomPinnedEvents(_) => RoomChange::PinnedEvents,
+        Any::RoomCanonicalAlias(Original { content, .. }) => {
+            RoomChange::Address(content.alias.as_ref().map(ToString::to_string))
+        }
+        Any::RoomServerAcl(_) => RoomChange::ServerAcl,
+        Any::RoomTombstone(_) => RoomChange::Upgraded,
+        Any::SpaceChild(_) => RoomChange::SpaceChild,
+        Any::SpaceParent(_) => RoomChange::SpaceParent,
+        Any::RoomThirdPartyInvite(_) => RoomChange::ThirdPartyInvite,
+        Any::PolicyRuleRoom(_) | Any::PolicyRuleServer(_) | Any::PolicyRuleUser(_) => {
+            RoomChange::PolicyRule
+        }
+        _ => other(),
+    }
+}
+
+/// What an `m.room.member` event changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MemberChange {
+    Joined,
+    Left,
+    Invited,
+    Kicked,
+    Banned,
+    Unbanned,
+    InviteAccepted,
+    InviteRejected,
+    InviteRevoked,
+    Knocked,
+    KnockAccepted,
+    KnockRetracted,
+    KnockDenied,
+    /// The member's name or picture changed, or both.
+    Profile {
+        /// `None` when the name stayed the same.
+        name: Option<NameChange>,
+        avatar: bool,
+    },
+    /// Nothing a reader needs: a repeated join, or a change the SDK could not work out.
+    Other,
+}
+
+/// A display name before and after; `None` is no name set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameChange {
+    pub old: Option<String>,
+    pub new: Option<String>,
+}
+
+/// Map the SDK's reading of a membership transition.
+#[must_use]
+pub const fn map_membership_change(change: MembershipChange) -> MemberChange {
+    match change {
+        MembershipChange::Joined => MemberChange::Joined,
+        MembershipChange::Left => MemberChange::Left,
+        MembershipChange::Invited => MemberChange::Invited,
+        MembershipChange::Kicked => MemberChange::Kicked,
+        MembershipChange::Banned | MembershipChange::KickedAndBanned => MemberChange::Banned,
+        MembershipChange::Unbanned => MemberChange::Unbanned,
+        MembershipChange::InvitationAccepted => MemberChange::InviteAccepted,
+        MembershipChange::InvitationRejected => MemberChange::InviteRejected,
+        MembershipChange::InvitationRevoked => MemberChange::InviteRevoked,
+        MembershipChange::Knocked => MemberChange::Knocked,
+        MembershipChange::KnockAccepted => MemberChange::KnockAccepted,
+        MembershipChange::KnockRetracted => MemberChange::KnockRetracted,
+        MembershipChange::KnockDenied => MemberChange::KnockDenied,
+        MembershipChange::None | MembershipChange::Error | MembershipChange::NotImplemented => {
+            MemberChange::Other
+        }
+    }
+}
+
+/// Map a profile change: the name's before and after when it changed, and whether the
+/// picture changed. Neither changing is [`MemberChange::Other`].
+#[must_use]
+pub fn map_profile_change(name: Option<&Change<Option<String>>>, avatar: bool) -> MemberChange {
+    let name = name
+        .filter(|change| change.old != change.new)
+        .map(|change| NameChange {
+            old: change.old.clone(),
+            new: change.new.clone(),
+        });
+    if name.is_none() && !avatar {
+        return MemberChange::Other;
+    }
+    MemberChange::Profile { name, avatar }
+}
+
+/// The legacy call notification types, which the SDK passes on as other events.
+const LEGACY_CALL_NOTIFY: [&str; 2] = ["m.call.notify", "org.matrix.msc4075.call.notify"];
+
+const fn map_call_intent(
+    intent: Option<&matrix_sdk::ruma::events::rtc::notification::CallIntent>,
+) -> CallIntent {
+    use matrix_sdk::ruma::events::rtc::notification::CallIntent as Sdk;
+    match intent {
+        Some(Sdk::Audio) => CallIntent::Audio,
+        Some(Sdk::Video) => CallIntent::Video,
+        _ => CallIntent::Unspecified,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -314,14 +546,49 @@ pub fn map_content(
             MsgLikeKind::Sticker(_) => (unsupported("m.sticker"), decryption),
             MsgLikeKind::Poll(_) => (unsupported("m.poll.start"), decryption),
             MsgLikeKind::Redacted => (unsupported("redacted"), decryption),
-            MsgLikeKind::Other(other) => (unsupported(other.event_type().to_string()), decryption),
+            MsgLikeKind::Other(other) => {
+                let event_type = other.event_type().to_string();
+                if LEGACY_CALL_NOTIFY.contains(&event_type.as_str()) {
+                    (
+                        ItemContent::CallNotice {
+                            intent: CallIntent::Unspecified,
+                        },
+                        decryption,
+                    )
+                } else {
+                    (unsupported(event_type), decryption)
+                }
+            }
             MsgLikeKind::LiveLocation(_) => (unsupported("m.beacon_info"), decryption),
         },
-        TimelineItemContent::MembershipChange(_) | TimelineItemContent::ProfileChange(_) => {
-            (unsupported("m.room.member"), decryption)
+        TimelineItemContent::MembershipChange(member) => (
+            ItemContent::Member {
+                user_id: member.user_id().to_string(),
+                name: member.display_name(),
+                change: member
+                    .change()
+                    .map_or(MemberChange::Other, map_membership_change),
+            },
+            decryption,
+        ),
+        TimelineItemContent::ProfileChange(profile) => {
+            let avatar = profile
+                .avatar_url_change()
+                .is_some_and(|change| change.old != change.new);
+            let name = profile.displayname_change();
+            (
+                ItemContent::Member {
+                    user_id: profile.user_id().to_string(),
+                    name: name.and_then(|change| change.new.clone().or_else(|| change.old.clone())),
+                    change: map_profile_change(name, avatar),
+                },
+                decryption,
+            )
         }
         TimelineItemContent::OtherState(state) => (
-            unsupported(state.content().event_type().to_string()),
+            ItemContent::Room {
+                change: map_room_change(state.content()),
+            },
             decryption,
         ),
         TimelineItemContent::FailedToParseMessageLike { event_type, .. } => {
@@ -331,9 +598,12 @@ pub fn map_content(
             (unsupported(event_type.to_string()), decryption)
         }
         TimelineItemContent::CallInvite => (unsupported("m.call.invite"), decryption),
-        TimelineItemContent::RtcNotification { .. } => {
-            (unsupported("m.rtc.notification"), decryption)
-        }
+        TimelineItemContent::RtcNotification { call_intent, .. } => (
+            ItemContent::CallNotice {
+                intent: map_call_intent(call_intent.as_ref()),
+            },
+            decryption,
+        ),
     }
 }
 

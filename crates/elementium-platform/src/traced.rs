@@ -322,6 +322,10 @@ impl<B: MediaSession> MediaSession for Traced<B> {
         self.inner.screen_sharers()
     }
 
+    fn camera_senders(&self) -> Option<Vec<ParticipantId>> {
+        self.inner.camera_senders()
+    }
+
     fn set_volume(&self, user_id: &str, gain: f32) {
         tracing::debug!(user_id, gain, "call.set_volume");
         self.inner.set_volume(user_id, gain);
@@ -515,6 +519,10 @@ mod media_session_tests {
 
         fn on_sfu(&self, _participant: &ParticipantId) -> Option<bool> {
             Some(false)
+        }
+
+        fn camera_senders(&self) -> Option<Vec<ParticipantId>> {
+            None
         }
     }
 
