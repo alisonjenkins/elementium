@@ -5,7 +5,9 @@
 //! sending is in [`crate::membership_send`]. Decided overnight, review: one [`Membership`]
 //! type for all four event types, with the wire form kept in [`Membership::form`].
 
+use base64::Engine as _;
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 
 /// Lifetime assumed when a legacy membership carries no `expires`: four hours, the value the
 /// capture shows Element Call 0.29.0 sending (`A[48]`).
@@ -70,6 +72,9 @@ pub struct Transport {
     pub kind: String,
     pub service_url: Option<String>,
     pub alias: Option<String>,
+    /// The SFU itself (`url`): a client that names it joins `LiveKit` under a hashed
+    /// identity, see [`rtc_identity`].
+    pub url: Option<String>,
 }
 
 /// One device's membership in the call.
@@ -86,6 +91,8 @@ pub struct Membership {
     pub expires_ms: Option<u64>,
     pub intent: Option<String>,
     pub transports: Vec<Transport>,
+    /// `membershipID` (legacy forms) or `member.id` (sticky forms), when sent.
+    pub member_id: Option<String>,
 }
 
 impl Membership {
@@ -108,6 +115,39 @@ impl Membership {
     pub fn livekit_transport(&self) -> Option<&Transport> {
         self.transports.iter().find(|t| t.kind == LIVEKIT)
     }
+
+    /// The `LiveKit` identities this device may join under, by the matrix-js-sdk rule
+    /// (`CallMembership.ts`): a `livekit` transport with a `url` means the hashed
+    /// [`rtc_identity`], one with a `livekit_service_url` means `user:device`.
+    #[must_use]
+    pub fn backend_identities(&self) -> Vec<String> {
+        let plain = format!("{}:{}", self.user_id, self.device_id);
+        let livekit = || self.transports.iter().filter(|t| t.kind == LIVEKIT);
+        let mut identities = Vec::new();
+        if livekit().any(|t| t.url.is_some()) {
+            let member_id = match self.form {
+                Form::Msc3401CallMember | Form::CallMember => {
+                    self.member_id.as_deref().unwrap_or(&plain)
+                }
+                Form::Msc4143RtcMember | Form::RtcMember => {
+                    self.member_id.as_deref().unwrap_or_default()
+                }
+            };
+            identities.push(rtc_identity(&self.user_id, member_id));
+        }
+        if livekit().any(|t| t.service_url.is_some()) {
+            identities.push(plain);
+        }
+        identities
+    }
+}
+
+/// The pseudonymous `LiveKit` identity of MSC4195: unpadded base64 of the SHA-256 of the
+/// JSON array `[user_id, member_id]`.
+#[must_use]
+pub fn rtc_identity(user_id: &str, member_id: &str) -> String {
+    let json = Value::from(vec![user_id, member_id]).to_string();
+    base64::engine::general_purpose::STANDARD_NO_PAD.encode(Sha256::digest(json.as_bytes()))
 }
 
 /// What one member state event says.
@@ -163,6 +203,7 @@ fn transports(list: Option<&Value>) -> Vec<Transport> {
                 kind: str_field(t, "type")?,
                 service_url: str_field(t, "livekit_service_url"),
                 alias: str_field(t, "livekit_alias"),
+                url: str_field(t, "url"),
             })
         })
         .collect()
@@ -188,7 +229,8 @@ pub fn parse_member_event(ev: &StateEvent<'_>) -> Result<Parsed, MembershipError
         return Err(malformed(ev.event_type, "content is not an object"));
     }
 
-    let (device_id, created_ts_ms, expires_ms, intent, transports) = if form.is_legacy() {
+    let (device_id, member_id, created_ts_ms, expires_ms, intent, transports) = if form.is_legacy()
+    {
         if let Some(app) = ev.content.get("application").and_then(Value::as_str)
             && app != "m.call"
         {
@@ -200,19 +242,20 @@ pub fn parse_member_event(ev: &StateEvent<'_>) -> Result<Parsed, MembershipError
         let expires = opt_u64(ev, "expires")?.unwrap_or(DEFAULT_EXPIRES_MS);
         (
             device_id,
+            str_field(ev.content, "membershipID"),
             created,
             Some(expires),
             str_field(ev.content, "m.call.intent"),
             transports(ev.content.get("foci_preferred")),
         )
     } else {
-        let device_id = ev
-            .content
-            .get("member")
+        let member = ev.content.get("member");
+        let device_id = member
             .and_then(|m| str_field(m, "claimed_device_id"))
             .ok_or_else(|| malformed(ev.event_type, "member.claimed_device_id missing"))?;
         (
             device_id,
+            member.and_then(|m| str_field(m, "id")),
             ev.origin_server_ts,
             None,
             None,
@@ -229,6 +272,7 @@ pub fn parse_member_event(ev: &StateEvent<'_>) -> Result<Parsed, MembershipError
         expires_ms,
         intent,
         transports,
+        member_id,
     }))
 }
 

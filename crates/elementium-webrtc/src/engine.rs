@@ -1115,6 +1115,10 @@ struct SessionState {
     /// The room reported its signalling connection as gone. `stats` then says `Ended`, which
     /// is how the call layer learns it must reconnect.
     connection_lost: bool,
+    /// `LiveKit` identity -> the member it belongs to, from the call memberships. Clients that
+    /// join under a hashed identity (MSC4195) are only found through this; a `user:device`
+    /// identity needs no entry.
+    aliases: HashMap<String, platform::ParticipantId>,
 }
 
 impl SessionState {
@@ -1181,11 +1185,14 @@ impl Speakers {
 
     /// The speaking devices whose sid has a known identity; a sid with none is left out,
     /// never guessed.
-    fn now(&self) -> Vec<platform::ParticipantId> {
+    fn now(
+        &self,
+        aliases: &HashMap<String, platform::ParticipantId>,
+    ) -> Vec<platform::ParticipantId> {
         self.speaking
             .iter()
             .filter_map(|sid| self.identities.get(sid))
-            .map(|identity| participant_of(identity))
+            .map(|identity| participant_named(aliases, identity))
             .collect()
     }
 }
@@ -1279,6 +1286,36 @@ fn participant_of(identity: &str) -> platform::ParticipantId {
     }
 }
 
+/// The participant a room identity names: the member a membership gave it to, else the
+/// [`participant_of`] reading of `user:device`.
+fn participant_named(
+    aliases: &HashMap<String, platform::ParticipantId>,
+    identity: &str,
+) -> platform::ParticipantId {
+    aliases
+        .get(identity)
+        .cloned()
+        .unwrap_or_else(|| participant_of(identity))
+}
+
+/// The identity `participant` is in the room under, if they are: `user:device`, else one of
+/// the aliases their memberships name.
+fn room_identity(
+    participants: &std::collections::HashSet<String>,
+    aliases: &HashMap<String, platform::ParticipantId>,
+    participant: &platform::ParticipantId,
+) -> Option<String> {
+    let plain = identity_of(participant);
+    if participants.contains(&plain) {
+        return Some(plain);
+    }
+    aliases
+        .iter()
+        .filter(|(identity, member)| *member == participant && participants.contains(*identity))
+        .map(|(identity, _)| identity.clone())
+        .min()
+}
+
 /// Whether `key` is sent as a video track, which needs a codec and a size, rather than audio.
 fn publishes_video(key: MediaTrackKey) -> bool {
     key.kind() == elementium_types::TrackKind::Video
@@ -1286,16 +1323,17 @@ fn publishes_video(key: MediaTrackKey) -> bool {
 
 /// The track id for subscribing to `track` of `participant`, or why there is none.
 ///
-/// `participants` is the set of `LiveKit` identities the room reports as present.
+/// `participants` is the set of `LiveKit` identities the room reports as present. The id
+/// carries the identity the room uses, which the frame router keys slots by.
 fn subscribed_track(
     participants: &std::collections::HashSet<String>,
+    aliases: &HashMap<String, platform::ParticipantId>,
     participant: platform::ParticipantId,
     track: platform::TrackKind,
 ) -> Result<platform::TrackId, platform::SessionError> {
-    let identity = identity_of(&participant);
-    if !participants.contains(&identity) {
+    let Some(identity) = room_identity(participants, aliases, &participant) else {
         return Err(platform::SessionError::ParticipantNotFound { participant });
-    }
+    };
     // The room joins with `auto_subscribe=true`, so the SFU already forwards
     // every track; this names the one the caller wants.
     Ok(platform::TrackId(format!(
@@ -1353,6 +1391,7 @@ impl LiveKitMediaSession {
             events,
             published: HashMap::new(),
             connection_lost: false,
+            aliases: HashMap::new(),
         };
         state.drain_events();
         Self {
@@ -1362,6 +1401,19 @@ impl LiveKitMediaSession {
             shares,
             writer,
         }
+    }
+
+    /// The participants some room identities name, through the membership aliases.
+    fn participants_named(&self, identities: &[String]) -> Vec<platform::ParticipantId> {
+        let aliases = self
+            .state
+            .lock()
+            .map(|s| s.aliases.clone())
+            .unwrap_or_default();
+        identities
+            .iter()
+            .map(|identity| participant_named(&aliases, identity))
+            .collect()
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, SessionState>, platform::SessionError> {
@@ -1451,7 +1503,7 @@ impl platform::MediaSession for LiveKitMediaSession {
                 return Err(platform::SessionError::Closed);
             }
             state.drain_events();
-            let result = subscribed_track(&state.participants, participant, track);
+            let result = subscribed_track(&state.participants, &state.aliases, participant, track);
             drop(state);
             result
         })
@@ -1487,34 +1539,55 @@ impl platform::MediaSession for LiveKitMediaSession {
             |_| Vec::new(),
             |mut state| {
                 state.drain_events();
-                state.speakers.now()
+                state.speakers.now(&state.aliases)
             },
         )
     }
 
     fn screen_sharers(&self) -> Vec<platform::ParticipantId> {
-        self.video
-            .screen_sharers()
-            .iter()
-            .map(|identity| participant_of(identity))
-            .collect()
+        self.participants_named(&self.video.screen_sharers())
     }
 
     fn camera_senders(&self) -> Option<Vec<platform::ParticipantId>> {
-        Some(
-            self.video
-                .camera_senders()
-                .iter()
-                .map(|identity| participant_of(identity))
-                .collect(),
-        )
+        Some(self.participants_named(&self.video.camera_senders()))
     }
 
     fn on_sfu(&self, participant: &platform::ParticipantId) -> Option<bool> {
         let mut state = self.state.lock().ok()?;
         state.room.as_ref()?;
         state.drain_events();
-        Some(state.participants.contains(&identity_of(participant)))
+        Some(room_identity(&state.participants, &state.aliases, participant).is_some())
+    }
+
+    fn set_participant_identities(&self, identities: Vec<(String, platform::ParticipantId)>) {
+        let aliases: HashMap<String, platform::ParticipantId> = identities
+            .into_iter()
+            .filter(|(identity, member)| *identity != identity_of(member))
+            .collect();
+        let users = aliases
+            .iter()
+            .map(|(identity, member)| (identity.clone(), member.user_id.clone()))
+            .collect();
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if state.aliases == aliases {
+            return;
+        }
+        for (identity, member) in &aliases {
+            if !state.aliases.contains_key(identity) {
+                tracing::info!(
+                    %identity,
+                    user_id = %member.user_id,
+                    device_id = %member.device_id,
+                    "a call member joins the SFU under a hashed identity"
+                );
+            }
+        }
+        state.aliases = aliases;
+        drop(state);
+        self.video.set_identity_users(users);
+        self.shares.sync();
     }
 
     fn set_volume(&self, user_id: &str, gain: f32) {
@@ -2115,6 +2188,7 @@ mod livekit_session_tests {
                 speakers: Speakers::default(),
                 published: HashMap::new(),
                 connection_lost: false,
+                aliases: HashMap::new(),
             }),
             e2ee: E2eeContext::new(E2eeOptions::default()),
             video: Arc::clone(&video),
@@ -2214,6 +2288,7 @@ mod livekit_session_tests {
             speakers: Speakers::default(),
             published: HashMap::new(),
             connection_lost: false,
+            aliases: HashMap::new(),
         };
         tx.send(RoomEvent::ConnectionStateChanged {
             room_id: "room".to_owned(),
@@ -2242,6 +2317,7 @@ mod livekit_session_tests {
             speakers: Speakers::default(),
             published: HashMap::new(),
             connection_lost: false,
+            aliases: HashMap::new(),
         };
         tx.send(joined("alice:DEV1")).expect("receiver is open");
         tx.send(joined("bob:DEV2")).expect("receiver is open");
@@ -2293,6 +2369,7 @@ mod livekit_session_tests {
             speakers: Speakers::default(),
             published: HashMap::new(),
             connection_lost: false,
+            aliases: HashMap::new(),
         };
         (tx, state)
     }
@@ -2309,7 +2386,7 @@ mod livekit_session_tests {
             .expect("receiver is open");
         state.drain_events();
         assert_eq!(
-            sorted(state.speakers.now()),
+            sorted(state.speakers.now(&state.aliases)),
             [
                 participant("@a:x.test", "A1"),
                 participant("@me:x.test", "OWN")
@@ -2321,7 +2398,7 @@ mod livekit_session_tests {
             .expect("receiver is open");
         state.drain_events();
         assert_eq!(
-            sorted(state.speakers.now()),
+            sorted(state.speakers.now(&state.aliases)),
             [
                 participant("@a:x.test", "A1"),
                 participant("@b:x.test", "B1")
@@ -2336,7 +2413,7 @@ mod livekit_session_tests {
         tx.send(speaking(&[("PA_stranger", true)]))
             .expect("receiver is open");
         state.drain_events();
-        assert!(state.speakers.now().is_empty());
+        assert!(state.speakers.now(&state.aliases).is_empty());
     }
 
     #[test]
@@ -2351,7 +2428,10 @@ mod livekit_session_tests {
         .expect("receiver is open");
         tx.send(left("@a:x.test:A1")).expect("receiver is open");
         state.drain_events();
-        assert_eq!(state.speakers.now(), [participant("@b:x.test", "B1")]);
+        assert_eq!(
+            state.speakers.now(&state.aliases),
+            [participant("@b:x.test", "B1")]
+        );
 
         tx.send(RoomEvent::ConnectionStateChanged {
             room_id: "room".to_owned(),
@@ -2359,7 +2439,7 @@ mod livekit_session_tests {
         })
         .expect("receiver is open");
         state.drain_events();
-        assert!(state.speakers.now().is_empty());
+        assert!(state.speakers.now(&state.aliases).is_empty());
     }
 
     #[test]
@@ -2392,6 +2472,7 @@ mod livekit_session_tests {
         let present = HashSet::from(["alice:DEV1".to_owned()]);
         let id = subscribed_track(
             &present,
+            &HashMap::new(),
             participant("alice", "DEV1"),
             platform::TrackKind::Camera,
         )
@@ -2406,12 +2487,82 @@ mod livekit_session_tests {
 
         let err = subscribed_track(
             &present,
+            &HashMap::new(),
             participant("bob", "DEV2"),
             platform::TrackKind::Microphone,
         );
         assert!(
             matches!(err, Err(platform::SessionError::ParticipantNotFound { .. })),
             "bob is not in the room"
+        );
+    }
+
+    const HASHED: &str = "iEKgZADyOnad+4tKHyl5MofOhcaTddtmirDdIdqMaSY";
+
+    #[test]
+    fn a_member_under_a_hashed_identity_is_found_through_its_alias() {
+        let present = HashSet::from([HASHED.to_owned()]);
+        let terra = participant("@t:x.test", "TDEV");
+        let aliases = HashMap::from([(HASHED.to_owned(), terra.clone())]);
+
+        let id = subscribed_track(
+            &present,
+            &aliases,
+            terra.clone(),
+            platform::TrackKind::Microphone,
+        )
+        .expect("terra is in the room under her hash");
+        assert_eq!(
+            id,
+            platform::TrackId(format!(
+                "{HASHED}/{}",
+                MediaTrackKey::microphone().cid_suffix()
+            )),
+            "the track id keeps the room's identity, which the router keys by"
+        );
+        assert!(
+            matches!(
+                subscribed_track(
+                    &present,
+                    &HashMap::new(),
+                    terra,
+                    platform::TrackKind::Camera
+                ),
+                Err(platform::SessionError::ParticipantNotFound { .. })
+            ),
+            "without the alias the hash names nobody"
+        );
+    }
+
+    #[test]
+    fn a_hashed_speaker_is_named_as_its_member() {
+        let (tx, mut state) = empty_state();
+        let terra = participant("@t:x.test", "TDEV");
+        state.aliases.insert(HASHED.to_owned(), terra.clone());
+        tx.send(joined(HASHED)).expect("receiver is open");
+        tx.send(speaking(&[(&format!("PA_{HASHED}"), true)]))
+            .expect("receiver is open");
+        state.drain_events();
+        assert_eq!(state.speakers.now(&state.aliases), [terra]);
+    }
+
+    #[test]
+    fn identities_from_memberships_name_hashed_senders_and_skip_plain_ones() {
+        use platform::MediaSession as _;
+        let (_tx, session) = roomless_session(&[HASHED]);
+        announce(&session, "PA_t", HASHED, "TR_t", "0");
+        let terra = participant("@t:x.test", "TDEV");
+
+        session.set_participant_identities(vec![
+            (HASHED.to_owned(), terra.clone()),
+            ("@t:x.test:TDEV".to_owned(), terra.clone()),
+        ]);
+
+        assert_eq!(session.camera_senders(), Some(vec![terra]));
+        assert_eq!(
+            session.lock().expect("lock").aliases.len(),
+            1,
+            "a `user:device` identity needs no alias"
         );
     }
 
@@ -2459,6 +2610,7 @@ mod livekit_session_tests {
             state.room = None;
             subscribed_track(
                 &state.participants,
+                &state.aliases,
                 participant("alice", "DEV1"),
                 platform::TrackKind::Camera,
             )
@@ -2468,6 +2620,7 @@ mod livekit_session_tests {
             let state = session.lock().expect("lock");
             subscribed_track(
                 &state.participants,
+                &state.aliases,
                 participant("bob", "DEV2"),
                 platform::TrackKind::Camera,
             )
