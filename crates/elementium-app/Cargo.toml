@@ -50,6 +50,9 @@ elementium-client = { path = "../elementium-client" }
 elementium-matrixrtc = { workspace = true }
 elementium-platform = { workspace = true }
 elementium-types = { workspace = true }
+# Hit testing and highlighting selected message text against Bevy's own shaped text layout
+# (ui/text_select.rs). Pure Rust; the same version bevy_text builds on, so its layout type is ours.
+parley = { version = "0.11.1", default-features = false, features = ["std"] }
 regex = "1"
 serde_json = { workspace = true }
 thiserror = { workspace = true }
