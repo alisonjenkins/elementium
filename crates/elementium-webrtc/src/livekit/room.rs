@@ -281,6 +281,9 @@ pub(crate) struct PublishState {
     /// changed nothing anyone else could see -- the mute stayed local, every other
     /// participant's UI kept showing them unmuted, and the SFU kept forwarding.
     sids: HashMap<MediaTrackKey, String>,
+    /// How many times each track has been stopped on this connection, which tells its next
+    /// publication apart from the ones before. See [`PublishState::cid`].
+    stops: HashMap<MediaTrackKey, u32>,
     /// The size the SFU has been told each video track has: from `AddTrack`, then from each
     /// `UpdateVideoTrack`. What `LiveKit` uses to pick layers and to describe the track to
     /// subscribers, so it has to follow what the encoder sends.
@@ -369,9 +372,9 @@ impl PublishState {
     /// What a publish of `key` has to do, given what this connection already published.
     ///
     /// `LiveKit` answers an `AddTrack` whose cid belongs to an open track by queueing it
-    /// behind that track and sending no `TrackPublished` until the old one closes. Our
-    /// unpublish only mutes and keeps the m-line, so the old track never closes: the queued
-    /// request is never confirmed and the media flows on the old, muted, sid.
+    /// behind that track and sending no `TrackPublished` until the old one closes. A muted
+    /// track is still open, so publishing it again unmutes it instead; a stopped one is no
+    /// longer published at all, see [`PublishState::stop`].
     fn republish(&self, key: MediaTrackKey) -> Republish {
         if !self.published.iter().any(|(k, _)| *k == key) {
             return Republish::New;
@@ -379,6 +382,34 @@ impl PublishState {
         self.sids
             .get(&key)
             .map_or(Republish::Pending, |sid| Republish::Live(sid.clone()))
+    }
+
+    /// The `cid` the next publication of `key` is announced under.
+    ///
+    /// A stopped track's cid is never reused. Our own offer recognises a section by it, so
+    /// a republish under the old one would be matched to the stopped, inactive section and
+    /// never be given a live one.
+    fn cid(&self, local_sid: &str, key: MediaTrackKey) -> String {
+        match self.stops.get(&key) {
+            None | Some(0) => format!("{local_sid}-{}", key.cid_suffix()),
+            Some(n) => format!("{local_sid}-{}-{n}", key.cid_suffix()),
+        }
+    }
+
+    /// Forget `key` as published, so the next publish announces it anew. Returns whether it
+    /// was published.
+    fn stop(&mut self, key: MediaTrackKey) -> bool {
+        let before = self.published.len();
+        self.published.retain(|(k, _)| *k != key);
+        if self.published.len() == before {
+            return false;
+        }
+        self.sids.remove(&key);
+        self.video_sizes.remove(&key);
+        self.pending_sizes.remove(&key);
+        let stops = self.stops.entry(key).or_default();
+        *stops = stops.saturating_add(1);
+        true
     }
 
     fn announce(&mut self, key: MediaTrackKey, cid: String) {
@@ -758,6 +789,42 @@ impl LiveKitRoom {
             })
     }
 
+    /// Stop publishing `key`: the SFU removes the track and tells every subscriber.
+    ///
+    /// Done by renegotiating with the track's section inactive, which the SFU reads as the
+    /// track ending. Muting is not the same: a muted track stays in the participant's track
+    /// list, and a screen share muted rather than stopped stays on every other client's
+    /// stage, black, until its sharer leaves the call.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::WebRtcError::NoMidForTrack`] if `key` is not published, or
+    /// an error if the offer cannot be sent.
+    pub fn unpublish_track(&self, key: MediaTrackKey) -> Result<(), crate::error::WebRtcError> {
+        let mut state = self
+            .publish_state
+            .lock()
+            .map_err(|_| crate::error::WebRtcError::LockPoisoned)?;
+        if !state.stop(key) {
+            return Err(crate::error::WebRtcError::NoMidForTrack(key.to_string()));
+        }
+        let stopped = {
+            let mut pc = self
+                .transport
+                .publisher
+                .lock()
+                .map_err(|_| crate::error::WebRtcError::LockPoisoned)?;
+            crate::peer_connection::stop_sending(&mut pc, key)
+        };
+        tracing::info!(track = %key, section = ?stopped, "unpublishing a track");
+        if stopped.is_none() {
+            // Announced but never offered: the owed offer no longer lists it, so there is
+            // no section to turn off.
+            return Ok(());
+        }
+        self.renegotiate(state)
+    }
+
     /// # Errors
     ///
     /// Returns an error if the `AddTrack` request or the offer cannot be sent.
@@ -794,7 +861,11 @@ impl LiveKitRoom {
         //
         // The tail comes from the key so that the value we route on locally and the value
         // the SFU pairs on are derived from the same thing and cannot diverge.
-        let cid = format!("{}-{}", self.local_sid, key.cid_suffix());
+        let cid = self
+            .publish_state
+            .lock()
+            .map_err(|_| crate::error::WebRtcError::LockPoisoned)?
+            .cid(&self.local_sid, key);
 
         let span = tracing::info_span!("session", correlation_id = %self.correlation_id, room_id = %self.room_id);
         let _guard = span.enter();
@@ -817,7 +888,7 @@ impl LiveKitRoom {
                 return Ok(());
             }
             Republish::Live(sid) => {
-                // Unpublish only muted it. Same sid, same m-line, same cid: unmute instead of
+                // Muted, not stopped. Same sid, same m-line, same cid: unmute instead of
                 // announcing again. A video size that differs from the SFU's goes through
                 // `VideoSizeAnnouncer` against this sid.
                 tracing::info!(kind, source, sid = %sid, "republishing a muted track by unmuting it");
@@ -889,14 +960,25 @@ impl LiveKitRoom {
             state.announced_size(key, (width, height));
         }
 
-        // Renegotiation is one at a time. Publishing a second track while the first offer
-        // is still unanswered used to replace str0m's pending offer, so the first answer
-        // arrived describing m-lines the surviving offer never had and *both* tracks
-        // stopped writing. The owed offer is sent when the outstanding answer lands.
+        self.renegotiate(state)
+    }
+
+    /// Offer the publisher connection as `state` now describes it, or owe the offer.
+    ///
+    /// Renegotiation is one at a time. Publishing a second track while the first offer
+    /// is still unanswered used to replace str0m's pending offer, so the first answer
+    /// arrived describing m-lines the surviving offer never had and *both* tracks
+    /// stopped writing. The owed offer is sent when the outstanding answer lands.
+    ///
+    /// Takes the guard: the lock is held across sending the offer, so the next publish sees
+    /// `offer_in_flight` and cannot race this one.
+    fn renegotiate(
+        &self,
+        mut state: std::sync::MutexGuard<'_, PublishState>,
+    ) -> Result<(), crate::error::WebRtcError> {
         if state.offer_in_flight {
             state.renegotiate_pending = true;
             tracing::info!(
-                kind,
                 "an offer is already outstanding; renegotiation deferred until it is answered"
             );
             return Ok(());
@@ -2024,9 +2106,9 @@ mod video_size_tests {
         assert_eq!(state.republish(MediaTrackKey::camera()), Republish::New);
     }
 
-    /// An unpublish only mutes, so the SFU still has the track under its sid and a second
-    /// `AddTrack` with the same cid would be queued behind it, never confirmed. The publish
-    /// has to reuse the sid, and unmute it.
+    /// A mute keeps the track under its sid, and a second `AddTrack` with the same cid
+    /// would be queued behind it, never confirmed. The publish has to reuse the sid, and
+    /// unmute it.
     #[test]
     fn a_republished_track_reuses_its_confirmed_sid() {
         let key = MediaTrackKey::screen_share();
@@ -2048,6 +2130,60 @@ mod video_size_tests {
         assert_eq!(state.republish(key), Republish::Live("TR_1".into()));
         let update = state.report_size(key, (1280, 720)).expect("changed");
         assert_eq!(update.track_sid, "TR_1");
+    }
+
+    /// A stopped track is no longer published: the next publish announces it again, under
+    /// a cid its stopped publication never used.
+    #[test]
+    fn a_stopped_track_is_published_anew_under_a_new_cid() {
+        let key = MediaTrackKey::screen_share();
+        let mut state = PublishState::default();
+        let first = state.cid("PA_1", key);
+        state.announce(key, first.clone());
+        state.announced_size(key, (1920, 1080));
+        state.confirmed(key, "TR_1");
+
+        assert!(state.stop(key));
+        assert_eq!(state.republish(key), Republish::New);
+        let second = state.cid("PA_1", key);
+        assert_ne!(second, first);
+
+        state.announce(key, second.clone());
+        assert!(state.stop(key));
+        assert_ne!(
+            state.cid("PA_1", key),
+            second,
+            "every stop moves the cid on"
+        );
+    }
+
+    #[test]
+    fn stopping_a_track_never_published_changes_nothing() {
+        let mut state = PublishState::default();
+        assert!(!state.stop(MediaTrackKey::camera()));
+        assert_eq!(
+            state.cid("PA_1", MediaTrackKey::camera()),
+            format!("PA_1-{}", MediaTrackKey::camera().cid_suffix())
+        );
+    }
+
+    /// Stopping one track leaves the others' sections where they were.
+    #[test]
+    fn stopping_a_track_keeps_the_others_in_order() {
+        let (mic, camera, share) = (
+            MediaTrackKey::microphone(),
+            MediaTrackKey::camera(),
+            MediaTrackKey::screen_share(),
+        );
+        let mut state = PublishState::default();
+        state.announce(mic, "m".into());
+        state.announce(share, "s".into());
+        state.announce(camera, "c".into());
+        state.stop(share);
+        assert_eq!(
+            state.published,
+            vec![(mic, "m".into()), (camera, "c".into())]
+        );
     }
 
     #[test]

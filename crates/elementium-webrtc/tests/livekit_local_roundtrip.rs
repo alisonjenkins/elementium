@@ -370,3 +370,128 @@ async fn encrypted_h264_survives_our_own_publish_subscribe_round_trip() {
         dropped.len()
     );
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AdminGrant {
+    room: String,
+    room_admin: bool,
+}
+
+#[derive(Serialize)]
+struct AdminClaims {
+    iss: String,
+    sub: String,
+    exp: u64,
+    nbf: u64,
+    video: AdminGrant,
+}
+
+/// The track sources the SFU itself lists for `identity` in `room`, through its
+/// `RoomService` API: what every other client, Element included, is told the participant
+/// publishes.
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
+async fn published_sources(room: &str, identity: &str) -> Vec<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    let token = encode(
+        &Header::new(Algorithm::HS256),
+        &AdminClaims {
+            iss: DEV_API_KEY.to_owned(),
+            sub: "admin".to_owned(),
+            exp: now.checked_add(600).unwrap_or(now),
+            nbf: now,
+            video: AdminGrant {
+                room: room.to_owned(),
+                room_admin: true,
+            },
+        },
+        &EncodingKey::from_secret(DEV_API_SECRET.as_bytes()).expect("secret"),
+    )
+    .expect("token");
+    let body = serde_json::json!({ "room": room }).to_string();
+    let request = format!(
+        "POST /twirp/livekit.RoomService/ListParticipants HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+         Authorization: Bearer {token}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = tokio::net::TcpStream::connect("127.0.0.1:7880")
+        .await
+        .expect("the local SFU is listening");
+    stream.write_all(request.as_bytes()).await.expect("send");
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.expect("read");
+    let json = response
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body)
+        .expect("an HTTP body");
+    let listing: serde_json::Value = serde_json::from_str(json).expect("JSON");
+    listing["participants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["identity"] == identity)
+        .flat_map(|p| p["tracks"].as_array().cloned().unwrap_or_default())
+        .map(|t| t["source"].as_str().unwrap_or("CAMERA").to_owned())
+        .collect()
+}
+
+/// Stopping a screen share has to take the track off the SFU, not mute it: a muted share
+/// stays in the participant's track list, and Element keeps its tile up, black, until the
+/// sharer leaves. Starting again afterwards has to publish a track the SFU confirms, and
+/// stopping that one has to remove it too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the local SFU; run with --ignored"]
+#[allow(clippy::expect_used)]
+async fn a_stopped_screen_share_leaves_the_sfu_and_can_start_again() {
+    let room_name = format!(
+        "elementium-unpublish-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_millis()
+    );
+    let (mut alice, _ae) = LiveKitRoom::connect(
+        SFU_URL,
+        &mint_token("alice", &room_name),
+        CorrelationId::new(),
+        elementium_webrtc::EncryptionPolicy::ExplicitlyUnencrypted,
+    )
+    .await
+    .expect("alice connects");
+    let screen = MediaTrackKey::screen_share();
+    let shares = || async {
+        published_sources(&room_name, "alice")
+            .await
+            .iter()
+            .filter(|s| *s == "SCREEN_SHARE")
+            .count()
+    };
+
+    alice
+        .publish_video_track(screen, elementium_codec::VideoCodec::Vp8, 1280, 720)
+        .expect("publish the screen");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(shares().await, 1, "the share is published");
+
+    alice.unpublish_track(screen).expect("stop the share");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(shares().await, 0, "a stopped share is gone from the SFU");
+
+    alice
+        .publish_video_track(screen, elementium_codec::VideoCodec::Vp8, 1280, 720)
+        .expect("share again");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(shares().await, 1, "the second share is published");
+
+    alice
+        .unpublish_track(screen)
+        .expect("stop the second share");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(shares().await, 0, "the second share is gone too");
+}
