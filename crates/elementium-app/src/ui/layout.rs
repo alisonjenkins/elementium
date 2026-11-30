@@ -117,6 +117,8 @@ pub struct ChatLayout {
     pub scale: f32,
     /// Whether the room list shows. A narrow window hides it for a call.
     pub rooms_shown: bool,
+    /// Whether the chat shows. A watch party can fold it away for the stream.
+    pub chat_shown: bool,
 }
 
 impl ChatLayout {
@@ -143,6 +145,7 @@ impl ChatLayout {
             stage: STAGE,
             scale: 1.0,
             rooms_shown: true,
+            chat_shown: true,
         }
     }
 
@@ -155,6 +158,7 @@ impl ChatLayout {
             stage: STACKED_STAGE,
             scale: 1.0,
             rooms_shown: true,
+            chat_shown: true,
         }
     }
 
@@ -399,16 +403,25 @@ pub fn call_island_rects(window: Vec2) -> CallRects {
             Rect::from_corners(Vec2::new(split, inner.min.y), inner.max),
         )
     };
-    let stage = Rect::from_corners(
-        card.min + STAGE_INSET,
-        Vec2::new(card.max.x - STAGE_INSET, card.max.y - CALL_CONTROLS_HEIGHT),
-    );
+    let stage = stage_in(card);
     CallRects {
         rooms,
         card,
         stage,
         chat,
     }
+}
+
+/// Where the tiles go in a stage card: inset from its sides and top, above the controls.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+fn stage_in(card: Rect) -> Rect {
+    Rect::from_corners(
+        card.min + STAGE_INSET,
+        Vec2::new(card.max.x - STAGE_INSET, card.max.y - CALL_CONTROLS_HEIGHT),
+    )
 }
 
 /// As [`on_chat_plane`], for a panel on the [`STAGE_Z`] plane: it is drawn smaller and
@@ -447,6 +460,25 @@ pub fn call_islands(window: Vec2) -> ChatLayout {
         stage: on_stage_plane(rects.stage, window),
         scale: 1.0,
         rooms_shown: rects.rooms.is_some(),
+        chat_shown: true,
+    }
+}
+
+/// A call with the chat folded away, for a watch party: the stage card fills the window, and
+/// the room list and the chat are hidden.
+#[must_use]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+pub fn folded_call_islands(window: Vec2) -> ChatLayout {
+    let card = Rect::from_corners(Vec2::splat(ISLAND_MARGIN), window - ISLAND_MARGIN);
+    ChatLayout {
+        call_bar: on_chat_plane(card, window),
+        stage: on_stage_plane(stage_in(card), window),
+        rooms_shown: false,
+        chat_shown: false,
+        ..call_islands(window)
     }
 }
 

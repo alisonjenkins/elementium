@@ -27,6 +27,7 @@ use crate::call::stage::{
 use crate::call::tiles::VideoTile;
 use crate::client_bridge::RoomsState;
 use crate::ui::call_bar::view_model;
+use crate::ui::chat_fold::spawn_fold_pill;
 use crate::ui::fit::PlacedChat;
 use crate::ui::fit::{FitChat, FitInFront};
 use crate::ui::layout;
@@ -259,6 +260,7 @@ fn spawn_view(
         ))
         .observe(close_menu_on_click);
     spawn_zoom_bar(&mut commands, ui_camera);
+    spawn_fold_pill(&mut commands, ui_camera);
     // The menu has a root of its own, drawn over the tiles, that lets clicks through to them.
     commands.spawn((
         Node {
