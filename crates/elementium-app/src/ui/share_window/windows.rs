@@ -383,7 +383,11 @@ mod tests {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, reason = "a test fails loudly on a missing entity")]
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "a test fails loudly on a missing entity or window"
+)]
 mod lifecycle {
     use bevy::asset::AssetPlugin;
     use bevy::window::WindowClosed;
