@@ -56,13 +56,13 @@ From community tools on SteamOS 0.3.0, kernel 6.18, aarch64 (frame-control
 4. The encoded frames go out through spec 012's encoded passthrough branch: E2EE framing,
    then the `MediaWriter`. Keyframe requests from the SFU become V4L2 forced keyframes,
    rate-limited to one per 500 ms.
-5. When the hardware encoder is missing or fails to start, Photon **offers** a software
-   encode as a fallback (Alison, 2026-11-30): the share card says the hardware encoder isn't
-   available, names the cost (about 0.7 of a core at 720p30, taken from the game, and more
-   battery drain), and has a "Share with software encoding" button. Software is never used
-   while the hardware encoder works, and never starts without that click. The share card
-   then shows "software encode" for as long as it runs. When the call cannot take H.264 at
-   all, the software path encodes the codec the call needs (VP8) under the same rule.
+5. When the hardware encoder is missing or fails to start, Photon **falls back to a
+   software encode automatically, with a warning** (Alison, 2026-11-30): the share starts,
+   and the share card shows a warning for as long as it runs, saying the hardware encoder
+   isn't available and naming the cost (about 0.7 of a core at 720p30, taken from the game,
+   and more battery drain). Software is never used while the hardware encoder works. When
+   the call cannot take H.264 at all, the software path encodes the codec the call needs
+   (VP8), with the same warning.
 6. Stopping the share, closing the game, or leaving the call stops capture and encode and
    releases the encoder.
 7. A later stage (outcome 7, stage 3) adds the **VR view**: what Alison actually sees in
@@ -165,8 +165,9 @@ whether the hardware path was used. The diagnostics overlay shows the share path
 - **Format negotiation:** dmabuf NV12 is preferred; when only shm is offered the share
   starts and reports "CPU copy".
 - **Encoder probe:** with a fake V4L2 device that lists H.264, `best_backend` returns
-  `V4l2M2m`; with none, or one that fails to start, the share card offers the software
-  fallback with its cost, and nothing is encoded in software until it is accepted.
+  `V4l2M2m`; with none, or one that fails to start, the share starts on the software
+  encoder and the share card shows the warning with its cost; with a working hardware
+  encoder, software is never used.
 - **Quality:** 720p30 is the default; choosing 1080p30 shows its cost, is remembered, and
   changes the encoder's size and bitrate.
 - **Passthrough:** frames from a fake encoder reach a fake `MediaWriter` byte-identical, and
@@ -199,8 +200,9 @@ whether the hardware path was used. The diagnostics overlay shows the share path
 
 ## Decisions (Alison, 2026-11-30)
 
-1. **Software fallback:** offered only as a fallback when hardware encode is unavailable,
-   with its cost explained, and never used while the hardware encoder works (outcome 5).
+1. **Software fallback:** automatic, but only when hardware encode is unavailable, with a
+   visible warning that names its cost; never used while the hardware encoder works
+   (outcome 5).
 2. **Quality:** 720p30 by default, with a 1080p30 option that explains its cost.
 3. **VR view:** flat version first; the VR view (stage 3) waits until the flat version has
    been measured on the headset.
