@@ -83,8 +83,12 @@ fn show_and_wait(show: &ShowNotification, clicks: &Sender<String>) {
             return;
         }
         handle.wait_for_action(|action| {
-            if action == "default" && clicks.send(show.room_id.clone()).is_err() {
-                tracing::debug!("the app closed before the notification was clicked");
+            if action == "default" {
+                if clicks.send(show.room_id.clone()).is_err() {
+                    tracing::debug!("the app closed before the notification was clicked");
+                } else {
+                    elementium_platform::ui_wake::request();
+                }
             }
         });
         WAITING.fetch_sub(1, Ordering::AcqRel);

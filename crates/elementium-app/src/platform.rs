@@ -98,7 +98,8 @@ impl PlatformBackendsBuilder {
     }
 
     /// The passphrase that unlocks the secret store's encrypted-file fallback. Without it
-    /// only Secret Service can open; where that is missing too, the store answers `Locked`.
+    /// only Secret Service can open; where that fails too, the store answers a backend error
+    /// carrying the keyring's own cause.
     #[must_use]
     pub fn secret_passphrase(mut self, passphrase: String) -> Self {
         self.secret_passphrase = Some(passphrase);
@@ -223,10 +224,36 @@ mod lazy_secrets {
     /// Why the store could not be opened.
     #[derive(Debug, thiserror::Error)]
     enum OpenError {
-        #[error("no passphrase was configured for the secret store")]
-        NoPassphrase,
+        /// The keyring failed even after retrying, and with no passphrase there is no encrypted
+        /// file to fall back to. Not "locked": the keyring may simply not have answered, and
+        /// calling that locked hid the real cause from the log.
+        #[error(
+            "the system keyring could not be opened and no passphrase is set for the encrypted file"
+        )]
+        KeyringUnavailable(#[source] SecretStoreError),
         #[error("could not open the platform secret store")]
         Open(#[source] SecretStoreError),
+    }
+
+    fn get_error(key: &str, error: OpenError) -> SecretGetError {
+        SecretGetError::Backend {
+            key: key.to_owned(),
+            source: backend(error),
+        }
+    }
+
+    fn set_error(key: &str, error: OpenError) -> SecretSetError {
+        SecretSetError::Backend {
+            key: key.to_owned(),
+            source: backend(error),
+        }
+    }
+
+    fn delete_error(key: &str, error: OpenError) -> SecretDeleteError {
+        SecretDeleteError::Backend {
+            key: key.to_owned(),
+            source: backend(error),
+        }
     }
 
     pub struct LazySecretStore {
@@ -259,7 +286,7 @@ mod lazy_secrets {
                 // Without a passphrase the encrypted file cannot open; the system keyring can.
                 None => PlatformSecretStore::open_secret_service().map_err(|error| {
                     tracing::warn!(%error, "Secret Service unavailable and no passphrase for the encrypted file");
-                    OpenError::NoPassphrase
+                    OpenError::KeyringUnavailable(error)
                 })?,
             };
             let store = Arc::new(store);
@@ -295,11 +322,7 @@ mod lazy_secrets {
             Box::pin(async move {
                 match self.store() {
                     Ok(store) => store.get(key).await,
-                    Err(OpenError::NoPassphrase) => Err(SecretGetError::Locked),
-                    Err(error) => Err(SecretGetError::Backend {
-                        key: key.to_owned(),
-                        source: backend(error),
-                    }),
+                    Err(error) => Err(get_error(key, error)),
                 }
             })
         }
@@ -312,11 +335,7 @@ mod lazy_secrets {
             Box::pin(async move {
                 match self.store() {
                     Ok(store) => store.set(key, value).await,
-                    Err(OpenError::NoPassphrase) => Err(SecretSetError::Locked),
-                    Err(error) => Err(SecretSetError::Backend {
-                        key: key.to_owned(),
-                        source: backend(error),
-                    }),
+                    Err(error) => Err(set_error(key, error)),
                 }
             })
         }
@@ -325,13 +344,49 @@ mod lazy_secrets {
             Box::pin(async move {
                 match self.store() {
                     Ok(store) => store.delete(key).await,
-                    Err(OpenError::NoPassphrase) => Err(SecretDeleteError::Locked),
-                    Err(error) => Err(SecretDeleteError::Backend {
-                        key: key.to_owned(),
-                        source: backend(error),
-                    }),
+                    Err(error) => Err(delete_error(key, error)),
                 }
             })
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn chain(error: &dyn std::error::Error) -> String {
+            let mut text = error.to_string();
+            let mut source = error.source();
+            while let Some(cause) = source {
+                text.push_str(": ");
+                text.push_str(&cause.to_string());
+                source = cause.source();
+            }
+            text
+        }
+
+        /// A keyring that failed to open is a backend failure that keeps its cause, not
+        /// "locked": calling it locked sent the log reader after the wrong problem.
+        #[test]
+        fn a_keyring_that_would_not_open_is_reported_with_its_cause() {
+            let unavailable = || OpenError::KeyringUnavailable(SecretStoreError::ProbeMismatch);
+
+            let get = get_error("session", unavailable());
+            assert!(matches!(get, SecretGetError::Backend { .. }), "{get:?}");
+            assert!(
+                chain(&get).contains("probe readback mismatch"),
+                "{}",
+                chain(&get)
+            );
+
+            let set = set_error("session", unavailable());
+            assert!(matches!(set, SecretSetError::Backend { .. }), "{set:?}");
+
+            let delete = delete_error("session", unavailable());
+            assert!(
+                matches!(delete, SecretDeleteError::Backend { .. }),
+                "{delete:?}"
+            );
         }
     }
 }
@@ -355,6 +410,9 @@ impl Executor {
     pub fn new() -> std::io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .thread_name("elementium-async")
+            // One worker per core (tokio's default) is 32 threads on a big desktop, each with
+            // its own malloc arena; Matrix sync and call signalling need a few.
+            .worker_threads(ASYNC_WORKERS)
             .enable_all()
             .build()?;
         Ok(Self {
@@ -675,6 +733,7 @@ pub fn default_plugins(logging: &Logging) -> PluginGroupBuilder {
     if logging.tracing.is_some() {
         return DefaultPlugins
             .build()
+            .set(task_pools())
             .disable::<bevy::log::LogPlugin>()
             .add(emoji_font::EmojiFontPlugin);
     }
@@ -688,7 +747,26 @@ pub fn default_plugins(logging: &Logging) -> PluginGroupBuilder {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        DefaultPlugins.build().add(emoji_font::EmojiFontPlugin)
+        DefaultPlugins
+            .build()
+            .set(task_pools())
+            .add(emoji_font::EmojiFontPlugin)
+    }
+}
+
+/// Worker threads of the async runtime.
+#[cfg(not(target_arch = "wasm32"))]
+const ASYNC_WORKERS: usize = 4;
+
+/// Bevy's task pools. Its default is a thread per core, which suits a game; a chat client that
+/// draws only on change needs a few, and each idle thread still costs memory and wake-ups.
+#[cfg(not(target_arch = "wasm32"))]
+fn task_pools() -> bevy::app::TaskPoolPlugin {
+    bevy::app::TaskPoolPlugin {
+        task_pool_options: bevy::app::TaskPoolOptions {
+            max_total_threads: 4,
+            ..default()
+        },
     }
 }
 

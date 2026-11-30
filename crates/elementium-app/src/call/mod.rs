@@ -10,6 +10,7 @@ pub mod media_pipeline;
 pub mod members;
 pub mod owner;
 pub mod participants;
+pub mod picture;
 pub mod presence;
 pub mod presence_feed;
 #[cfg(target_os = "linux")]

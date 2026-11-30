@@ -13,7 +13,7 @@ use elementium_platform::secret::{
 use elementium_platform::{BoxFuture, SecretStore as PlatformStore};
 use elementium_types::product::KEYRING_SERVICE;
 use file_backend::FileBackend;
-use keyring_backend::KeyringBackend;
+use keyring_backend::{KeyringBackend, OpenRetry};
 
 use error::Result;
 
@@ -65,8 +65,7 @@ pub enum BackendType {
 /// indirection/no-generics-across-the-call-site tradeoffs of a trait object. It also
 /// doubles as the single source of truth for [`BackendType`] via [`SecretBackend::kind`]
 /// -- callers no longer need to keep a backend and a separately-tracked `BackendType`
-/// in sync by hand (previously two independent `Mutex`es in Tauri's `SecretStoreState`
-/// that could in principle drift apart).
+/// in sync by hand.
 pub enum SecretBackend {
     Keyring(keyring_backend::KeyringBackend),
     File(file_backend::FileBackend),
@@ -148,9 +147,9 @@ pub fn is_sensitive_key(key: &str) -> bool {
 /// Platform [`elementium_platform::SecretStore`]: Secret Service when it is reachable,
 /// otherwise the passphrase-encrypted 0600 file.
 ///
-/// Named apart from the crate-root [`SecretStore`] trait, which src-tauri still uses under
-/// [`SERVICE_NAME`]. This type files its keyring entries under [`KEYRING_SERVICE`] instead,
-/// so it does not see entries that src-tauri wrote under [`SERVICE_NAME`].
+/// Named apart from the crate-root [`SecretStore`] trait, which uses [`SERVICE_NAME`]. This
+/// type files its keyring entries under [`KEYRING_SERVICE`] instead, so the two namespaces
+/// remain separate.
 pub struct PlatformSecretStore {
     backend: PlatformBackend,
 }
@@ -168,13 +167,14 @@ impl PlatformSecretStore {
     /// Returns an error if the default path cannot be determined, or the file fallback
     /// cannot be opened (see [`FileBackend::open_at`]).
     pub fn open_default(password: &str) -> Result<Self> {
-        let secret_service = match KeyringBackend::try_new_with_service(KEYRING_SERVICE) {
-            Ok(kb) => Some(kb),
-            Err(e) => {
-                tracing::warn!("Secret Service unavailable ({e}); using the encrypted file");
-                None
-            }
-        };
+        let secret_service =
+            match KeyringBackend::try_open_with_retry(KEYRING_SERVICE, OpenRetry::default()) {
+                Ok(kb) => Some(kb),
+                Err(e) => {
+                    tracing::warn!("Secret Service unavailable ({e}); using the encrypted file");
+                    None
+                }
+            };
         Self::open_with(secret_service, file_backend::secrets_file_path()?, password)
     }
 
@@ -182,9 +182,10 @@ impl PlatformSecretStore {
     /// open the encrypted file.
     ///
     /// # Errors
-    /// Returns an error if Secret Service is unreachable or fails its write-and-read probe.
+    /// Returns an error if Secret Service stays unreachable, or keeps failing its
+    /// write-and-read probe, through every retry.
     pub fn open_secret_service() -> Result<Self> {
-        let kb = KeyringBackend::try_new_with_service(KEYRING_SERVICE)?;
+        let kb = KeyringBackend::try_open_with_retry(KEYRING_SERVICE, OpenRetry::default())?;
         Ok(Self {
             backend: PlatformBackend::SecretService(kb),
         })

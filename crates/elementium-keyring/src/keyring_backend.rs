@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::Duration;
 
 use keyring::Entry;
 use tracing::{debug, warn};
@@ -17,7 +18,58 @@ fn entry(service: &str, key: &str) -> Result<Entry> {
     Entry::new(service, key).map_err(SecretStoreError::Keyring)
 }
 
+/// How often, and how patiently, to try opening the keyring before giving up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenRetry {
+    /// Tries in total, the first included. Zero is treated as one.
+    pub attempts: u32,
+    /// The wait before the second try; each later wait doubles it.
+    pub first_delay: Duration,
+}
+
+impl Default for OpenRetry {
+    /// Three tries over about three quarters of a second: long enough for a keyring daemon
+    /// that is still starting, short enough not to hold up the sign-in screen.
+    fn default() -> Self {
+        Self {
+            attempts: 3,
+            first_delay: Duration::from_millis(250),
+        }
+    }
+}
+
+/// A probe entry name no other opener uses. With one shared name, two launches opening at the
+/// same moment deleted each other's probe, and the loser reported the keyring as unusable.
+fn probe_key() -> String {
+    use rand::Rng as _;
+    let nonce: u64 = rand::thread_rng().r#gen();
+    format!("__elementium_probe_{}_{nonce:016x}", std::process::id())
+}
+
 impl KeyringBackend {
+    /// [`Self::try_new_with_service`], tried again per `retry` while it fails. A
+    /// [`SecretStoreError::ProbeMismatch`] is not retried: a keyring that stores the wrong
+    /// value will not start storing the right one.
+    ///
+    /// # Errors
+    /// The last attempt's error.
+    pub fn try_open_with_retry(service: &'static str, retry: OpenRetry) -> Result<Self> {
+        let attempts = retry.attempts.max(1);
+        let mut delay = retry.first_delay;
+        for attempt in 1..attempts {
+            match Self::try_new_with_service(service) {
+                Ok(backend) => return Ok(backend),
+                Err(error @ SecretStoreError::ProbeMismatch) => return Err(error),
+                Err(error) => {
+                    warn!(%error, attempt, attempts, "opening the OS keyring failed; trying again");
+                    std::thread::sleep(delay);
+                    delay = delay.saturating_mul(2);
+                }
+            }
+        }
+        Self::try_new_with_service(service)
+    }
+
     /// Attempt to create a keyring backend under [`SERVICE_NAME`].
     ///
     /// # Errors
@@ -34,10 +86,10 @@ impl KeyringBackend {
     /// Returns an error if the OS keyring cannot be reached, or the probe entry
     /// cannot be written, read back correctly, or deleted.
     pub fn try_new_with_service(service: &'static str) -> Result<Self> {
-        let test_key = "__elementium_test";
+        let test_key = probe_key();
         let test_value = "probe";
 
-        let entry = entry(service, test_key)?;
+        let entry = entry(service, &test_key)?;
 
         entry
             .set_password(test_value)

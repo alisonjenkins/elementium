@@ -118,6 +118,98 @@ pub(crate) async fn log_out_best_effort(client: &matrix_sdk::Client, then: &str)
     }
 }
 
+/// An earlier session's store that a fresh sign-in moved out of its way.
+///
+/// A fresh sign-in draws a new store passphrase, and the earlier store is encrypted with
+/// another one, so opening it fails ("Failed to initialize the store cipher"). Moving it aside
+/// rather than deleting it keeps the earlier device's keys, should that session's secret turn
+/// up again; a failed sign-in puts it back.
+#[cfg(not(target_arch = "wasm32"))]
+#[must_use = "put the store back if the sign-in fails"]
+pub(crate) struct SetAside {
+    store: std::path::PathBuf,
+    aside: std::path::PathBuf,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SetAside {
+    /// Move `store` aside if it exists. A store that cannot be moved is left alone and logged:
+    /// the sign-in then fails as before rather than losing anything.
+    pub(crate) fn existing(store: &crate::StoreLocation) -> Option<Self> {
+        if !store.exists() {
+            return None;
+        }
+        let aside = aside_path(store);
+        match std::fs::rename(store, &aside) {
+            Ok(()) => {
+                tracing::warn!(
+                    store = %store.display(),
+                    aside = %aside.display(),
+                    "an earlier session's store was in the way of this sign-in; moved it aside"
+                );
+                Some(Self {
+                    store: store.clone(),
+                    aside,
+                })
+            }
+            Err(error) => {
+                tracing::warn!(%error, store = %store.display(), "could not move an earlier session's store aside");
+                None
+            }
+        }
+    }
+
+    /// Put the earlier store back where it was. The failed sign-in's own store must be gone.
+    pub(crate) fn put_back(self) {
+        if let Err(error) = std::fs::rename(&self.aside, &self.store) {
+            tracing::warn!(
+                %error,
+                aside = %self.aside.display(),
+                "could not put the earlier session's store back"
+            );
+        }
+    }
+}
+
+/// Browser build: the store is a set of `IndexedDB` databases, not a directory, so there is
+/// nothing to move aside and a fresh sign-in starts from an empty store.
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct SetAside;
+
+#[cfg(target_arch = "wasm32")]
+impl SetAside {
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "same signature as the native build"
+    )]
+    pub(crate) const fn existing(_store: &crate::StoreLocation) -> Option<Self> {
+        None
+    }
+
+    #[allow(clippy::unused_self, reason = "same signature as the native build")]
+    pub(crate) const fn put_back(self) {}
+}
+
+/// `<store>.replaced-<unix seconds>`, with a counter on the end if that is taken.
+#[cfg(not(target_arch = "wasm32"))]
+fn aside_path(store: &crate::StoreLocation) -> std::path::PathBuf {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let name = store.file_name().map_or_else(
+        || "store".into(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let base = store.with_file_name(format!("{name}.replaced-{seconds}"));
+    if !base.exists() {
+        return base;
+    }
+    (1_u32..=1000)
+        .map(|n| store.with_file_name(format!("{name}.replaced-{seconds}-{n}")))
+        .find(|candidate| !candidate.exists())
+        .unwrap_or(base)
+}
+
 /// Whether `store` does not exist yet, so a failed sign-in may remove what it creates there.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn store_is_new(store: &crate::StoreLocation) -> bool {

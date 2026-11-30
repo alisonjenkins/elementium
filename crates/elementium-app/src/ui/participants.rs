@@ -1,13 +1,7 @@
-//! The participant list: who is in the call.
-//!
-//! Drawn on a texture-backed quad while a call is held. The names come from [`crate::call::members::CallMembers`]; this device is always first,
-//! marked "(you)", whether or not its camera is on.
+//! What the controls on another person's call tile ask for: their voice and screen volume and
+//! whether their screen is watched. The tile menu ([`super::tile_menu`]) offers them.
 
-mod view;
-
-pub use view::ParticipantsViewPlugin;
-
-use crate::call::controls::{CallControlRequest, ControlsStatus};
+use crate::call::controls::CallControlRequest;
 use crate::call::remote::{MAX_VOLUME_PERCENT, RemoteMedia, VOLUME_STEP_PERCENT};
 
 /// What a control on another person's chip asks for.
@@ -58,45 +52,9 @@ fn louder(percent: u16) -> u16 {
         .min(MAX_VOLUME_PERCENT)
 }
 
-/// The label of the watch control, when `user_id` is sharing.
-#[must_use]
-pub fn watch_label(remote: &RemoteMedia, user_id: &str) -> Option<&'static str> {
-    if !remote.is_sharing(user_id) {
-        return None;
-    }
-    Some(if remote.is_watching(user_id) {
-        "Hide screen"
-    } else {
-        "Watch screen"
-    })
-}
-
-/// The user id a member line names: its first word, so "(you)" is not part of it.
-#[must_use]
-pub fn line_user(line: &str) -> &str {
-    line.split(' ').next().unwrap_or(line)
-}
-
-/// The small marks on this user's own chip: muted while the microphone is off, and what
-/// else this device is sending. Only this device's state is known, so others get none.
-#[must_use]
-pub fn own_marks(controls: &ControlsStatus) -> Vec<&'static str> {
-    let mut marks = Vec::new();
-    if !controls.microphone_live {
-        marks.push("Muted");
-    }
-    if controls.camera_live {
-        marks.push("Camera");
-    }
-    if controls.screen_live {
-        marks.push("Sharing");
-    }
-    marks
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{ChipAction, chip_request, line_user, watch_label};
+    use super::{ChipAction, chip_request};
     use crate::call::controls::CallControlRequest;
     use crate::call::remote::{RemoteMedia, RemotePlayback};
 
@@ -161,13 +119,9 @@ mod tests {
     }
 
     #[test]
-    fn the_watch_control_shows_only_for_a_share_and_toggles_it() {
+    fn the_watch_control_toggles_watching_a_share() {
         let mut playback = RemotePlayback::default();
-        let quiet = RemoteMedia::new(Vec::new(), &playback);
-        assert_eq!(watch_label(&quiet, PEER), None);
-
         let offered = RemoteMedia::new(vec![PEER.to_owned()], &playback);
-        assert_eq!(watch_label(&offered, PEER), Some("Watch screen"));
         assert_eq!(
             chip_request(&offered, PEER, ChipAction::ToggleWatch),
             CallControlRequest::WatchShare {
@@ -178,7 +132,6 @@ mod tests {
 
         playback.set_watching(PEER, true);
         let watched = RemoteMedia::new(vec![PEER.to_owned()], &playback);
-        assert_eq!(watch_label(&watched, PEER), Some("Hide screen"));
         assert_eq!(
             chip_request(&watched, PEER, ChipAction::ToggleWatch),
             CallControlRequest::WatchShare {
@@ -186,12 +139,5 @@ mod tests {
                 watched: false,
             }
         );
-    }
-
-    #[test]
-    fn a_line_names_its_user_without_the_you_mark() {
-        assert_eq!(line_user("@me:x.test (you)"), "@me:x.test");
-        assert_eq!(line_user("@a:x.test"), "@a:x.test");
-        assert_eq!(line_user(""), "");
     }
 }

@@ -1,6 +1,6 @@
 //! Password sign-in against a mock homeserver.
 
-#![allow(clippy::expect_used)]
+#![allow(clippy::expect_used, clippy::panic)]
 #![cfg(not(target_arch = "wasm32"))]
 
 mod homeserver;
@@ -138,4 +138,85 @@ async fn when_the_secret_cannot_be_saved_the_new_device_is_logged_out_again() {
 fn credentials_debug_hides_the_password() {
     let text = format!("{:?}", credentials("https://matrix.example.org"));
     assert!(!text.contains(PASSWORD));
+}
+
+/// The directories beside `store` that a sign-in moved an older store into.
+fn set_aside_stores(store: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let name = store
+        .file_name()
+        .expect("name")
+        .to_string_lossy()
+        .into_owned();
+    let mut found: Vec<_> = std::fs::read_dir(store.parent().expect("parent"))
+        .expect("read dir")
+        .map(|entry| entry.expect("entry").path())
+        .filter(|path| {
+            path.file_name().is_some_and(|n| {
+                n.to_string_lossy()
+                    .starts_with(&format!("{name}.replaced-"))
+            })
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// A fresh sign-in where an earlier session's store still sits, encrypted with a passphrase
+/// this sign-in does not have. It used to fail opening that store ("Failed to initialize the
+/// store cipher"), shown as "Could not reach a Matrix server". The old store is moved aside,
+/// not deleted: it holds the earlier device's keys.
+#[tokio::test]
+async fn a_sign_in_over_an_earlier_sessions_store_moves_that_store_aside() {
+    let server = homeserver::password_homeserver("syt_pw_access", "PWDEV").await;
+    let secrets = FakeSecretStore::default();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = dir.path().join("store");
+    let earlier =
+        sign_in_with_password(&credentials(&server.uri()), "Elementium", &secrets, &store)
+            .await
+            .expect("earlier sign-in");
+    drop(earlier);
+
+    let again = sign_in_with_password(&credentials(&server.uri()), "Elementium", &secrets, &store)
+        .await
+        .expect("a sign-in over the old store works");
+    assert!(again.client.is_active());
+
+    let aside = set_aside_stores(&store);
+    let [earlier_store] = aside.as_slice() else {
+        panic!("the earlier store is kept beside the new one: {aside:?}");
+    };
+    assert!(
+        std::fs::read_dir(earlier_store)
+            .expect("set-aside store")
+            .next()
+            .is_some(),
+        "the earlier store's files moved with it"
+    );
+}
+
+/// A failed sign-in leaves the earlier store exactly where it was, so the saved session it
+/// belongs to can still be restored.
+#[tokio::test]
+async fn a_failed_sign_in_puts_the_earlier_store_back() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = dir.path().join("store");
+    std::fs::create_dir_all(&store).expect("mkdir");
+    std::fs::write(store.join("matrix-sdk-crypto.sqlite3"), b"earlier keys").expect("write");
+
+    let server = homeserver::refusing_homeserver().await;
+    let secrets = FakeSecretStore::default();
+    sign_in_with_password(&credentials(&server.uri()), "Elementium", &secrets, &store)
+        .await
+        .expect_err("wrong password");
+
+    assert_eq!(
+        std::fs::read(store.join("matrix-sdk-crypto.sqlite3")).expect("still there"),
+        b"earlier keys"
+    );
+    assert!(
+        set_aside_stores(&store).is_empty(),
+        "{:?}",
+        set_aside_stores(&store)
+    );
 }

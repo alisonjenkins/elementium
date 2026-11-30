@@ -6,7 +6,7 @@ license.workspace = true
 description = "Native MatrixRTC signalling: membership, transport discovery, SFU grant, call keys"
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 # `MaybeSend`: the ports' futures are `Send` natively and not in the browser.
 elementium-platform = { workspace = true }
 rand = "0.8"

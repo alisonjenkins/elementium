@@ -9,6 +9,7 @@ use std::fs::OpenOptions;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use bevy::prelude::*;
 use bevy::tasks::{IoTaskPool, Task, futures::check_ready};
@@ -299,9 +300,20 @@ fn saved_text(pending: &Pending, path: &Path, opener: &FileOpener) -> String {
 
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
-fn expire_notice(time: Res<Time>, mut notice: ResMut<FileNotice>) {
-    if !notice.text.is_empty() && time.elapsed_secs_f64() - notice.shown_at > NOTICE_SECONDS {
+fn expire_notice(
+    time: Res<Time>,
+    mut notice: ResMut<FileNotice>,
+    next: Option<ResMut<crate::redraw::NextFrame>>,
+) {
+    if notice.text.is_empty() {
+        return;
+    }
+    let shown_for = time.elapsed_secs_f64() - notice.shown_at;
+    if shown_for > NOTICE_SECONDS {
         notice.text.clear();
+    } else if let Some(mut next) = next {
+        // Wake to take the notice down even if nothing else happens.
+        next.within(Duration::from_secs_f64(NOTICE_SECONDS - shown_for));
     }
 }
 

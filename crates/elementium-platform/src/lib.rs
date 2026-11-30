@@ -20,6 +20,7 @@ pub mod screen;
 pub mod secret;
 pub mod share_audio;
 pub mod traced;
+pub mod ui_wake;
 pub mod window_owner;
 pub mod xr;
 

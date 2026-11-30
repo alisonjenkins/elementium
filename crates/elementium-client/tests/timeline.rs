@@ -180,7 +180,6 @@ fn diffs_at_the_edges_of_the_list_are_applied_or_ignored() {
 async fn a_known_sender_profile_gives_the_display_name() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
-    client.event_cache().subscribe().expect("event cache");
     let room_id = room_id!("!room:example.org");
     let alice = user_id!("@alice:example.org");
     let f = EventFactory::new().room(room_id).sender(alice);
@@ -223,7 +222,6 @@ async fn a_known_sender_profile_gives_the_avatar() {
 
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
-    client.event_cache().subscribe().expect("event cache");
     let room_id = room_id!("!room:example.org");
     let alice = user_id!("@alice:example.org");
     let f = EventFactory::new().room(room_id).sender(alice);
@@ -269,7 +267,6 @@ async fn a_known_sender_profile_gives_the_avatar() {
 async fn paginate_with(page: RoomMessagesResponseTemplate) -> bool {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
-    client.event_cache().subscribe().expect("event cache");
     let room_id = room_id!("!room:example.org");
     let f = EventFactory::new()
         .room(room_id)
@@ -328,7 +325,6 @@ async fn paginating_back_reports_when_there_is_more_history() {
 async fn debug_names_the_room_and_the_session() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
-    client.event_cache().subscribe().expect("event cache");
     let room = server
         .sync_joined_room(&client, room_id!("!room:example.org"))
         .await;
@@ -347,7 +343,6 @@ async fn debug_names_the_room_and_the_session() {
 async fn live_timeline_maps_text_and_keeps_order() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
-    client.event_cache().subscribe().expect("event cache");
     let room_id = room_id!("!room:example.org");
     let alice = user_id!("@alice:example.org");
     let f = EventFactory::new().room(room_id).sender(alice);
@@ -405,7 +400,6 @@ async fn live_timeline_maps_text_and_keeps_order() {
 async fn the_room_timeline_counts_a_threads_replies_on_its_root_and_leaves_them_out() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
-    client.event_cache().subscribe().expect("event cache");
     let room_id = room_id!("!room:example.org");
     let thread_root = event_id!("$root");
     let f = EventFactory::new()
@@ -467,7 +461,6 @@ async fn a_thread_shows_its_root_and_replies_and_sends_into_the_thread() {
         })
         .build()
         .await;
-    client.event_cache().subscribe().expect("event cache");
     let room_id = room_id!("!room:example.org");
     let thread_root = event_id!("$root");
     let f = EventFactory::new()
@@ -647,7 +640,6 @@ fn signed_in(client: matrix_sdk::Client) -> SignedIn {
 async fn open_by_id_opens_a_joined_room_and_sends() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
-    client.event_cache().subscribe().expect("event cache");
     let room_id = room_id!("!room:example.org");
     let f = EventFactory::new()
         .room(room_id)
@@ -713,7 +705,6 @@ async fn open_by_id_names_a_missing_room_and_a_bad_id() {
 async fn open_by_id_within_waits_for_a_room_the_first_sync_brings() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
-    client.event_cache().subscribe().expect("event cache");
     let room_id = room_id!("!late:example.org");
     server.mock_room_state_encryption().plain().mount().await;
     let account = signed_in(client.clone());
@@ -762,7 +753,6 @@ fn text_item_helper_is_plain() {
 async fn a_reply_names_the_message_it_answers() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
-    client.event_cache().subscribe().expect("event cache");
     let room_id = room_id!("!room:example.org");
     let f = EventFactory::new().room(room_id);
     let room = server
@@ -817,7 +807,6 @@ async fn a_reply_names_the_message_it_answers() {
 async fn a_sent_reply_answers_the_message_it_was_sent_to() {
     let server = MatrixMockServer::new().await;
     let client = server.client_builder().build().await;
-    client.event_cache().subscribe().expect("event cache");
     let room_id = room_id!("!room:example.org");
     let f = EventFactory::new()
         .room(room_id)

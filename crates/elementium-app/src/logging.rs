@@ -19,10 +19,9 @@ use tracing_subscriber::registry::LookupSpan;
 /// What each pattern removes, in the order they run. SDP goes first because it carries
 /// ICE credentials and DTLS fingerprints that would otherwise be matched piecemeal.
 ///
-/// The key-value pattern is deliberately broad on the field name (`key` anywhere), as the
-/// Tauri build's redactor was: a call key that leaks is worse than a harmless field blanked.
-/// It also accepts the `\"` escaping that JSON output and `Debug` formatting put around
-/// nested values.
+/// The key-value pattern is deliberately broad on the field name (`key` anywhere): a call
+/// key that leaks is worse than a harmless field blanked. It also accepts the `\"` escaping
+/// that JSON output and `Debug` formatting put around nested values.
 const PATTERNS: [(&str, &str); 5] = [
     (
         r#"v=0(?:\\r\\n|\\n|\r\n|\n)(?:[a-z]=[^\r\n\\"]*(?:\\r\\n|\\n|\r\n|\n)?)+"#,

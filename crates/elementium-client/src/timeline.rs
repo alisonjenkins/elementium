@@ -16,15 +16,16 @@ use matrix_sdk::ruma::events::room::message::{
 use matrix_sdk::ruma::{EventId, RoomId, UserId};
 use matrix_sdk_base::crypto::types::events::UtdCause;
 use matrix_sdk_ui::timeline::{
-    EncryptedMessage, EventSendState, EventTimelineItem, InReplyToDetails, MsgLikeKind,
-    RoomExt as _, Timeline, TimelineDetails, TimelineEventItemId, TimelineEventShieldState,
-    TimelineFocus, TimelineItemContent, TimelineItemKind, VirtualTimelineItem,
+    AttachmentConfig, AttachmentSource, EncryptedMessage, EventSendState, EventTimelineItem,
+    InReplyToDetails, MsgLikeKind, RoomExt as _, Timeline, TimelineDetails, TimelineEventItemId,
+    TimelineEventShieldState, TimelineFocus, TimelineItemContent, TimelineItemKind,
+    VirtualTimelineItem,
 };
 use tokio::sync::mpsc;
 
 use crate::media::Media;
 use crate::rooms::{TaskGuard, spawn_guarded};
-use crate::{CorrelationId, ListDiff, ListUpdates, SignedIn, TimelineError};
+use crate::{CorrelationId, ListDiff, ListUpdates, SignedIn, TimelineError, key_backfill};
 
 /// One entry of a room's timeline. `id` is stable for the life of the item.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -164,6 +165,9 @@ pub enum UtdReason {
     WithheldUnverifiedDevice,
     WithheldBySender,
     HistoricalUnverifiedDevice,
+    /// The event itself is broken: a malformed payload, mismatched identity keys, a failed
+    /// Megolm decryption or a sender that does not match its device. No key will fix it.
+    Malformed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,6 +212,7 @@ pub const fn map_utd_reason(cause: UtdCause) -> UtdReason {
         UtdCause::WithheldForUnverifiedOrInsecureDevice => UtdReason::WithheldUnverifiedDevice,
         UtdCause::WithheldBySender => UtdReason::WithheldBySender,
         UtdCause::HistoricalMessageAndDeviceIsUnverified => UtdReason::HistoricalUnverifiedDevice,
+        UtdCause::Malformed => UtdReason::Malformed,
     }
 }
 
@@ -395,7 +400,7 @@ fn map_event_item(item: &EventTimelineItem, own_user_id: &UserId) -> EventItem {
     let (in_reply_to, reactions) = match item.content() {
         TimelineItemContent::MsgLike(msg) => (
             msg.in_reply_to.as_ref().map(map_reply),
-            msg.reactions
+            item.reactions()
                 .iter()
                 .map(|(key, senders)| Reaction {
                     key: key.clone(),
@@ -464,6 +469,8 @@ pub struct TimelineHandle {
     /// The first batch is a `Reset` with the current items.
     pub updates: ListUpdates<TimelineItem>,
     _task: TaskGuard,
+    /// Fetches the keys of undecryptable messages from the key backup.
+    _key_backfill: TaskGuard,
 }
 
 impl std::fmt::Debug for TimelineHandle {
@@ -521,7 +528,7 @@ impl TimelineHandle {
         let timeline = room
             .timeline_builder()
             .with_focus(TimelineFocus::Thread {
-                root_event_id: thread_root,
+                thread_id: thread_root,
             })
             .build()
             .await
@@ -572,13 +579,20 @@ impl TimelineHandle {
         let own_user_id = timeline.room().own_user_id().to_owned();
         let (items, stream) = timeline.subscribe().await;
         let (tx, rx) = mpsc::unbounded_channel();
-        let task = spawn_guarded(forward_timeline(items, stream, own_user_id, tx));
+        let (key_tx, key_rx) = mpsc::unbounded_channel();
+        let task = spawn_guarded(forward_timeline(items, stream, own_user_id, tx, key_tx));
+        let room = timeline.room().clone();
+        let key_backfill = spawn_guarded(key_backfill::fetch_sessions(key_rx, move |id| {
+            let room = room.clone();
+            async move { fetch_room_key(&room, &id).await }
+        }));
         Self {
             timeline,
             room_id,
             session_id: session_id.clone(),
             updates: ListUpdates::new(rx),
             _task: task,
+            _key_backfill: key_backfill,
         }
     }
 
@@ -748,6 +762,32 @@ impl TimelineSender {
             })
     }
 
+    /// Upload `bytes` and send them as the file `filename`: a picture when the name says it
+    /// is one, a file card otherwise. It shows up at once as a local echo like
+    /// [`Self::send_text`] while the upload runs.
+    ///
+    /// # Errors
+    /// Returns [`TimelineError::SendFile`] when the file cannot even be queued.
+    #[tracing::instrument(name = "timeline.send_file", skip_all, fields(room_id = %self.room_id, session_id = %self.session_id, bytes = bytes.len()))]
+    pub async fn send_file(&self, filename: &str, bytes: Vec<u8>) -> Result<(), TimelineError> {
+        let mime_type = crate::content_type(filename)
+            .parse()
+            .unwrap_or(mime::APPLICATION_OCTET_STREAM);
+        let source = AttachmentSource::Data {
+            bytes,
+            filename: filename.to_owned(),
+        };
+        self.timeline
+            .send_attachment(source, mime_type, AttachmentConfig::default())
+            .use_send_queue()
+            .await
+            .map_err(|source| TimelineError::SendFile {
+                room_id: self.room_id.clone(),
+                name: filename.to_owned(),
+                source,
+            })
+    }
+
     /// Add this account's `key` reaction, such as "👍", to the event `event_id`, or take it
     /// back when it is already there. The change shows at once in
     /// [`EventItem::reactions`].
@@ -865,6 +905,56 @@ impl TimelinePager {
     }
 }
 
+/// Fetch the key of Megolm session `session_id` in `room` from the key backup.
+async fn fetch_room_key(room: &Room, session_id: &str) -> key_backfill::Fetched {
+    match room
+        .client()
+        .encryption()
+        .backups()
+        .download_room_key(room.room_id(), session_id)
+        .await
+    {
+        Ok(true) => key_backfill::Fetched::Imported,
+        Ok(false) => key_backfill::Fetched::NoBackupKey,
+        Err(_) => key_backfill::Fetched::Failed,
+    }
+}
+
+/// The items a diff puts in the list.
+fn inserted_items<T>(diff: &matrix_sdk_ui::eyeball_im::VectorDiff<T>) -> Vec<&T> {
+    use matrix_sdk_ui::eyeball_im::VectorDiff;
+    match diff {
+        VectorDiff::Append { values } | VectorDiff::Reset { values } => values.iter().collect(),
+        VectorDiff::PushFront { value }
+        | VectorDiff::PushBack { value }
+        | VectorDiff::Insert { value, .. }
+        | VectorDiff::Set { value, .. } => vec![value],
+        VectorDiff::Clear
+        | VectorDiff::PopFront
+        | VectorDiff::PopBack
+        | VectorDiff::Remove { .. }
+        | VectorDiff::Truncate { .. } => Vec::new(),
+    }
+}
+
+/// Ask for the key of each undecryptable message among `items` not asked for before.
+fn request_missing_keys<'a>(
+    items: impl IntoIterator<Item = &'a Arc<matrix_sdk_ui::timeline::TimelineItem>>,
+    asked: &mut key_backfill::AskedSessions,
+    keys: &mpsc::UnboundedSender<String>,
+) {
+    let ids = items
+        .into_iter()
+        .filter_map(|item| item.as_event())
+        .filter_map(|event| key_backfill::missing_session_id(event.content()));
+    for id in asked.take_new(ids) {
+        // The fetch task only stops with the handle, which stops this pump too.
+        if keys.send(id).is_err() {
+            break;
+        }
+    }
+}
+
 async fn forward_timeline(
     items: matrix_sdk_ui::eyeball_im::Vector<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
     stream: impl futures_util::Stream<
@@ -874,8 +964,11 @@ async fn forward_timeline(
     >,
     own_user_id: matrix_sdk::ruma::OwnedUserId,
     tx: mpsc::UnboundedSender<Vec<ListDiff<TimelineItem>>>,
+    keys: mpsc::UnboundedSender<String>,
 ) {
     use futures_util::StreamExt as _;
+    let mut asked = key_backfill::AskedSessions::default();
+    request_missing_keys(&items, &mut asked, &keys);
     let initial = ListDiff::Reset {
         values: items
             .iter()
@@ -887,6 +980,7 @@ async fn forward_timeline(
     }
     let mut stream = std::pin::pin!(stream);
     while let Some(batch) = stream.next().await {
+        request_missing_keys(batch.iter().flat_map(inserted_items), &mut asked, &keys);
         let diffs = batch
             .into_iter()
             .map(|diff| ListDiff::from(diff.map(|item| map_timeline_item(&item, &own_user_id))))

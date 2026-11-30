@@ -16,7 +16,7 @@ use openh264::formats::YUVSource;
 use openh264::nal_units;
 
 use crate::codec_error::{Codec, CodecError, CodecErrorKind};
-use crate::video::{VideoCodec, VideoDecoder};
+use crate::video::{EncodedFrame, VideoCodec, VideoDecoder, VideoEncoder};
 
 /// An H.264 decoder.
 pub struct H264Decoder {
@@ -170,12 +170,173 @@ impl VideoDecoder for H264Decoder {
     }
 }
 
+/// Software H.264, for when the GPU encoder that was planned cannot start.
+///
+/// A track's codec is fixed when it is published: the SFU registers it and every subscriber
+/// expects that codec on the wire. So when calls send H.264 because the machine has a VAAPI
+/// encoder, a VAAPI failure later (a driver that refuses a size, a GPU reset) must not mean
+/// switching to VP8, which no subscriber of this track can decode. It means H.264 from the
+/// CPU instead: the same codec, the same Constrained Baseline profile, more CPU.
+///
+/// openh264 is C++, but what it reads here is the user's own captured picture, never media
+/// from another participant, and only through the crate's safe API.
+pub struct H264Encoder {
+    inner: openh264::encoder::Encoder,
+    width: u32,
+    height: u32,
+    keyframe_wanted: bool,
+    pts: i64,
+}
+
+impl H264Encoder {
+    /// An encoder for `width` x `height` at about `bitrate_kbps`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodecError`] when a side is zero or odd (4:2:0 needs even sides), or when
+    /// openh264 fails to initialise.
+    pub fn new(
+        width: u32,
+        height: u32,
+        bitrate_kbps: u32,
+        max_framerate: u32,
+    ) -> Result<Self, CodecError> {
+        use openh264::encoder::{
+            BitRate, EncoderConfig, FrameRate, Profile, RateControlMode, UsageType,
+        };
+        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+            return Err(CodecError::new(
+                Codec::H264Software,
+                CodecErrorKind::GeometryMismatch { width, height },
+            ));
+        }
+        let config = EncoderConfig::new()
+            .bitrate(BitRate::from_bps(bitrate_kbps.saturating_mul(1000)))
+            .max_frame_rate(FrameRate::from_hz(f32::from(
+                u16::try_from(max_framerate.max(1)).unwrap_or(u16::MAX),
+            )))
+            .usage_type(UsageType::CameraVideoRealTime)
+            .rate_control_mode(RateControlMode::Bitrate)
+            // What every browser and Element Call decode, and what the VAAPI path sends.
+            .profile(Profile::Baseline)
+            .skip_frames(true);
+        let inner = openh264::encoder::Encoder::with_api_config(
+            openh264::OpenH264API::from_source(),
+            config,
+        )
+        .map_err(|e| CodecError::new(Codec::H264Software, CodecErrorKind::Openh264(e)))?;
+        Ok(Self {
+            inner,
+            width,
+            height,
+            keyframe_wanted: true,
+            pts: 0,
+        })
+    }
+
+    /// Encode one picture.
+    ///
+    /// # Errors
+    ///
+    /// [`CodecErrorKind::SizeMismatch`] when `frame` is not the configured size, or the
+    /// openh264 error when it refuses the picture.
+    pub fn encode(&mut self, frame: &I420Frame) -> Result<Vec<EncodedFrame>, CodecError> {
+        if (frame.width(), frame.height()) != (self.width, self.height) {
+            return Err(CodecError::new(
+                Codec::H264Software,
+                CodecErrorKind::SizeMismatch {
+                    expected: (self.width, self.height),
+                    actual: (frame.width(), frame.height()),
+                },
+            ));
+        }
+        if std::mem::take(&mut self.keyframe_wanted) {
+            self.inner.force_intra_frame();
+        }
+        let stream = self
+            .inner
+            .encode(&Planes(frame))
+            .map_err(|e| CodecError::new(Codec::H264Software, CodecErrorKind::Openh264(e)))?;
+        let is_keyframe = matches!(
+            stream.frame_type(),
+            openh264::encoder::FrameType::IDR | openh264::encoder::FrameType::I
+        );
+        let data = stream.to_vec();
+        let pts = self.pts;
+        self.pts = self.pts.saturating_add(1);
+        if data.is_empty() {
+            // Rate control skipped the picture.
+            return Ok(Vec::new());
+        }
+        Ok(vec![EncodedFrame {
+            data: PlaintextMedia::from_encoder(data),
+            is_keyframe,
+            pts,
+        }])
+    }
+}
+
+impl VideoEncoder for H264Encoder {
+    fn codec(&self) -> VideoCodec {
+        VideoCodec::H264
+    }
+
+    fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    fn encode(&mut self, frame: &I420Frame) -> Result<Vec<EncodedFrame>, CodecError> {
+        Self::encode(self, frame)
+    }
+
+    fn request_keyframe(&mut self) {
+        self.keyframe_wanted = true;
+    }
+
+    fn set_bitrate(&mut self, _kbps: u32) -> Result<(), CodecError> {
+        // openh264's safe API fixes the rate at creation; the pipeline does not retarget.
+        Ok(())
+    }
+}
+
+/// An [`I420Frame`] as openh264 reads it, strides and all, without copying the planes.
+struct Planes<'a>(&'a I420Frame);
+
+impl YUVSource for Planes<'_> {
+    fn dimensions(&self) -> (usize, usize) {
+        (
+            usize::try_from(self.0.width()).unwrap_or(0),
+            usize::try_from(self.0.height()).unwrap_or(0),
+        )
+    }
+
+    fn strides(&self) -> (usize, usize, usize) {
+        (self.0.y_stride(), self.0.uv_stride(), self.0.uv_stride())
+    }
+
+    fn y(&self) -> &[u8] {
+        self.0.y()
+    }
+
+    fn u(&self) -> &[u8] {
+        self.0.u()
+    }
+
+    fn v(&self) -> &[u8] {
+        self.0.v()
+    }
+}
+
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::indexing_slicing)]
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
-    use super::H264Decoder;
-    use crate::video::{VideoCodec, VideoDecoder};
-    use elementium_types::media::PlaintextMedia;
+    use super::{H264Decoder, H264Encoder};
+    use crate::video::{EncodedFrame, VideoCodec, VideoDecoder, VideoEncoder};
+    use elementium_types::media::{I420Frame, PlaintextMedia};
 
     fn packet(bytes: &[u8]) -> PlaintextMedia {
         PlaintextMedia::from_decrypted(bytes.to_vec())
@@ -218,6 +379,73 @@ mod tests {
             .decode(&packet(&[0, 0, 0, 1, 0xff, 0xff, 0xff, 0xff, 0xff]))
             .expect("a corrupt NAL unit must not fail the whole packet");
         assert!(out.is_empty());
+    }
+
+    /// 64x48 with a checkerboard, on padded strides so the encoder reads strides, not widths.
+    fn padded_picture() -> I420Frame {
+        let (w, h, ys, uvs) = (64usize, 48usize, 80usize, 48usize);
+        let mut data = vec![128u8; ys * h + uvs * (h / 2) * 2];
+        for row in 0..h {
+            for col in 0..w {
+                data[row * ys + col] = if (col / 8 + row / 8) % 2 == 0 {
+                    220
+                } else {
+                    30
+                };
+            }
+        }
+        I420Frame::from_padded(64, 48, data, ys, uvs, 0).expect("fixture")
+    }
+
+    fn decode_all(decoder: &mut H264Decoder, packets: &[EncodedFrame]) -> Vec<I420Frame> {
+        packets
+            .iter()
+            .flat_map(|p| decoder.decode(&p.data).expect("decode"))
+            .collect()
+    }
+
+    #[test]
+    fn the_software_encoder_makes_pictures_the_decoder_shows() {
+        let mut encoder = H264Encoder::new(64, 48, 300, 30).expect("encoder");
+        assert_eq!(VideoEncoder::codec(&encoder), VideoCodec::H264);
+        let mut decoder = H264Decoder::new().expect("decoder");
+        let first = VideoEncoder::encode(&mut encoder, &padded_picture()).expect("encode");
+        assert!(
+            first.first().is_some_and(|p| p.is_keyframe),
+            "starts on a keyframe"
+        );
+        let mut shown = decode_all(&mut decoder, &first);
+        for _ in 0..3 {
+            let next = VideoEncoder::encode(&mut encoder, &padded_picture()).expect("encode");
+            shown.extend(decode_all(&mut decoder, &next));
+        }
+        assert!(!shown.is_empty(), "no picture came back");
+        for frame in &shown {
+            assert_eq!((frame.width(), frame.height()), (64, 48));
+            // The checkerboard survives: a dark and a light square.
+            let (dark, light) = (frame.y()[8], frame.y()[0]);
+            assert!(light > 150 && dark < 100, "light {light} dark {dark}");
+        }
+    }
+
+    #[test]
+    fn a_keyframe_request_is_honoured() {
+        let mut encoder = H264Encoder::new(64, 48, 300, 30).expect("encoder");
+        for _ in 0..3 {
+            VideoEncoder::encode(&mut encoder, &padded_picture()).expect("encode");
+        }
+        encoder.request_keyframe();
+        let out = VideoEncoder::encode(&mut encoder, &padded_picture()).expect("encode");
+        assert!(out.first().is_some_and(|p| p.is_keyframe));
+    }
+
+    #[test]
+    fn odd_or_empty_sizes_and_wrong_pictures_are_refused() {
+        assert!(H264Encoder::new(0, 48, 300, 30).is_err());
+        assert!(H264Encoder::new(63, 48, 300, 30).is_err());
+        assert!(H264Encoder::new(64, 47, 300, 30).is_err());
+        let mut encoder = H264Encoder::new(32, 32, 300, 30).expect("encoder");
+        assert!(VideoEncoder::encode(&mut encoder, &padded_picture()).is_err());
     }
 }
 

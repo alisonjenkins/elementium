@@ -69,14 +69,10 @@ impl X11Capturer {
     /// A clone of the flag [`X11Capturer::failed`] reads.
     ///
     /// This type cannot itself sit inside `elementium_media::video_source::VideoSource` --
-    /// see this module's doc comment for why -- so the bridge in the Tauri command layer
-    /// that owns both types needs its own handle to the same flag to pass into
-    /// `VideoSource::start_push_with_health`, which is what makes `source_died()` (in
-    /// `src-tauri/src/commands/media_devices.rs`) able to see an X11 share die the same way
-    /// it already sees a `PipeWire` one die. Today that bridge (`start_x11_video_source`)
-    /// calls the plain `start_push` and so never asks for this handle -- wiring it in is the
-    /// one-line-call-site change described in this crate's audit notes, not made here since
-    /// that file belongs to a different owner.
+    /// see this module's doc comment for why -- so the bridge in the caller that owns both
+    /// types needs its own handle to the same flag to pass into
+    /// `VideoSource::start_push_with_health`, which lets the caller see an X11 share die the
+    /// same way it sees a `PipeWire` one die.
     #[must_use]
     pub fn failed_handle(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.failed)
@@ -85,8 +81,7 @@ impl X11Capturer {
 
 impl ScreenCapturer for X11Capturer {
     fn sources(&self) -> Result<Vec<CaptureSource>, PickError> {
-        // An empty list is how this backend says "ask the portal" -- see
-        // `get_capture_sources` in `src-tauri/src/commands/screen_capture.rs`, which falls
+        // An empty list is how this backend says "ask the portal", so the caller falls
         // through to the system picker when nothing enumerates. That fallthrough was written
         // believing X11 enumeration simply comes back empty on a Wayland session. It does
         // not: Xwayland answers, so the picker offered X11 monitors on a Wayland desktop,
@@ -576,7 +571,8 @@ pub fn source_size(source_id: &str) -> Result<(u32, u32), CaptureStartError> {
     })
 }
 
-/// Build a frame from an xcap-captured image (xcap returns BGRA data).
+/// Build a frame from an xcap-captured image. xcap returns RGBA, red first: it reads the X
+/// server's BGRA pixels and reorders them itself.
 ///
 /// Converted to planar YUV here because that is capture's output contract: every video
 /// encoder takes it, and a source that hands over packed RGB has to be converted
@@ -584,7 +580,7 @@ pub fn source_size(source_id: &str) -> Result<(u32, u32), CaptureStartError> {
 /// captured frame is in.
 fn frame_from_capture(image: xcap::image::RgbaImage) -> I420Frame {
     let (width, height) = (image.width(), image.height());
-    elementium_codec::bgra_to_i420(width, height, &image.into_raw())
+    elementium_codec::rgba_to_i420(width, height, &image.into_raw())
 }
 
 /// Capture a single frame from a monitor by id. Returns `None` if the monitor is
@@ -672,6 +668,20 @@ mod tests {
     /// this pins that "no display -> no crash, just no frame" contract so a future
     /// change to the fallback logic can't reintroduce the id-0 collision bug (where a
     /// failed `.id()` lookup silently matched whichever source came first).
+    /// xcap hands back RGBA, red first (it converts the X server's BGRA itself). Read as
+    /// BGRA, a red window is sent blue: the share's colours come out with red and blue
+    /// swapped.
+    #[test]
+    fn a_captured_red_picture_stays_red() {
+        let red = xcap::image::RgbaImage::from_pixel(4, 4, xcap::image::Rgba([230, 20, 20, 255]));
+        let frame = frame_from_capture(red);
+        let reference = elementium_codec::rgba_to_i420(4, 4, &[230, 20, 20, 255].repeat(16));
+        // Red has a high V (Cr) and a low U (Cb); swapped channels invert both.
+        assert_eq!(frame.v(), reference.v());
+        assert_eq!(frame.u(), reference.u());
+        assert!(frame.v().iter().all(|&v| v > 200), "{:?}", frame.v());
+    }
+
     #[test]
     fn capture_functions_return_none_without_a_real_target() {
         assert!(capture_monitor(u32::MAX).is_err());
@@ -862,12 +872,11 @@ mod tests {
     }
 
     /// Companion regression: sustained failure has to become observable outside this
-    /// thread's own log lines, not only in them -- `source_died()` in
-    /// `src-tauri/src/commands/media_devices.rs` cannot read a log. `X11Capturer::failed()`
-    /// is that observable signal; this pins that it starts `false` and is set once capture
-    /// fails for `SUSTAINED_FAILURE_THRESHOLD` consecutive frames in a row, using the same
-    /// "target never found" condition `start_fails_honestly_when_the_target_cannot_be_found`
-    /// exercises for `start()` itself.
+    /// thread's own log lines, not only in them -- the caller cannot read a log.
+    /// `X11Capturer::failed()` is that observable signal; this pins that it starts `false`
+    /// and is set once capture fails for `SUSTAINED_FAILURE_THRESHOLD` consecutive frames
+    /// in a row, using the same "target never found" condition
+    /// `start_fails_honestly_when_the_target_cannot_be_found` exercises for `start()` itself.
     #[test]
     fn failed_becomes_true_only_after_sustained_capture_failure() {
         let capturer = X11Capturer::new();

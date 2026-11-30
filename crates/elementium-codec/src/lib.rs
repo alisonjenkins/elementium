@@ -5,10 +5,13 @@ pub mod hardware;
 pub mod opus_codec;
 pub mod pixel_convert;
 #[cfg(all(target_os = "linux", feature = "vaapi"))]
+#[allow(unsafe_code, reason = "VAAPI FFI; every block carries a SAFETY comment")]
 pub mod vaapi;
 #[cfg(all(target_os = "linux", feature = "vaapi"))]
+#[allow(unsafe_code, reason = "VAAPI FFI; every block carries a SAFETY comment")]
 pub mod vaapi_probe;
 pub mod video;
+#[allow(unsafe_code, reason = "libvpx FFI; every block carries a SAFETY comment")]
 pub mod vpx_codec;
 
 pub use capture_format::{CaptureFormat, ConversionCost, EncodeTarget};
@@ -18,8 +21,8 @@ pub use hardware::{
 };
 pub use opus_codec::{OpusDecoder, OpusEncoder, OpusEncoderConfig};
 pub use pixel_convert::{
-    bgra_to_i420, halve_i420, halve_rgba, i420_to_rgba, rgb_to_i420, rgba_to_i420, scale_i420,
-    scaled_dimensions,
+    PackedLayout, bgra_to_i420, halve_i420, halve_rgba, i420_to_rgba, packed_to_i420, rgb_to_i420,
+    rgba_to_i420, scale_i420, scaled_dimensions,
 };
 pub use video::{
     EncodedFrame, EncoderConfig, EncoderKind, NegotiatedDecoder, NegotiatedEncoder, PixelLayout,

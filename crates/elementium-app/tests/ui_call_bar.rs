@@ -16,9 +16,9 @@ use elementium_app::share::indicator::{
     AudioIndicator, ShareIndicator, ShareIndicatorState, VideoIndicator,
 };
 use elementium_app::ui::call_bar::{
-    CallBarAction, CallBarClick, CallBarHitAreas, CallBarNotice, CallBarPlugin, CallBarTarget,
-    JOIN_KEY, NOTICE_FOR, back_to_call_request, call_elsewhere, hit_test, join_hint, join_label,
-    view_model,
+    ButtonTone, CallBarAction, CallBarClick, CallBarHitAreas, CallBarNotice, CallBarPlugin,
+    CallBarTarget, CallIcon, JOIN_KEY, NOTICE_FOR, back_to_call_request, call_elsewhere, hit_test,
+    join_hint, join_label, view_model,
 };
 use elementium_app::ui::focus::{FocusPlugin, FocusStop, UiFocus};
 use elementium_platform::AudioScope;
@@ -198,6 +198,45 @@ fn the_buttons_show_the_state_the_controls_report() {
             ("Camera off", false),
             ("Sharing", true),
             ("Leave", false),
+        ]
+    );
+}
+
+#[test]
+fn each_button_shows_an_icon_and_a_tone_for_its_state() {
+    let call = CallStatus {
+        room_id: None,
+        state: CallState::Connected,
+        participants: 0,
+    };
+    let looks = |controls: &ControlsStatus| -> Vec<(CallIcon, ButtonTone)> {
+        view_model(&call, controls)
+            .expect("a connected call has a bar")
+            .buttons
+            .iter()
+            .map(|button| (button.icon, button.tone))
+            .collect()
+    };
+    let mut controls = ControlsStatus::default();
+    assert_eq!(
+        looks(&controls),
+        vec![
+            (CallIcon::MicOff, ButtonTone::Off),
+            (CallIcon::VideoOff, ButtonTone::Off),
+            (CallIcon::ScreenShare, ButtonTone::Plain),
+            (CallIcon::Leave, ButtonTone::Danger),
+        ]
+    );
+    controls.microphone_live = true;
+    controls.camera_live = true;
+    controls.screen_live = true;
+    assert_eq!(
+        looks(&controls),
+        vec![
+            (CallIcon::Mic, ButtonTone::Plain),
+            (CallIcon::Video, ButtonTone::Plain),
+            (CallIcon::StopShare, ButtonTone::Lit),
+            (CallIcon::Leave, ButtonTone::Danger),
         ]
     );
 }

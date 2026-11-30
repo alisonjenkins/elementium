@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 
+pub mod attach;
 pub mod avatars;
 pub mod backdrop;
 pub mod call_bar;
@@ -36,6 +37,7 @@ pub mod start_dm;
 pub mod startup_error;
 pub mod style;
 pub mod sync_banner;
+pub mod tile_menu;
 pub mod timeline;
 pub mod verification;
 pub mod wheel_scroll;
@@ -44,6 +46,7 @@ use crate::client_bridge::{
     ClientBridgePlugin, CreateRoomBridgePlugin, EncryptionBridgePlugin, HistoryBridgePlugin,
     InviteBridgePlugin, StartDmBridgePlugin,
 };
+use attach::AttachPlugin;
 use avatars::AvatarsPlugin;
 use backdrop::BackdropViewPlugin;
 use call_bar::{CallBarPlugin, CallBarViewPlugin};
@@ -60,7 +63,6 @@ use focus_ring::FocusRingViewPlugin;
 use invite::InvitePlugin;
 use media::MediaPlugin;
 use panel_pointer::PanelPointerPlugin;
-use participants::ParticipantsViewPlugin;
 use passphrase::{PassphrasePlugin, PassphraseViewPlugin};
 use recovery::{RecoveryPlugin, RecoveryViewPlugin};
 use reply::ReplyPlugin;
@@ -113,7 +115,7 @@ impl Plugin for ChatLogicPlugin {
                 MediaPlugin,
                 DeletePlugin,
                 EmojiPickerPlugin,
-                FilesPlugin,
+                (FilesPlugin, AttachPlugin),
                 AvatarsPlugin,
             ),
         ));
@@ -147,7 +149,6 @@ impl Plugin for ChatViewPlugin {
                 EmojiPickerViewPlugin,
             ),
             CallBarViewPlugin,
-            ParticipantsViewPlugin,
             (StageAvatarsViewPlugin, StageChromeViewPlugin),
             PanelPointerPlugin,
         ));
@@ -162,5 +163,12 @@ pub const SCENE_BACKGROUND: Color = Color::srgb(0.01, 0.015, 0.05);
 
 /// Registers the UI systems.
 pub fn plugin(app: &mut App) {
-    app.insert_resource(ClearColor(SCENE_BACKGROUND));
+    app.insert_resource(ClearColor(SCENE_BACKGROUND)).add_systems(
+        PostUpdate,
+        (
+            panel::wake_shown_panels.before(bevy::camera::CameraUpdateSystems),
+            panel::sleep_hidden_panels
+                .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+        ),
+    );
 }

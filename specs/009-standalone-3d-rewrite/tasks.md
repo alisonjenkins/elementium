@@ -306,15 +306,15 @@ Tauri app does, so retirement can start.
 **Purpose**: remove Tauri, the shims and the Element Web pieces (FR-002, SC-001, R11). Each
 task is one commit, and the workspace must build after each.
 
-- [ ] T129 Repoint the `dev` recipe at the new app, remove `app-dev`, and remove the Tauri-only recipes (`app-join`, `frontend-dev`, `frontend-build`, the Tauri `build` steps) in justfile
-- [ ] T130 Remove src-tauri/ and its entry in `members` in Cargo.toml
-- [ ] T131 Remove frontend/src/, frontend/dist/, frontend/dist-shims/, frontend/index.html and the vite configs, keeping frontend/tests/, frontend/package.json and frontend/playwright.config.ts for the harness
-- [ ] T132 Remove the Element-only harness files frontend/tests/matrixrtc/element-web.ts, frontend/tests/matrixrtc/element-web-session.spec.ts and frontend/tests/matrixrtc/shim-contract.spec.ts, and the old Tauri-driven app-call specs
-- [ ] T133 Remove element-web-config/, element-web-dist/, element-web-patches.md, scripts/*element-web*, and the `element-web-patches` and `element-web-patch-selftest` recipes in justfile
-- [ ] T134 Remove elementium.config.sh and its callers
-- [ ] T135 Remove the Tauri and Element Web packages and outputs from flake.nix
-- [ ] T136 Remove `ElementiumError` from crates/elementium-types/src/error.rs once nothing uses it
-- [ ] T137 Run the quickstart §7 check (SC-001) and update the README and docs/ to describe the standalone client
+- [x] T129 Repoint the `dev` recipe at the new app, remove `app-dev`, and remove the Tauri-only recipes (`app-join`, `frontend-dev`, `frontend-build`, the Tauri `build` steps) in justfile
+- [x] T130 Remove src-tauri/ and its entry in `members` in Cargo.toml
+- [x] T131 Remove frontend/src/, frontend/dist/, frontend/dist-shims/, frontend/index.html and the vite configs, keeping frontend/tests/, frontend/package.json and frontend/playwright.config.ts for the harness
+- [x] T132 Remove the Element-only harness files frontend/tests/matrixrtc/element-web.ts, frontend/tests/matrixrtc/element-web-session.spec.ts and frontend/tests/matrixrtc/shim-contract.spec.ts, and the old Tauri-driven app-call specs (kept `element-web.ts`: it now drives the plain Element Web far end)
+- [x] T133 Remove element-web-config/, element-web-dist/, element-web-patches.md, scripts/*element-web*, and the `element-web-patches` and `element-web-patch-selftest` recipes in justfile
+- [x] T134 Remove elementium.config.sh and its callers
+- [x] T135 Remove the Tauri and Element Web packages and outputs from flake.nix
+- [x] T136 Remove `ElementiumError` from crates/elementium-types/src/error.rs once nothing uses it
+- [x] T137 Run the quickstart §7 check (SC-001) and update the README and docs/ to describe the standalone client
 
 **Checkpoint**: SC-001 holds. One client, all Rust.
 

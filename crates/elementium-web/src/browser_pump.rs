@@ -125,12 +125,15 @@ pub fn pump_video(track: &MediaStreamTrack, sink: VideoFrameSink) -> Result<Stop
                 && let Ok(image) =
                     context.get_image_data(0.0, 0.0, f64::from(width), f64::from(height))
             {
-                sink(VideoFrame {
-                    width,
-                    height,
-                    data: image.data().0,
-                    timestamp_us: timestamp_us_from_ms(monotonic_ms()),
-                });
+                sink(
+                    VideoFrame {
+                        width,
+                        height,
+                        data: image.data().0,
+                        timestamp_us: timestamp_us_from_ms(monotonic_ms()),
+                    }
+                    .into(),
+                );
             }
         }
         if let Some(next) = tick_again.borrow().as_ref() {

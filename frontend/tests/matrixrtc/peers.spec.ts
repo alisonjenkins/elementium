@@ -7,7 +7,7 @@
  * stack -- so instead this supplies the other side and waits.
  *
  *     just call-peers        # in one terminal: two participants join and stay
- *     just dev-test-env      # in another: log in as tester1 and join the same call
+ *     just dev               # in another: sign in as tester1 and join the same call
  *
  * Skipped in ordinary runs. It never ends on its own, which is the point.
  */
@@ -65,7 +65,7 @@ test("hold a call open for Elementium to join", async ({ browser }) => {
   console.log(`  │ room     ${env.room_id}`);
   for (const p of joined) console.log(`  │ joined   ${p.who.user_id}`);
   console.log("  │");
-  console.log("  │ Now run `just dev-test-env`, log in as tester1 (test-password-1)");
+  console.log("  │ Now run `just dev`, sign in as tester1 (test-password-1)");
   console.log("  │ and join the video call in the same room.");
   console.log("  │");
   console.log("  │ These participants publish a continuous 440Hz tone, not Chromium's");

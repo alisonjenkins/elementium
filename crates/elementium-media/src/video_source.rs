@@ -39,9 +39,9 @@ const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 /// This crate cannot depend on `elementium-screen` -- the dependency runs the other way, so
 /// that crate can use [`VideoSource`] for its own capturers -- so this type knows nothing
 /// about X11 or `xcap` specifically. It is the generic half of the bridge; the concrete half,
-/// which actually owns an `X11Capturer` and feeds `tx`, lives in the Tauri command layer that
-/// depends on both crates. See `crates/elementium-screen/src/x11.rs` for why X11 capture is
-/// shaped this way at all.
+/// which actually owns an `X11Capturer` and feeds `tx`, lives in the caller that depends on
+/// both crates. See `crates/elementium-screen/src/x11.rs` for why X11 capture is shaped this
+/// way at all.
 pub struct PushCapturer {
     rx: Receiver<CapturedFrame>,
     /// Updated from the most recently received frame, since -- unlike `PipeWire` -- nothing
@@ -277,6 +277,7 @@ impl VideoSource {
                 target_size: crate::pipewire_capture::DEFAULT_CAPTURE_SIZE,
                 target,
                 profile: crate::pipewire_capture::SourceProfile::Screencast,
+                deliver_mjpeg: false,
             },
         )
         .map_err(|e| e.to_string())?;
@@ -591,12 +592,11 @@ mod tests {
     }
 
     /// S1 regression: before `start_push_with_health` existed, `VideoSource::failed()`
-    /// hardcoded `false` for every push source -- meaning `source_died()` in
-    /// `src-tauri/src/commands/media_devices.rs` could never see an X11 share die, no matter
-    /// how thoroughly `elementium-screen`'s capture thread had given up. This pins that a
-    /// source built with a health handle reports `failed()` honestly in both directions: not
-    /// failed until told so, and failed once its handle is set -- exactly what
-    /// `X11Capturer::failed_handle()` is for.
+    /// hardcoded `false` for every push source -- meaning the caller could never see an X11
+    /// share die, no matter how thoroughly `elementium-screen`'s capture thread had given up.
+    /// This pins that a source built with a health handle reports `failed()` honestly in both
+    /// directions: not failed until told so, and failed once its handle is set -- exactly
+    /// what `X11Capturer::failed_handle()` is for.
     #[test]
     fn a_push_source_with_a_health_handle_reports_failure_through_it() {
         let (_tx, rx) = std::sync::mpsc::channel::<CapturedFrame>();

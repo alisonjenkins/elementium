@@ -51,6 +51,7 @@ impl Plugin for SignInViewPlugin {
                 (
                     focus_first_field,
                     remove_form_when_signed_in,
+                    restore_form_when_signed_out,
                     mask_password,
                     show_error,
                     show_only_when_signed_out,
@@ -157,6 +158,16 @@ fn spawn_view(
         PanelLook::Glass,
     );
     commands.entity(quad).insert((SignInQuad, FitToView(PANEL)));
+    commands.insert_resource(FormCamera(ui_camera));
+    spawn_form(&mut commands, ui_camera);
+}
+
+/// The camera the sign-in panel's UI draws through, so a form spawned later lands on the panel.
+#[derive(Resource, Clone, Copy)]
+struct FormCamera(Entity);
+
+/// The form, drawn on the sign-in panel through `ui_camera`.
+fn spawn_form(commands: &mut Commands, ui_camera: Entity) {
     let root = commands
         .spawn((
             card(Node {
@@ -266,6 +277,24 @@ fn remove_form_when_signed_in(
     }
     if let Some(mut focus) = focus {
         focus.clear();
+    }
+}
+
+/// After signing out the form comes back, empty but for the default server. Without this the
+/// panel stayed blank until a restart.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn restore_form_when_signed_out(
+    mut commands: Commands,
+    auth: Res<AuthState>,
+    camera: Option<Res<FormCamera>>,
+    roots: Query<(), With<FormRoot>>,
+) {
+    if !matches!(*auth, AuthState::SignedOut) || !roots.is_empty() {
+        return;
+    }
+    if let Some(camera) = camera {
+        spawn_form(&mut commands, camera.0);
     }
 }
 

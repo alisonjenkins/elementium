@@ -1,0 +1,97 @@
+name: web (GitHub Pages)
+
+# Builds the browser app with `just web-build` and publishes target/web/ to
+# GitHub Pages, so anyone can open Photon at
+# https://alisonjenkins.github.io/photon/ without installing anything.
+#
+# Runs on every push to main (the merge queue's fast-forward counts), so the
+# hosted copy follows main. Pull requests only build it, to catch a broken
+# browser build before it lands; they never deploy.
+#
+# One-time setup: Settings > Pages > Build and deployment > Source must be
+# "GitHub Actions", or the deploy job fails with "Pages site not found".
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "web/**"
+      - "justfile"
+      - "flake.nix"
+      - "flake.lock"
+      - ".github/workflows/web-pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time; a newer push to main replaces a queued one but never
+# cancels a deploy that has started. PR builds cancel their own older runs.
+concurrency:
+  group: web-pages-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+    name: build the browser app
+    # GitHub-hosted (free for a public repo), so it never takes a home
+    # runner slot.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Free disk space
+        # The dev shell and a release wasm build of Bevy + matrix-sdk need
+        # more than the runner's free disk.
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force >/dev/null
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Its own cache key: the wasm target and `web` profile share
+          # nothing with the native clippy cache of ci.yml.
+          key: web
+          # Only main writes the cache, so a PR cannot poison it for others.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: just web-build
+        env:
+          CARGO_BUILD_JOBS: "4"
+        run: nix develop --command just web-build
+
+      - name: Check the output
+        # The page loads these by relative URL; a missing one is a blank page.
+        run: |
+          for f in index.html elementium-app.js elementium-app_bg.wasm; do
+            test -s "target/web/$f" || { echo "::error::target/web/$f is missing"; exit 1; }
+          done
+          ls target/web/assets/fonts/* >/dev/null
+
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
+        with:
+          path: target/web
+
+  deploy:
+    name: deploy to GitHub Pages
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

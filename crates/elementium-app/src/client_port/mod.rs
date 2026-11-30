@@ -149,7 +149,9 @@ pub enum ClientPortError {
     SsoTimedOut,
     #[error("There is no saved session. Sign in with your password.")]
     NoSavedSession,
-    #[error("The saved session could not be read from the system keyring.")]
+    #[error(
+        "Photon could not use the system keyring for your saved session. Check that the keyring is unlocked, then try again."
+    )]
     SecretStore {
         #[source]
         source: BoxError,
@@ -176,6 +178,8 @@ pub enum ClientPortError {
     UnknownRoom { room_id: String },
     #[error("Only a direct message with one other person can verify them.")]
     NotDirect { room_id: String },
+    #[error("{filename} is larger than {limit_mib} MiB, too large to attach.")]
+    FileTooLarge { filename: String, limit_mib: u64 },
     #[error("{operation} is not available in this build yet.")]
     Unsupported { operation: &'static str },
     #[error("{operation} failed. The log has details.")]
@@ -323,6 +327,22 @@ pub trait ClientPort: MaybeSend + MaybeSync {
         Box::pin(async {
             Err(ClientPortError::Unsupported {
                 operation: "Editing a message",
+            })
+        })
+    }
+
+    /// Send `bytes` as the file `filename` to the open room `room_id`: a picture when the name
+    /// says it is one, a file card otherwise. Its echo arrives through [`Self::poll_timeline`].
+    fn send_file(
+        &self,
+        room_id: String,
+        filename: String,
+        bytes: Vec<u8>,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let _ = (room_id, filename, bytes);
+        Box::pin(async {
+            Err(ClientPortError::Unsupported {
+                operation: "Sending a file",
             })
         })
     }

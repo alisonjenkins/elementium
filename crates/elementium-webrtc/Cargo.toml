@@ -19,6 +19,10 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 livekit-protocol = { workspace = true }
 tokio-tungstenite = { workspace = true }
+# The provider tokio-tungstenite's rustls uses. Named here, not left to feature
+# unification, so this crate's own builds (tests included) always have exactly one
+# rustls crypto provider to pick, the same aws-lc one matrix-sdk and str0m use.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 futures-util = { workspace = true }
 prost = { workspace = true }
 url = { workspace = true }

@@ -53,6 +53,7 @@ pub async fn sign_in_with_password(
     secrets: &dyn SecretStore,
     store: &StoreLocation,
 ) -> Result<SignedIn, PasswordSignInError> {
+    let set_aside = crate::auth::SetAside::existing(store);
     let created_store = store_is_new(store);
     let session_id = CorrelationId::new();
     let result = sign_in(
@@ -68,8 +69,13 @@ pub async fn sign_in_with_password(
         session_id = %session_id
     ))
     .await;
-    if result.is_err() && created_store {
-        discard_new_store(store);
+    if result.is_err() {
+        if created_store {
+            discard_new_store(store);
+        }
+        if let Some(set_aside) = set_aside {
+            set_aside.put_back();
+        }
     }
     result
 }

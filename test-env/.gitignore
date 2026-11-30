@@ -8,3 +8,6 @@ synapse/*.tls.key
 synapse/*.tls.crt
 synapse/homeserver.yaml
 synapse/*.log.config
+
+# Fetched by fetch-element-web.sh.
+element-web/

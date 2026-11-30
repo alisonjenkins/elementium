@@ -59,6 +59,13 @@ pub fn row_label(room: &RoomSummary) -> String {
     }
 }
 
+/// Whether the room list shows: while signed in, and in a call only when the window keeps room
+/// for it beside the stage.
+#[must_use]
+pub const fn room_list_shown(signed_in: bool, in_call: bool, room_beside_call: bool) -> bool {
+    signed_in && (!in_call || room_beside_call)
+}
+
 /// The names listed under a room with a call going: each person's display name, or the
 /// local part of their id when they have none. Empty when no call is going.
 #[must_use]
@@ -214,5 +221,18 @@ fn keep_in_view(
             .any(|room| room.room_id == *id)
     {
         selection.room_id = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::room_list_shown;
+
+    #[test]
+    fn the_room_list_stays_beside_a_call_when_the_window_has_room() {
+        assert!(room_list_shown(true, false, false));
+        assert!(room_list_shown(true, true, true));
+        assert!(!room_list_shown(true, true, false));
+        assert!(!room_list_shown(false, false, true));
     }
 }

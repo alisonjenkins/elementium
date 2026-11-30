@@ -15,7 +15,6 @@ elementium-platform = { workspace = true }
 elementium-codec = { workspace = true }
 cpal = { workspace = true }
 nokhwa = { workspace = true }
-turbojpeg = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 # SIMD-accelerated (AVX2/SSE/NEON, with scalar fallback) YUV<->RGB conversion.
@@ -26,6 +25,7 @@ libspa = "0.10.0"
 # has to be mmap'd and cache-synchronised by hand. `pipewire`'s MAP_BUFFERS only maps the
 # MemPtr/MemFd types, and there is no safe wrapper in `libspa` for the dma-buf sync ioctl.
 libc = "0.2"
+# Camera MJPEG decode, pure Rust (src/mjpeg.rs). Replaces libjpeg-turbo.
 zune-jpeg = "0.5.15"
 zune-core = "0.5.1"
 
@@ -33,6 +33,7 @@ zune-core = "0.5.1"
 tracing-subscriber = { workspace = true }
 elementium-observability-test = { workspace = true }
 jpeg-encoder = "0.7.1"
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 # For the capture_attribution example's --screen mode: it needs the same portal call
 # elementium-screen already makes, but depending on that crate from here would be a
 # dependency in the wrong direction (elementium-screen depends on elementium-media, not the
@@ -42,3 +43,7 @@ tokio = { workspace = true }
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "mjpeg"
+harness = false
