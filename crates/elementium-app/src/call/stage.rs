@@ -111,19 +111,19 @@ impl StageFocus {
 /// The share of the stage's height the filmstrip takes under a focused tile.
 const FILMSTRIP_SHARE: f32 = 0.2;
 
-/// Each slot's cell on the stage: the grid of [`cells`], or while a tile is focused that tile
-/// over most of the stage with the others in a centred filmstrip under it, in their order.
+/// Each tile's cell in `area`: the grid of [`cells`], or while a tile is focused that tile over
+/// most of the area with the others in a centred filmstrip under it, in their order.
 #[must_use]
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "f32 geometry has no overflow to guard"
 )]
-pub fn stage_cells(slots: &StageSlots, focus: &StageFocus, area: Vec2) -> Vec<Rect> {
-    let count = slots.0.len();
+fn tile_cells(slots: &[StageSlot], focus: &StageFocus, area: Vec2) -> Vec<Rect> {
+    let count = slots.len();
     let focused = focus
         .0
         .as_ref()
-        .and_then(|focused| slots.0.iter().position(|slot| slot == focused));
+        .and_then(|focused| slots.iter().position(|slot| slot == focused));
     let Some(focused) = focused.filter(|_| count > 1) else {
         return cells(count, area);
     };
@@ -151,6 +151,166 @@ pub fn stage_cells(slots: &StageSlots, focus: &StageFocus, area: Vec2) -> Vec<Re
             }
         })
         .collect()
+}
+
+/// How a stage cell is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellKind {
+    /// A tile at a video's shape: a picture, or an avatar card standing in for one.
+    Tile,
+    /// A small pill for a person with no camera, in a strip under the tiles of a bigger call.
+    Chip,
+}
+
+/// More people than this in a call with a video, and those with no camera become chips.
+pub const CHIPS_FROM: usize = 4;
+/// More people than this with no camera and no video at all, and they become chips too.
+pub const AVATAR_TILES_MAX: usize = 12;
+/// A chip's height as a share of the stage's.
+const CHIP_HEIGHT_SHARE: f32 = 0.07;
+/// A chip's width over its height.
+const CHIP_SHAPE: f32 = 3.6;
+/// The most of the stage's height the chips take under videos.
+const CHIP_STRIP_MAX_SHARE: f32 = 0.4;
+
+/// Whether a call with `videos` video tiles and `avatars` people with no camera shows those
+/// people as chips: once the tiles would crowd the stage, a camera-off person is not worth a
+/// tile's room.
+#[must_use]
+pub const fn chips_shown(videos: usize, avatars: usize) -> bool {
+    avatars > 0
+        && ((videos > 0 && videos.saturating_add(avatars) > CHIPS_FROM)
+            || avatars > AVATAR_TILES_MAX)
+}
+
+/// `count` chips in centred rows across `width`, the rows starting `top` down from the top of
+/// an area `height` high, centred on the origin with y up. Returns the chips and the height
+/// of their rows. The chips shrink, if they must, to keep the rows within `max_height`.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+fn chip_rows(count: usize, width: f32, height: f32, max_height: f32) -> (Vec<Rect>, f32) {
+    let count = u16::try_from(count).unwrap_or(u16::MAX);
+    if count == 0 {
+        return (Vec::new(), 0.0);
+    }
+    let mut chip = Vec2::new(
+        height * CHIP_HEIGHT_SHARE * CHIP_SHAPE,
+        height * CHIP_HEIGHT_SHARE,
+    );
+    let layout = |chip: Vec2| {
+        let columns = (1..=count)
+            .rev()
+            .find(|columns| f32::from(*columns) * chip.x <= width)
+            .unwrap_or(1);
+        (columns, count.div_ceil(columns))
+    };
+    let (mut columns, mut rows) = layout(chip);
+    if f32::from(rows) * chip.y > max_height {
+        // Shrink until the rows fit: smaller chips also fit more to a row.
+        chip *= (max_height / (f32::from(rows) * chip.y)).sqrt();
+        (columns, rows) = layout(chip);
+        if f32::from(rows) * chip.y > max_height {
+            chip *= max_height / (f32::from(rows) * chip.y);
+            (columns, rows) = layout(chip);
+        }
+    }
+    let strip = f32::from(rows) * chip.y;
+    let last_row = (count - 1) / columns;
+    let in_last_row = count - last_row * columns;
+    let chips = (0..count)
+        .map(|index| {
+            let (row, column) = (index / columns, index % columns);
+            let in_row = if row == last_row {
+                in_last_row
+            } else {
+                columns
+            };
+            let row_width = f32::from(in_row) * chip.x;
+            let centre = Vec2::new(
+                (f32::from(column) + 0.5).mul_add(chip.x, -row_width / 2.0),
+                height / 2.0 - (f32::from(row) + 0.5).mul_add(chip.y, height - strip),
+            );
+            Rect::from_center_size(centre, chip)
+        })
+        .collect();
+    (chips, strip)
+}
+
+/// Each slot's cell on the stage and how it is drawn, in the slots' order.
+///
+/// A small call is all tiles: the grid of [`cells`], or while a tile is focused that tile over
+/// most of the stage with the others in a filmstrip under it. Once [`chips_shown`], the people
+/// with no camera become chips in rows at the foot of the stage and the videos share the rest.
+#[must_use]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+pub fn stage_layout(slots: &StageSlots, focus: &StageFocus, area: Vec2) -> Vec<(Rect, CellKind)> {
+    let avatars = slots.avatars().count();
+    let videos = slots.0.len() - avatars;
+    if !chips_shown(videos, avatars) {
+        return tile_cells(&slots.0, focus, area)
+            .into_iter()
+            .map(|cell| (cell, CellKind::Tile))
+            .collect();
+    }
+    let max_strip = if videos == 0 {
+        area.y
+    } else {
+        area.y * CHIP_STRIP_MAX_SHARE
+    };
+    let (mut chips, strip) = chip_rows(avatars, area.x, area.y, max_strip);
+    if videos == 0 {
+        // Only chips: their rows sit in the middle of the stage, not at its foot.
+        let lift = (area.y - strip) / 2.0;
+        for chip in &mut chips {
+            *chip = Rect::from_center_size(chip.center() + Vec2::Y * lift, chip.size());
+        }
+    }
+    let tiles: Vec<StageSlot> = slots
+        .0
+        .iter()
+        .filter(|slot| matches!(slot, StageSlot::Video(_)))
+        .cloned()
+        .collect();
+    let above = Vec2::new(area.x, area.y - strip);
+    let mut tiles = tile_cells(&tiles, focus, above)
+        .into_iter()
+        .map(|cell| Rect::from_center_size(cell.center() + Vec2::Y * strip / 2.0, cell.size()));
+    let mut chips = chips.into_iter();
+    slots
+        .0
+        .iter()
+        .map(|slot| match slot {
+            StageSlot::Video(_) => (tiles.next().unwrap_or_default(), CellKind::Tile),
+            StageSlot::Avatar(_) => (chips.next().unwrap_or_default(), CellKind::Chip),
+        })
+        .collect()
+}
+
+/// Each slot's cell on the stage, as [`stage_layout`] places it.
+#[must_use]
+pub fn stage_cells(slots: &StageSlots, focus: &StageFocus, area: Vec2) -> Vec<Rect> {
+    stage_layout(slots, focus, area)
+        .into_iter()
+        .map(|(cell, _)| cell)
+        .collect()
+}
+
+/// Where a chip is drawn in its cell: the whole cell less the gap.
+#[must_use]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+pub fn chip_in(cell: Rect) -> Rect {
+    Rect::from_center_size(
+        cell.center(),
+        (cell.size() - Vec2::splat(GAP)).max(Vec2::ZERO),
+    )
 }
 
 /// The largest size with `aspect` (width over height) that fits in `cell` less the gap.
@@ -699,6 +859,99 @@ mod tests {
             shown.avatars().collect::<Vec<_>>(),
             [(1, "@me:x"), (2, "@off:x")]
         );
+    }
+
+    #[test]
+    fn camera_off_people_become_chips_once_a_call_with_video_grows() {
+        assert!(!chips_shown(2, 2), "four fit as tiles");
+        assert!(chips_shown(2, 3));
+        assert!(!chips_shown(5, 0), "no one to make a chip of");
+        assert!(!chips_shown(0, 12), "an audio call keeps its avatar tiles");
+        assert!(chips_shown(0, 13));
+    }
+
+    fn big_call(videos: usize, avatars: usize) -> StageSlots {
+        StageSlots(
+            (0..videos)
+                .map(|n| video(&format!("v{n}")))
+                .chain((0..avatars).map(|n| avatar(&format!("@a{n}:x"))))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn chips_sit_in_rows_at_the_foot_of_the_stage_under_the_videos() {
+        let area = Vec2::new(1.6, 0.9);
+        let layout = stage_layout(&big_call(3, 4), &StageFocus(None), area);
+        let stage = Rect::from_center_size(Vec2::ZERO, area);
+        let (videos, chips): (Vec<_>, Vec<_>) =
+            layout.iter().partition(|(_, kind)| *kind == CellKind::Tile);
+        assert_eq!((videos.len(), chips.len()), (3, 4));
+        let chips_top = chips.iter().map(|(c, _)| c.max.y).fold(f32::MIN, f32::max);
+        let videos_bottom = videos.iter().map(|(c, _)| c.min.y).fold(f32::MAX, f32::min);
+        assert!(
+            videos_bottom >= chips_top - 1e-4,
+            "{videos_bottom} {chips_top}"
+        );
+        for (cell, _) in &layout {
+            assert!(
+                stage.contains(cell.min) && stage.contains(cell.max),
+                "{cell:?}"
+            );
+        }
+        let chip = chips[0].0;
+        assert!(
+            chip.width() > chip.height() * 3.0,
+            "a pill, not a tile: {chip:?}"
+        );
+        assert!(
+            (chips_top - (-area.y / 2.0 + chip.height())).abs() < 1e-4,
+            "one row"
+        );
+    }
+
+    #[test]
+    fn many_chips_wrap_and_shrink_to_leave_the_videos_room() {
+        let area = Vec2::new(1.6, 0.9);
+        let layout = stage_layout(&big_call(2, 60), &StageFocus(None), area);
+        let chips: Vec<Rect> = layout
+            .iter()
+            .filter(|(_, kind)| *kind == CellKind::Chip)
+            .map(|(cell, _)| *cell)
+            .collect();
+        let top = chips.iter().map(|c| c.max.y).fold(f32::MIN, f32::max);
+        assert!(top - (-area.y / 2.0) <= area.y.mul_add(CHIP_STRIP_MAX_SHARE, 1e-4));
+        for (n, a) in chips.iter().enumerate() {
+            for b in &chips[n + 1..] {
+                assert!(a.intersect(*b).is_empty() || a.intersect(*b).size().min_element() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn a_big_audio_call_is_all_chips_in_the_middle() {
+        let area = Vec2::new(1.6, 0.9);
+        let layout = stage_layout(&big_call(0, 20), &StageFocus(None), area);
+        assert!(layout.iter().all(|(_, kind)| *kind == CellKind::Chip));
+        let top = layout.iter().map(|(c, _)| c.max.y).fold(f32::MIN, f32::max);
+        let bottom = layout.iter().map(|(c, _)| c.min.y).fold(f32::MAX, f32::min);
+        assert!((top + bottom).abs() < 1e-4, "centred: {top} {bottom}");
+    }
+
+    #[test]
+    fn a_focused_video_with_chips_keeps_the_chips_under_its_filmstrip() {
+        let area = Vec2::new(1.6, 0.9);
+        let slots = big_call(3, 3);
+        let focus = StageFocus(Some(video("v1")));
+        let layout = stage_layout(&slots, &focus, area);
+        let focused = layout[1].0;
+        let others = layout[0].0;
+        assert!(
+            focused.width() > others.width() * 2.0,
+            "{focused:?} {others:?}"
+        );
+        assert_eq!(layout[3].1, CellKind::Chip);
+        assert!(layout[3].0.max.y <= others.min.y + 1e-4);
     }
 
     #[test]

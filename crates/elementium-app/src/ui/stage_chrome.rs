@@ -20,7 +20,9 @@ use crate::call::CallStatus;
 use crate::call::controls::{CallControlRequest, ControlsStatus};
 use crate::call::members::{CallMembers, Speaking};
 use crate::call::remote::RemoteMedia;
-use crate::call::stage::{StageFocus, StageSlot, StageSlots, cell_in_pixels, fit, stage_cells};
+use crate::call::stage::{
+    CellKind, StageFocus, StageSlot, StageSlots, cell_in_pixels, chip_in, fit, stage_layout,
+};
 use crate::call::tiles::VideoTile;
 use crate::client_bridge::RoomsState;
 use crate::ui::call_bar::view_model;
@@ -71,6 +73,8 @@ pub struct TileChrome {
     pub rect: Rect,
     /// Avatar cards are rounder than videos.
     pub avatar: bool,
+    /// A chip in a big call: fully round, its name beside the picture rather than in a pill.
+    pub chip: bool,
 }
 
 /// A video tile as the chrome needs it.
@@ -103,12 +107,12 @@ pub fn tile_chrome<S: BuildHasher>(
     videos: &[ShownVideo],
     names: &HashMap<String, String, S>,
 ) -> Vec<TileChrome> {
-    let grid = stage_cells(slots, focus, stage.world);
+    let grid = stage_layout(slots, focus, stage.world);
     slots
         .0
         .iter()
         .zip(&grid)
-        .filter_map(|(slot, cell)| {
+        .filter_map(|(slot, &(cell, kind))| {
             let (user, label, aspect, avatar) = match slot {
                 StageSlot::Video(track_id) => {
                     let video = videos.iter().find(|video| &video.track_id == track_id)?;
@@ -124,13 +128,19 @@ pub fn tile_chrome<S: BuildHasher>(
                     (user.clone(), display_name(user, names), TILE_ASPECT, true)
                 }
             };
-            let tile = Rect::from_center_size(cell.center(), fit(aspect, cell.size()));
+            let chip = kind == CellKind::Chip;
+            let tile = if chip {
+                chip_in(cell)
+            } else {
+                Rect::from_center_size(cell.center(), fit(aspect, cell.size()))
+            };
             Some(TileChrome {
                 slot: slot.clone(),
                 user,
                 label,
                 rect: cell_in_pixels(tile, stage.world, stage.pixels),
                 avatar,
+                chip,
             })
         })
         .collect()
@@ -292,7 +302,9 @@ fn focus_on_click(
 )]
 fn spawn_tile(root: &mut ChildSpawnerCommands, chrome: &TileChrome) {
     let size = chrome.rect.size();
-    let radius = if chrome.avatar {
+    let radius = if chrome.chip {
+        size.y / 2.0
+    } else if chrome.avatar {
         AVATAR_CARD_RADIUS
     } else {
         VIDEO_RADIUS
@@ -333,22 +345,40 @@ fn spawn_tile(root: &mut ChildSpawnerCommands, chrome: &TileChrome) {
             ));
             inner = outset;
         }
-        tile.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: px(PILL_INSET),
-                bottom: px(PILL_INSET),
-                height: px(PILL_HEIGHT),
-                max_width: px(2.0f32.mul_add(-PILL_INSET, size.x).max(0.0)),
-                padding: UiRect::horizontal(px(10)),
-                column_gap: px(7),
-                align_items: AlignItems::Center,
-                border_radius: BorderRadius::all(px(PILL_HEIGHT / 2.0)),
-                overflow: Overflow::clip(),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.02, 0.03, 0.06, 0.55)),
-        ))
+        tile.spawn(if chrome.chip {
+            // Beside the chip's picture, across the rest of it, with no pill of its own.
+            (
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(size.y),
+                    right: px(size.y / 4.0),
+                    top: px(0),
+                    bottom: px(0),
+                    column_gap: px(7),
+                    align_items: AlignItems::Center,
+                    overflow: Overflow::clip(),
+                    ..default()
+                },
+                BackgroundColor(Color::NONE),
+            )
+        } else {
+            (
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(PILL_INSET),
+                    bottom: px(PILL_INSET),
+                    height: px(PILL_HEIGHT),
+                    max_width: px(2.0f32.mul_add(-PILL_INSET, size.x).max(0.0)),
+                    padding: UiRect::horizontal(px(10)),
+                    column_gap: px(7),
+                    align_items: AlignItems::Center,
+                    border_radius: BorderRadius::all(px(PILL_HEIGHT / 2.0)),
+                    overflow: Overflow::clip(),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.02, 0.03, 0.06, 0.55)),
+            )
+        })
         .with_children(|pill| {
             pill.spawn((
                 PillDot(chrome.user.clone()),
