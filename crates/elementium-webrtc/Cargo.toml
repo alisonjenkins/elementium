@@ -53,3 +53,7 @@ jsonwebtoken = { workspace = true }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "whip_ingest"
+required-features = ["whip-ingest"]
