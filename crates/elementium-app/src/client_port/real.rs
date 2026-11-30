@@ -11,11 +11,12 @@ use futures_util::StreamExt;
 use elementium_client::{
     CreateRoomError, EncryptionStatus, IncomingRequests, InviteError, ListDiff, Media, MediaSize,
     NewRoom, OAuthSignInError, OAuthSignInRequest, PasswordCredentials, PasswordSignInError,
-    RecoveryKey, RecoveryRestoreError, RecoverySetupError, RoomListUpdates, RoomSummary,
-    SessionMeta, SessionRestoreError, SessionWatch, SignedIn, StartDmError, StateStream,
-    StoreLocation, SyncHandle, SyncStatus, TimelineError, TimelineHandle, TimelineSender,
-    TypingWatch, VerificationHandle, accept_invite, create_room, decline_invite, fetch_media,
-    recovery, sign_in_with_oauth, sign_in_with_password, sign_out, start_dm, verification,
+    PermalinkError, RecoveryKey, RecoveryRestoreError, RecoverySetupError, RoomListUpdates,
+    RoomSummary, SessionMeta, SessionRestoreError, SessionWatch, SignedIn, StartDmError,
+    StateStream, StoreLocation, SyncHandle, SyncStatus, TimelineError, TimelineHandle,
+    TimelineSender, TypingWatch, VerificationHandle, accept_invite, create_room, decline_invite,
+    event_permalink, fetch_media, recovery, sign_in_with_oauth, sign_in_with_password, sign_out,
+    start_dm, verification,
 };
 use elementium_platform::{BoxFuture, SecretStore, ui_wake};
 
@@ -794,6 +795,28 @@ impl ClientPort for RealPort {
                 .paginate_back(HISTORY_PAGE)
                 .await
                 .map_err(|error| map_timeline("Loading older messages", &room_id, &error))
+        })
+    }
+
+    fn event_permalink(
+        &self,
+        room_id: String,
+        event_id: String,
+    ) -> BoxFuture<'static, Result<String, ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let signed_in = inner.signed_in()?;
+            event_permalink(&signed_in, &room_id, &event_id)
+                .await
+                .map_err(|error| match error {
+                    PermalinkError::InvalidId { .. } | PermalinkError::UnknownRoom { .. } => {
+                        ClientPortError::UnknownRoom { room_id }
+                    }
+                    PermalinkError::Routing(_) => ClientPortError::Failed {
+                        operation: "Copying the message link",
+                        source: cause(&error),
+                    },
+                })
         })
     }
 
