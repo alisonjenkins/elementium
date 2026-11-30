@@ -48,6 +48,7 @@ use crate::browser_pump::{StopPump, pump_video};
 use crate::e2ee::E2eeOptions;
 use crate::e2ee_attach::{E2eeSession, TransformPath, detect_path};
 use crate::stats::{StatsSnapshot, inbound_health, outbound_health, read_report};
+use crate::time::sleep_ms;
 
 /// How long a join may take end to end: socket, join response, peer connections.
 const DEFAULT_CONNECT_TIMEOUT_MS: u32 = 15_000;
@@ -76,21 +77,6 @@ fn transport(error: WebMediaError) -> SessionError {
     SessionError::Transport {
         source: Box::new(error),
     }
-}
-
-async fn sleep_ms(ms: u32) {
-    let promise = Promise::new(&mut |resolve, _| {
-        if let Some(window) = web_sys::window() {
-            // A window that refuses the timer leaves a promise that never settles; the
-            // callers race this against real work and only ever use it as a deadline.
-            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-                &resolve,
-                i32::try_from(ms).unwrap_or(i32::MAX),
-            );
-        }
-    });
-    // The promise only resolves.
-    let _ = JsFuture::from(promise).await;
 }
 
 /// `fut`'s output, or `None` when `ms` pass first.
@@ -1246,6 +1232,11 @@ impl MediaSession for WebMediaSession {
             e2ee.set_key(&identity_of(&participant), index, key.expose());
         }
         Ok(())
+    }
+
+    /// The browser room does not report remote track mutes yet, so every camera stays shown.
+    fn camera_senders(&self) -> Option<Vec<ParticipantId>> {
+        None
     }
 
     fn stats(&self) -> TransportStats {

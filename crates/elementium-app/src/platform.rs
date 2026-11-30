@@ -543,6 +543,28 @@ impl Drop for Executor {
     }
 }
 
+/// True when this module was loaded by the browser build's E2EE worker rather than a page.
+///
+/// The worker reuses the application's wasm module, which runs `main` as it loads.
+#[must_use]
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    allow(
+        clippy::missing_const_for_fn,
+        reason = "the browser body asks the page"
+    )
+)]
+pub fn in_worker() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        elementium_web::e2ee_worker::in_worker()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        false
+    }
+}
+
 /// Ask the system for a GPU adapter, as Bevy's renderer will, before Bevy starts.
 ///
 /// The browser build cannot probe synchronously; it reports [`GpuProbe::Unchecked`].
@@ -859,27 +881,40 @@ mod web_fonts {
     }
 }
 
-/// The real Matrix client as the UI's handle, over this target's secret store.
+/// The real Matrix client: the UI's handle, and on the browser the call builder that shares its
+/// thread.
+pub struct RealClient {
+    pub handle: crate::client_bridge::ClientHandle,
+    /// The browser's calls run on the client's own thread, so they come from the same client.
+    #[cfg(target_arch = "wasm32")]
+    pub calls: crate::call::web::WebCallBuilder,
+}
+
+/// The real Matrix client over this target's secret store.
 ///
 /// The browser's client is not `Send`, which Bevy's resources require, so there it stays on
 /// the page's thread and the handle talks to it over a channel (`web_client.rs`).
 ///
 /// # Errors
 /// [`SetupError`] when the target lacks a secret store or data directory.
-pub fn real_client_handle(
+pub fn real_client(
     secrets: Option<Box<dyn SecretStore>>,
-) -> Result<crate::client_bridge::ClientHandle, crate::assembly::SetupError> {
+) -> Result<RealClient, crate::assembly::SetupError> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        crate::assembly::real_port(secrets)
-            .map(|port| crate::client_bridge::ClientHandle::new(std::sync::Arc::new(port)))
+        crate::assembly::real_port(secrets).map(|port| RealClient {
+            handle: crate::client_bridge::ClientHandle::new(std::sync::Arc::new(port)),
+        })
     }
     #[cfg(target_arch = "wasm32")]
     {
         crate::assembly::real_port(secrets).map(|port| {
-            crate::client_bridge::ClientHandle::new(std::sync::Arc::new(
-                web_client::WebClientPort::start(port),
-            ))
+            let port = web_client::WebClientPort::start(port);
+            let calls = port.call_builder();
+            RealClient {
+                handle: crate::client_bridge::ClientHandle::new(std::sync::Arc::new(port)),
+                calls,
+            }
         })
     }
 }
@@ -1033,6 +1068,81 @@ pub fn default_session_meta_path() -> Option<std::path::PathBuf> {
             elementium_types::product::DATA_DIR_NAME
         )))
     }
+}
+
+/// Where the chat's panel sizes are kept, beside the session metadata.
+///
+/// A file natively and a `localStorage` key of the same name in the browser. Read and written with
+/// [`read_session_meta`] and [`write_session_meta`].
+#[must_use]
+pub fn default_panel_prefs_path() -> Option<std::path::PathBuf> {
+    default_session_meta_path().map(|path| path.with_file_name("panels.json"))
+}
+
+/// Waits `duration` on this target's timer: tokio natively, `setTimeout` in the browser.
+pub async fn sleep(duration: std::time::Duration) {
+    #[cfg(not(target_arch = "wasm32"))]
+    tokio::time::sleep(duration).await;
+    #[cfg(target_arch = "wasm32")]
+    elementium_web::time::sleep_ms(u32::try_from(duration.as_millis()).unwrap_or(u32::MAX)).await;
+}
+
+/// Milliseconds since the Unix epoch. `SystemTime::now` panics in the browser.
+#[must_use]
+pub fn unix_now_ms() -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+            })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        whole_ms(elementium_web::time::unix_ms())
+    }
+}
+
+/// The clock a call's key exchange stamps rotations with and waits on.
+#[must_use]
+pub fn call_clock() -> Arc<dyn crate::call::keys::KeyClock> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Arc::new(crate::call::keys::TokioClock::new())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Arc::new(BrowserClock)
+    }
+}
+
+/// [`crate::call::keys::KeyClock`] over `performance.now()` and `setTimeout`.
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug, Clone, Copy)]
+struct BrowserClock;
+
+#[cfg(target_arch = "wasm32")]
+impl crate::call::keys::KeyClock for BrowserClock {
+    fn now_ms(&self) -> u64 {
+        whole_ms(elementium_web::time::monotonic_ms())
+    }
+
+    fn sleep(&self, ms: u64) -> elementium_platform::BoxFuture<'static, ()> {
+        Box::pin(sleep(std::time::Duration::from_millis(ms)))
+    }
+}
+
+/// A JavaScript millisecond count as whole milliseconds; negative or NaN reads as 0.
+#[cfg(target_arch = "wasm32")]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::as_conversions,
+    reason = "a saturating float-to-int cast is the intent; milliseconds fit u64 for ages"
+)]
+const fn whole_ms(ms: f64) -> u64 {
+    ms as u64
 }
 
 /// The saved session metadata at `path`, or `None` when nothing was saved.

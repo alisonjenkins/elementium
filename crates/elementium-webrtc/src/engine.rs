@@ -1427,10 +1427,10 @@ impl platform::MediaSession for LiveKitMediaSession {
                 return Err(platform::SessionError::TrackNotFound { track_id });
             };
             let room = state.room.as_ref().ok_or(platform::SessionError::Closed)?;
-            // The room has no unpublish request yet: muting tells the SFU and every other
-            // participant that the track carries nothing, and the capture side stops
-            // writing when its source is stopped.
-            room.set_track_muted(key, true)
+            // Unpublished, not muted: a muted track stays listed to every other participant,
+            // and a screen share stopped that way stayed on their stages, black. The capture
+            // side stops writing when its source is stopped.
+            room.unpublish_track(key)
                 .map_err(|e| platform::SessionError::Transport {
                     source: Box::new(e),
                 })?;
@@ -1498,6 +1498,23 @@ impl platform::MediaSession for LiveKitMediaSession {
             .iter()
             .map(|identity| participant_of(identity))
             .collect()
+    }
+
+    fn camera_senders(&self) -> Option<Vec<platform::ParticipantId>> {
+        Some(
+            self.video
+                .camera_senders()
+                .iter()
+                .map(|identity| participant_of(identity))
+                .collect(),
+        )
+    }
+
+    fn on_sfu(&self, participant: &platform::ParticipantId) -> Option<bool> {
+        let mut state = self.state.lock().ok()?;
+        state.room.as_ref()?;
+        state.drain_events();
+        Some(state.participants.contains(&identity_of(participant)))
     }
 
     fn set_volume(&self, user_id: &str, gain: f32) {

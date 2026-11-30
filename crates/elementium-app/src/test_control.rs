@@ -4,11 +4,16 @@
 //! It exists only when the crate's `test-control` feature is compiled in, and even then it is
 //! off unless `ELEMENTIUM_TEST_CONTROL_ADDR` names a loopback address and
 //! `ELEMENTIUM_TEST_CONTROL_TOKEN` is set. A non-loopback address is refused with a warning and
-//! the app runs on without it. The browser build compiles this module but never listens.
+//! the app runs on without it.
+//!
+//! The browser build cannot listen. There the page's query string configures it instead:
+//! `?test_control_token=<token>` sets `window.__photonTestControl(line)`, which takes one
+//! request line and resolves to its reply line; `test_secret_passphrase` unlocks the secret
+//! store as [`SECRET_PASSPHRASE_ENV`] does natively. Only a build with the feature reads them.
 //!
 //! # Protocol
 //!
-//! TCP, one JSON object per line, one reply line per request line. Every request carries the
+//! TCP (or the page function), one JSON object per line, one reply line per request line. Every request carries the
 //! token: `{"token":"...","cmd":"state"}`. Commands:
 //!
 //! | `cmd`       | other fields                          | replies `ok` with |
@@ -80,12 +85,27 @@ pub const TOKEN_ENV: &str = "ELEMENTIUM_TEST_CONTROL_TOKEN";
 /// keyring, holds the session.
 pub const SECRET_PASSPHRASE_ENV: &str = "ELEMENTIUM_TEST_SECRET_PASSPHRASE";
 
-/// The secret-store passphrase from [`SECRET_PASSPHRASE_ENV`], when set and not empty.
+/// The page query parameter holding the token, in the browser build.
+pub const PAGE_TOKEN_PARAM: &str = "test_control_token";
+/// The page query parameter holding the secret store's passphrase, in the browser build.
+pub const PAGE_PASSPHRASE_PARAM: &str = "test_secret_passphrase";
+/// The `window` function the browser build answers requests through.
+pub const PAGE_FUNCTION: &str = "__photonTestControl";
+
+/// The secret-store passphrase from [`SECRET_PASSPHRASE_ENV`] (the page's
+/// [`PAGE_PASSPHRASE_PARAM`] in the browser), when set and not empty.
 #[must_use]
 pub fn secret_passphrase_from_env() -> Option<String> {
-    std::env::var(SECRET_PASSPHRASE_ENV)
-        .ok()
-        .filter(|passphrase| !passphrase.is_empty())
+    #[cfg(target_arch = "wasm32")]
+    {
+        elementium_web::page_hook::query_param(PAGE_PASSPHRASE_PARAM)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::env::var(SECRET_PASSPHRASE_ENV)
+            .ok()
+            .filter(|passphrase| !passphrase.is_empty())
+    }
 }
 
 /// How long a command that waits for the client may take. Longer than a slow homeserver's
@@ -109,7 +129,8 @@ pub enum ConfigError {
 /// Where to listen and the token that authorises requests. `Debug` hides the token.
 #[derive(Clone, PartialEq, Eq)]
 pub struct TestControlConfig {
-    addr: SocketAddr,
+    /// `None`: answer through the page's [`PAGE_FUNCTION`] instead of a socket.
+    addr: Option<SocketAddr>,
     token: String,
 }
 
@@ -135,7 +156,21 @@ impl TestControlConfig {
         if token.is_empty() {
             return Err(ConfigError::MissingToken);
         }
-        Ok(Self { addr, token })
+        Ok(Self {
+            addr: Some(addr),
+            token,
+        })
+    }
+
+    /// Answer through the page's [`PAGE_FUNCTION`] (the browser build), authorised by `token`.
+    ///
+    /// # Errors
+    /// [`ConfigError::MissingToken`] when the token is empty.
+    pub fn page(token: String) -> Result<Self, ConfigError> {
+        if token.is_empty() {
+            return Err(ConfigError::MissingToken);
+        }
+        Ok(Self { addr: None, token })
     }
 
     /// Read the two variables through `get`. `Ok(None)` when no address is set: the interface
@@ -150,9 +185,9 @@ impl TestControlConfig {
         Self::new(&addr, get(TOKEN_ENV).unwrap_or_default()).map(Some)
     }
 
-    /// The address to listen on.
+    /// The address to listen on; `None` for the page function.
     #[must_use]
-    pub const fn addr(&self) -> SocketAddr {
+    pub const fn addr(&self) -> Option<SocketAddr> {
         self.addr
     }
 }
@@ -556,6 +591,7 @@ pub fn snapshot(world: &World) -> StateSnapshot {
         RoomOpenState::Failed { room_id, error } => {
             (Some(room_id.clone()), "failed", Some(error.to_string()))
         }
+        RoomOpenState::Invited { room_id } => (Some(room_id.clone()), "invited", None),
     };
     StateSnapshot {
         signed_in,
@@ -597,6 +633,13 @@ pub fn snapshot(world: &World) -> StateSnapshot {
                         | ItemContent::Emote { body } => body.clone(),
                         ItemContent::Image { body, .. } => format!("[image: {body}]"),
                         ItemContent::File { name, .. } => format!("[file: {name}]"),
+                        ItemContent::CallNotice { intent } => format!("[call notice: {intent:?}]"),
+                        ItemContent::Member {
+                            user_id, change, ..
+                        } => {
+                            format!("[member: {user_id} {change:?}]")
+                        }
+                        ItemContent::Room { change } => format!("[room: {change:?}]"),
                         ItemContent::Unsupported { event_type } => {
                             format!("[unsupported: {event_type}]")
                         }
@@ -879,6 +922,19 @@ fn stop_screen_share(world: &mut World) -> Result<Started, ControlError> {
     Ok(Started::Wait(Wait::StopScreenShare))
 }
 
+/// The frame times since the last clear, clearing them when `clear` is set.
+fn frames(world: &mut World, clear: bool) -> Started {
+    let mut store = world.resource_mut::<DiagnosticsStore>();
+    let samples: Vec<f64> = store
+        .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
+        .map(|diagnostic| diagnostic.values().copied().collect())
+        .unwrap_or_default();
+    if clear && let Some(diagnostic) = store.get_mut(&FrameTimeDiagnosticsPlugin::FRAME_TIME) {
+        diagnostic.clear_history();
+    }
+    Started::Done(serde_json::to_value(frame_stats(&samples)).unwrap_or(Value::Null))
+}
+
 fn start(world: &mut World, command: Command) -> Result<Started, ControlError> {
     let (signed_out, busy) = match world.resource::<AuthState>() {
         AuthState::SignedOut => (true, false),
@@ -890,21 +946,7 @@ fn start(world: &mut World, command: Command) -> Result<Started, ControlError> {
         Command::State => Ok(Started::Done(
             serde_json::to_value(snapshot(world)).unwrap_or(Value::Null),
         )),
-        Command::Frames { clear } => {
-            let mut store = world.resource_mut::<DiagnosticsStore>();
-            let samples: Vec<f64> = store
-                .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
-                .map(|diagnostic| diagnostic.values().copied().collect())
-                .unwrap_or_default();
-            if clear
-                && let Some(diagnostic) = store.get_mut(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
-            {
-                diagnostic.clear_history();
-            }
-            Ok(Started::Done(
-                serde_json::to_value(frame_stats(&samples)).unwrap_or(Value::Null),
-            ))
-        }
+        Command::Frames { clear } => Ok(frames(world, clear)),
         Command::MediaState => Ok(Started::Done(
             serde_json::to_value(media_snapshot(world)).unwrap_or(Value::Null),
         )),
@@ -1080,11 +1122,17 @@ fn poll_waiter(world: &World, waiter: &mut Waiter) -> Option<Reply> {
                 room_id: room_id.clone(),
                 reason: error.to_string(),
             })),
-            RoomOpenState::Open(_) | RoomOpenState::Failed { .. } => {
-                Some(Err(ControlError::Superseded {
+            RoomOpenState::Invited { room_id: invited } if invited == room_id => {
+                Some(Err(ControlError::OpenRoom {
                     room_id: room_id.clone(),
+                    reason: "the account is invited and has not joined".to_owned(),
                 }))
             }
+            RoomOpenState::Open(_)
+            | RoomOpenState::Failed { .. }
+            | RoomOpenState::Invited { .. } => Some(Err(ControlError::Superseded {
+                room_id: room_id.clone(),
+            })),
             RoomOpenState::Opening { room_id: other } if other != room_id => {
                 Some(Err(ControlError::Superseded {
                     room_id: room_id.clone(),
@@ -1189,16 +1237,53 @@ fn start_listener(world: &mut World) {
         let token = Arc::clone(&token);
         Box::pin(async move { handle_line(line, &token, &inbox).await })
     });
-    match bridge.serve_lines(config.addr, handler) {
-        Ok(addr) => {
-            tracing::info!(%addr, "test control listening");
+    let Some(addr) = config.addr else {
+        if expose_on_page(handler) {
             world.insert_resource(ControlInbox(Mutex::new(requests)));
-            world.insert_resource(TestControlEndpoint(addr));
+        }
+        return;
+    };
+    match bridge.serve_lines(addr, handler) {
+        Ok(bound) => {
+            tracing::info!(addr = %bound, "test control listening");
+            world.insert_resource(ControlInbox(Mutex::new(requests)));
+            world.insert_resource(TestControlEndpoint(bound));
         }
         Err(error) => {
-            tracing::warn!(%error, addr = %config.addr, "test control not started: cannot listen");
+            tracing::warn!(%error, %addr, "test control not started: cannot listen");
         }
     }
+}
+
+/// Answer requests through the page's [`PAGE_FUNCTION`]. Whether it is in place.
+#[cfg(target_arch = "wasm32")]
+fn expose_on_page(handler: LineHandler) -> bool {
+    let page: elementium_web::page_hook::PageLineHandler =
+        std::rc::Rc::new(move |line| handler(line));
+    match elementium_web::page_hook::expose_line_handler(PAGE_FUNCTION, page) {
+        Ok(()) => {
+            tracing::info!(
+                function = PAGE_FUNCTION,
+                "test control answering on the page"
+            );
+            true
+        }
+        Err(error) => {
+            tracing::warn!(
+                ?error,
+                "test control not started: cannot set the page function"
+            );
+            false
+        }
+    }
+}
+
+/// Only the browser build has a page to answer on.
+#[cfg(not(target_arch = "wasm32"))]
+fn expose_on_page(handler: LineHandler) -> bool {
+    drop(handler);
+    tracing::warn!("test control not started: no page to answer on outside the browser");
+    false
 }
 
 /// The test control interface. Off (adds nothing) when built without a configuration.
@@ -1215,11 +1300,17 @@ impl TestControlPlugin {
         }
     }
 
-    /// Configure from the environment. A missing address means off; an unusable one is
-    /// logged as a warning and also means off.
+    /// Configure from the environment (the page's query string in the browser). A missing
+    /// address or token means off; an unusable one is logged as a warning and also means off.
     #[must_use]
     pub fn from_env() -> Self {
-        match TestControlConfig::from_lookup(|name| std::env::var(name).ok()) {
+        #[cfg(target_arch = "wasm32")]
+        let config = elementium_web::page_hook::query_param(PAGE_TOKEN_PARAM)
+            .map(TestControlConfig::page)
+            .transpose();
+        #[cfg(not(target_arch = "wasm32"))]
+        let config = TestControlConfig::from_lookup(|name| std::env::var(name).ok());
+        match config {
             Ok(config) => Self { config },
             Err(error) => {
                 tracing::warn!(%error, "test control disabled");

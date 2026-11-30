@@ -39,7 +39,7 @@ pub use devices::{
     AudioDeviceError, AudioDevices, AudioDevicesCaps, AudioPlayback, CameraBackend, CameraCaps,
     CameraError,
 };
-pub use maybe_send::{BoxFnOnce, BoxFuture, MaybeSend, MaybeSync, Sink};
+pub use maybe_send::{BoxAny, BoxFnOnce, BoxFuture, MaybeSend, MaybeSync, Sink};
 pub use screen::{
     CaptureStartError, PickError, PickRequest, ScreenCaptureBackend, ScreenCaptureCaps, ShareSource,
 };

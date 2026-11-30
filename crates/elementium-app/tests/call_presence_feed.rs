@@ -1,15 +1,16 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(clippy::arithmetic_side_effects, clippy::expect_used, clippy::panic)]
 //! The presence feed: the count it publishes for the open room, from synthetic membership state,
-//! and how it follows membership changes and room switches. No homeserver is contacted.
+//! and how it follows membership changes, expiry and room switches. No homeserver is contacted.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bevy::prelude::*;
-use elementium_app::call::participants::{StateReadError, participants_in};
+use elementium_app::call::participants::{CallMemberSource, SyncParticipants};
 use elementium_app::call::presence::CallPresence;
-use elementium_app::call::presence_feed::{CallPresencePlugin, PresenceFeed};
+use elementium_app::call::presence_feed::{CallPresencePlugin, PresenceFeed, RoomParticipants};
 use elementium_app::client_bridge::RoomOpenState;
 use elementium_app::client_port::OpenedRoom;
 use elementium_app::runtime::RuntimePlugin;
@@ -22,7 +23,6 @@ type Rooms = Vec<(String, Vec<Value>)>;
 
 const TYPE: &str = "org.matrix.msc3401.call.member";
 const LIFETIME_MS: u64 = 14_400_000;
-const POLL: Duration = Duration::from_millis(10);
 
 fn now_ms() -> u64 {
     u64::try_from(
@@ -42,6 +42,11 @@ fn id(user: &str, device: &str) -> ParticipantId {
 }
 
 fn member(user: &str, device: &str, expires_ms: u64) -> Value {
+    member_at(user, device, expires_ms, now_ms())
+}
+
+/// A membership sent at `sent_ms`; it expires `expires_ms` after that.
+fn member_at(user: &str, device: &str, expires_ms: u64, sent_ms: u64) -> Value {
     let content = join_content(&JoinParams {
         user_id: user,
         device_id: device,
@@ -54,7 +59,7 @@ fn member(user: &str, device: &str, expires_ms: u64) -> Value {
         "type": TYPE,
         "state_key": format!("_{user}_{device}_m.call"),
         "sender": user,
-        "origin_server_ts": now_ms(),
+        "origin_server_ts": sent_ms,
         "content": content,
     })
 }
@@ -69,42 +74,77 @@ fn left(user: &str, device: &str) -> Value {
     })
 }
 
-/// A feed that reads the room state a test scripts, per room, through the real membership reader.
-#[derive(Clone, Default)]
+/// Membership state a test scripts per room. Each change wakes every watch, as a sync does.
+#[derive(Clone)]
 struct ScriptedState {
     rooms: Arc<Mutex<Rooms>>,
-    /// How far ahead of the clock the reader looks, so a short-lived member has expired.
-    skew_ms: u64,
+    wake: Arc<tokio::sync::watch::Sender<()>>,
+    reads: Arc<AtomicUsize>,
+}
+
+impl Default for ScriptedState {
+    fn default() -> Self {
+        Self {
+            rooms: Arc::default(),
+            wake: Arc::new(tokio::sync::watch::channel(()).0),
+            reads: Arc::default(),
+        }
+    }
 }
 
 impl ScriptedState {
     fn set(&self, room_id: &str, events: Vec<Value>) {
-        let mut rooms = self.rooms.lock().expect("lock");
-        rooms.retain(|(room, _)| room != room_id);
-        rooms.push((room_id.to_owned(), events));
+        {
+            let mut rooms = self.rooms.lock().expect("lock");
+            rooms.retain(|(room, _)| room != room_id);
+            rooms.push((room_id.to_owned(), events));
+        }
+        self.wake.send_replace(());
+    }
+
+    fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
+    }
+}
+
+/// One room's watch over [`ScriptedState`].
+struct ScriptedRoom {
+    state: ScriptedState,
+    room_id: String,
+    wakes: tokio::sync::Mutex<tokio::sync::watch::Receiver<()>>,
+}
+
+impl CallMemberSource for ScriptedRoom {
+    fn events(&self) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+        self.state.reads.fetch_add(1, Ordering::SeqCst);
+        let events = self
+            .state
+            .rooms
+            .lock()
+            .expect("lock")
+            .iter()
+            .find(|(room, _)| *room == self.room_id)
+            .map(|(_, events)| events.clone())
+            .unwrap_or_default();
+        Box::pin(async move { Ok(events) })
+    }
+
+    fn changed(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async move { self.wakes.lock().await.changed().await.is_ok() })
     }
 }
 
 impl PresenceFeed for ScriptedState {
-    fn read<'a>(
-        &'a self,
-        room_id: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<ParticipantId>, StateReadError>> {
-        Box::pin(async move {
-            let events = self
-                .rooms
-                .lock()
-                .expect("lock")
-                .iter()
-                .find(|(room, _)| room == room_id)
-                .map(|(_, events)| events.clone())
-                .unwrap_or_default();
-            let body = serde_json::to_vec(&events).expect("json");
-            participants_in(
-                &body,
-                now_ms().saturating_add(self.skew_ms),
-                &id("@me:example.test", "MINE"),
-            )
+    fn watch(&self, room_id: &str) -> Result<RoomParticipants, String> {
+        let mut wakes = self.wake.subscribe();
+        wakes.mark_unchanged();
+        Ok(SyncParticipants {
+            source: Box::new(ScriptedRoom {
+                state: self.clone(),
+                room_id: room_id.to_owned(),
+                wakes: tokio::sync::Mutex::new(wakes),
+            }),
+            own: id("@me:example.test", "MINE"),
         })
     }
 }
@@ -114,7 +154,7 @@ fn app(feed: &ScriptedState) -> App {
     app.add_plugins((
         MinimalPlugins,
         RuntimePlugin,
-        CallPresencePlugin::new(feed.clone()).with_interval(POLL),
+        CallPresencePlugin::new(feed.clone()),
     ));
     app.update();
     app
@@ -147,11 +187,7 @@ const ROOM: &str = "!room:example.test";
 
 #[test]
 fn counts_joined_members_and_leaves_out_own_device_left_and_expired() {
-    let feed = ScriptedState {
-        // Ten seconds on, a member that lives 1 ms is long gone and a 4 h one is not.
-        skew_ms: 10_000,
-        ..ScriptedState::default()
-    };
+    let feed = ScriptedState::default();
     feed.set(
         ROOM,
         vec![
@@ -159,7 +195,8 @@ fn counts_joined_members_and_leaves_out_own_device_left_and_expired() {
             member("@amy:example.test", "A2", LIFETIME_MS),
             member("@bob:example.test", "B1", LIFETIME_MS),
             member("@me:example.test", "MINE", LIFETIME_MS),
-            member("@old:example.test", "O1", 1),
+            // Sent ten seconds ago and lived one second.
+            member_at("@old:example.test", "O1", 1_000, now_ms() - 10_000),
             left("@gone:example.test", "G1"),
         ],
     );
@@ -250,5 +287,26 @@ fn switching_rooms_drops_the_old_count_and_reads_the_new_room() {
         *app.world().resource::<CallPresence>(),
         CallPresence::default(),
         "no open room, no presence"
+    );
+}
+
+#[test]
+fn an_open_room_with_no_membership_change_is_not_read_again() {
+    let feed = ScriptedState::default();
+    feed.set(ROOM, vec![member("@amy:example.test", "A1", LIFETIME_MS)]);
+    let mut app = app(&feed);
+    open(&mut app, ROOM);
+    assert!(run_until(&mut app, |p| p.people == 1));
+    // Let the watch settle into waiting, then check nothing reads while nothing changes.
+    std::thread::sleep(Duration::from_millis(50));
+    let settled = feed.reads();
+    for _ in 0..50 {
+        app.update();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(
+        feed.reads(),
+        settled,
+        "the feed read again with nothing changed"
     );
 }

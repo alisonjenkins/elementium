@@ -423,6 +423,11 @@ pub trait MediaSession: MaybeSend + MaybeSync {
         Vec::new()
     }
 
+    /// The other devices sending camera video now, in no set order: a camera turned off,
+    /// muted or unpublished, is left out. `None` when the transport cannot tell, so every
+    /// camera track is taken as live.
+    fn camera_senders(&self) -> Option<Vec<ParticipantId>>;
+
     /// Play `user_id`'s audio, every device and track of theirs, at `gain` times its level:
     /// 0 is silent, 1 as sent. Until set, a user plays at 1.
     fn set_volume(&self, _user_id: &str, _gain: f32) {}
@@ -435,6 +440,12 @@ pub trait MediaSession: MaybeSend + MaybeSync {
     /// Play `user_id`'s screen-share audio at `gain` times its level, apart from their voice:
     /// 0 is silent, 1 as sent. Until set, a share plays at 1 once heard.
     fn set_share_volume(&self, _user_id: &str, _gain: f32) {}
+
+    /// Whether `participant` is in the SFU room now: `Some(false)` once the SFU reports them
+    /// gone, `None` when the transport does not track who is present.
+    fn on_sfu(&self, _participant: &ParticipantId) -> Option<bool> {
+        None
+    }
 }
 
 impl<T: MediaSession + ?Sized> MediaSession for Box<T> {
@@ -487,6 +498,10 @@ impl<T: MediaSession + ?Sized> MediaSession for Box<T> {
         (**self).screen_sharers()
     }
 
+    fn camera_senders(&self) -> Option<Vec<ParticipantId>> {
+        (**self).camera_senders()
+    }
+
     fn set_volume(&self, user_id: &str, gain: f32) {
         (**self).set_volume(user_id, gain);
     }
@@ -497,6 +512,10 @@ impl<T: MediaSession + ?Sized> MediaSession for Box<T> {
 
     fn set_share_volume(&self, user_id: &str, gain: f32) {
         (**self).set_share_volume(user_id, gain);
+    }
+
+    fn on_sfu(&self, participant: &ParticipantId) -> Option<bool> {
+        (**self).on_sfu(participant)
     }
 }
 

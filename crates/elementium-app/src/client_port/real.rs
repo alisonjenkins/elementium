@@ -11,11 +11,12 @@ use futures_util::StreamExt;
 use elementium_client::{
     CreateRoomError, EncryptionStatus, IncomingRequests, InviteError, ListDiff, Media, MediaSize,
     NewRoom, OAuthSignInError, OAuthSignInRequest, PasswordCredentials, PasswordSignInError,
-    RecoveryKey, RecoveryRestoreError, RecoverySetupError, RoomListUpdates, RoomSummary,
-    SessionMeta, SessionRestoreError, SessionWatch, SignedIn, StartDmError, StateStream,
-    StoreLocation, SyncHandle, SyncStatus, TimelineError, TimelineHandle, TimelineSender,
-    TypingWatch, VerificationHandle, accept_invite, create_room, decline_invite, fetch_media,
-    recovery, sign_in_with_oauth, sign_in_with_password, sign_out, start_dm, verification,
+    PermalinkError, RecoveryKey, RecoveryRestoreError, RecoverySetupError, RoomListUpdates,
+    RoomSummary, SessionMeta, SessionRestoreError, SessionWatch, SignedIn, StartDmError,
+    StateStream, StoreLocation, SyncHandle, SyncStatus, TimelineError, TimelineHandle,
+    TimelineSender, TypingWatch, VerificationHandle, accept_invite, create_room, decline_invite,
+    event_permalink, fetch_media, recovery, sign_in_with_oauth, sign_in_with_password, sign_out,
+    start_dm, verification,
 };
 use elementium_platform::{BoxFuture, SecretStore, ui_wake};
 
@@ -80,7 +81,6 @@ struct Live {
     incoming: IncomingRequests,
     pending: VecDeque<VerificationUpdate>,
     /// Call keys from the first sync on, for calls joined later.
-    #[cfg(not(target_arch = "wasm32"))]
     call_keys: elementium_client::CallKeyInbox,
     /// The runtime the session went live on, entered again when the session is dropped.
     #[cfg(not(target_arch = "wasm32"))]
@@ -147,7 +147,6 @@ async fn end_live(inner: &Inner, live: Live) -> Result<(), ClientPortError> {
         verification,
         incoming,
         pending,
-        #[cfg(not(target_arch = "wasm32"))]
             call_keys: _,
         #[cfg(not(target_arch = "wasm32"))]
             runtime: _,
@@ -238,7 +237,6 @@ impl Inner {
             session_id: signed_in.session_id.clone(),
         };
         // Before the first sync: a peer can send its key in that sync, before any call is open.
-        #[cfg(not(target_arch = "wasm32"))]
         let call_keys = elementium_client::CallKeyInbox::start(&signed_in.client);
         let sync = SyncHandle::new(signed_in.client.clone(), &signed_in.session_id)
             .await
@@ -263,7 +261,6 @@ impl Inner {
             pending: VecDeque::new(),
             timeline: None,
             thread: None,
-            #[cfg(not(target_arch = "wasm32"))]
             call_keys,
             #[cfg(not(target_arch = "wasm32"))]
             runtime: tokio::runtime::Handle::try_current().ok(),
@@ -336,7 +333,6 @@ fn map_restore(error: &SessionRestoreError) -> ClientPortError {
 }
 
 impl ClientPort for RealPort {
-    #[cfg(not(target_arch = "wasm32"))]
     fn call_account(&self) -> Result<elementium_client::CallAccount, ClientPortError> {
         let (client, call_keys) = self
             .inner
@@ -799,6 +795,28 @@ impl ClientPort for RealPort {
                 .paginate_back(HISTORY_PAGE)
                 .await
                 .map_err(|error| map_timeline("Loading older messages", &room_id, &error))
+        })
+    }
+
+    fn event_permalink(
+        &self,
+        room_id: String,
+        event_id: String,
+    ) -> BoxFuture<'static, Result<String, ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let signed_in = inner.signed_in()?;
+            event_permalink(&signed_in, &room_id, &event_id)
+                .await
+                .map_err(|error| match error {
+                    PermalinkError::InvalidId { .. } | PermalinkError::UnknownRoom { .. } => {
+                        ClientPortError::UnknownRoom { room_id }
+                    }
+                    PermalinkError::Routing(_) => ClientPortError::Failed {
+                        operation: "Copying the message link",
+                        source: cause(&error),
+                    },
+                })
         })
     }
 

@@ -132,7 +132,8 @@ impl<B: ShareAudioBackend> ShareAudioBackend for Traced<B> {
     }
 
     fn stream_activity(&self, source: &ShareSource) -> Vec<StreamActivity> {
-        op_span!(self, "share_audio.stream_activity").in_scope(|| self.inner.stream_activity(source))
+        op_span!(self, "share_audio.stream_activity")
+            .in_scope(|| self.inner.stream_activity(source))
     }
 
     fn start(
@@ -321,6 +322,10 @@ impl<B: MediaSession> MediaSession for Traced<B> {
         self.inner.screen_sharers()
     }
 
+    fn camera_senders(&self) -> Option<Vec<ParticipantId>> {
+        self.inner.camera_senders()
+    }
+
     fn set_volume(&self, user_id: &str, gain: f32) {
         tracing::debug!(user_id, gain, "call.set_volume");
         self.inner.set_volume(user_id, gain);
@@ -334,6 +339,10 @@ impl<B: MediaSession> MediaSession for Traced<B> {
     fn set_share_volume(&self, user_id: &str, gain: f32) {
         tracing::debug!(user_id, gain, "call.set_share_volume");
         self.inner.set_share_volume(user_id, gain);
+    }
+
+    fn on_sfu(&self, participant: &ParticipantId) -> Option<bool> {
+        self.inner.on_sfu(participant)
     }
 }
 
@@ -464,6 +473,66 @@ mod share_audio_tests {
     fn the_wrapper_passes_the_stream_activity_through() {
         let traced = Traced::new(Listed, CorrelationId::new());
         let activity = traced.stream_activity(&window());
-        assert_eq!(activity.iter().map(|a| &a.scope).collect::<Vec<_>>(), [&stream("2")]);
+        assert_eq!(
+            activity.iter().map(|a| &a.scope).collect::<Vec<_>>(),
+            [&stream("2")]
+        );
+    }
+}
+
+#[cfg(test)]
+mod media_session_tests {
+    use super::*;
+
+    /// A session whose SFU has seen everyone leave.
+    struct Emptied;
+
+    impl MediaSession for Emptied {
+        fn publish(&self, _track: TrackKind) -> BoxFuture<'_, Result<TrackId, SessionError>> {
+            Box::pin(async { Err(SessionError::Closed) })
+        }
+
+        fn unpublish(&self, _track_id: TrackId) -> BoxFuture<'_, Result<(), SessionError>> {
+            Box::pin(async { Err(SessionError::Closed) })
+        }
+
+        fn subscribe(
+            &self,
+            _participant: ParticipantId,
+            _track: TrackKind,
+        ) -> BoxFuture<'_, Result<TrackId, SessionError>> {
+            Box::pin(async { Err(SessionError::Closed) })
+        }
+
+        fn set_frame_key(
+            &self,
+            _participant: ParticipantId,
+            _index: u8,
+            _key: FrameKey,
+        ) -> Result<(), SessionError> {
+            Ok(())
+        }
+
+        fn stats(&self) -> TransportStats {
+            TransportStats::default()
+        }
+
+        fn on_sfu(&self, _participant: &ParticipantId) -> Option<bool> {
+            Some(false)
+        }
+
+        fn camera_senders(&self) -> Option<Vec<ParticipantId>> {
+            None
+        }
+    }
+
+    #[test]
+    fn the_wrapper_passes_presence_on_the_sfu_through() {
+        let traced = Traced::new(Emptied, CorrelationId::new());
+        let someone = ParticipantId {
+            user_id: "@someone:example.test".to_owned(),
+            device_id: "DEVICE".to_owned(),
+        };
+        assert_eq!(traced.on_sfu(&someone), Some(false));
     }
 }

@@ -62,6 +62,7 @@ web-sys = { version = "0.3.107", features = [
     "HtmlMediaElement",
     "HtmlVideoElement",
     "ImageData",
+    "Location",
     "MediaDeviceInfo",
     "MediaDeviceKind",
     "MediaDevices",
@@ -94,6 +95,7 @@ web-sys = { version = "0.3.107", features = [
     "RtcTrackEvent",
     "ScriptProcessorNode",
     "Url",
+    "UrlSearchParams",
     "WebSocket",
     "Window",
 ] }

@@ -12,7 +12,8 @@
 //! `PREVIEW_DELETE=1` it asks to delete one message, so the delete card shows. With
 //! `PREVIEW_EMOJI=1` it opens the emoji picker on one message. With
 //! `PREVIEW_MEDIA=1` the room ends with a picture and a file; adding `PREVIEW_SAVE=1` saves the
-//! file to Downloads, so the composer shows the saved notice. With `PREVIEW_ATTACH=1` it sends
+//! file to Downloads, so the composer shows the saved notice; adding `PREVIEW_VIEWER=1` opens the
+//! picture in the image viewer. With `PREVIEW_ATTACH=1` it sends
 //! a picture as if picked in the file chooser. With `PREVIEW_TYPING=1` two people are typing
 //! in the room. With
 //! `PREVIEW_CALL=1 PREVIEW_SHARE=1` the call also carries our own share of a tab's audio,
@@ -44,6 +45,7 @@ use elementium_app::ui::edit::EditRequested;
 use elementium_app::ui::emoji_picker::OpenEmojiPickerRequested;
 use elementium_app::ui::files::SaveFileRequested;
 use elementium_app::ui::focus::OpenPanels;
+use elementium_app::ui::image_viewer::OpenImageRequested;
 use elementium_app::ui::reply::ReplyRequested;
 use elementium_app::ui::room_list::RoomSelection;
 use elementium_app::ui::room_list::rail::{RailEntry, RailSelection};
@@ -314,7 +316,12 @@ fn media_messages() -> Vec<TimelineItem> {
     reason = "x and y are below 640, so no step overflows"
 )]
 fn picture_bytes() -> Vec<u8> {
+    // With `PREVIEW_VIEWER`, a grid over the gradient, so a zoom in the viewer shows.
+    let grid = std::env::var_os("PREVIEW_VIEWER").is_some();
     let image = image::RgbaImage::from_fn(640, 400, |x, y| {
+        if grid && (x % 40 == 0 || y % 40 == 0) {
+            return image::Rgba([235, 238, 245, 255]);
+        }
         let across = u8::try_from(x * 255 / 640).unwrap_or(u8::MAX);
         let down = u8::try_from(y * 255 / 400).unwrap_or(u8::MAX);
         image::Rgba([across / 2 + 60, 90, 255 - down / 2, 255])
@@ -570,6 +577,27 @@ fn open_the_picker(
         return;
     }
     requests.write(OpenEmojiPickerRequested { event_id });
+    *asked = true;
+}
+
+/// Opens the picture `PREVIEW_MEDIA` shows in the image viewer once it is on screen.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn view_the_picture(
+    view: Res<TimelineView>,
+    mut asked: Local<bool>,
+    mut requests: MessageWriter<OpenImageRequested>,
+) {
+    if *asked
+        || !view.rows.iter().any(|row| {
+            matches!(&row.attachment, Some(Attachment::Image { media, .. }) if media.key() == PICTURE)
+        })
+    {
+        return;
+    }
+    requests.write(OpenImageRequested {
+        key: PICTURE.to_owned(),
+    });
     *asked = true;
 }
 
@@ -961,6 +989,9 @@ fn main() -> AppExit {
     }
     if std::env::var_os("PREVIEW_EMOJI").is_some() {
         app.add_systems(Update, open_the_picker.after(open_first_room));
+    }
+    if std::env::var_os("PREVIEW_VIEWER").is_some() {
+        app.add_systems(Update, view_the_picture.after(open_first_room));
     }
     if std::env::var_os("PREVIEW_SAVE").is_some() {
         app.add_systems(Update, save_the_file.after(open_first_room));

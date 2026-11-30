@@ -59,6 +59,12 @@ impl WebClientPort {
         }
     }
 
+    /// A call builder that runs each call on this client's thread.
+    #[must_use]
+    pub fn call_builder(&self) -> crate::call::web::WebCallBuilder {
+        crate::call::web::WebCallBuilder::new(self.actor.clone())
+    }
+
     /// Run `job` on the client's thread and give its result back as the port's own future.
     fn forward<R, F, Fut>(
         &self,
@@ -269,6 +275,16 @@ impl ClientPort for WebClientPort {
     fn start_dm(&self, user_id: String) -> BoxFuture<'static, Result<String, ClientPortError>> {
         self.forward("Starting the direct message", move |port| {
             port.start_dm(user_id)
+        })
+    }
+
+    fn event_permalink(
+        &self,
+        room_id: String,
+        event_id: String,
+    ) -> BoxFuture<'static, Result<String, ClientPortError>> {
+        self.forward("Copying the message link", move |port| {
+            port.event_permalink(room_id, event_id)
         })
     }
 

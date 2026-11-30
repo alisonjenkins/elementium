@@ -20,7 +20,7 @@ use crate::redraw::NextFrame;
 use crate::ui::avatars::picture_layer;
 use crate::ui::chat_fold::{ChatFold, chat_folded};
 use crate::ui::style::{TEXT, avatar_color, initial, text_font};
-use crate::ui::timeline::{TimelineRow, TimelineView};
+use crate::ui::timeline::{RowKind, TimelineRow, TimelineView};
 
 /// The most cards shown at once.
 pub const MAX_CARDS: usize = 3;
@@ -77,6 +77,7 @@ fn arrived(seen: &mut Seen, view: &TimelineView) -> Vec<MessageCard> {
         .iter()
         .filter(|row| seen.ids.insert(row.id.clone()))
         .filter(|row| !fresh_room && !view.in_thread && !own(row))
+        .filter(|row| row.kind == RowKind::Message)
         .map(|row| MessageCard {
             id: row.id.clone(),
             sender: row.sender.clone(),
@@ -374,6 +375,17 @@ mod tests {
             ..row("2", "me", "sent")
         };
         assert!(arrived(&mut seen, &view("General", vec![mine])).is_empty());
+    }
+
+    #[test]
+    fn room_notices_make_no_card() {
+        let mut seen = Seen::default();
+        arrived(&mut seen, &view("General", vec![]));
+        let joined = TimelineRow {
+            kind: RowKind::State,
+            ..row("2", "Lace", "Lace joined")
+        };
+        assert!(arrived(&mut seen, &view("General", vec![joined])).is_empty());
     }
 
     #[test]

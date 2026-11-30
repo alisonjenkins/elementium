@@ -9,9 +9,11 @@ use std::sync::Arc;
 
 use common::{event, next_batch, text_item};
 use elementium_client::{
-    AccountSession, AuthKind, CorrelationId, Decryption, EventRef, ItemBody, ItemContent, ListDiff,
-    ListDiffError, ListMirror, SendState, SessionMeta, SessionSecrets, SignedIn, TimelineError,
-    TimelineHandle, TimelineItem, Trust, apply_diffs, map_content, map_send_state, map_trust,
+    AccountSession, AuthKind, CallIntent, CorrelationId, Decryption, EventRef, HistoryVisibility,
+    ItemBody, ItemContent, JoinRule, ListDiff, ListDiffError, ListMirror, MemberChange, NameChange,
+    RoomChange, SendState, SessionMeta, SessionSecrets, SignedIn, TimelineError, TimelineHandle,
+    TimelineItem, Trust, apply_diffs, map_content, map_membership_change, map_profile_change,
+    map_room_change, map_send_state, map_trust,
 };
 use matrix_sdk::ThreadingSupport;
 use matrix_sdk::ruma::{event_id, room_id, user_id};
@@ -71,6 +73,254 @@ fn unsupported_content_names_its_event_type() {
         }
     );
     assert_eq!(decryption, Decryption::Plain);
+}
+
+#[test]
+fn a_call_notification_is_a_call_notice_with_its_intent() {
+    use matrix_sdk::ruma::events::rtc::notification::CallIntent as SdkIntent;
+    let notification = |call_intent| TimelineItemContent::RtcNotification {
+        call_intent,
+        declined_by: Vec::new(),
+        active_call_info: None,
+    };
+
+    let cases = [
+        (Some(SdkIntent::Video), CallIntent::Video),
+        (Some(SdkIntent::Audio), CallIntent::Audio),
+        (None, CallIntent::Unspecified),
+    ];
+    for (sdk, intent) in cases {
+        let (content, decryption) = map_content(&notification(sdk), None);
+        assert_eq!(content, ItemContent::CallNotice { intent });
+        assert_eq!(decryption, Decryption::Plain);
+    }
+}
+
+#[test]
+fn a_legacy_call_notify_is_a_call_notice_too() {
+    use matrix_sdk::ruma::events::MessageLikeEventType;
+    use matrix_sdk_ui::timeline::{MsgLikeContent, MsgLikeKind, OtherMessageLike};
+    for event_type in ["m.call.notify", "org.matrix.msc4075.call.notify"] {
+        let content = TimelineItemContent::MsgLike(MsgLikeContent {
+            kind: MsgLikeKind::Other(OtherMessageLike::from_event_type(
+                MessageLikeEventType::from(event_type),
+            )),
+            in_reply_to: None,
+            thread_root: None,
+            thread_summary: None,
+        });
+
+        let (content, _) = map_content(&content, None);
+
+        assert_eq!(
+            content,
+            ItemContent::CallNotice {
+                intent: CallIntent::Unspecified
+            },
+            "{event_type}"
+        );
+    }
+}
+
+#[test]
+fn membership_transitions_map_to_member_changes() {
+    use matrix_sdk_ui::timeline::MembershipChange as Sdk;
+    let cases = [
+        (Sdk::Joined, MemberChange::Joined),
+        (Sdk::Left, MemberChange::Left),
+        (Sdk::Invited, MemberChange::Invited),
+        (Sdk::Kicked, MemberChange::Kicked),
+        (Sdk::Banned, MemberChange::Banned),
+        (Sdk::KickedAndBanned, MemberChange::Banned),
+        (Sdk::Unbanned, MemberChange::Unbanned),
+        (Sdk::InvitationAccepted, MemberChange::InviteAccepted),
+        (Sdk::InvitationRejected, MemberChange::InviteRejected),
+        (Sdk::InvitationRevoked, MemberChange::InviteRevoked),
+        (Sdk::Knocked, MemberChange::Knocked),
+        (Sdk::KnockAccepted, MemberChange::KnockAccepted),
+        (Sdk::KnockRetracted, MemberChange::KnockRetracted),
+        (Sdk::KnockDenied, MemberChange::KnockDenied),
+        (Sdk::None, MemberChange::Other),
+        (Sdk::Error, MemberChange::Other),
+        (Sdk::NotImplemented, MemberChange::Other),
+    ];
+    for (sdk, ours) in cases {
+        assert_eq!(map_membership_change(sdk), ours, "{sdk:?}");
+    }
+}
+
+#[test]
+fn a_profile_change_keeps_the_names_and_whether_the_picture_changed() {
+    use matrix_sdk::ruma::events::room::member::Change;
+    let renamed = Change {
+        old: Some("Ali".to_owned()),
+        new: Some("Alison".to_owned()),
+    };
+    let same = Change {
+        old: Some("Ali".to_owned()),
+        new: Some("Ali".to_owned()),
+    };
+
+    assert_eq!(
+        map_profile_change(Some(&renamed), false),
+        MemberChange::Profile {
+            name: Some(NameChange {
+                old: Some("Ali".to_owned()),
+                new: Some("Alison".to_owned()),
+            }),
+            avatar: false,
+        }
+    );
+    assert_eq!(
+        map_profile_change(Some(&same), true),
+        MemberChange::Profile {
+            name: None,
+            avatar: true
+        }
+    );
+    assert_eq!(map_profile_change(Some(&same), false), MemberChange::Other);
+    assert_eq!(map_profile_change(None, false), MemberChange::Other);
+}
+
+#[tokio::test]
+async fn a_join_reaches_the_timeline_as_a_member_change() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!members:example.org");
+    let factory = EventFactory::new().room(room_id);
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id).add_timeline_event(
+                factory
+                    .member(user_id!("@lace:example.org"))
+                    .display_name("Lace")
+                    .membership(matrix_sdk::ruma::events::room::member::MembershipState::Join),
+            ),
+        )
+        .await;
+    let mut handle = TimelineHandle::open(&room, &CorrelationId::new())
+        .await
+        .expect("opens");
+    let mut items: Vec<TimelineItem> = Vec::new();
+    let mut contents = Vec::new();
+    while contents.is_empty() {
+        apply_diffs(&mut items, next_batch(&mut handle.updates).await).expect("fits");
+        contents = items
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::Event(event) if matches!(event.content, ItemContent::Member { .. }) => {
+                    Some(event.content.clone())
+                }
+                _ => None,
+            })
+            .collect();
+    }
+
+    assert_eq!(
+        contents,
+        [ItemContent::Member {
+            user_id: "@lace:example.org".to_owned(),
+            name: Some("Lace".to_owned()),
+            change: MemberChange::Joined,
+        }]
+    );
+}
+
+#[test]
+fn room_state_changes_map_to_room_changes() {
+    use matrix_sdk::ruma::events::StateEventContentChange;
+    use matrix_sdk::ruma::events::room::{
+        encryption::RoomEncryptionEventContent, join_rules::RoomJoinRulesEventContent,
+        name::RoomNameEventContent, topic::RoomTopicEventContent,
+    };
+    use matrix_sdk_ui::timeline::AnyOtherStateEventContentChange as Any;
+    fn original<C>(content: C) -> StateEventContentChange<C>
+    where
+        C: matrix_sdk::ruma::events::StaticStateEventContent
+            + matrix_sdk::ruma::events::RedactContent,
+        C::Redacted: matrix_sdk::ruma::events::RedactedStateEventContent,
+    {
+        StateEventContentChange::Original {
+            content,
+            prev_content: None,
+        }
+    }
+
+    let cases = [
+        (
+            Any::RoomName(original(RoomNameEventContent::new("Selfies".to_owned()))),
+            RoomChange::Name(Some("Selfies".to_owned())),
+        ),
+        (
+            Any::RoomName(original(RoomNameEventContent::new(String::new()))),
+            RoomChange::Name(None),
+        ),
+        (
+            Any::RoomTopic(original(RoomTopicEventContent::new("pics".to_owned()))),
+            RoomChange::Topic(Some("pics".to_owned())),
+        ),
+        (
+            Any::RoomEncryption(original(
+                RoomEncryptionEventContent::with_recommended_defaults(),
+            )),
+            RoomChange::Encryption,
+        ),
+        (
+            Any::RoomJoinRules(original(RoomJoinRulesEventContent::new(
+                matrix_sdk::ruma::events::room::join_rules::JoinRule::Invite,
+            ))),
+            RoomChange::JoinRule(JoinRule::Invite),
+        ),
+    ];
+    for (sdk, ours) in cases {
+        assert_eq!(map_room_change(&sdk), ours);
+    }
+}
+
+#[tokio::test]
+async fn room_state_reaches_the_timeline_as_room_changes() {
+    use matrix_sdk::ruma::events::room::history_visibility::HistoryVisibility as Sdk;
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!state:example.org");
+    let f = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@alison:example.org"));
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(f.room_name("Selfies"))
+                .add_timeline_event(f.room_history_visibility(Sdk::Shared)),
+        )
+        .await;
+    let mut handle = TimelineHandle::open(&room, &CorrelationId::new())
+        .await
+        .expect("opens");
+    let mut items: Vec<TimelineItem> = Vec::new();
+    let mut changes = Vec::new();
+    while changes.len() < 2 {
+        apply_diffs(&mut items, next_batch(&mut handle.updates).await).expect("fits");
+        changes = items
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::Event(event) => match &event.content {
+                    ItemContent::Room { change } => Some(change.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+    }
+
+    assert_eq!(
+        changes,
+        [
+            RoomChange::Name(Some("Selfies".to_owned())),
+            RoomChange::HistoryVisibility(HistoryVisibility::Shared),
+        ]
+    );
 }
 
 #[test]

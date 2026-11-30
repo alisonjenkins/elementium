@@ -50,6 +50,7 @@ mod tests {
             editable: false,
             deletable: false,
             attachment: None,
+            kind: super::super::RowKind::Message,
         }
     }
 

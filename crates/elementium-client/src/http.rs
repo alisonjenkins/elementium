@@ -2,13 +2,14 @@
 //!
 //! Decided overnight, review: the adapter lives here, and `elementium-client` depends on
 //! `elementium-matrixrtc` (which depends only on `elementium-types`, so there is no cycle). The
-//! other direction would make the signalling crate depend on `matrix-sdk`. Native only: the port's
-//! futures must be `Send`, and the SDK's are not in the browser.
+//! other direction would make the signalling crate depend on `matrix-sdk`. The port's futures are
+//! `Send` natively and not in the browser, where the SDK's are not.
 
 use elementium_matrixrtc::http::{HttpError, HttpPort, HttpRequest, HttpResponse, Method};
 use matrix_sdk::Client;
 use url::Url;
 
+use crate::call_members::CallMemberWatch;
 use crate::to_device::{CallKeyFeed, CallKeyInbox, ClientToDevice};
 
 /// Sends [`HttpRequest`]s with the SDK's HTTP client.
@@ -47,6 +48,7 @@ pub struct CallAccount {
     /// Sends Olm-encrypted to-device messages as this device.
     pub to_device: ClientToDevice,
     keys: CallKeyInbox,
+    client: Client,
 }
 
 /// Why no [`CallAccount`] could be made.
@@ -70,6 +72,7 @@ impl CallAccount {
             http: ClientHttp::new(client.clone()),
             to_device: ClientToDevice::new(client.clone()),
             keys,
+            client: client.clone(),
         })
     }
 
@@ -78,6 +81,13 @@ impl CallAccount {
     #[must_use]
     pub fn key_feed(&self, room_id: &str) -> CallKeyFeed {
         self.keys.feed(room_id)
+    }
+
+    /// The call memberships of `room_id` as sync stores them, with a wake for each change.
+    /// Drop it to stop.
+    #[must_use]
+    pub fn member_watch(&self, room_id: &str) -> CallMemberWatch {
+        CallMemberWatch::start(&self.client, room_id)
     }
 }
 
@@ -92,7 +102,7 @@ fn error(host: &str, reason: &str) -> HttpError {
 fn reason(error: &reqwest::Error) -> &'static str {
     if error.is_timeout() {
         "timed out"
-    } else if error.is_connect() {
+    } else if could_not_connect(error) {
         "could not connect"
     } else if error.is_body() || error.is_decode() {
         "the response body could not be read"
@@ -101,6 +111,18 @@ fn reason(error: &reqwest::Error) -> &'static str {
     } else {
         "the request failed"
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn could_not_connect(error: &reqwest::Error) -> bool {
+    error.is_connect()
+}
+
+/// The browser's fetch does not say why a request failed, so a refused connection is not told
+/// apart from any other failure.
+#[cfg(target_arch = "wasm32")]
+const fn could_not_connect(_error: &reqwest::Error) -> bool {
+    false
 }
 
 impl HttpPort for ClientHttp {

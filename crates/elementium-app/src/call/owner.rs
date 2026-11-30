@@ -29,7 +29,9 @@ use std::time::Duration;
 use bevy::prelude::*;
 use elementium_matrixrtc::sfu_grant::SfuGrantProvider;
 use elementium_matrixrtc::to_device::{ReceivedToDevice, ToDevicePort};
-use elementium_platform::call_media::{CallMediaBackend, ParticipantId, TrackKind, TransportStats};
+use elementium_platform::call_media::{
+    CallMediaBackend, ParticipantId, SessionError, TrackKind, TransportStats,
+};
 use elementium_platform::devices::{AudioDevices, CameraBackend};
 use elementium_platform::{BoxFuture, MaybeSend, MaybeSync};
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -41,7 +43,7 @@ use super::diagnostics::DiagnosticsReporter;
 use super::keys::{KeyExchange, KeyState};
 use super::members::{CallMembers, Speaking};
 use super::remote::{RemoteMedia, visible_tiles};
-use super::session::{CallSession, MembershipPort};
+use super::session::{CallSession, CallSessionError, MembershipPort};
 use super::state::{CallError, CallState, JoiningProgress, ReconnectPhase};
 use super::tiles::{TileRoster, TileTrack, tracks_of};
 use super::{CallJoinRequested, CallPlugin, CallStatus};
@@ -158,7 +160,10 @@ pub async fn run_call<M, G, S, A, C, P, T>(
     let (incoming, mut keys) = keys.split();
     let mut incoming = Some(incoming);
     keys.tag(session.call_id().clone());
+    // The camera senders the last report drew tiles for, so a tick spots a change since then.
+    let shown_cameras = Mutex::new(None);
     let report = |session: &CallSession<M, G, S>, controls: &CallControls<A, C>| {
+        *shown_cameras.lock().unwrap_or_else(PoisonError::into_inner) = camera_senders(session);
         status.set(CallSnapshot {
             call: CallStatus {
                 room_id: Some(room_id.clone()),
@@ -179,6 +184,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
 
     let (mut known, mut diagnostics) =
         (Vec::<ParticipantId>::new(), DiagnosticsReporter::default());
+    let mut waiting = Vec::<(ParticipantId, TrackKind)>::new();
     let mut speaking = Speaking::default();
     let mut sharing = Vec::<String>::new();
     loop {
@@ -207,7 +213,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
                 Heard::Request(request) => request,
                 Heard::Participants(now_in_call) => {
                     keys.participants_changed(&known, &now_in_call).await;
-                    subscribe_new(&mut session, &mut known, now_in_call).await;
+                    subscribe_new(&mut session, &mut known, &mut waiting, now_in_call).await;
                     report(&session, &controls);
                     continue;
                 }
@@ -223,9 +229,12 @@ pub async fn run_call<M, G, S, A, C, P, T>(
                 Heard::Tick => {
                     tick_media(&session, &controls, &mut keys, &mut diagnostics);
                     let mut changed = speakers_changed(&session, &mut speaking);
+                    changed |= drop_left_sfu(&mut session, &known, &mut waiting);
+                    changed |= retry_waiting(&mut session, &mut waiting).await;
                     changed |= controls.end_share_if_gone(&mut session).await;
                     changed |= controls.follow_share_audio(keys.now()).await;
                     changed |= sharers_changed(&mut session, &own, &mut sharing);
+                    changed |= cameras_changed(&session, &shown_cameras);
                     if changed {
                         report(&session, &controls);
                     }
@@ -329,6 +338,39 @@ where
     tracing::info!(sharing = ?now, "remote screen sharers changed");
     *last = now;
     true
+}
+
+/// Whether who sends a camera differs from what the last report drew, so a camera turned off
+/// or on changes the tiles.
+fn cameras_changed<M, G, S>(
+    session: &CallSession<M, G, S>,
+    shown: &Mutex<Option<Vec<ParticipantId>>>,
+) -> bool
+where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+{
+    let now = camera_senders(session);
+    if now == *shown.lock().unwrap_or_else(PoisonError::into_inner) {
+        return false;
+    }
+    tracing::info!(cameras = ?now, "remote camera senders changed");
+    true
+}
+
+/// Who is sending an unmuted camera, in a stable order so two readings compare equal.
+fn camera_senders<M, G, S>(session: &CallSession<M, G, S>) -> Option<Vec<ParticipantId>>
+where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+{
+    let mut now = session.camera_senders();
+    if let Some(senders) = now.as_mut() {
+        senders.sort_by(|a, b| (&a.user_id, &a.device_id).cmp(&(&b.user_id, &b.device_id)));
+    }
+    now
 }
 
 /// Refreshes `last` from the media and says whether it differs, logging each change once.
@@ -523,29 +565,118 @@ where
     }
 }
 
-/// Subscribes to every participant in `now_in_call` not yet in `known`. A failed subscription
-/// is logged and not retried; the participant counts as known so it is not retried in a loop.
-/// Participants who leave are not unsubscribed yet: the session has no unsubscribe.
+/// Subscribes to every participant in `now_in_call` not yet in `known`. A Matrix membership
+/// often lands before that device has joined the SFU; those tracks go to `waiting` and
+/// [`retry_waiting`] tries them again. Any other failure is logged and not retried, so it
+/// cannot loop. A participant missing from `now_in_call` has left: their tracks are dropped, so
+/// their tiles go.
 async fn subscribe_new<M, G, S>(
     session: &mut CallSession<M, G, S>,
     known: &mut Vec<ParticipantId>,
+    waiting: &mut Vec<(ParticipantId, TrackKind)>,
     now_in_call: Vec<ParticipantId>,
 ) where
     M: CallMediaBackend,
     G: SfuGrantProvider,
     S: MembershipPort,
 {
+    waiting.retain(|(participant, _)| now_in_call.contains(participant));
+    for participant in known.iter().filter(|p| !now_in_call.contains(p)) {
+        session.forget(participant);
+    }
     for participant in &now_in_call {
         if known.contains(participant) {
             continue;
         }
         for track in SUBSCRIBED_TRACKS {
-            if let Err(error) = session.subscribe(participant.clone(), track).await {
-                tracing::warn!(?participant, ?track, %error, "subscribing to a remote track failed");
-            }
+            subscribe_or_wait(session, waiting, participant.clone(), track).await;
         }
     }
     *known = now_in_call;
+}
+
+/// Drops the tracks of every subscribed participant the SFU reports gone, while their Matrix
+/// membership may linger until it expires. Those still in `known` go back to `waiting`, so
+/// they get their tiles again if they return. Returns whether anything was dropped.
+fn drop_left_sfu<M, G, S>(
+    session: &mut CallSession<M, G, S>,
+    known: &[ParticipantId],
+    waiting: &mut Vec<(ParticipantId, TrackKind)>,
+) -> bool
+where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+{
+    let gone = session.left_sfu();
+    for participant in &gone {
+        tracing::info!(
+            ?participant,
+            "participant left the SFU; dropping their tiles"
+        );
+        session.forget(participant);
+        if !known.contains(participant) {
+            continue;
+        }
+        for track in SUBSCRIBED_TRACKS {
+            let entry = (participant.clone(), track);
+            if !waiting.contains(&entry) {
+                waiting.push(entry);
+            }
+        }
+    }
+    !gone.is_empty()
+}
+
+/// Tries every track in `waiting` again. Returns whether any subscription went through, so
+/// the caller knows a new tile may be up.
+async fn retry_waiting<M, G, S>(
+    session: &mut CallSession<M, G, S>,
+    waiting: &mut Vec<(ParticipantId, TrackKind)>,
+) -> bool
+where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+{
+    let before = waiting.len();
+    for (participant, track) in std::mem::take(waiting) {
+        subscribe_or_wait(session, waiting, participant, track).await;
+    }
+    waiting.len() < before
+}
+
+/// Subscribes to one track. A participant not on the SFU yet goes to `waiting`; any other
+/// failure is logged once and dropped.
+async fn subscribe_or_wait<M, G, S>(
+    session: &mut CallSession<M, G, S>,
+    waiting: &mut Vec<(ParticipantId, TrackKind)>,
+    participant: ParticipantId,
+    track: TrackKind,
+) where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+{
+    match session.subscribe(participant.clone(), track).await {
+        Ok(_) => {
+            tracing::debug!(?participant, ?track, "subscribed to a remote track");
+        }
+        Err(CallSessionError::Subscribe {
+            source: SessionError::ParticipantNotFound { .. },
+            ..
+        }) => {
+            tracing::debug!(
+                ?participant,
+                ?track,
+                "participant not on the SFU yet; will retry"
+            );
+            waiting.push((participant, track));
+        }
+        Err(error) => {
+            tracing::warn!(?participant, ?track, %error, "subscribing to a remote track failed");
+        }
+    }
 }
 
 /// The call builder for a build that has no homeserver adapter for calls yet. The call fails
@@ -855,6 +986,11 @@ pub mod fake {
         playback: Vec<PlaybackChange>,
         /// Every remote track a media session was asked to subscribe to, in order.
         subscribed: Vec<(ParticipantId, TrackKind)>,
+        /// Participants the SFU does not have yet: subscribing to them is refused.
+        off_sfu: Vec<ParticipantId>,
+        /// Participants whose camera is turned off: the media leaves them out of the camera
+        /// senders.
+        cameras_off: Vec<ParticipantId>,
         feed: Option<UnboundedSender<ReceivedToDevice>>,
     }
 
@@ -950,9 +1086,14 @@ pub mod fake {
             participant: ParticipantId,
             track: TrackKind,
         ) -> BoxFuture<'_, Result<TrackId, SessionError>> {
-            lock(&self.state)
-                .subscribed
-                .push((participant.clone(), track));
+            let mut state = lock(&self.state);
+            state.subscribed.push((participant.clone(), track));
+            if state.off_sfu.contains(&participant) {
+                return Box::pin(std::future::ready(Err(SessionError::ParticipantNotFound {
+                    participant,
+                })));
+            }
+            drop(state);
             self.inner.subscribe(participant, track)
         }
 
@@ -992,6 +1133,22 @@ pub mod fake {
             lock(&self.state).sharers.clone()
         }
 
+        fn on_sfu(&self, participant: &ParticipantId) -> Option<bool> {
+            Some(!lock(&self.state).off_sfu.contains(participant))
+        }
+
+        fn camera_senders(&self) -> Option<Vec<ParticipantId>> {
+            let state = lock(&self.state);
+            Some(
+                state
+                    .peers
+                    .iter()
+                    .filter(|peer| !state.cameras_off.contains(peer))
+                    .cloned()
+                    .collect(),
+            )
+        }
+
         fn set_volume(&self, user_id: &str, gain: f32) {
             lock(&self.state).playback.push(PlaybackChange::Volume {
                 user_id: user_id.to_owned(),
@@ -1023,25 +1180,9 @@ pub mod fake {
 
     const FAKE_POLL_MS: u64 = 5;
 
-    /// Time for a fake call. On the web there is no tokio runtime, so nothing ever fires.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Time for a fake call: the target's own timer, so the browser build runs it too.
     fn fake_clock() -> Arc<dyn KeyClock> {
-        Arc::new(crate::call::keys::TokioClock::new())
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    fn fake_clock() -> Arc<dyn KeyClock> {
-        struct Still;
-        impl KeyClock for Still {
-            fn now_ms(&self) -> u64 {
-                0
-            }
-
-            fn sleep(&self, _ms: u64) -> BoxFuture<'static, ()> {
-                Box::pin(std::future::pending())
-            }
-        }
-        Arc::new(Still)
+        crate::platform::call_clock()
     }
 
     const OWN_USER: &str = "@me:example.test";
@@ -1098,6 +1239,17 @@ pub mod fake {
         /// Replaces who else is in the call.
         pub fn set_participants(&self, participants: Vec<ParticipantId>) {
             lock(&self.state).peers = participants;
+        }
+
+        /// Replaces who is in the call but not on the SFU yet, as when a Matrix membership
+        /// arrives before that device's SFU join.
+        pub fn set_off_sfu(&self, participants: Vec<ParticipantId>) {
+            lock(&self.state).off_sfu = participants;
+        }
+
+        /// Replaces whose camera is turned off, as when they mute or unpublish it.
+        pub fn set_cameras_off(&self, participants: Vec<ParticipantId>) {
+            lock(&self.state).cameras_off = participants;
         }
 
         /// Replaces who the call's media reports as speaking.

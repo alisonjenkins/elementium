@@ -55,6 +55,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use elementium_codec::{OpusDecoder, OpusEncoder, OpusEncoderConfig};
 use elementium_e2ee::{E2eeContext, E2eeOptions, MediaKind};
+use elementium_media::audio_playback::{install_null_shared_sink, shared_sink_is_null};
 use elementium_observability_test::LogCapture;
 use elementium_types::{MediaTrackKey, AudioFrame, CorrelationId, WireMedia};
 use elementium_webrtc::EncryptionPolicy;
@@ -351,6 +352,18 @@ const DEV_API_KEY: &str = "devkey";
 const DEV_API_SECRET: &str = "secret";
 const SFU_URL: &str = "http://127.0.0.1:7880";
 
+/// Makes this process's audio output the null sink before anything can open a real one.
+/// These tests subscribe to real audio, a test tone included, and the subscriber plays
+/// what it decodes into the shared output: without this, a run plays it out loud on
+/// whoever's machine it is.
+fn silence_speakers() {
+    let _first = install_null_shared_sink();
+    assert!(
+        shared_sink_is_null(),
+        "a real audio output opened before the null sink"
+    );
+}
+
 /// Fraction of sent frames that must arrive decoded at the subscriber.
 ///
 /// Not 1.0: a few frames are genuinely in flight when the measurement window closes, and
@@ -452,7 +465,8 @@ fn mint_token(identity: &str, room: &str) -> String {
                 can_publish_data: true,
             },
         },
-        &EncodingKey::from_secret(DEV_API_SECRET.as_bytes()),
+        &EncodingKey::from_secret(DEV_API_SECRET.as_bytes())
+            .expect("the HS256 secret is not empty"),
     )
     .expect("JWT encoding with a valid HS256 secret cannot fail")
 }
@@ -466,6 +480,7 @@ async fn measure_sfu_delivery(
     policy_for: impl Fn() -> EncryptionPolicy,
     frame_count: usize,
 ) -> f64 {
+    silence_speakers();
     let capture = shared_capture();
     capture.clear();
 

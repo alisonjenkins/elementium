@@ -9,15 +9,19 @@ mod arrive;
 mod history;
 mod view;
 
+use std::collections::HashSet;
+use std::hash::BuildHasher;
+
 use bevy::prelude::*;
 use elementium_client::{
-    Decryption, EventItem, EventRef, ItemBody, ItemContent, Media, Reaction, ReplyQuote, SendState,
-    Sender, TimelineItem,
+    CallIntent, Decryption, EventItem, EventRef, HistoryVisibility, ItemBody, ItemContent,
+    JoinRule, Media, MemberChange, NameChange, Reaction, ReplyQuote, RoomChange, SendState, Sender,
+    TimelineItem,
 };
 
 use crate::client_bridge::{BridgeSet, RoomOpenState, RoomsState, ThreadState, TimelineState};
 
-pub use view::{ReplyQuoteText, TimelineViewPlugin};
+pub use view::{LINK_TEXT, MessageLink, MessageRow, OpenFolds, ReplyQuoteText, TimelineViewPlugin};
 
 /// One line of the conversation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -53,6 +57,31 @@ pub struct TimelineRow {
     pub deletable: bool,
     /// The picture or file the message carries, shown in place of its text.
     pub attachment: Option<Attachment>,
+    /// A message, or a one-line notice about the room.
+    pub kind: RowKind,
+}
+
+/// What a row is, which decides how it is drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RowKind {
+    /// Something someone said, under their name.
+    #[default]
+    Message,
+    /// A membership or profile change: one muted line, no sender header.
+    State,
+    /// Someone started a call: one line, with Join while the call is going.
+    Call,
+    /// The room was created: a [`RowKind::State`] line that a run of setup changes after it is
+    /// summed up by.
+    Created,
+}
+
+impl RowKind {
+    /// A one-line room notice, folded with others like it.
+    #[must_use]
+    pub const fn is_state(self) -> bool {
+        matches!(self, Self::State | Self::Created)
+    }
 }
 
 /// A picture or file in a message.
@@ -212,7 +241,10 @@ pub fn heading(view: &TimelineView) -> &str {
 /// Messages in a row from the same sender share one header, unless a new day falls between.
 #[must_use]
 pub fn starts_group(previous: Option<&TimelineRow>, row: &TimelineRow) -> bool {
-    row.day.is_some() || previous.is_none_or(|previous| previous.sender != row.sender)
+    row.day.is_some()
+        || previous.is_none_or(|previous| {
+            previous.sender != row.sender || previous.kind != RowKind::Message
+        })
 }
 
 const SECONDS_PER_MINUTE: u64 = 60;
@@ -335,8 +367,169 @@ fn content_text(content: &ItemContent, sender: &str) -> String {
         ItemContent::Unsupported { event_type } if event_type == "redacted" => {
             "Message deleted.".to_owned()
         }
-        ItemContent::Unsupported { event_type } => format!("[{event_type} is not shown yet]"),
+        ItemContent::CallNotice { intent } => call_text(*intent, sender),
+        ItemContent::Member {
+            user_id,
+            name,
+            change,
+        } => {
+            let whose = name
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .unwrap_or(user_id);
+            member_text(change, sender, whose, user_id).unwrap_or_default()
+        }
+        ItemContent::Room { change } => room_text(change, sender),
+        ItemContent::Unsupported { event_type } => unsupported_text(event_type, sender),
     }
+}
+
+/// What is said of an event this client cannot show: what it is when known, otherwise a
+/// quiet line. The event type goes nowhere near the reader.
+fn unsupported_text(event_type: &str, sender: &str) -> String {
+    match event_type {
+        "m.sticker" => format!("{sender} sent a sticker"),
+        "m.poll.start" => format!("{sender} started a poll"),
+        "m.beacon_info" => format!("{sender} shared their live location"),
+        "m.call.invite" => format!("{sender} called"),
+        _ => format!("{sender} sent something Photon can't show yet"),
+    }
+}
+
+/// How much of a new topic its notice quotes, in characters.
+const TOPIC_CHARS: usize = 80;
+
+/// A room change as a sentence, said of `actor`.
+fn room_text(change: &RoomChange, actor: &str) -> String {
+    match change {
+        RoomChange::Created => format!("{actor} created the room"),
+        RoomChange::Name(Some(name)) => format!("{actor} changed the room name to {name}"),
+        RoomChange::Name(None) => format!("{actor} removed the room name"),
+        RoomChange::Topic(Some(topic)) => format!(
+            "{actor} changed the topic to \"{}\"",
+            preview(topic, TOPIC_CHARS)
+        ),
+        RoomChange::Topic(None) => format!("{actor} removed the topic"),
+        RoomChange::Avatar { set: true } => format!("{actor} changed the room picture"),
+        RoomChange::Avatar { set: false } => format!("{actor} removed the room picture"),
+        RoomChange::Encryption => format!("{actor} turned on end-to-end encryption"),
+        RoomChange::JoinRule(rule) => match rule {
+            JoinRule::Public => format!("{actor} made the room public"),
+            JoinRule::Invite => format!("{actor} made the room invite only"),
+            JoinRule::Knock => format!("{actor} let people ask to join"),
+            JoinRule::Restricted => format!("{actor} let members of a space join"),
+            JoinRule::Other => format!("{actor} changed who can join"),
+        },
+        RoomChange::GuestAccess { allowed: true } => format!("{actor} let guests join"),
+        RoomChange::GuestAccess { allowed: false } => format!("{actor} stopped guests joining"),
+        RoomChange::HistoryVisibility(visibility) => {
+            let who = match visibility {
+                HistoryVisibility::Shared => "all members",
+                HistoryVisibility::Invited => "members from when they were invited",
+                HistoryVisibility::Joined => "members from when they joined",
+                HistoryVisibility::WorldReadable => "anyone",
+                HistoryVisibility::Other => return format!("{actor} changed who can read history"),
+            };
+            format!("{actor} made history visible to {who}")
+        }
+        RoomChange::PowerLevels => format!("{actor} changed the permissions"),
+        RoomChange::PinnedEvents => format!("{actor} changed the pinned messages"),
+        RoomChange::Address(Some(address)) => {
+            format!("{actor} set the room address to {address}")
+        }
+        RoomChange::Address(None) => format!("{actor} removed the room address"),
+        RoomChange::ServerAcl => format!("{actor} changed which servers can take part"),
+        RoomChange::Upgraded => format!("{actor} upgraded this room"),
+        RoomChange::SpaceChild => format!("{actor} changed the rooms in this space"),
+        RoomChange::SpaceParent => format!("{actor} changed the space this room is in"),
+        RoomChange::ThirdPartyInvite => format!("{actor} sent an invite"),
+        RoomChange::PolicyRule => format!("{actor} changed a moderation rule"),
+        RoomChange::Other { .. } => format!("{actor} changed the room settings"),
+    }
+}
+
+/// "Alison started a video call".
+fn call_text(intent: CallIntent, sender: &str) -> String {
+    let call = match intent {
+        CallIntent::Video => "a video call",
+        CallIntent::Audio => "a voice call",
+        CallIntent::Unspecified => "a call",
+    };
+    format!("{sender} started {call}")
+}
+
+/// A membership change as a sentence: `actor` is who sent the event, `whose` the name of the
+/// member it is about. `None` when there is nothing to say.
+fn member_text(change: &MemberChange, actor: &str, whose: &str, user_id: &str) -> Option<String> {
+    Some(match change {
+        MemberChange::Joined | MemberChange::InviteAccepted => format!("{whose} joined"),
+        MemberChange::Left => format!("{whose} left"),
+        MemberChange::Invited => format!("{actor} invited {whose}"),
+        MemberChange::InviteRejected => format!("{whose} declined the invite"),
+        MemberChange::InviteRevoked => format!("{actor} withdrew {whose}'s invite"),
+        MemberChange::Kicked => format!("{actor} removed {whose}"),
+        MemberChange::Banned => format!("{actor} banned {whose}"),
+        MemberChange::Unbanned => format!("{actor} unbanned {whose}"),
+        MemberChange::Knocked => format!("{whose} asked to join"),
+        MemberChange::KnockAccepted => format!("{actor} let {whose} in"),
+        MemberChange::KnockRetracted => format!("{whose} no longer asks to join"),
+        MemberChange::KnockDenied => format!("{actor} turned down {whose}'s request to join"),
+        MemberChange::Profile { name, avatar } => {
+            profile_text(name.as_ref(), *avatar, whose, user_id)?
+        }
+        MemberChange::Other => return None,
+    })
+}
+
+/// "Ali changed their name to Alison", named as they were before the change.
+fn profile_text(
+    name: Option<&NameChange>,
+    avatar: bool,
+    whose: &str,
+    user_id: &str,
+) -> Option<String> {
+    let picture = if avatar { " and their picture" } else { "" };
+    let named = |name: &Option<String>| name.clone().filter(|name| !name.is_empty());
+    match name.map(|name| (named(&name.old), named(&name.new))) {
+        Some((Some(old), Some(new))) => Some(format!("{old} changed their name to {new}{picture}")),
+        Some((None, Some(new))) => Some(format!("{user_id} set their name to {new}{picture}")),
+        Some((Some(old), None)) => Some(format!("{old} removed their name{picture}")),
+        Some((None, None)) | None => avatar.then(|| format!("{whose} changed their picture")),
+    }
+}
+
+fn row_kind(event: &EventItem) -> RowKind {
+    if matches!(event.decryption, Decryption::UnableToDecrypt { .. }) {
+        return RowKind::Message;
+    }
+    match &event.content {
+        ItemContent::Unsupported { event_type } if event_type == "redacted" => RowKind::Message,
+        ItemContent::Room {
+            change: RoomChange::Created,
+        } => RowKind::Created,
+        ItemContent::Member { .. } | ItemContent::Room { .. } | ItemContent::Unsupported { .. } => {
+            RowKind::State
+        }
+        ItemContent::CallNotice { .. } => RowKind::Call,
+        _ => RowKind::Message,
+    }
+}
+
+/// Changes nobody needs to read: a repeated join, a profile event that changed nothing.
+const fn says_nothing(event: &EventItem) -> bool {
+    matches!(
+        &event.content,
+        ItemContent::Member {
+            change: MemberChange::Other,
+            ..
+        } | ItemContent::Member {
+            change: MemberChange::Profile {
+                name: None,
+                avatar: false
+            },
+            ..
+        }
+    )
 }
 
 /// How much of a quoted message a reply shows, in characters.
@@ -402,19 +595,31 @@ fn is_call_membership(event: &EventItem) -> bool {
         if CALL_MEMBER_TYPES.contains(&event_type.as_str()))
 }
 
-/// The message rows of `items`, in order. A date divider names the day on the message after
-/// it. The read marker, the start-of-room marker and call membership changes are not messages
-/// and are left out.
+/// The rows of `items`, in order.
+///
+/// A date divider names the day on the row after it. The read marker, the start-of-room
+/// marker and call membership changes are not shown. A call
+/// notification straight after another from the same sender is the same call to the reader
+/// (Element Call sends the current and the legacy event together) and is left out.
 #[must_use]
 pub fn rows(items: &[TimelineItem]) -> Vec<TimelineRow> {
     let mut day = None;
-    items
-        .iter()
-        .filter_map(|item| match &item.body {
-            ItemBody::Event(event) if is_call_membership(event) => None,
+    let mut rows: Vec<TimelineRow> = Vec::new();
+    for item in items {
+        match &item.body {
+            ItemBody::Event(event) if is_call_membership(event) || says_nothing(event) => {}
             ItemBody::Event(event) => {
                 let sender = sender_name(event);
-                Some(TimelineRow {
+                let kind = row_kind(event);
+                let repeat = kind == RowKind::Call
+                    && day.is_none()
+                    && rows
+                        .last()
+                        .is_some_and(|last| last.kind == RowKind::Call && last.sender == sender);
+                if repeat {
+                    continue;
+                }
+                rows.push(TimelineRow {
                     id: item.id.clone(),
                     body: body_text(event, &sender),
                     time: format_time(event.timestamp_ms),
@@ -425,20 +630,101 @@ pub fn rows(items: &[TimelineItem]) -> Vec<TimelineRow> {
                     reactions: event.reactions.iter().map(ReactionChip::from).collect(),
                     edited: event.edited,
                     editable: is_editable(event),
-                    deletable: is_deletable(event),
+                    deletable: is_deletable(event) && kind == RowKind::Message,
                     attachment: attachment(event),
                     avatar: event.sender.avatar.clone(),
                     sender,
                     day: day.take(),
-                })
+                    kind,
+                });
             }
             ItemBody::DateDivider { timestamp_ms } => {
                 day = Some(format_day(*timestamp_ms));
-                None
             }
-            ItemBody::ReadMarker | ItemBody::TimelineStart => None,
-        })
-        .collect()
+            ItemBody::ReadMarker | ItemBody::TimelineStart => {}
+        }
+    }
+    rows
+}
+
+/// A run of this many membership changes or more folds into one summary line.
+pub const FOLD_AT: usize = 3;
+
+/// How many lines of a run its summary names before "and N more".
+const SUMMARY_NAMES: usize = 2;
+
+/// One entry of the drawn timeline once runs of membership changes are folded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Folded<'a> {
+    Row(&'a TimelineRow),
+    /// The summary of a run of [`FOLD_AT`] or more membership changes, such as "Lace joined,
+    /// rodji left and 3 more". `key` is the run's first row id. When `open`, the run's rows
+    /// follow it.
+    Fold {
+        key: String,
+        summary: String,
+        open: bool,
+    },
+}
+
+/// `rows` with each run of [`FOLD_AT`] or more membership changes folded under a summary,
+/// unless its key is in `open`. A new day starts a new run.
+#[must_use]
+pub fn fold_state_runs<'a, S: BuildHasher>(
+    rows: &'a [TimelineRow],
+    open: &HashSet<String, S>,
+) -> Vec<Folded<'a>> {
+    let mut folded = Vec::with_capacity(rows.len());
+    let mut rest = rows;
+    while let Some(row) = rest.first() {
+        let length = rest
+            .iter()
+            .enumerate()
+            .take_while(|(at, next)| next.kind.is_state() && (*at == 0 || next.day.is_none()))
+            .count();
+        let (run, after) = if length < FOLD_AT {
+            rest.split_at_checked(1).unwrap_or((rest, &[]))
+        } else {
+            rest.split_at_checked(length).unwrap_or((rest, &[]))
+        };
+        rest = after;
+        if length < FOLD_AT {
+            folded.push(Folded::Row(row));
+            continue;
+        }
+        let is_open = open.contains(&row.id);
+        folded.push(Folded::Fold {
+            key: row.id.clone(),
+            summary: summary(run),
+            open: is_open,
+        });
+        if is_open {
+            folded.extend(run.iter().map(Folded::Row));
+        }
+    }
+    folded
+}
+
+/// "Lace joined, rodji left and 3 more", or "Alison created and configured the room" for a
+/// run that opens with the room's creation and is all one person's doing.
+fn summary(run: &[TimelineRow]) -> String {
+    if let Some(first) = run.first()
+        && first.kind == RowKind::Created
+        && run.iter().all(|row| row.sender == first.sender)
+    {
+        return format!("{} created and configured the room", first.sender);
+    }
+    let named: Vec<&str> = run
+        .iter()
+        .take(SUMMARY_NAMES)
+        .map(|row| row.body.as_str())
+        .collect();
+    let more = run.len().saturating_sub(SUMMARY_NAMES);
+    if more == 0 {
+        named.join(" and ")
+    } else {
+        format!("{} and {more} more", named.join(", "))
+    }
 }
 
 /// What an invited room says in place of its timeline.

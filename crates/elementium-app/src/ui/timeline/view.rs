@@ -14,8 +14,8 @@ use elementium_client::Media;
 use super::arrive::{Arrive, ArrivePlugin};
 use super::history::{kept_from_bottom, near_top, prepended};
 use super::{
-    Attachment, ThreadLink, TimelineRow, TimelineView, format_size, heading, image_box, note,
-    starts_group,
+    Attachment, Folded, RowKind, ThreadLink, TimelineRow, TimelineView, fold_state_runs,
+    format_size, heading, image_box, note, starts_group,
 };
 use crate::call::presence::CallPresence;
 use crate::call::{CallJoinRequested, CallStatus};
@@ -24,10 +24,9 @@ use crate::client_bridge::{
     LoadOlderRequested, OpenRoomRequested, OpenThreadRequested, OutgoingState, RoomOpenState,
     RoomsState, TimelineState, ToggleReactionRequested, TypingState,
 };
-use crate::ui::fit::PlacedChat;
 use crate::ui::attach::OpenAttachRequested;
 use crate::ui::avatars::{AvatarImage, picture_layer};
-use crate::ui::call_bar::{back_to_call_request, join_label, join_request};
+use crate::ui::call_bar::{back_to_call_request, join_label, join_request, joinable_room};
 use crate::ui::composer::{
     self, ComposerInput, ComposerPlaceholder, composer_notice, placeholder, thread_placeholder,
 };
@@ -36,23 +35,30 @@ use crate::ui::edit::{CancelEdit, EditDraft, EditRequested};
 use crate::ui::emoji_picker::OpenEmojiPickerRequested;
 use crate::ui::files::{FileNotice, SaveFileRequested};
 use crate::ui::fit::FitChat;
+use crate::ui::fit::PlacedChat;
 use crate::ui::focus::{FocusStop, UiFocus};
 use crate::ui::focus_ring::{focus_on, ring};
+use crate::ui::image_viewer::OpenImageRequested;
 use crate::ui::layout::{self, ChatPanel};
 use crate::ui::media::{MediaCache, MediaState};
 use crate::ui::panel::{
     Panel, PanelLook, PanelQuad, PanelSpec, ensure_scene_camera, spawn_panel_with,
 };
+use crate::ui::panel_sizes::ToggleRoomsRequested;
 use crate::ui::reply::{CancelReply, ReplyDraft, ReplyRequested};
 use crate::ui::room_list::RoomSelection;
 use crate::ui::save_diagnostics::{SaveDiagnosticsStatus, diagnostics_text};
 use crate::ui::style::{
-    EDGE_COLOR, LINE, MUTED_TEXT, PRIMARY_BUTTON, SECONDARY_BUTTON, TEXT, TEXT_3, avatar_color,
-    card, initial, radius, rounded, size, text_font,
+    EDGE_COLOR, LINE, LINE_2, LIVE, MUTED_TEXT, PRIMARY_BUTTON, SECONDARY_BUTTON, TEXT, TEXT_3,
+    avatar_color, card, initial, radius, rounded, size, text_font,
 };
 use crate::ui::typing::typing_line;
 use crate::ui::wheel_scroll::{max_scroll, scroll_with_wheel};
 use bevy::text::FontWeight;
+
+mod links;
+
+pub use links::{LINK_TEXT, MessageLink, MessageRow};
 
 const PANEL: PanelSpec = layout::TIMELINE;
 
@@ -156,7 +162,9 @@ pub struct TimelineViewPlugin;
 
 impl Plugin for TimelineViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(ArrivePlugin)
+        app.add_plugins((ArrivePlugin, links::LinkViewPlugin))
+            .add_message::<ToggleRoomsRequested>()
+            .init_resource::<OpenFolds>()
             .add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
             .add_systems(
                 Update,
@@ -180,6 +188,7 @@ impl Plugin for TimelineViewPlugin {
                     show_invite_status,
                     answer_from_the_card,
                     show_message_images,
+                    show_call_notice_join.after(rebuild_rows),
                 ),
             )
             .add_systems(PostUpdate, keep_from_bottom.after(UiSystems::Layout))
@@ -235,7 +244,7 @@ fn spawn_view(
         UiTargetCamera(ui_camera),
         TimelineRoot,
         children![
-            title_bar(),
+            title_bar(rooms_icon(&mut images)),
             (
                 // Everything under the header, inset from the card's edge.
                 Node {
@@ -333,20 +342,89 @@ fn attach_button() -> impl Bundle {
     )
 }
 
-/// The room's avatar and name over a thin rule.
-fn title_bar() -> impl Bundle {
+/// The sidebar picture on the header's room list button: Lucide's `panel-left` (ISC licence,
+/// see `assets/icons/LICENSE-lucide`), white at 48 px so it can be tinted.
+fn rooms_icon(images: &mut Assets<Image>) -> Handle<Image> {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
+    Image::from_buffer(
+        include_bytes!("../../../assets/icons/panel-left.png"),
+        ImageType::Extension("png"),
+        CompressedImageFormats::NONE,
+        true,
+        ImageSampler::linear(),
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .inspect_err(|error| tracing::warn!(%error, "room list icon did not decode"))
+    .map(|image| images.add(image))
+    .unwrap_or_default()
+}
+
+/// The header's button that hides or shows the room list (Ctrl+Shift+B does the same).
+fn rooms_toggle(icon: Handle<Image>) -> impl Bundle {
+    (
+        rounded(
+            Node {
+                width: px(28),
+                height: px(28),
+                flex_shrink: 0.0,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            radius::CONTROL,
+        ),
+        BackgroundColor(Color::NONE),
+        children![(
+            ImageNode {
+                image: icon,
+                color: MUTED_TEXT,
+                ..default()
+            },
+            Node {
+                width: px(18),
+                height: px(18),
+                ..default()
+            },
+            Pickable::IGNORE,
+        )],
+        bevy::ui_widgets::observe(
+            |enter: On<PointerEnter>, mut fills: Query<&mut BackgroundColor>| {
+                if let Ok(mut fill) = fills.get_mut(enter.entity) {
+                    fill.0 = SECONDARY_BUTTON;
+                }
+            },
+        ),
+        bevy::ui_widgets::observe(
+            |leave: On<PointerLeave>, mut fills: Query<&mut BackgroundColor>| {
+                if let Ok(mut fill) = fills.get_mut(leave.entity) {
+                    fill.0 = Color::NONE;
+                }
+            },
+        ),
+        bevy::ui_widgets::observe(
+            |_: On<PointerClick>, mut toggles: MessageWriter<ToggleRoomsRequested>| {
+                toggles.write(ToggleRoomsRequested);
+            },
+        ),
+    )
+}
+
+/// The room's avatar and name over a thin rule, after the room list's button.
+fn title_bar(rooms_icon: Handle<Image>) -> impl Bundle {
     (
         Node {
             height: px(48),
             align_items: AlignItems::Center,
             column_gap: px(10),
-            padding: UiRect::new(px(18), px(12), px(0), px(0)),
+            padding: UiRect::new(px(10), px(12), px(0), px(0)),
             border: UiRect::bottom(px(1)),
             flex_shrink: 0.0,
             ..default()
         },
         BorderColor::all(LINE),
         children![
+            rooms_toggle(rooms_icon),
             (
                 rounded(
                     Node {
@@ -687,6 +765,7 @@ fn spawn_message(
             flex_direction: FlexDirection::Column,
             flex_shrink: 0.0,
             padding: UiRect::left(px(SENDER_AVATAR + AVATAR_GAP)),
+            border_radius: BorderRadius::all(px(radius::ROW)),
             ..default()
         });
         line.with_children(|line| {
@@ -701,6 +780,7 @@ fn spawn_message(
             spawn_reactions(line, row, can_reply);
         });
         offer_actions(&mut line, row, can_reply);
+        mark_row(&mut line, row);
         return line.id();
     }
     let colour = avatar_color(&row.sender);
@@ -708,6 +788,7 @@ fn spawn_message(
         column_gap: px(AVATAR_GAP),
         flex_shrink: 0.0,
         margin: UiRect::top(px(10)),
+        border_radius: BorderRadius::all(px(radius::ROW)),
         ..default()
     });
     message.with_children(|message| {
@@ -761,7 +842,15 @@ fn spawn_message(
             });
     });
     offer_actions(&mut message, row, can_reply);
+    mark_row(&mut message, row);
     message.id()
+}
+
+/// Names a drawn message by its event id, so a link to it can find it.
+fn mark_row(message: &mut EntityCommands, row: &TimelineRow) {
+    if let Some(event_id) = &row.event_id {
+        message.insert(MessageRow(event_id.clone()));
+    }
 }
 
 /// A message's content: its picture, its file card, or its text.
@@ -774,25 +863,27 @@ fn spawn_body(parent: &mut ChildSpawnerCommands, row: &TimelineRow) {
             ..
         }) => {
             let size = image_box(*width, *height);
-            parent.spawn((
-                rounded(
-                    Node {
-                        width: px(size.x),
-                        height: px(size.y),
-                        margin: UiRect::vertical(px(4)),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        overflow: Overflow::clip(),
-                        ..default()
+            parent
+                .spawn((
+                    rounded(
+                        Node {
+                            width: px(size.x),
+                            height: px(size.y),
+                            margin: UiRect::vertical(px(4)),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            overflow: Overflow::clip(),
+                            ..default()
+                        },
+                        12.0,
+                    ),
+                    BackgroundColor(SECONDARY_BUTTON),
+                    MessageImage {
+                        key: media.key().to_owned(),
+                        sized: width.is_some() && height.is_some(),
                     },
-                    12.0,
-                ),
-                BackgroundColor(SECONDARY_BUTTON),
-                MessageImage {
-                    key: media.key().to_owned(),
-                    sized: width.is_some() && height.is_some(),
-                },
-            ));
+                ))
+                .observe(open_in_viewer(media.key().to_owned()));
         }
         Some(Attachment::File { name, size, .. }) => {
             parent
@@ -821,13 +912,16 @@ fn spawn_body(parent: &mut ChildSpawnerCommands, row: &TimelineRow) {
                 });
         }
         None => {
-            parent.spawn((
-                Text::new(row.body.clone()),
-                font(BODY_FONT),
-                TextColor(MESSAGE_TEXT),
-                wrap_anywhere(),
-            ));
+            links::spawn_text_body(parent, &row.body);
         }
+    }
+}
+
+/// Observer for a picture in a message: a click opens it larger in the image viewer.
+fn open_in_viewer(key: String) -> impl FnMut(On<PointerClick>, MessageWriter<OpenImageRequested>) {
+    move |mut click, mut opens| {
+        click.propagate(false);
+        opens.write(OpenImageRequested { key: key.clone() });
     }
 }
 
@@ -889,7 +983,7 @@ pub struct MessageActions;
 const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
 
 /// A bar at the message's top right, shown while the pointer is over the message: a quick
-/// reaction for each of [`QUICK_REACTIONS`], "+" for the emoji picker, then "Reply", then "Edit" on this account's own
+/// reaction for each of [`QUICK_REACTIONS`], "+" for the emoji picker, then "Reply", "Copy link", then "Edit" on this account's own
 /// text and "Delete" on any of its own messages. Only a sent message of the room's own timeline can be acted on.
 fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool) {
     let Some(event_id) = row.event_id.clone().filter(|_| can_act) else {
@@ -901,21 +995,11 @@ fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool)
     let mut bar = Entity::PLACEHOLDER;
     message.with_children(|message| {
         bar = message
-            .spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    top: px(0),
-                    right: px(0),
-                    column_gap: px(4),
-                    ..default()
-                },
-                Visibility::Hidden,
-                MessageActions,
-            ))
+            .spawn(bar_frame())
             .with_children(|bar| {
                 for key in QUICK_REACTIONS {
                     let event_id = event_id.clone();
-                    action_pill(bar, key).observe(
+                    emoji_button(bar, key).observe(
                         move |_: On<PointerClick>,
                               room: Res<RoomOpenState>,
                               mut toggles: MessageWriter<ToggleReactionRequested>| {
@@ -924,7 +1008,7 @@ fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool)
                     );
                 }
                 let pick_for = event_id.clone();
-                action_pill(bar, "+").observe(
+                emoji_button(bar, "+").observe(
                     move |_: On<PointerClick>,
                           mut pickers: MessageWriter<OpenEmojiPickerRequested>| {
                         pickers.write(OpenEmojiPickerRequested {
@@ -932,6 +1016,7 @@ fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool)
                         });
                     },
                 );
+                bar.spawn(bar_divider());
                 let reply_to = event_id.clone();
                 action_pill(bar, "Reply").observe(
                     move |_: On<PointerClick>, mut replies: MessageWriter<ReplyRequested>| {
@@ -940,6 +1025,7 @@ fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool)
                         });
                     },
                 );
+                action_pill(bar, "Copy link").observe(links::copy_link(event_id.clone()));
                 if let Some((media, name)) = attachment.as_ref().map(saveable) {
                     for (label, open) in [("Save", false), ("Open", true)] {
                         let (media, name) = (media.clone(), name.clone());
@@ -965,7 +1051,7 @@ fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool)
                     );
                 }
                 if deletable {
-                    action_pill(bar, "Delete").observe(
+                    danger_pill(bar, "Delete").observe(
                         move |_: On<PointerClick>, mut deletes: MessageWriter<DeleteRequested>| {
                             deletes.write(DeleteRequested {
                                 event_id: event_id.clone(),
@@ -976,19 +1062,57 @@ fn offer_actions(message: &mut EntityCommands, row: &TimelineRow, can_act: bool)
             })
             .id();
     });
+    reveal_on_hover(message, bar);
+}
+
+/// The hover bar's floating pill, hidden until the pointer is over its message.
+fn bar_frame() -> impl Bundle {
+    (
+        Node {
+            position_type: PositionType::Absolute,
+            top: px(-BAR_LIFT),
+            right: px(BAR_INSET),
+            align_items: AlignItems::Center,
+            column_gap: px(2),
+            padding: UiRect::all(px(3)),
+            border: px(1).all(),
+            border_radius: BorderRadius::all(px(BAR_RADIUS)),
+            ..default()
+        },
+        BackgroundColor(BAR_FILL),
+        BorderColor::all(LINE_2),
+        BoxShadow::new(Color::BLACK.with_alpha(0.45), px(0), px(4), px(0), px(12)),
+        GlobalZIndex(1),
+        Visibility::Hidden,
+        MessageActions,
+    )
+}
+
+/// Shows `bar` and tints the message while the pointer is over it.
+fn reveal_on_hover(message: &mut EntityCommands, bar: Entity) {
     message
         .observe(
-            move |_: On<PointerEnter>, mut shown: Query<&mut Visibility, With<MessageActions>>| {
+            move |enter: On<PointerEnter>,
+                  mut shown: Query<&mut Visibility, With<MessageActions>>,
+                  mut commands: Commands| {
                 if let Ok(mut visibility) = shown.get_mut(bar) {
                     *visibility = Visibility::Inherited;
                 }
+                commands
+                    .entity(enter.event_target())
+                    .insert(BackgroundColor(MESSAGE_HOVER));
             },
         )
         .observe(
-            move |_: On<PointerLeave>, mut shown: Query<&mut Visibility, With<MessageActions>>| {
+            move |leave: On<PointerLeave>,
+                  mut shown: Query<&mut Visibility, With<MessageActions>>,
+                  mut commands: Commands| {
                 if let Ok(mut visibility) = shown.get_mut(bar) {
                     *visibility = Visibility::Hidden;
                 }
+                commands
+                    .entity(leave.event_target())
+                    .insert(BackgroundColor(Color::NONE));
             },
         );
 }
@@ -1002,24 +1126,113 @@ fn saveable(attachment: &Attachment) -> (Media, String) {
     }
 }
 
-/// One pill of a message's hover bar.
-fn action_pill<'a>(bar: &'a mut ChildSpawnerCommands, label: &str) -> EntityCommands<'a> {
-    bar.spawn((
-        rounded(
-            Node {
-                padding: UiRect::axes(px(12), px(4)),
-                ..default()
+/// How far the hover bar rises above its message's top edge, so it sits over the gap and the
+/// line above rather than over the message's own words.
+const BAR_LIFT: f32 = 18.0;
+/// How far the hover bar sits in from the message's right edge.
+const BAR_INSET: f32 = 8.0;
+const BAR_RADIUS: f32 = 10.0;
+/// The hover bar's fill: near solid, so the text under it never shows through.
+const BAR_FILL: Color = Color::srgba(0.075, 0.09, 0.14, 0.97);
+/// The tint on a message while the pointer is over it.
+const MESSAGE_HOVER: Color = Color::srgba(1.0, 1.0, 1.0, 0.012);
+/// The side of a square button in the hover bar.
+const BAR_BUTTON: f32 = 28.0;
+/// The words on the hover bar's Delete.
+const DANGER_TEXT: Color = Color::srgb(1.0, 0.478, 0.478);
+
+/// A hover bar button: clear until the pointer is over it.
+fn bar_button<'a>(
+    bar: &'a mut ChildSpawnerCommands,
+    node: Node,
+    label: &str,
+    text: (TextFont, TextColor),
+) -> EntityCommands<'a> {
+    let mut button = bar.spawn((
+        Node {
+            height: px(BAR_BUTTON),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            border_radius: BorderRadius::all(px(BAR_RADIUS - 3.0)),
+            ..node
+        },
+        BackgroundColor(Color::NONE),
+        children![(Text::new(label), text.0, text.1, Pickable::IGNORE)],
+    ));
+    button
+        .observe(
+            |enter: On<PointerEnter>, mut fills: Query<&mut BackgroundColor>| {
+                if let Ok(mut fill) = fills.get_mut(enter.event_target()) {
+                    fill.0 = HOVER_STRONG;
+                }
             },
-            999.0,
+        )
+        .observe(
+            |leave: On<PointerLeave>, mut fills: Query<&mut BackgroundColor>| {
+                if let Ok(mut fill) = fills.get_mut(leave.event_target()) {
+                    fill.0 = Color::NONE;
+                }
+            },
+        );
+    button
+}
+
+/// The fill under a hover bar button the pointer is over.
+const HOVER_STRONG: Color = Color::srgba(1.0, 1.0, 1.0, 0.1);
+
+/// A square hover bar button for a reaction or the emoji picker.
+fn emoji_button<'a>(bar: &'a mut ChildSpawnerCommands, key: &str) -> EntityCommands<'a> {
+    bar_button(
+        bar,
+        Node {
+            width: px(BAR_BUTTON),
+            ..default()
+        },
+        key,
+        (font(size::BODY), TextColor(TEXT)),
+    )
+}
+
+/// A worded hover bar button, such as "Reply".
+fn action_pill<'a>(bar: &'a mut ChildSpawnerCommands, label: &str) -> EntityCommands<'a> {
+    bar_button(
+        bar,
+        Node {
+            padding: UiRect::horizontal(px(9)),
+            ..default()
+        },
+        label,
+        (text_font(size::SMALL, FontWeight::MEDIUM), TextColor(TEXT)),
+    )
+}
+
+/// The hover bar's Delete, in a warning colour.
+fn danger_pill<'a>(bar: &'a mut ChildSpawnerCommands, label: &str) -> EntityCommands<'a> {
+    bar_button(
+        bar,
+        Node {
+            padding: UiRect::horizontal(px(9)),
+            ..default()
+        },
+        label,
+        (
+            text_font(size::SMALL, FontWeight::MEDIUM),
+            TextColor(DANGER_TEXT),
         ),
-        BackgroundColor(SECONDARY_BUTTON),
-        children![(
-            Text::new(label),
-            font(NOTE_FONT),
-            TextColor(EDGE_COLOR.with_alpha(1.0)),
-            Pickable::IGNORE,
-        )],
-    ))
+    )
+}
+
+/// The thin line between the hover bar's reactions and its worded buttons.
+fn bar_divider() -> (Node, BackgroundColor) {
+    (
+        Node {
+            width: px(1),
+            height: px(16),
+            margin: UiRect::horizontal(px(3)),
+            ..default()
+        },
+        BackgroundColor(LINE_2),
+    )
 }
 
 /// Asks to add or take back this account's `key` on a message of the open room.
@@ -1257,6 +1470,175 @@ fn spawn_thread_link(parent: &mut ChildSpawnerCommands, link: &ThreadLink) {
         );
 }
 
+/// The runs of room notices the reader opened, by the id of each run's first row.
+#[derive(Resource, Debug, Default)]
+pub struct OpenFolds(pub HashSet<String>);
+
+/// Space before a notice's text, so it lines up with message text under the avatars.
+const NOTICE_INDENT: f32 = SENDER_AVATAR + AVATAR_GAP;
+
+/// A room notice: one muted line with its time, such as "Lace joined" or "Alison started a
+/// video call". A call notice leads with a dot, lit while the call is going, and carries a
+/// Join pill when `offer_join` (shown only while the call can be joined).
+fn spawn_notice(rows: &mut ChildSpawnerCommands, row: &TimelineRow, offer_join: bool) -> Entity {
+    let call = row.kind == RowKind::Call;
+    let mut line = rows.spawn(Node {
+        align_items: AlignItems::Center,
+        column_gap: px(8),
+        flex_shrink: 0.0,
+        padding: UiRect::left(px(NOTICE_INDENT)),
+        margin: UiRect::vertical(px(if call { 6 } else { 2 })),
+        ..default()
+    });
+    line.with_children(|line| {
+        if call {
+            line.spawn((
+                circle(6.0),
+                BackgroundColor(if offer_join { LIVE } else { TEXT_3 }),
+                CallNoticeDot,
+            ));
+        }
+        line.spawn((
+            Text::new(row.body.clone()),
+            font(if call { BODY_FONT - 1.0 } else { NOTE_FONT }),
+            TextColor(if call { MESSAGE_TEXT } else { MUTED_TEXT }),
+            wrap_anywhere(),
+            Node {
+                flex_shrink: 1.0,
+                min_width: px(0),
+                ..default()
+            },
+        ));
+        line.spawn((
+            Text::new(row.time.clone()),
+            font(size::SMALL - 0.5),
+            TextColor(TEXT_3),
+            TextLayout::no_wrap(),
+        ));
+        if offer_join {
+            line.spawn((
+                rounded(
+                    Node {
+                        padding: UiRect::axes(px(14), px(4)),
+                        display: Display::None,
+                        ..default()
+                    },
+                    999.0,
+                ),
+                BackgroundColor(PRIMARY_BUTTON),
+                CallNoticeJoin,
+                children![(
+                    Text::new("Join"),
+                    bold(NOTE_FONT),
+                    TextColor(Color::WHITE),
+                    Pickable::IGNORE,
+                )],
+            ))
+            .observe(
+                |_: On<PointerClick>,
+                 call: Res<CallStatus>,
+                 room: Res<RoomOpenState>,
+                 mut joins: MessageWriter<CallJoinRequested>| {
+                    if let Some(join) = join_request(&call, &room) {
+                        joins.write(join);
+                    }
+                },
+            );
+        }
+    });
+    line.id()
+}
+
+/// The newest call notice's Join pill.
+#[derive(Component)]
+struct CallNoticeJoin;
+
+/// The newest call notice's dot, lit while its call is going.
+#[derive(Component)]
+struct CallNoticeDot;
+
+/// Whether the open room has a call this device can join now: someone is in it and this
+/// device is not in a call.
+fn call_joinable(call: &CallStatus, room: &RoomOpenState, presence: &CallPresence) -> bool {
+    joinable_room(call, room).is_some_and(|room_id| presence.people_in(room_id) > 0)
+}
+
+/// Shows the newest call notice's Join pill, and lights its dot, while the call can be
+/// joined. Runs on a change of the call, the room or who is in the call, and when the pill
+/// is drawn again.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn show_call_notice_join(
+    call: Res<CallStatus>,
+    room: Res<RoomOpenState>,
+    presence: Res<CallPresence>,
+    added: Query<(), Added<CallNoticeJoin>>,
+    mut pills: Query<&mut Node, With<CallNoticeJoin>>,
+    mut dots: Query<&mut BackgroundColor, With<CallNoticeDot>>,
+) {
+    if !(call.is_changed() || room.is_changed() || presence.is_changed() || !added.is_empty()) {
+        return;
+    }
+    let live = call_joinable(&call, &room, &presence);
+    let display = if live { Display::Flex } else { Display::None };
+    for mut node in &mut pills {
+        if node.display != display {
+            node.display = display;
+        }
+    }
+    let lit = if live { LIVE } else { TEXT_3 };
+    for mut colour in &mut dots {
+        if colour.0 != lit {
+            colour.0 = lit;
+        }
+    }
+}
+
+/// A folded run of room notices: its summary and a chevron. A click opens or closes it.
+fn spawn_fold(rows: &mut ChildSpawnerCommands, key: &str, summary: &str, open: bool) -> Entity {
+    let key = key.to_owned();
+    rows.spawn((
+        rounded(
+            Node {
+                align_self: AlignSelf::FlexStart,
+                align_items: AlignItems::Center,
+                column_gap: px(8),
+                flex_shrink: 0.0,
+                margin: UiRect {
+                    left: px(NOTICE_INDENT),
+                    top: px(4),
+                    bottom: px(4),
+                    ..default()
+                },
+                padding: UiRect::axes(px(12), px(4)),
+                ..default()
+            },
+            999.0,
+        ),
+        BackgroundColor(SECONDARY_BUTTON),
+        children![
+            (
+                Text::new(summary.to_owned()),
+                font(NOTE_FONT),
+                TextColor(MUTED_TEXT),
+                Pickable::IGNORE,
+            ),
+            (
+                Text::new(if open { "Hide" } else { "Show" }),
+                font(NOTE_FONT),
+                TextColor(EDGE_COLOR.with_alpha(1.0)),
+                Pickable::IGNORE,
+            ),
+        ],
+    ))
+    .observe(move |_: On<PointerClick>, mut folds: ResMut<OpenFolds>| {
+        if !folds.0.remove(&key) {
+            folds.0.insert(key.clone());
+        }
+    })
+    .id()
+}
+
 /// A day's name between two faint rules, above its first message.
 fn spawn_day_divider(rows: &mut ChildSpawnerCommands, day: &str) -> Entity {
     let rule = || {
@@ -1375,12 +1757,13 @@ fn ask_for_older(
 fn rebuild_rows(
     mut commands: Commands,
     view: Res<TimelineView>,
+    folds: Res<OpenFolds>,
     container: Single<(Entity, &mut ScrollPosition, &ComputedNode), With<TimelineRows>>,
     arriving: Query<&Arrive>,
     mut shown: Local<(String, bool, Option<String>)>,
     mut seen: Local<HashSet<String>>,
 ) {
-    if !view.is_changed() {
+    if !view.is_changed() && !folds.is_changed() {
         return;
     }
     let (container, mut position, node) = container.into_inner();
@@ -1421,16 +1804,50 @@ fn rebuild_rows(
             flex_grow: 1.0,
             ..default()
         });
-        let mut previous = None;
-        for row in &view.rows {
-            if let Some(day) = &row.day {
-                drawn.push((format!("day:{day}"), spawn_day_divider(rows, day)));
+        let mut previous: Option<&TimelineRow> = None;
+        // Join is offered on the newest call notice only: older ones are calls that ended.
+        let newest_call = view
+            .rows
+            .iter()
+            .rev()
+            .find(|row| row.kind == RowKind::Call)
+            .map(|row| row.id.as_str());
+        for entry in fold_state_runs(&view.rows, &folds.0) {
+            match entry {
+                Folded::Row(row) => {
+                    if let Some(day) = &row.day {
+                        drawn.push((format!("day:{day}"), spawn_day_divider(rows, day)));
+                    }
+                    let entity = match row.kind {
+                        RowKind::Message => {
+                            spawn_message(rows, row, starts_group(previous, row), !view.in_thread)
+                        }
+                        RowKind::State | RowKind::Created | RowKind::Call => spawn_notice(
+                            rows,
+                            row,
+                            newest_call == Some(row.id.as_str()) && !view.in_thread,
+                        ),
+                    };
+                    drawn.push((row.id.clone(), entity));
+                    previous = Some(row);
+                }
+                Folded::Fold { key, summary, open } => {
+                    if let Some(day) = view
+                        .rows
+                        .iter()
+                        .find(|row| row.id == key)
+                        .and_then(|row| row.day.as_ref())
+                    {
+                        drawn.push((format!("day:{day}"), spawn_day_divider(rows, day)));
+                    }
+                    drawn.push((
+                        format!("fold:{key}"),
+                        spawn_fold(rows, &key, &summary, open),
+                    ));
+                    // The row after a fold opens a new group, as after any notice.
+                    previous = view.rows.iter().find(|row| row.id == key);
+                }
             }
-            drawn.push((
-                row.id.clone(),
-                spawn_message(rows, row, starts_group(previous, row), !view.in_thread),
-            ));
-            previous = Some(row);
         }
     });
     // Each row fades in the first time it is drawn in this list: all of a room's rows together

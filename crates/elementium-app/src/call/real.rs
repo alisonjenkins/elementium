@@ -14,6 +14,9 @@
 //! its feed of decrypted key events. The feed starts when the call is assembled, before the
 //! membership event goes out, so a key a peer sends in reply is not missed.
 //!
+//! Decided overnight, review: the participants feed is the account's member watch, so a joiner
+//! is seen when sync delivers their membership, with no request to the homeserver.
+//!
 //! Decided overnight, review: the capture sinks feed a [`MediaPipeline`] that encodes (Opus,
 //! VP8) and writes to the session's transport; see `media_pipeline`. A test build with
 //! synthetic media also swaps the audio output for a null sink, so a call never opens a speaker.
@@ -45,10 +48,10 @@ use futures_channel::mpsc::UnboundedReceiver;
 
 use super::controls::{CallControlRequest, CallControls};
 use super::devices::{CallAudio, CallCamera, synthetic_requested};
-use super::keys::{KeyExchange, TokioClock};
+use super::keys::KeyExchange;
 use super::media_pipeline::MediaPipeline;
 use super::owner::{CallBuilder, CallParts, SharedStatus, fail_until_left, run_call};
-use super::participants::{POLL_INTERVAL, RoomStateParticipants};
+use super::participants::SyncParticipants;
 use super::screen;
 use super::session::{CallSession, CallSessionConfig, HttpMembership};
 use super::state::{CallError, ReconnectPolicy};
@@ -153,7 +156,7 @@ type Parts = CallParts<
     HttpMembership<elementium_client::ClientHttp>,
     Traced<CallAudio>,
     Traced<CallCamera>,
-    RoomStateParticipants<elementium_client::ClientHttp>,
+    SyncParticipants<elementium_client::CallMemberWatch>,
     elementium_client::ClientToDevice,
 >;
 
@@ -163,6 +166,7 @@ type Parts = CallParts<
 #[allow(clippy::too_many_lines)]
 fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> Option<Parts> {
     let (incoming, feed_guard) = account.key_feed(room_id).into_parts();
+    let members = account.member_watch(room_id);
     let CallAccount {
         homeserver,
         user_id,
@@ -188,7 +192,7 @@ fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> O
             DEFAULT_KEY_SWITCH_DELAY_MS,
         ),
         own,
-        clock: Arc::new(TokioClock::new()),
+        clock: crate::platform::call_clock(),
         hold: Some(Box::new(feed_guard)),
     };
     let grants = SelectingGrant::new(
@@ -201,8 +205,8 @@ fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> O
         ),
     );
     let membership = HttpMembership {
-        port: http.clone(),
-        homeserver: homeserver.clone(),
+        port: http,
+        homeserver,
         room_id: room_id.to_owned(),
         user_id: user_id.clone(),
         device_id: device_id.clone(),
@@ -211,15 +215,12 @@ fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> O
         intent: INTENT.to_owned(),
         expires_ms: MEMBERSHIP_EXPIRES_MS,
     };
-    let participants = RoomStateParticipants {
-        port: http,
-        homeserver,
-        room_id: room_id.to_owned(),
+    let participants = SyncParticipants {
+        source: members,
         own: ParticipantId {
             user_id,
             device_id: device_id.clone(),
         },
-        poll_interval: POLL_INTERVAL,
     };
     if synthetic_requested() {
         // First in the process wins; this runs before the room opens its output.

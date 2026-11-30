@@ -18,13 +18,16 @@ pub mod files;
 pub mod fit;
 pub mod focus;
 pub mod focus_ring;
+pub mod image_viewer;
 pub mod invite;
 pub mod layout;
+pub mod links;
 pub mod logo;
 pub mod media;
 pub mod panel;
 pub mod quiet_panels;
 pub mod panel_pointer;
+pub mod panel_sizes;
 pub mod participants;
 pub mod passphrase;
 pub mod recovery;
@@ -66,6 +69,7 @@ use files::FilesPlugin;
 use fit::FitPlugin;
 use focus::FocusPlugin;
 use focus_ring::FocusRingViewPlugin;
+use image_viewer::{ImageViewerPlugin, ImageViewerViewPlugin};
 use invite::InvitePlugin;
 use media::MediaPlugin;
 use panel_pointer::PanelPointerPlugin;
@@ -122,7 +126,13 @@ impl Plugin for ChatLogicPlugin {
                 MediaPlugin,
                 DeletePlugin,
                 EmojiPickerPlugin,
-                (FilesPlugin, AttachPlugin, AvatarsPlugin),
+                (
+                    FilesPlugin,
+                    AttachPlugin,
+                    AvatarsPlugin,
+                    ImageViewerPlugin,
+                    links::LinksPlugin,
+                ),
                 (TypingBridgePlugin, TypingPlugin, ReadReceiptBridgePlugin),
             ),
         ));
@@ -154,6 +164,7 @@ impl Plugin for ChatViewPlugin {
                 SyncBannerViewPlugin,
                 DeleteViewPlugin,
                 EmojiPickerViewPlugin,
+                ImageViewerViewPlugin,
             ),
             CallBarViewPlugin,
             (
@@ -163,6 +174,7 @@ impl Plugin for ChatViewPlugin {
                 share_zoom::ShareZoomPlugin,
                 chat_fold::ChatFoldPlugin,
                 chat_cards::ChatCardsPlugin,
+                panel_sizes::PanelSizesPlugin,
             ),
             PanelPointerPlugin,
         ));

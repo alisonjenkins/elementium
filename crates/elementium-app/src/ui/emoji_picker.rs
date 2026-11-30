@@ -261,6 +261,7 @@ fn open_picker(
         || panels.device_picker
         || panels.sign_out
         || panels.delete_confirm
+        || panels.image_viewer
     {
         return;
     }
