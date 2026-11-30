@@ -188,3 +188,43 @@ async fn changed_reports_a_leaver() {
 
     assert!(found.is_empty());
 }
+
+/// A device that announces itself in both the legacy and the `m.rtc.member` form, as a client
+/// moving between the two can, is one participant, not two tiles.
+#[test]
+fn a_device_in_both_membership_forms_is_listed_once() {
+    let own = id("@me:example.test", "MINE");
+    let rtc = json!({
+        "type": "m.rtc.member",
+        "state_key": "_@amy:example.test_A1_m.call",
+        "sender": "@amy:example.test",
+        "origin_server_ts": now_ms(),
+        "content": {
+            "member": {"claimed_device_id": "A1"},
+            "rtc_transports": [{
+                "type": "livekit",
+                "livekit_service_url": "https://sfu.example.test",
+                "livekit_alias": "!room:example.test",
+            }],
+        },
+    });
+    let events = [member("@amy:example.test", "A1", 14_400_000), rtc];
+
+    let found = participants_in(&body(&events), now_ms(), &own).expect("a list");
+
+    assert_eq!(found, vec![id("@amy:example.test", "A1")]);
+}
+
+/// Another device of this same user is a participant of its own: only this device is left out.
+#[test]
+fn another_device_of_this_user_is_listed() {
+    let own = id("@me:example.test", "MINE");
+    let events = [
+        member("@me:example.test", "MINE", 14_400_000),
+        member("@me:example.test", "PHONE", 14_400_000),
+    ];
+
+    let found = participants_in(&body(&events), now_ms(), &own).expect("a list");
+
+    assert_eq!(found, vec![id("@me:example.test", "PHONE")]);
+}
