@@ -22,7 +22,7 @@ use crate::call::members::{CallMembers, Speaking};
 use crate::call::remote::RemoteMedia;
 use crate::call::stage::{
     CellKind, ShownFocus, StageFocus, StageSlot, StageSlots, cell_in_pixels, chip_in, fit,
-    stage_layout,
+    view_layout,
 };
 use crate::call::tiles::VideoTile;
 use crate::client_bridge::RoomsState;
@@ -100,16 +100,20 @@ pub fn display_name<S: BuildHasher>(user: &str, names: &HashMap<String, String, 
 
 /// The chrome for every stage cell: each video at the shape of its picture, each avatar at
 /// [`TILE_ASPECT`], as the stage and the avatar cards place them.
+///
+/// While a screen is watched its chrome comes first, so the faces floating over it are drawn,
+/// and clicked, on top of it.
 #[must_use]
 pub fn tile_chrome<S: BuildHasher>(
     stage: &PanelSpec,
     slots: &StageSlots,
-    focus: &StageFocus,
+    view: &ShownFocus,
     videos: &[ShownVideo],
     names: &HashMap<String, String, S>,
 ) -> Vec<TileChrome> {
-    let grid = stage_layout(slots, focus, stage.world);
-    slots
+    let grid = view_layout(slots, view, stage.world);
+    let watched = view.focus.0.as_ref().filter(|_| view.watch);
+    let mut chrome: Vec<TileChrome> = slots
         .0
         .iter()
         .zip(&grid)
@@ -144,7 +148,9 @@ pub fn tile_chrome<S: BuildHasher>(
                 chip,
             })
         })
-        .collect()
+        .collect();
+    chrome.sort_by_key(|tile| Some(&tile.slot) != watched);
+    chrome
 }
 
 /// Every call member's name in the room, from the room list's view of each room's call.
@@ -436,7 +442,7 @@ fn rebuild_chrome(
     let wanted = tile_chrome(
         &placed.0.stage,
         &slots,
-        &focus.0,
+        &focus,
         &videos,
         &call_names(&rooms),
     );
@@ -803,7 +809,7 @@ mod tests {
         let chrome = tile_chrome(
             &layout::STAGE,
             &slots,
-            &StageFocus(None),
+            &ShownFocus::default(),
             &videos,
             &HashMap::new(),
         );
@@ -824,13 +830,43 @@ mod tests {
     }
 
     #[test]
+    fn a_watched_screen_comes_first_so_the_faces_over_it_are_on_top() {
+        let slots = StageSlots(vec![
+            StageSlot::Video(TrackId("cam".to_owned())),
+            StageSlot::Video(TrackId("screen".to_owned())),
+            StageSlot::Avatar("@b:x".to_owned()),
+        ]);
+        let videos = [
+            video("cam", "@a:x", TrackKind::Camera, 16.0 / 9.0),
+            video("screen", "@c:x", TrackKind::Screen, 16.0 / 9.0),
+        ];
+        let view = ShownFocus {
+            focus: StageFocus(Some(StageSlot::Video(TrackId("screen".to_owned())))),
+            watch: true,
+        };
+        let chrome = tile_chrome(&layout::STAGE, &slots, &view, &videos, &HashMap::new());
+        let labels: Vec<&str> = chrome.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["c \u{b7} screen", "a", "b"]);
+        let stage = layout::STAGE.pixels.as_vec2();
+        for face in &chrome[1..] {
+            assert!(!face.chip, "faces are tiles, not chips");
+            let centre = face.rect.center();
+            assert!(
+                centre.x > stage.x * 0.8 && centre.y < stage.y / 2.0,
+                "{face:?}"
+            );
+            assert!(face.rect.width() < stage.x / 5.0);
+        }
+    }
+
+    #[test]
     fn a_video_with_no_tile_yet_gets_no_chrome() {
         let slots = StageSlots(vec![StageSlot::Video(TrackId("cam".to_owned()))]);
         assert!(
             tile_chrome(
                 &layout::STAGE,
                 &slots,
-                &StageFocus(None),
+                &ShownFocus::default(),
                 &[],
                 &HashMap::new()
             )

@@ -19,6 +19,9 @@ use crate::ui::layout;
 
 /// Space left between two tiles, in world units.
 const GAP: f32 = 0.02;
+/// How far in front of a watched screen the faces floating over it sit, in world units:
+/// enough to win the depth test, and behind the avatar cards and the chrome.
+pub const FLOATING_FACE: f32 = 0.0002;
 
 /// The shape the grid is chosen for: a camera's usual 16:9.
 const TILE_SHAPE: f32 = 16.0 / 9.0;
@@ -108,10 +111,26 @@ impl StageFocus {
     }
 }
 
-/// The focus the stage is laid out with: the tile the user clicked, or in a call with many
-/// videos the one who is speaking. See [`shown_focus`].
+/// How the stage is laid out: the tile shown large, if any, and whether it is a screen being
+/// watched. See [`shown_focus`].
 #[derive(Resource, Debug, Default, Clone, PartialEq, Eq)]
-pub struct ShownFocus(pub StageFocus);
+pub struct ShownFocus {
+    /// The tile the user clicked, the screen they are watching, or in a call with many videos
+    /// the one who is speaking.
+    pub focus: StageFocus,
+    /// The focus is a screen someone shares, so it fills the stage with the faces floating
+    /// over its corner: a watch party.
+    pub watch: bool,
+}
+
+impl From<StageFocus> for ShownFocus {
+    fn from(focus: StageFocus) -> Self {
+        Self {
+            focus,
+            watch: false,
+        }
+    }
+}
 
 /// More videos than this, and the stage follows whoever speaks: their video large, the rest in
 /// the filmstrip, until someone else speaks.
@@ -157,16 +176,40 @@ fn track_user<'a>(track: &'a TileTrack, own_user: Option<&'a str>) -> Option<&'a
         .or(own_user)
 }
 
-/// The focus to lay the stage out with: the user's own pick when they made one; else, past
-/// [`SPEAKER_VIEW_FROM`] videos, the speaker's video, or the first video until anyone speaks.
+/// The screens other people share that are on the stage, which this user chose to watch, in
+/// the roster's order. This user's own share is a preview, not something to watch.
+#[must_use]
+pub fn watched_screens(tracks: &[TileTrack]) -> Vec<StageSlot> {
+    tracks
+        .iter()
+        .filter(|track| track.kind == TrackKind::Screen && track.participant.is_some())
+        .map(|track| StageSlot::Video(track.track_id.clone()))
+        .collect()
+}
+
+/// How to lay the stage out.
+///
+/// The user's own pick when they made one, watched as a party when it is one of `screens`;
+/// else the first screen being watched; else, past [`SPEAKER_VIEW_FROM`] videos, the
+/// speaker's video, or the first video until anyone speaks.
 #[must_use]
 pub fn shown_focus(
     pin: &StageFocus,
     slots: &StageSlots,
     speaker: Option<&StageSlot>,
-) -> StageFocus {
-    if pin.0.is_some() {
-        return pin.clone();
+    screens: &[StageSlot],
+) -> ShownFocus {
+    if let Some(pinned) = &pin.0 {
+        return ShownFocus {
+            focus: pin.clone(),
+            watch: screens.contains(pinned),
+        };
+    }
+    if let Some(screen) = screens.iter().find(|screen| slots.0.contains(screen)) {
+        return ShownFocus {
+            focus: StageFocus(Some(screen.clone())),
+            watch: true,
+        };
     }
     let mut videos = slots
         .0
@@ -174,9 +217,9 @@ pub fn shown_focus(
         .filter(|slot| matches!(slot, StageSlot::Video(_)));
     let first = videos.next();
     if videos.count() < SPEAKER_VIEW_FROM {
-        return StageFocus(None);
+        return ShownFocus::default();
     }
-    StageFocus(speaker.or(first).cloned())
+    StageFocus(speaker.or(first).cloned()).into()
 }
 
 /// The share of the stage's height the filmstrip takes under a focused tile.
@@ -360,6 +403,81 @@ pub fn stage_layout(slots: &StageSlots, focus: &StageFocus, area: Vec2) -> Vec<(
             StageSlot::Avatar(_) => (chips.next().unwrap_or_default(), CellKind::Chip),
         })
         .collect()
+}
+
+/// A floating face's width while watching, as a share of the stage's.
+const FACE_WIDTH_SHARE: f32 = 0.13;
+/// The most of the stage's height one column of floating faces takes before the next column
+/// starts to its left.
+const FACE_COLUMN_SHARE: f32 = 0.8;
+
+/// Each cell while the slot at `watched` fills `area`: that slot over all of it, and the others
+/// as small tiles in a column at the top right, more columns to its left when one is full.
+///
+/// The column starts at the top right of a 16:9 picture fitted to the area, as most shared
+/// games and screens are, so the faces sit over the picture rather than the bars beside it.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+fn watch_cells(count: usize, watched: usize, area: Vec2) -> Vec<Rect> {
+    let picture = Vec2::new(
+        area.x.min(area.y * TILE_SHAPE),
+        area.y.min(area.x / TILE_SHAPE),
+    );
+    let width = picture.x * FACE_WIDTH_SHARE;
+    let face = Vec2::new(width, width / TILE_SHAPE) + GAP;
+    let per_column = (1..=u16::MAX)
+        .take_while(|rows| f32::from(*rows) * face.y <= picture.y * FACE_COLUMN_SHARE)
+        .last()
+        .unwrap_or(1);
+    let others = u16::try_from(count.saturating_sub(1)).unwrap_or(u16::MAX);
+    let columns = others.div_ceil(per_column).max(1);
+    // So many faces that their columns would cross half the stage: they shrink to fit.
+    let shrink = (picture.x / 2.0 / (f32::from(columns) * face.x)).min(1.0);
+    let face = face * shrink;
+    let corner = picture / 2.0 - Vec2::splat(GAP);
+    let mut faces = (0..others).map(|index| {
+        let (column, row) = (index / per_column, index % per_column);
+        let centre = corner
+            - Vec2::new(
+                (f32::from(column) + 0.5) * face.x,
+                (f32::from(row) + 0.5) * face.y,
+            );
+        Rect::from_center_size(centre, face)
+    });
+    let whole = Rect::from_center_size(Vec2::ZERO, area);
+    (0..count)
+        .map(|index| {
+            if index == watched {
+                whole
+            } else {
+                faces.next().unwrap_or(whole)
+            }
+        })
+        .collect()
+}
+
+/// Each slot's cell on the stage and how it is drawn, for the stage as `view` shows it.
+///
+/// While a screen is watched it fills the stage, and everyone else floats over its top right
+/// as a small tile, whatever the size of the call. Otherwise the stage is [`stage_layout`].
+#[must_use]
+pub fn view_layout(slots: &StageSlots, view: &ShownFocus, area: Vec2) -> Vec<(Rect, CellKind)> {
+    let watched = view
+        .focus
+        .0
+        .as_ref()
+        .filter(|_| view.watch)
+        .and_then(|focus| slots.0.iter().position(|slot| slot == focus));
+    match watched {
+        Some(watched) => watch_cells(slots.0.len(), watched, area)
+            .into_iter()
+            .map(|cell| (cell, CellKind::Tile))
+            .collect(),
+        None if view.watch => stage_layout(slots, &StageFocus(None), area),
+        None => stage_layout(slots, &view.focus, area),
+    }
 }
 
 /// Each slot's cell on the stage, as [`stage_layout`] places it.
@@ -562,17 +680,21 @@ fn lay_out(
     let chat = placed.map_or_else(layout::ChatLayout::design, |placed| placed.0);
     let stage = chat.stage;
     let centre = layout::fitted(&stage, chat.scale).translation;
-    let cells = stage_cells(&slots, &focus.0, stage.world);
+    let cells = view_layout(&slots, &focus, stage.world);
+    let watched = focus.watch.then_some(focus.focus.0.as_ref()).flatten();
     for (tile, mut transform) in &mut tiles {
-        let Some(cell) = slots
-            .video_index(&tile.track_id)
-            .and_then(|index| cells.get(index))
-        else {
+        let Some(index) = slots.video_index(&tile.track_id) else {
             continue;
         };
+        let Some((cell, _)) = cells.get(index) else {
+            continue;
+        };
+        // While watching, the faces float in front of the screen they overlap.
+        let floating = watched.is_some_and(|watched| slots.0.get(index) != Some(watched));
+        let nearer = if floating { FLOATING_FACE } else { 0.0 };
         let size = fit(tile.aspect(), cell.size()) * chat.scale;
         let wanted = Transform {
-            translation: centre + (cell.center() * chat.scale).extend(0.0),
+            translation: centre + (cell.center() * chat.scale).extend(nearer),
             scale: size.extend(1.0),
             ..default()
         };
@@ -662,11 +784,13 @@ fn update_shown_focus(
     let own = members.own.as_ref().map(|own| own.user_id.as_str());
     *speaker = speaker_slot(roster.tracks(), own, &speaking, speaker.as_ref())
         .filter(|slot| slots.0.contains(slot));
-    let wanted = ShownFocus(shown_focus(&pin, &slots, speaker.as_ref()));
+    let screens = watched_screens(roster.tracks());
+    let wanted = shown_focus(&pin, &slots, speaker.as_ref(), &screens);
     if *shown != wanted {
         tracing::debug!(
             pinned = pin.0.is_some(),
-            focused = wanted.0.0.is_some(),
+            focused = wanted.focus.0.is_some(),
+            watching = wanted.watch,
             "stage focus shown"
         );
         *shown = wanted;
@@ -1102,27 +1226,127 @@ mod tests {
     fn the_stage_follows_the_speaker_only_in_a_call_with_many_videos() {
         let few = big_call(SPEAKER_VIEW_FROM, 2);
         let speaker = video("v3");
+        let shown = |pin: &StageFocus, slots: &StageSlots, speaker: Option<&StageSlot>| {
+            shown_focus(pin, slots, speaker, &[]).focus
+        };
         assert_eq!(
-            shown_focus(&StageFocus(None), &few, Some(&speaker)),
+            shown(&StageFocus(None), &few, Some(&speaker)),
             StageFocus(None)
         );
         let many = big_call(SPEAKER_VIEW_FROM + 1, 2);
         assert_eq!(
-            shown_focus(&StageFocus(None), &many, Some(&speaker)),
+            shown(&StageFocus(None), &many, Some(&speaker)),
             StageFocus(Some(speaker.clone()))
         );
         assert_eq!(
-            shown_focus(&StageFocus(None), &many, None),
+            shown(&StageFocus(None), &many, None),
             StageFocus(Some(video("v0"))),
             "the first video until anyone speaks"
         );
         let pin = StageFocus(Some(video("v7")));
+        assert_eq!(shown(&pin, &many, Some(&speaker)), pin, "a click wins");
+        assert_eq!(shown(&pin, &few, None), pin);
+        assert!(!shown_focus(&pin, &many, Some(&speaker), &[]).watch);
+    }
+
+    #[test]
+    fn a_watched_screen_takes_the_stage_unless_a_camera_is_pinned() {
+        let slots = big_call(3, 1);
+        let screen = video("v2");
+        let screens = [screen.clone()];
+        let watching = shown_focus(&StageFocus(None), &slots, None, &screens);
         assert_eq!(
-            shown_focus(&pin, &many, Some(&speaker)),
-            pin,
-            "a click wins"
+            watching,
+            ShownFocus {
+                focus: StageFocus(Some(screen.clone())),
+                watch: true
+            }
         );
-        assert_eq!(shown_focus(&pin, &few, None), pin);
+        let pinned_screen = StageFocus(Some(screen));
+        assert_eq!(
+            shown_focus(&pinned_screen, &slots, None, &screens),
+            watching,
+            "a click on the screen keeps it watched"
+        );
+        let camera = StageFocus(Some(video("v0")));
+        assert_eq!(
+            shown_focus(&camera, &slots, None, &screens),
+            ShownFocus::from(camera.clone()),
+            "a pinned camera shows over the filmstrip"
+        );
+    }
+
+    #[test]
+    fn while_watching_the_screen_fills_the_stage_and_faces_float_top_right() {
+        let area = Vec2::new(1.6, 1.1);
+        let slots = big_call(3, 2);
+        let view = ShownFocus {
+            focus: StageFocus(Some(video("v1"))),
+            watch: true,
+        };
+        let layout = view_layout(&slots, &view, area);
+        assert_eq!(layout.len(), 5);
+        assert_eq!(
+            layout[1],
+            (Rect::from_center_size(Vec2::ZERO, area), CellKind::Tile)
+        );
+        let faces: Vec<Rect> = [0, 2, 3, 4].iter().map(|&index| layout[index].0).collect();
+        for (index, face) in faces.iter().enumerate() {
+            assert_eq!(layout[[0, 2, 3, 4][index]].1, CellKind::Tile, "no chips");
+            assert!(face.width() < area.x * 0.15, "small: {face:?}");
+            assert!(face.min.x > area.x * 0.3, "at the right: {face:?}");
+            assert!(face.max.x <= area.x / 2.0 + 1e-5);
+            assert!(face.max.y <= area.y / 2.0 + 1e-5);
+        }
+        // One column, top down, in the slots' order.
+        for pair in faces.windows(2) {
+            assert!((pair[0].center().x - pair[1].center().x).abs() < 1e-5);
+            assert!(pair[0].min.y >= pair[1].max.y - 1e-5, "{pair:?}");
+        }
+        // The top of a 16:9 picture fitted to the stage, not of the bars above it.
+        let picture_top = area.x / (16.0 / 9.0) / 2.0;
+        assert!(faces[0].max.y <= picture_top + 1e-5, "{:?}", faces[0]);
+        assert!(faces[0].max.y > picture_top - 0.05, "starts at the top");
+    }
+
+    #[test]
+    fn many_faces_while_watching_spill_into_more_columns_leftwards() {
+        let area = Vec2::new(1.6, 1.1);
+        let slots = big_call(2, 30);
+        let view = ShownFocus {
+            focus: StageFocus(Some(video("v0"))),
+            watch: true,
+        };
+        let layout = view_layout(&slots, &view, area);
+        let faces: Vec<Rect> = layout[1..].iter().map(|(cell, _)| *cell).collect();
+        for face in &faces {
+            assert!(face.min.y >= -area.y / 2.0 - 1e-5, "on the stage: {face:?}");
+            assert!(face.min.x >= -area.x / 2.0 - 1e-5, "on the stage: {face:?}");
+        }
+        let first_column = faces[0].center().x;
+        let last = faces.last().map(|face| face.center().x).unwrap_or_default();
+        assert!(last < first_column, "{last} {first_column}");
+    }
+
+    #[test]
+    fn watching_needs_the_watched_slot_on_the_stage() {
+        let area = Vec2::new(1.6, 1.1);
+        let slots = big_call(2, 0);
+        let view = ShownFocus {
+            focus: StageFocus(Some(video("gone"))),
+            watch: true,
+        };
+        assert_eq!(
+            view_layout(&slots, &view, area),
+            stage_layout(&slots, &StageFocus(None), area)
+        );
+    }
+
+    #[test]
+    fn remote_screens_are_the_ones_watched_not_this_users_own_share() {
+        let mut tracks = calls();
+        tracks.push(track("own-screen", TrackKind::Screen, None));
+        assert_eq!(watched_screens(&tracks), [video("b-screen")]);
     }
 
     #[test]

@@ -15,7 +15,7 @@ use elementium_client::Media;
 use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
 use crate::call::stage::{
-    CellKind, ShownFocus, StageFocus, StageSlots, cell_in_pixels, chip_in, fit, stage_layout,
+    CellKind, ShownFocus, StageSlots, cell_in_pixels, chip_in, fit, view_layout,
 };
 use crate::client_bridge::RoomsState;
 use crate::ui::avatars::picture_layer;
@@ -32,9 +32,10 @@ use crate::ui::style::{CARD_BACKGROUND, avatar_color, initial, rounded};
 
 /// A video's usual shape, so an avatar card matches the camera tiles around it.
 pub const TILE_ASPECT: f32 = 16.0 / 9.0;
-/// How far behind the video quads the cards sit, in world units: enough to win the depth
-/// test, too little to see.
-const BEHIND_VIDEO: f32 = 0.001;
+/// How far in front of the video quads the cards sit, in world units: enough to win the depth
+/// test, too little to see. They sit in front so a card floating over a watched screen shows;
+/// elsewhere they never overlap a video. The chrome sits nearer still.
+const BEFORE_VIDEO: f32 = 0.0005;
 /// The cards' corner radius; the tile chrome's edge follows it.
 pub const AVATAR_CARD_RADIUS: f32 = 10.0;
 /// The avatar circle's diameter as a share of the card's shorter side.
@@ -55,8 +56,8 @@ pub struct AvatarCard {
 /// The avatar cards for these stage cells: each the size of a video tile in its cell, or a
 /// chip filling its cell in a big call.
 #[must_use]
-pub fn avatar_cards(stage: &PanelSpec, slots: &StageSlots, focus: &StageFocus) -> Vec<AvatarCard> {
-    let grid = stage_layout(slots, focus, stage.world);
+pub fn avatar_cards(stage: &PanelSpec, slots: &StageSlots, view: &ShownFocus) -> Vec<AvatarCard> {
+    let grid = view_layout(slots, view, stage.world);
     slots
         .avatars()
         .filter_map(|(index, user)| {
@@ -90,7 +91,6 @@ pub struct StageAvatarsViewPlugin;
 impl Plugin for StageAvatarsViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<StageSlots>()
-            .init_resource::<StageFocus>()
             .init_resource::<ShownFocus>()
             .init_resource::<RoomsState>()
             .init_resource::<PlacedChat>()
@@ -125,7 +125,7 @@ fn spawn_view(
     commands.entity(quad).insert((
         AvatarQuad,
         FitChat(ChatPanel::Stage),
-        FitInFront(-BEHIND_VIDEO),
+        FitInFront(BEFORE_VIDEO),
         Visibility::Hidden,
     ));
     commands.spawn((
@@ -224,7 +224,7 @@ fn show_cards(
         .flat_map(|room| &room.call)
         .filter_map(|member| Some((member.user_id.as_str(), member.avatar.as_ref()?)))
         .collect();
-    let cards = avatar_cards(&placed.0.stage, &slots, &focus.0);
+    let cards = avatar_cards(&placed.0.stage, &slots, &focus);
     tracing::debug!(count = cards.len(), "avatar tiles rebuilt");
     commands.entity(*root).despawn_children();
     commands.entity(*root).with_children(|root| {
@@ -269,7 +269,7 @@ mod tests {
     #[test]
     fn no_avatars_no_cards() {
         let slots = StageSlots(vec![StageSlot::Video(TrackId("cam".to_owned()))]);
-        assert!(avatar_cards(&layout::STAGE, &slots, &StageFocus(None)).is_empty());
+        assert!(avatar_cards(&layout::STAGE, &slots, &ShownFocus::default()).is_empty());
     }
 
     #[test]
@@ -277,7 +277,7 @@ mod tests {
         let cards = avatar_cards(
             &layout::STAGE,
             &StageSlots(vec![avatar("@a:x")]),
-            &StageFocus(None),
+            &ShownFocus::default(),
         );
         assert_eq!(cards.len(), 1);
         let size = cards[0].rect.size();
@@ -295,7 +295,7 @@ mod tests {
             avatar("@a:x"),
             avatar("@b:x"),
         ]);
-        let cards = avatar_cards(&layout::STAGE, &slots, &StageFocus(None));
+        let cards = avatar_cards(&layout::STAGE, &slots, &ShownFocus::default());
         assert_eq!(
             cards.iter().map(|c| c.user.as_str()).collect::<Vec<_>>(),
             ["@a:x", "@b:x"]

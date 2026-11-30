@@ -16,7 +16,8 @@
 //! a picture as if picked in the file chooser. With
 //! `PREVIEW_CALL=1 PREVIEW_SHARE=1` the call also carries our own share of a tab's audio,
 //! followed. With `PREVIEW_CALL=1 PREVIEW_CALL_PEOPLE=6` six more people with no camera join, for
-//! a big call's layout; adding `PREVIEW_CALL_CAMERAS=10` turns ten of their cameras on. With `PREVIEW_MANY_ROOMS=1` the space holds more rooms than its list can show.
+//! a big call's layout; adding `PREVIEW_CALL_CAMERAS=10` turns ten of their cameras on. With
+//! `PREVIEW_CALL=1 PREVIEW_WATCH=1` alex's share is on the stage, for the watch party. With `PREVIEW_MANY_ROOMS=1` the space holds more rooms than its list can show.
 //! `PREVIEW_WINDOW=1920x1080` sizes the window, for screenshots.
 
 use std::sync::Arc;
@@ -702,6 +703,17 @@ fn fake_call(
         participant: Some(participant("@alex:example.org")),
         slot,
     }];
+    // `PREVIEW_WATCH` puts the share being watched on the stage: a watch party.
+    if std::env::var_os("PREVIEW_WATCH").is_some() {
+        let slot = FrameSlot::default();
+        slot.put(game_frame());
+        tracks.push(TileTrack {
+            track_id: TrackId("preview-screen".to_owned()),
+            kind: TrackKind::Screen,
+            participant: Some(participant("@alex:example.org")),
+            slot,
+        });
+    }
     // `PREVIEW_CALL_CAMERAS` of the extra people have their camera on.
     let cameras = std::env::var("PREVIEW_CALL_CAMERAS")
         .ok()
@@ -767,6 +779,44 @@ fn share_a_tab(controls: &mut ControlsStatus) {
         tab("Tab two", "12"),
     ];
     controls.follow_active_tab = true;
+}
+
+/// A shared game for `PREVIEW_WATCH`: a sky over green hills with a sun, at 16:9.
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    clippy::as_conversions,
+    clippy::many_single_char_names,
+    reason = "a fixed small picture, every value in range"
+)]
+fn game_frame() -> VideoFrame {
+    const WIDTH: u32 = 960;
+    const HEIGHT: u32 = 540;
+    let mut data = Vec::with_capacity((WIDTH * HEIGHT * 4) as usize);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let (u, v) = (x as f32 / WIDTH as f32, y as f32 / HEIGHT as f32);
+            let hill = 0.06f32.mul_add((u * 7.0).sin(), 0.55);
+            let sun = ((u - 0.72) * 1.78).hypot(v - 0.25) < 0.07;
+            let [r, g, b] = if sun {
+                [1.0, 0.85, 0.45]
+            } else if v > hill {
+                [0.12, 0.25f32.mul_add(1.0 - v, 0.30), 0.14]
+            } else {
+                [0.35f32.mul_add(v, 0.30), 0.30f32.mul_add(v, 0.50), 0.85]
+            };
+            data.extend([r, g, b].map(|c| (c * 255.0) as u8));
+            data.push(255);
+        }
+    }
+    VideoFrame {
+        width: WIDTH,
+        height: HEIGHT,
+        data,
+        timestamp_us: 0,
+    }
 }
 
 /// A still that reads as a camera picture: a lit figure against a dim room.
