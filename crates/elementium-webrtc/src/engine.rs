@@ -1500,6 +1500,13 @@ impl platform::MediaSession for LiveKitMediaSession {
             .collect()
     }
 
+    fn on_sfu(&self, participant: &platform::ParticipantId) -> Option<bool> {
+        let mut state = self.state.lock().ok()?;
+        state.room.as_ref()?;
+        state.drain_events();
+        Some(state.participants.contains(&identity_of(participant)))
+    }
+
     fn set_volume(&self, user_id: &str, gain: f32) {
         self.video.set_volume(user_id, gain);
     }

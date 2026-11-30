@@ -405,6 +405,37 @@ where
         !ended.is_empty()
     }
 
+    /// Drops the tracks held for `participant` after they left the call, so their tiles and
+    /// place in the count go. Their playback settings stay: those are kept per user, and
+    /// another device of the same user may still be in the call. Returns whether anything
+    /// was dropped.
+    pub fn forget(&mut self, participant: &ParticipantId) -> bool {
+        let before = self.subscribed.len();
+        self.subscribed.retain(|(who, _, _)| who != participant);
+        self.to_resubscribe.retain(|(who, _)| who != participant);
+        let dropped = self.subscribed.len() < before;
+        if dropped {
+            tracing::info!(call_id = %self.call_id, ?participant, "participant left the call");
+        }
+        dropped
+    }
+
+    /// The subscribed participants the SFU reports gone. Empty while there is no media session
+    /// or the transport does not say who is present.
+    #[must_use]
+    pub fn left_sfu(&self) -> Vec<ParticipantId> {
+        let Some(media) = self.media.as_ref() else {
+            return Vec::new();
+        };
+        let mut gone: Vec<ParticipantId> = Vec::new();
+        for (participant, _, _) in &self.subscribed {
+            if !gone.contains(participant) && media.on_sfu(participant) == Some(false) {
+                gone.push(participant.clone());
+            }
+        }
+        gone
+    }
+
     /// Gives the current media session the stored playback settings.
     fn restore_playback(&self) {
         let Some(media) = self.media.as_ref() else {
@@ -492,6 +523,13 @@ where
         participant: ParticipantId,
         track: TrackKind,
     ) -> Result<TrackId, CallSessionError> {
+        if let Some((_, _, track_id)) = self
+            .subscribed
+            .iter()
+            .find(|(who, kind, _)| *who == participant && *kind == track)
+        {
+            return Ok(track_id.clone());
+        }
         let Some(media) = self.media.as_ref() else {
             return Err(CallSessionError::NotConnected { participant, track });
         };
