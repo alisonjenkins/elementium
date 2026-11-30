@@ -15,7 +15,8 @@
 //! file to Downloads, so the composer shows the saved notice. With `PREVIEW_ATTACH=1` it sends
 //! a picture as if picked in the file chooser. With
 //! `PREVIEW_CALL=1 PREVIEW_SHARE=1` the call also carries our own share of a tab's audio,
-//! followed. With `PREVIEW_MANY_ROOMS=1` the space holds more rooms than its list can show.
+//! followed. With `PREVIEW_CALL=1 PREVIEW_CALL_PEOPLE=6` six more people with no camera join, for
+//! a big call's layout. With `PREVIEW_MANY_ROOMS=1` the space holds more rooms than its list can show.
 //! `PREVIEW_WINDOW=1920x1080` sizes the window, for screenshots.
 
 use std::sync::Arc;
@@ -672,12 +673,14 @@ fn fake_call(
     if std::env::var_os("PREVIEW_SHARE").is_some() {
         share_a_tab(&mut controls);
     }
+    let mut others = vec![
+        participant("@alex:example.org"),
+        participant("@sam:example.org"),
+    ];
+    others.extend(more_people().iter().map(|user| participant(user)));
     *members = CallMembers {
         own: Some(participant(USER)),
-        others: vec![
-            participant("@alex:example.org"),
-            participant("@sam:example.org"),
-        ],
+        others,
     };
     *speaking = Speaking::new(vec![participant("@alex:example.org")]);
     let mut playback = RemotePlayback::default();
@@ -700,6 +703,30 @@ fn fake_call(
         slot,
     }]);
     *shown = true;
+}
+
+/// `PREVIEW_CALL_PEOPLE` more people with no camera in the call, for a big call's layout.
+fn more_people() -> Vec<String> {
+    const NAMES: [&str; 12] = [
+        "robin", "jules", "kit", "noor", "ash", "mika", "rowan", "sasha", "eli", "tam", "remy",
+        "lou",
+    ];
+    let count = std::env::var("PREVIEW_CALL_PEOPLE")
+        .ok()
+        .and_then(|count| count.parse::<usize>().ok())
+        .unwrap_or(0);
+    (0..count)
+        .map(|n| {
+            let name = NAMES
+                .get(n.checked_rem(NAMES.len()).unwrap_or(0))
+                .copied()
+                .unwrap_or("guest");
+            match n.checked_div(NAMES.len()).unwrap_or(0) {
+                0 => format!("@{name}:example.org"),
+                round => format!("@{name}{round}:example.org"),
+            }
+        })
+        .collect()
 }
 
 /// Our own share of a browser tab's audio, followed, so the bar shows every button it can.

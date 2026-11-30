@@ -14,7 +14,9 @@ use elementium_client::Media;
 
 use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
-use crate::call::stage::{StageFocus, StageSlots, cell_in_pixels, fit, stage_cells};
+use crate::call::stage::{
+    CellKind, StageFocus, StageSlots, cell_in_pixels, chip_in, fit, stage_layout,
+};
 use crate::client_bridge::RoomsState;
 use crate::ui::avatars::picture_layer;
 use crate::ui::call_bar::view_model;
@@ -37,6 +39,8 @@ const BEHIND_VIDEO: f32 = 0.001;
 pub const AVATAR_CARD_RADIUS: f32 = 10.0;
 /// The avatar circle's diameter as a share of the card's shorter side.
 const AVATAR_SHARE: f32 = 0.42;
+/// A chip's avatar circle's diameter as a share of the chip's height.
+pub const CHIP_AVATAR_SHARE: f32 = 0.74;
 
 /// One avatar card's place on the stage's image.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,20 +48,29 @@ pub struct AvatarCard {
     pub user: String,
     /// In the stage image's pixels, from the top left.
     pub rect: Rect,
+    /// A chip in a big call rather than a tile.
+    pub chip: bool,
 }
 
-/// The avatar cards for these stage cells, each the size of a video tile in its cell.
+/// The avatar cards for these stage cells: each the size of a video tile in its cell, or a
+/// chip filling its cell in a big call.
 #[must_use]
 pub fn avatar_cards(stage: &PanelSpec, slots: &StageSlots, focus: &StageFocus) -> Vec<AvatarCard> {
-    let grid = stage_cells(slots, focus, stage.world);
+    let grid = stage_layout(slots, focus, stage.world);
     slots
         .avatars()
         .filter_map(|(index, user)| {
-            let cell = grid.get(index)?;
-            let tile = Rect::from_center_size(cell.center(), fit(TILE_ASPECT, cell.size()));
+            let &(cell, kind) = grid.get(index)?;
+            let chip = kind == CellKind::Chip;
+            let shown = if chip {
+                chip_in(cell)
+            } else {
+                Rect::from_center_size(cell.center(), fit(TILE_ASPECT, cell.size()))
+            };
             Some(AvatarCard {
                 user: user.to_owned(),
-                rect: cell_in_pixels(tile, stage.world, stage.pixels),
+                rect: cell_in_pixels(shown, stage.world, stage.pixels),
+                chip,
             })
         })
         .collect()
@@ -131,7 +144,23 @@ fn spawn_view(
 )]
 fn card(card: &AvatarCard, picture: Option<&Media>) -> impl Bundle {
     let size = card.rect.size();
-    let circle = size.min_element() * AVATAR_SHARE;
+    // A chip's picture sits at its left end, nearly its height; its name is the chrome's.
+    let (circle, radius, justify, pad) = if card.chip {
+        let circle = size.y * CHIP_AVATAR_SHARE;
+        (
+            circle,
+            size.y / 2.0,
+            JustifyContent::Start,
+            (size.y - circle) / 2.0,
+        )
+    } else {
+        (
+            size.min_element() * AVATAR_SHARE,
+            AVATAR_CARD_RADIUS,
+            JustifyContent::Center,
+            0.0,
+        )
+    };
     (
         rounded(
             Node {
@@ -140,20 +169,25 @@ fn card(card: &AvatarCard, picture: Option<&Media>) -> impl Bundle {
                 top: px(card.rect.min.y),
                 width: px(size.x),
                 height: px(size.y),
-                flex_direction: FlexDirection::Column,
-                justify_content: JustifyContent::Center,
+                flex_direction: if card.chip {
+                    FlexDirection::Row
+                } else {
+                    FlexDirection::Column
+                },
+                justify_content: justify,
                 align_items: AlignItems::Center,
-                row_gap: px(12),
+                padding: UiRect::left(px(pad)),
                 overflow: Overflow::clip(),
                 ..default()
             },
-            AVATAR_CARD_RADIUS,
+            radius,
         ),
         BackgroundColor(CARD_BACKGROUND),
         children![(
             Node {
                 width: px(circle),
                 height: px(circle),
+                flex_shrink: 0.0,
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 border_radius: BorderRadius::all(percent(50)),
