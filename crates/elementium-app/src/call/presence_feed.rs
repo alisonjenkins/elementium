@@ -1,39 +1,40 @@
 //! Keeps [`CallPresence`] current for the open room.
 //!
-//! Decided overnight, review: while a room is open the feed polls the room's call membership
-//! every [`POLL_INTERVAL`] through [`PresenceFeed`], the same read the running call uses
-//! ([`super::participants`]). It reuses that read instead of watching sync, so expiry is applied
-//! at each poll against the clock: a member whose `expires` has passed drops out within one
-//! interval, and a leave (an emptied event) drops out the same way. One poll task runs per open
-//! room; opening another room, or closing the room, stops it.
+//! Decided overnight, review: while a room is open the feed watches the room's call memberships
+//! as sync stores them, through [`PresenceFeed`], the same feed the running call uses
+//! ([`super::participants::SyncParticipants`]). It reads again when sync delivers a membership
+//! event, so a join or a leave (an emptied event) shows as soon as it syncs, and when the first
+//! membership it counted expires, so a member who stopped refreshing drops out on time. One watch
+//! runs per open room; opening another room, or closing the room, stops it.
 //!
-//! A failed read keeps the last count. A homeserver blip should not flip the hint to "start a
-//! call"; the next good read replaces it.
+//! A failed read keeps the last count. A store blip should not flip the hint to "start a call";
+//! the next good read replaces it.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 use bevy::prelude::*;
-use elementium_platform::BoxFuture;
 use elementium_platform::call_media::ParticipantId;
+use futures_util::future::{AbortHandle, abortable};
 
-use super::participants::{POLL_INTERVAL, RoomStateParticipants, StateReadError};
+use super::participants::{CallMemberSource, SyncParticipants};
 use super::presence::{CallPresence, people};
 use crate::client_bridge::RoomOpenState;
 use crate::client_port::ClientPort;
 use crate::runtime::AsyncBridge;
 
-/// Reads who is in the call of a room.
+/// The participants feed of one room, over any membership source.
+pub type RoomParticipants = SyncParticipants<Box<dyn CallMemberSource>>;
+
+/// Watches who is in the call of a room.
 pub trait PresenceFeed: Send + Sync + 'static {
-    /// The other devices in `room_id`'s call right now, this device left out.
-    fn read<'a>(
-        &'a self,
-        room_id: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<ParticipantId>, StateReadError>>;
+    /// The participants feed of `room_id`, this device left out.
+    ///
+    /// # Errors
+    /// Why the room cannot be watched, such as no signed-in account.
+    fn watch(&self, room_id: &str) -> Result<RoomParticipants, String>;
 }
 
-/// [`PresenceFeed`] over the signed-in client's room state.
+/// [`PresenceFeed`] over the signed-in client's synced room state.
 #[derive(Clone)]
 pub struct ClientPresence {
     port: Arc<dyn ClientPort + Send + Sync>,
@@ -53,32 +54,22 @@ impl ClientPresence {
 }
 
 impl PresenceFeed for ClientPresence {
-    fn read<'a>(
-        &'a self,
-        room_id: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<ParticipantId>, StateReadError>> {
-        Box::pin(async move {
-            let account = self
-                .port
-                .call_account()
-                .map_err(|error| StateReadError::Request(error.to_string()))?;
-            RoomStateParticipants {
-                port: account.http,
-                homeserver: account.homeserver,
-                room_id: room_id.to_owned(),
-                own: ParticipantId {
-                    user_id: account.user_id,
-                    device_id: account.device_id,
-                },
-                poll_interval: POLL_INTERVAL,
-            }
-            .read()
-            .await
+    fn watch(&self, room_id: &str) -> Result<RoomParticipants, String> {
+        let account = self
+            .port
+            .call_account()
+            .map_err(|error| error.to_string())?;
+        Ok(SyncParticipants {
+            source: Box::new(account.member_watch(room_id)),
+            own: ParticipantId {
+                user_id: account.user_id,
+                device_id: account.device_id,
+            },
         })
     }
 }
 
-/// One reading handed from the poll task to the Bevy side.
+/// One reading handed from the watch task to the Bevy side.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Reading {
     room_id: String,
@@ -87,31 +78,29 @@ struct Reading {
 
 type Slot = Arc<Mutex<Option<Reading>>>;
 
-/// The poll task of the open room.
-struct Poller {
+/// The watch task of the open room. Dropping it stops the task.
+struct Watcher {
     room_id: String,
-    stop: Arc<AtomicBool>,
+    task: AbortHandle,
 }
 
-impl Drop for Poller {
+impl Drop for Watcher {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.task.abort();
     }
 }
 
 #[derive(Resource)]
-struct PresencePolling {
+struct PresenceWatch {
     feed: Arc<dyn PresenceFeed>,
-    interval: Duration,
     slot: Slot,
-    active: Option<Poller>,
+    active: Option<Watcher>,
 }
 
 /// Registers [`CallPresence`] and the systems that keep it current. Add
-/// [`crate::runtime::RuntimePlugin`] too: without the async bridge nothing is polled.
+/// [`crate::runtime::RuntimePlugin`] too: without the async bridge nothing is watched.
 pub struct CallPresencePlugin {
     feed: Arc<dyn PresenceFeed>,
-    interval: Duration,
 }
 
 impl CallPresencePlugin {
@@ -119,15 +108,7 @@ impl CallPresencePlugin {
     pub fn new(feed: impl PresenceFeed) -> Self {
         Self {
             feed: Arc::new(feed),
-            interval: POLL_INTERVAL,
         }
-    }
-
-    /// Polls every `interval` instead of [`POLL_INTERVAL`].
-    #[must_use]
-    pub const fn with_interval(mut self, interval: Duration) -> Self {
-        self.interval = interval;
-        self
     }
 }
 
@@ -135,9 +116,8 @@ impl Plugin for CallPresencePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CallPresence>()
             .init_resource::<RoomOpenState>()
-            .insert_resource(PresencePolling {
+            .insert_resource(PresenceWatch {
                 feed: Arc::clone(&self.feed),
-                interval: self.interval,
                 slot: Slot::default(),
                 active: None,
             })
@@ -145,48 +125,34 @@ impl Plugin for CallPresencePlugin {
     }
 }
 
-/// Polls `room_id` until `stop` is set.
-async fn poll(
-    feed: Arc<dyn PresenceFeed>,
-    room_id: String,
-    slot: Slot,
-    stop: Arc<AtomicBool>,
-    interval: Duration,
-) {
-    let mut warned = false;
-    while !stop.load(Ordering::Acquire) {
-        match feed.read(&room_id).await {
-            Ok(devices) => {
-                warned = false;
-                if !stop.load(Ordering::Acquire) {
-                    let reading = Reading {
-                        room_id: room_id.clone(),
-                        people: people(&devices),
-                    };
-                    let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
-                    // Only a different reading is worth a frame.
-                    if held.as_ref() != Some(&reading) {
-                        *held = Some(reading);
-                        drop(held);
-                        elementium_platform::ui_wake::request();
-                    }
-                }
+/// Writes each change in `room_id`'s call to `slot`, until it is aborted.
+async fn watch(participants: RoomParticipants, room_id: String, slot: Slot) {
+    let mut known = participants.next(None).await;
+    loop {
+        let reading = Reading {
+            room_id: room_id.clone(),
+            people: people(&known),
+        };
+        // Only a different reading is worth a frame.
+        let changed = {
+            let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            let changed = held.as_ref() != Some(&reading);
+            if changed {
+                *held = Some(reading);
             }
-            // A failing homeserver would otherwise fill the log at the poll rate.
-            Err(error) if !warned => {
-                tracing::warn!(%error, %room_id, "reading the room's call members failed; retrying");
-                warned = true;
-            }
-            Err(_) => {}
+            changed
+        };
+        if changed {
+            elementium_platform::ui_wake::request();
         }
-        tokio::time::sleep(interval).await;
+        known = participants.next(Some(&known)).await;
     }
 }
 
 #[allow(clippy::needless_pass_by_value)]
 fn follow_room(
     room: Res<RoomOpenState>,
-    mut polling: ResMut<PresencePolling>,
+    mut watching: ResMut<PresenceWatch>,
     mut presence: ResMut<CallPresence>,
     bridge: Option<Res<AsyncBridge>>,
 ) {
@@ -194,12 +160,12 @@ fn follow_room(
         RoomOpenState::Open(opened) => Some(opened.room_id.as_str()),
         _ => None,
     };
-    if polling.active.as_ref().map(|p| p.room_id.as_str()) == wanted {
+    if watching.active.as_ref().map(|w| w.room_id.as_str()) == wanted {
         return;
     }
-    // Dropping the old poller stops it.
-    polling.active = None;
-    *polling.slot.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    // Dropping the old watcher stops it.
+    watching.active = None;
+    *watching.slot.lock().unwrap_or_else(PoisonError::into_inner) = None;
     if *presence != CallPresence::default() {
         *presence = CallPresence::default();
     }
@@ -208,32 +174,34 @@ fn follow_room(
         tracing::warn!(%room_id, "not watching the room's call: the async bridge is not running");
         return;
     };
-    let stop = Arc::new(AtomicBool::new(false));
-    bridge.spawn(
-        poll(
-            Arc::clone(&polling.feed),
-            room_id.to_owned(),
-            Arc::clone(&polling.slot),
-            Arc::clone(&stop),
-            polling.interval,
-        ),
-        |(), _| {},
-    );
-    polling.active = Some(Poller {
+    let participants = match watching.feed.watch(room_id) {
+        Ok(participants) => participants,
+        Err(error) => {
+            tracing::warn!(%error, %room_id, "not watching the room's call");
+            return;
+        }
+    };
+    let (task, handle) = abortable(watch(
+        participants,
+        room_id.to_owned(),
+        Arc::clone(&watching.slot),
+    ));
+    bridge.spawn(task, |_, _| {});
+    watching.active = Some(Watcher {
         room_id: room_id.to_owned(),
-        stop,
+        task: handle,
     });
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn publish(polling: Res<PresencePolling>, mut presence: ResMut<CallPresence>) {
-    let reading = polling
+fn publish(watching: Res<PresenceWatch>, mut presence: ResMut<CallPresence>) {
+    let reading = watching
         .slot
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
     let Some(reading) = reading else { return };
-    let current = polling.active.as_ref().map(|p| p.room_id.as_str());
+    let current = watching.active.as_ref().map(|w| w.room_id.as_str());
     if current != Some(reading.room_id.as_str()) {
         return;
     }

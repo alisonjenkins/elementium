@@ -1128,25 +1128,9 @@ pub mod fake {
 
     const FAKE_POLL_MS: u64 = 5;
 
-    /// Time for a fake call. On the web there is no tokio runtime, so nothing ever fires.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Time for a fake call: the target's own timer, so the browser build runs it too.
     fn fake_clock() -> Arc<dyn KeyClock> {
-        Arc::new(crate::call::keys::TokioClock::new())
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    fn fake_clock() -> Arc<dyn KeyClock> {
-        struct Still;
-        impl KeyClock for Still {
-            fn now_ms(&self) -> u64 {
-                0
-            }
-
-            fn sleep(&self, _ms: u64) -> BoxFuture<'static, ()> {
-                Box::pin(std::future::pending())
-            }
-        }
-        Arc::new(Still)
+        crate::platform::call_clock()
     }
 
     const OWN_USER: &str = "@me:example.test";

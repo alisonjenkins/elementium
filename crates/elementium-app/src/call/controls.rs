@@ -161,7 +161,7 @@ pub enum ControlsError {
 
 /// What the call's media pipeline takes from the controls' owner: where encoded frames go,
 /// and a way to read what the pipeline has done for the diagnostics line.
-pub trait MediaTap: Send + Sync {
+pub trait MediaTap: elementium_platform::MaybeSend + elementium_platform::MaybeSync {
     /// Point the pipeline at the transport's writer; `None` when there is no transport.
     /// Called again whenever the session may have changed it, so it must be cheap when the
     /// writer is the one already bound.

@@ -24,7 +24,7 @@ use super::session::{CallSession, MembershipPort};
 
 /// Time for the key exchange: a clock to stamp rotations and a way to wait for a switch.
 /// Injected so the owner stays free of a runtime and `wasm32` builds still compile.
-pub trait KeyClock: Send + Sync {
+pub trait KeyClock: elementium_platform::MaybeSend + elementium_platform::MaybeSync {
     /// Milliseconds on a monotonic clock; only differences matter.
     fn now_ms(&self) -> u64;
 
@@ -79,7 +79,7 @@ pub struct KeyExchange<T> {
     pub own: ParticipantId,
     pub clock: Arc<dyn KeyClock>,
     /// Keeps the feed's source registered for as long as the call lasts.
-    pub hold: Option<Box<dyn std::any::Any + Send + Sync>>,
+    pub hold: Option<elementium_platform::BoxAny>,
 }
 
 impl<T> KeyExchange<T> {
@@ -112,7 +112,7 @@ pub struct KeyState<T> {
     ring: CallKeyRing<Box<dyn KeySource>>,
     own: ParticipantId,
     clock: Arc<dyn KeyClock>,
-    _hold: Option<Box<dyn std::any::Any + Send + Sync>>,
+    _hold: Option<elementium_platform::BoxAny>,
 }
 
 fn recipient(participant: &ParticipantId) -> Recipient {

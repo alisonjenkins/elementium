@@ -16,6 +16,7 @@ use elementium_platform::call_media::{
     CallMediaBackend, CallState as MediaCallState, FrameKey, FrameSlot, MediaSession, MediaWriter,
     ParticipantId, SessionError, SfuGrant, TrackId, TrackKind, TransportStats,
 };
+use elementium_platform::{MaybeSend, MaybeSync};
 use elementium_types::CorrelationId;
 use thiserror::Error;
 use tracing::Instrument as _;
@@ -27,14 +28,14 @@ use super::state::{
 };
 
 /// Sends and removes our call membership event.
-pub trait MembershipPort: Sync {
+pub trait MembershipPort: MaybeSync {
     /// # Errors
     /// [`SendError`] when the join event did not reach the room.
-    fn send_join(&self) -> impl Future<Output = Result<(), SendError>> + Send;
+    fn send_join(&self) -> impl Future<Output = Result<(), SendError>> + MaybeSend;
 
     /// # Errors
     /// [`SendError`] when the leave event did not reach the room.
-    fn send_leave(&self) -> impl Future<Output = Result<(), SendError>> + Send;
+    fn send_leave(&self) -> impl Future<Output = Result<(), SendError>> + MaybeSend;
 }
 
 /// [`MembershipPort`] over the homeserver HTTP port, using `elementium-matrixrtc`'s senders.

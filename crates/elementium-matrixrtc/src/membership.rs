@@ -16,6 +16,10 @@ const LEGACY_UNPREFIXED_TYPE: &str = "m.call.member";
 const RTC_TYPE: &str = "org.matrix.msc4143.rtc.member";
 const RTC_STABLE_TYPE: &str = "m.rtc.member";
 const SLOT_TYPE: &str = "org.matrix.msc4143.rtc.slot";
+
+/// Every event type a membership can arrive as, so a reader can fetch just these from a store.
+pub const MEMBERSHIP_EVENT_TYPES: [&str; 4] =
+    [LEGACY_TYPE, LEGACY_UNPREFIXED_TYPE, RTC_TYPE, RTC_STABLE_TYPE];
 const LIVEKIT: &str = "livekit";
 
 /// Which event type a membership arrived as.
@@ -314,4 +318,16 @@ pub fn parse_slot_event(ev: &StateEvent<'_>) -> Result<Option<Slot>, MembershipE
         slot_id: ev.state_key.to_owned(),
         application,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_listed_type_is_read_as_a_membership() {
+        for event_type in MEMBERSHIP_EVENT_TYPES {
+            assert!(Form::from_event_type(event_type).is_some(), "{event_type}");
+        }
+    }
 }

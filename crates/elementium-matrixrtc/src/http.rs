@@ -7,6 +7,8 @@
 
 use std::future::Future;
 
+use elementium_platform::{MaybeSend, MaybeSync};
+
 /// HTTP method. Only the ones the wire contract uses (`Put` sends state events).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
@@ -45,11 +47,11 @@ pub struct HttpError {
 }
 
 /// Sends one request and returns its response.
-pub trait HttpPort: Sync {
+pub trait HttpPort: MaybeSync {
     /// # Errors
     /// [`HttpError`] when no response arrived.
     fn send(
         &self,
         request: HttpRequest,
-    ) -> impl Future<Output = Result<HttpResponse, HttpError>> + Send;
+    ) -> impl Future<Output = Result<HttpResponse, HttpError>> + MaybeSend;
 }

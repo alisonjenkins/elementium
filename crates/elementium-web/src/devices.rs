@@ -189,6 +189,8 @@ pub const fn camera_caps(has_media_devices: bool) -> CameraCaps {
 
 #[cfg(target_arch = "wasm32")]
 pub use browser::{WebAudioDevices, WebCamera};
+#[cfg(target_arch = "wasm32")]
+pub(crate) use browser::{get_user_media, media_devices};
 
 /// The `getUserMedia` / `enumerateDevices` calls. Wasm32 only; each method is a few lines
 /// around a browser call and the pure functions above, so it is checked by building it.
@@ -219,7 +221,7 @@ mod browser {
     use crate::constraints::{Constraint, StreamRequest};
 
     /// `navigator.mediaDevices`, which is absent (not just empty) on an insecure origin.
-    fn media_devices() -> Option<MediaDevices> {
+    pub fn media_devices() -> Option<MediaDevices> {
         let navigator = web_sys::window()?.navigator();
         let value = Reflect::get(&navigator, &JsValue::from_str("mediaDevices")).ok()?;
         if value.is_undefined() || value.is_null() {
@@ -259,7 +261,7 @@ mod browser {
             .collect())
     }
 
-    async fn get_user_media(
+    pub async fn get_user_media(
         devices: &MediaDevices,
         request: &StreamRequest,
     ) -> Result<MediaStream, JsValue> {
