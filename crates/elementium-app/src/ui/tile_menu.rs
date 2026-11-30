@@ -4,7 +4,8 @@
 //! [`TileMenu`] says whose menu is open and where. [`menu_model`] is what it shows, from the
 //! remote playback state; the controls send [`CallControlRequest`]s like the participant list.
 //! "Mute for me" sets their volume to zero and remembers the volume it replaced in
-//! [`MutedForMe`], so unmuting puts it back. The view is part of the tile chrome
+//! [`MutedForMe`], so unmuting puts it back. Escape closes the menu, then lets go of the focused
+//! tile, then stops watching screens. The view is part of the tile chrome
 //! ([`super::stage_chrome`]).
 
 use std::collections::HashMap;
@@ -114,6 +115,7 @@ impl Plugin for TileMenuPlugin {
         app.init_resource::<TileMenu>()
             .init_resource::<MutedForMe>()
             .init_resource::<StageFocus>()
+            .add_message::<CallControlRequest>()
             .add_systems(
                 Update,
                 close_with_escape.run_if(resource_exists::<ButtonInput<KeyCode>>),
@@ -127,15 +129,25 @@ fn close_with_escape(
     keys: Res<ButtonInput<KeyCode>>,
     mut menu: ResMut<TileMenu>,
     mut focus: ResMut<StageFocus>,
+    remote: Option<Res<RemoteMedia>>,
+    mut requests: MessageWriter<CallControlRequest>,
 ) {
     if !keys.just_pressed(KeyCode::Escape) {
         return;
     }
-    // One step back at a time: the menu first, then the focused tile.
+    // One step back at a time: the menu first, then the focused tile, then the screens being
+    // watched, which otherwise hold the stage with no way back to the call.
     if menu.open.is_some() {
         menu.open = None;
     } else if focus.0.is_some() {
         focus.0 = None;
+    } else if let Some(remote) = remote {
+        for user_id in &remote.watching {
+            requests.write(CallControlRequest::WatchShare {
+                user_id: user_id.clone(),
+                watched: false,
+            });
+        }
     }
 }
 
@@ -255,5 +267,28 @@ mod tests {
         assert_eq!(app.world().resource::<StageFocus>().0, Some(slot));
         escape(&mut app);
         assert_eq!(app.world().resource::<StageFocus>().0, None);
+    }
+
+    #[test]
+    fn escape_with_nothing_else_to_close_stops_watching_a_screen() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .add_plugins(TileMenuPlugin);
+        app.insert_resource(sharing("@a:x", true));
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::Escape);
+        app.update();
+        let sent: Vec<_> = app
+            .world_mut()
+            .resource_mut::<Messages<CallControlRequest>>()
+            .drain()
+            .collect();
+        assert_eq!(
+            sent,
+            vec![CallControlRequest::WatchShare {
+                user_id: "@a:x".to_owned(),
+                watched: false,
+            }]
+        );
     }
 }
