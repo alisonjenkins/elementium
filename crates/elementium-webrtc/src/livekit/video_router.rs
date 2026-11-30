@@ -161,17 +161,29 @@ impl RemoteVideoRouter {
     /// The identities of the participants publishing an unmuted screen share, sorted.
     #[must_use]
     pub fn screen_sharers(&self) -> Vec<String> {
+        self.sending(TrackSource::ScreenShare)
+    }
+
+    /// The identities of the participants publishing an unmuted camera, sorted. A camera
+    /// turned off, muted or unpublished, is not in the list.
+    #[must_use]
+    pub fn camera_senders(&self) -> Vec<String> {
+        self.sending(TrackSource::Camera)
+    }
+
+    /// The identities of the participants publishing an unmuted `source` track, sorted.
+    fn sending(&self, source: TrackSource) -> Vec<String> {
         let inner = self.lock();
-        let mut sharers: Vec<String> = inner
+        let mut senders: Vec<String> = inner
             .tracks
             .values()
-            .filter(|known| known.source == TrackSource::ScreenShare && !known.muted)
+            .filter(|known| known.source == source && !known.muted)
             .filter_map(|known| inner.identities.get(&known.participant).cloned())
             .collect();
         drop(inner);
-        sharers.sort();
-        sharers.dedup();
-        sharers
+        senders.sort();
+        senders.dedup();
+        senders
     }
 
     /// Play `user_id`'s audio at `gain` times its volume. Takes a Matrix user id, so every
@@ -643,6 +655,33 @@ mod tests {
         router.note_participant(&a);
         router.forget_participant(&a);
         assert!(router.screen_sharers().is_empty());
+    }
+
+    #[test]
+    fn camera_senders_are_participants_with_an_unmuted_camera_track() {
+        let router = RemoteVideoRouter::default();
+        let a = participant("PA_a", "@a:x:A", &[("TR_ac", camera()), ("TR_am", mic())]);
+        router.note_participant(&a);
+        router.note_participant(&participant("PA_b", "@b:x:B", &[("TR_bs", screen())]));
+        assert_eq!(router.camera_senders(), vec!["@a:x:A".to_owned()]);
+
+        // Turned off by muting the track, as Element Call does.
+        router.note_participant(&muted(a.clone(), "TR_ac"));
+        assert!(router.camera_senders().is_empty());
+
+        router.note_participant(&a);
+        assert_eq!(router.camera_senders(), vec!["@a:x:A".to_owned()]);
+
+        // Turned off by unpublishing the track.
+        router.note_participant(&participant("PA_a", "@a:x:A", &[("TR_am", mic())]));
+        assert!(router.camera_senders().is_empty());
+
+        // Back on as a new track.
+        router.note_participant(&participant("PA_a", "@a:x:A", &[("TR_ac2", camera())]));
+        assert_eq!(router.camera_senders(), vec!["@a:x:A".to_owned()]);
+
+        router.forget_participant(&a);
+        assert!(router.camera_senders().is_empty());
     }
 
     #[test]
