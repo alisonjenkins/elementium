@@ -71,13 +71,36 @@ impl PictureLayout {
 }
 
 /// The part of [`TileMaterial`] that carries the picture.
-#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 pub struct TilePicture {
     #[uniform(100)]
     pub layout: PictureLayout,
     #[texture(101)]
     #[sampler(102)]
     pub pixels: Handle<Image>,
+    /// The part of the picture the quad shows: its left, top, width and height, from 0 to 1
+    /// across the picture. [`WHOLE_PICTURE`] unless a share is zoomed in.
+    #[uniform(103)]
+    pub view: Vec4,
+}
+
+/// A [`TilePicture::view`] of all of the picture.
+pub const WHOLE_PICTURE: Vec4 = Vec4::new(0.0, 0.0, 1.0, 1.0);
+
+impl Default for TilePicture {
+    fn default() -> Self {
+        Self {
+            layout: PictureLayout::default(),
+            pixels: Handle::default(),
+            view: WHOLE_PICTURE,
+        }
+    }
+}
+
+/// A [`TilePicture::view`] of the part of the picture in `rect`, from 0 to 1 across it.
+#[must_use]
+pub fn view_of(rect: Rect) -> Vec4 {
+    rect.min.extend(rect.width()).extend(rect.height())
 }
 
 impl MaterialExtension for TilePicture {
@@ -314,7 +337,11 @@ mod tests {
         let frame = i420_frame(64, 48, 64, 32);
         let before = frame.y().as_ptr();
         let upload = upload(VideoPicture::I420(frame)).unwrap();
-        assert_eq!(upload.data.as_ptr(), before, "no copy between decoder and texture");
+        assert_eq!(
+            upload.data.as_ptr(),
+            before,
+            "no copy between decoder and texture"
+        );
         assert_eq!(upload.format, TextureFormat::R8Unorm);
         assert_eq!(upload.extent, UVec2::new(64, 72));
         assert_eq!(upload.layout.u_offset, 64 * 48);
@@ -328,7 +355,10 @@ mod tests {
         assert_eq!(upload.layout.y_stride, 64);
         assert_eq!(upload.layout.uv_stride, 40);
         assert_eq!(upload.extent.x, 64);
-        assert_eq!(upload.data.len(), 64 * usize::try_from(upload.extent.y).unwrap());
+        assert_eq!(
+            upload.data.len(),
+            64 * usize::try_from(upload.extent.y).unwrap()
+        );
     }
 
     #[test]
@@ -342,13 +372,19 @@ mod tests {
     #[test]
     fn a_picture_wider_than_a_texture_is_refused() {
         let frame = i420_frame(9000, 2, 9000, 4500);
-        assert_eq!(upload(VideoPicture::I420(frame)).unwrap_err(), Rejected::TooLarge);
+        assert_eq!(
+            upload(VideoPicture::I420(frame)).unwrap_err(),
+            Rejected::TooLarge
+        );
     }
 
     #[test]
     fn a_chroma_stride_wider_than_the_luma_stride_is_refused() {
         let frame = i420_frame(16, 16, 16, 32);
-        assert_eq!(upload(VideoPicture::I420(frame)).unwrap_err(), Rejected::Malformed);
+        assert_eq!(
+            upload(VideoPicture::I420(frame)).unwrap_err(),
+            Rejected::Malformed
+        );
     }
 
     #[test]
@@ -359,14 +395,20 @@ mod tests {
             data: vec![0; 63],
             timestamp_us: 0,
         };
-        assert_eq!(upload(VideoPicture::Rgba(short)).unwrap_err(), Rejected::Malformed);
+        assert_eq!(
+            upload(VideoPicture::Rgba(short)).unwrap_err(),
+            Rejected::Malformed
+        );
         let empty = VideoFrame {
             width: 0,
             height: 4,
             data: vec![],
             timestamp_us: 0,
         };
-        assert_eq!(upload(VideoPicture::Rgba(empty)).unwrap_err(), Rejected::Empty);
+        assert_eq!(
+            upload(VideoPicture::Rgba(empty)).unwrap_err(),
+            Rejected::Empty
+        );
     }
 
     #[test]

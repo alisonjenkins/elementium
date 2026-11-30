@@ -6,6 +6,8 @@ pub mod attach;
 pub mod avatars;
 pub mod backdrop;
 pub mod call_bar;
+pub mod chat_cards;
+pub mod chat_fold;
 pub mod composer;
 pub mod create_room;
 pub mod delete;
@@ -30,6 +32,7 @@ pub mod room_list;
 pub mod room_switcher;
 pub mod save_diagnostics;
 pub mod sign_in;
+pub mod share_zoom;
 pub mod sign_out;
 pub mod stage_avatars;
 pub mod stage_chrome;
@@ -40,6 +43,7 @@ pub mod sync_banner;
 pub mod tile_menu;
 pub mod timeline;
 pub mod verification;
+pub mod watch_idle;
 pub mod wheel_scroll;
 
 use crate::client_bridge::{
@@ -149,7 +153,14 @@ impl Plugin for ChatViewPlugin {
                 EmojiPickerViewPlugin,
             ),
             CallBarViewPlugin,
-            (StageAvatarsViewPlugin, StageChromeViewPlugin),
+            (
+                StageAvatarsViewPlugin,
+                StageChromeViewPlugin,
+                watch_idle::WatchCalmPlugin,
+                share_zoom::ShareZoomPlugin,
+                chat_fold::ChatFoldPlugin,
+                chat_cards::ChatCardsPlugin,
+            ),
             PanelPointerPlugin,
         ));
     }

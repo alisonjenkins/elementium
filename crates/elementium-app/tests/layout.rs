@@ -479,7 +479,7 @@ mod call_islands {
     use bevy::math::{Rect, Vec2};
     use elementium_app::ui::layout::{
         CALL_CONTROLS_HEIGHT, CALL_ROOMS_FROM, ISLAND_GAP, ISLAND_MARGIN, ROOM_COLUMN, STAGE_Z,
-        call_island_rects, call_islands, overlaps, seen_rect, world_per_pixel,
+        call_island_rects, call_islands, folded_call_islands, overlaps, seen_rect, world_per_pixel,
     };
 
     const WIDE: Vec2 = Vec2::new(1920.0, 1080.0);
@@ -573,6 +573,23 @@ mod call_islands {
             && close(seen.max.x, rect.max.x)
             && close(seen.min.y, rect.min.y)
             && close(seen.max.y, rect.max.y)
+    }
+
+    #[test]
+    fn with_the_chat_folded_the_stage_card_takes_the_whole_window() {
+        for window in [WIDE, MIDDLING, TALL] {
+            let layout = folded_call_islands(window);
+            assert!(!layout.chat_shown, "{window}");
+            assert!(!layout.rooms_shown, "{window}");
+            let card = on_screen(seen_rect(&layout.call_bar), window);
+            let whole = window_rect(window);
+            assert!(close(card.min.x, whole.min.x) && close(card.max.x, whole.max.x));
+            assert!(close(card.min.y, whole.min.y) && close(card.max.y, whole.max.y));
+            let stage = on_screen(seen_rect(&layout.stage), window);
+            assert!(inside(stage, card), "{window}");
+            assert!(card.max.y - stage.max.y >= CALL_CONTROLS_HEIGHT - 0.5);
+            assert!(call_islands(window).chat_shown, "unfolded, the chat shows");
+        }
     }
 
     #[test]

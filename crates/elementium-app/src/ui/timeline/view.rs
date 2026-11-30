@@ -24,6 +24,7 @@ use crate::client_bridge::{
     LoadOlderRequested, OpenRoomRequested, OpenThreadRequested, OutgoingState, RoomOpenState,
     RoomsState, TimelineState, ToggleReactionRequested,
 };
+use crate::ui::fit::PlacedChat;
 use crate::ui::attach::OpenAttachRequested;
 use crate::ui::avatars::{AvatarImage, picture_layer};
 use crate::ui::call_bar::{back_to_call_request, join_label, join_request};
@@ -1540,9 +1541,14 @@ fn show_diagnostics_status(
 fn show_only_with_a_room(
     auth: Res<AuthState>,
     open: Res<RoomOpenState>,
+    placed: Option<Res<PlacedChat>>,
     mut quads: Query<&mut Visibility, (With<TimelineQuad>, With<PanelQuad>)>,
 ) {
-    let shown = matches!(*auth, AuthState::SignedIn(_)) && !matches!(*open, RoomOpenState::Idle);
+    // A watch party can fold the chat away.
+    let room_for_it = placed.is_none_or(|placed| placed.0.chat_shown);
+    let shown = matches!(*auth, AuthState::SignedIn(_))
+        && !matches!(*open, RoomOpenState::Idle)
+        && room_for_it;
     let wanted = if shown {
         Visibility::Inherited
     } else {
