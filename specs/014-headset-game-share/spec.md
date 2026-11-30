@@ -1,7 +1,7 @@
 # Feature Specification: Share Headset Games From the Steam Frame
 
 **Created**: 2026-11-30
-**Status**: Draft (open questions below)
+**Status**: Accepted (questions answered 2026-11-30)
 **Input**: Alison, via the project thread: "I will want to stream games from the steam frame
 on headset if possible as efficiently as possible", then chose "Photon on the Frame, HW
 encode" over a headset-to-desktop WHIP sender and PC-streamed games only.
@@ -56,10 +56,13 @@ From community tools on SteamOS 0.3.0, kernel 6.18, aarch64 (frame-control
 4. The encoded frames go out through spec 012's encoded passthrough branch: E2EE framing,
    then the `MediaWriter`. Keyframe requests from the SFU become V4L2 forced keyframes,
    rate-limited to one per 500 ms.
-5. When the call cannot take H.264, or the hardware encoder is missing or fails to start,
-   the share **does not start** and the share card says why. Photon does not fall back to
-   software encoding on the Frame unless Alison turns that on (open question 1), because a
-   silent fallback would cost a core or more of the game's CPU.
+5. When the hardware encoder is missing or fails to start, Photon **offers** a software
+   encode as a fallback (Alison, 2026-11-30): the share card says the hardware encoder isn't
+   available, names the cost (about 0.7 of a core at 720p30, taken from the game, and more
+   battery drain), and has a "Share with software encoding" button. Software is never used
+   while the hardware encoder works, and never starts without that click. The share card
+   then shows "software encode" for as long as it runs. When the call cannot take H.264 at
+   all, the software path encodes the codec the call needs (VP8) under the same rule.
 6. Stopping the share, closing the game, or leaving the call stops capture and encode and
    releases the encoder.
 7. A later stage (outcome 7, stage 3) adds the **VR view**: what Alison actually sees in
@@ -109,6 +112,13 @@ four-person call, compared with the same game with no share running:
   stream pre-selected through the window-owner trait (gamescope app id to PipeWire client).
   Opus encode in software is fine here: it is a small fraction of a core.
 
+### Quality setting
+
+Default **720p30 at 4 Mbit/s**. A "Share quality" choice on the share card and in Settings
+offers **1080p30 at 6 Mbit/s**, with the cost spelled out next to it: more encoder and GPU
+time, more upload, and more battery drain (the figure measured in stage 2 replaces the
+estimate once known). The choice is remembered. (Alison, 2026-11-30.)
+
 ### Encoder settings
 
 H.264 Constrained Baseline or Main without B-frames (what receivers decode and what spec
@@ -121,7 +131,8 @@ the CPU. HEVC is not offered: browsers in Element Call can't all decode it.
 
 1. **Flat games, hardware encode.** Outcomes 1 to 6. No privileges beyond PipeWire access.
 2. **Measure on hardware.** SC-1 to SC-6 recorded; tune bitrate and resolution defaults.
-3. **VR view** (outcome 7). A separate helper binary, `photon-vr-capture`, the only part
+3. **VR view** (outcome 7), only after stage 2 has been measured on the headset
+   (Alison, 2026-11-30: flat version first). A separate helper binary, `photon-vr-capture`, the only part
    with `CAP_SYS_ADMIN`. It imports the compositor's scanout buffer, crops one eye, unwarps
    and converts it to NV12 in a compute shader, and passes the resulting dmabuf to Photon
    over a Unix socket (`SCM_RIGHTS`). The main app never has the capability.
@@ -154,8 +165,10 @@ whether the hardware path was used. The diagnostics overlay shows the share path
 - **Format negotiation:** dmabuf NV12 is preferred; when only shm is offered the share
   starts and reports "CPU copy".
 - **Encoder probe:** with a fake V4L2 device that lists H.264, `best_backend` returns
-  `V4l2M2m`; with none, the share is refused with the right message (no software fallback
-  unless the setting is on).
+  `V4l2M2m`; with none, or one that fails to start, the share card offers the software
+  fallback with its cost, and nothing is encoded in software until it is accepted.
+- **Quality:** 720p30 is the default; choosing 1080p30 shows its cost, is remembered, and
+  changes the encoder's size and bitrate.
 - **Passthrough:** frames from a fake encoder reach a fake `MediaWriter` byte-identical, and
   a keyframe request forces exactly one keyframe within 500 ms, with bursts coalescing.
 - **Lifecycle:** closing the game's node, stopping the share and leaving the call each
@@ -184,12 +197,14 @@ whether the hardware path was used. The diagnostics overlay shows the share path
 - The headset's passthrough cameras.
 - Recording or clips.
 
+## Decisions (Alison, 2026-11-30)
+
+1. **Software fallback:** offered only as a fallback when hardware encode is unavailable,
+   with its cost explained, and never used while the hardware encoder works (outcome 5).
+2. **Quality:** 720p30 by default, with a 1080p30 option that explains its cost.
+3. **VR view:** flat version first; the VR view (stage 3) waits until the flat version has
+   been measured on the headset.
+
 ## Open questions for Alison
 
-1. **Software fallback on the Frame:** when hardware encode isn't available, refuse the
-   share (recommended, protects the game and battery), or allow a software encode at
-   720p30 behind a setting that is off by default?
-2. **Default quality:** 720p30 at 4 Mbit/s (recommended for battery) or 1080p30 at
-   6 Mbit/s?
-3. **Stage 3 (VR view with a privileged helper):** plan it now, or leave it until stage 2
-   has been measured?
+None.
