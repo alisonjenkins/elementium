@@ -17,7 +17,8 @@
 //! `PREVIEW_CALL=1 PREVIEW_SHARE=1` the call also carries our own share of a tab's audio,
 //! followed. With `PREVIEW_CALL=1 PREVIEW_CALL_PEOPLE=6` six more people with no camera join, for
 //! a big call's layout; adding `PREVIEW_CALL_CAMERAS=10` turns ten of their cameras on. With
-//! `PREVIEW_CALL=1 PREVIEW_WATCH=1` alex's share is on the stage, for the watch party. With `PREVIEW_MANY_ROOMS=1` the space holds more rooms than its list can show.
+//! `PREVIEW_CALL=1 PREVIEW_WATCH=1` alex's share is on the stage, for the watch party; adding
+//! `PREVIEW_CARDS=1` has people chat from 40 seconds in, so the folded chat shows cards. With `PREVIEW_MANY_ROOMS=1` the space holds more rooms than its list can show.
 //! `PREVIEW_WINDOW=1920x1080` sizes the window, for screenshots.
 
 use std::sync::Arc;
@@ -781,6 +782,45 @@ fn share_a_tab(controls: &mut ControlsStatus) {
     controls.follow_active_tab = true;
 }
 
+/// The messages `PREVIEW_CARDS` has people send while the share is watched.
+const WATCH_CHAT: [(&str, &str); 4] = [
+    ("Robin", "that jump was clean"),
+    ("Ada", "no way you made that \u{1f602}"),
+    ("Grace", "ok ok one more run then we swap"),
+    ("Linus", "who has the snacks"),
+];
+
+/// Has people send [`WATCH_CHAT`] in the open room, one a second from 40 seconds in: the
+/// watch party shows them as cards. Frames come from input, so move the mouse to see them.
+fn chat_while_watching(
+    mut view: ResMut<TimelineView>,
+    mut started: Local<Option<std::time::Instant>>,
+    mut sent: Local<usize>,
+) {
+    let start = *started.get_or_insert_with(std::time::Instant::now);
+    let due = start
+        .elapsed()
+        .as_secs()
+        .saturating_sub(40)
+        .try_into()
+        .unwrap_or(usize::MAX)
+        .min(WATCH_CHAT.len());
+    if view.rows.is_empty() || *sent >= due {
+        return;
+    }
+    let Some((sender, body)) = WATCH_CHAT.get(*sent) else {
+        return;
+    };
+    view.rows.push(elementium_app::ui::timeline::TimelineRow {
+        id: format!("preview-watch-chat-{}", *sent),
+        sender: (*sender).to_owned(),
+        time: "22:31".to_owned(),
+        body: (*body).to_owned(),
+        ..default()
+    });
+    *sent = sent.saturating_add(1);
+}
+
 /// A shared game for `PREVIEW_WATCH`: a sky over green hills with a sun, at 16:9.
 #[allow(
     clippy::arithmetic_side_effects,
@@ -909,6 +949,9 @@ fn main() -> AppExit {
     }
     if std::env::var_os("PREVIEW_THREAD").is_some() {
         app.add_systems(Update, open_the_thread.after(open_first_room));
+    }
+    if std::env::var_os("PREVIEW_CARDS").is_some() {
+        app.add_systems(Update, chat_while_watching.after(open_first_room));
     }
     let exit = app.run();
     drop(logging);

@@ -6,6 +6,7 @@ pub mod attach;
 pub mod avatars;
 pub mod backdrop;
 pub mod call_bar;
+pub mod chat_cards;
 pub mod chat_fold;
 pub mod composer;
 pub mod create_room;
@@ -158,6 +159,7 @@ impl Plugin for ChatViewPlugin {
                 watch_idle::WatchCalmPlugin,
                 share_zoom::ShareZoomPlugin,
                 chat_fold::ChatFoldPlugin,
+                chat_cards::ChatCardsPlugin,
             ),
             PanelPointerPlugin,
         ));
