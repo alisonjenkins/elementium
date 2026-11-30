@@ -170,7 +170,10 @@ fn resize_target(images: &mut Assets<Image>, surface: &PanelSurface, pixels: UVe
     let NormalizedRenderTarget::Image(target) = &surface.target else {
         return false;
     };
-    if images.get(&target.handle).is_none_or(|image| image.size() == pixels) {
+    if images
+        .get(&target.handle)
+        .is_none_or(|image| image.size() == pixels)
+    {
         return false;
     }
     let Some(mut image) = images.get_mut(&target.handle) else {
@@ -352,7 +355,9 @@ mod tests {
         assert!(app.world().get::<Camera>(camera).expect("camera").is_active);
         assert_eq!(size(&app), SPEC.pixels, "a shown panel is full size again");
         assert!(
-            app.world().get::<super::super::fit::RefreshMaterial>(quad).is_some(),
+            app.world()
+                .get::<super::super::fit::RefreshMaterial>(quad)
+                .is_some(),
             "its quad must pick up the new texture"
         );
     }

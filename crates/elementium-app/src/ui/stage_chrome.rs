@@ -41,6 +41,7 @@ use crate::ui::tile_menu::{
     MutedForMe, OpenMenu, TileMenu, TileMenuPlugin, VOLUME_STEPS, clamp_menu, lit_steps,
     menu_model, step_percent, toggle_mute,
 };
+use crate::ui::watch_idle::WatchCalm;
 
 /// How far in front of the video quads the chrome sits, in world units: enough to win the
 /// depth test, too little to see.
@@ -76,6 +77,8 @@ pub struct TileChrome {
     pub avatar: bool,
     /// A chip in a big call: fully round, its name beside the picture rather than in a pill.
     pub chip: bool,
+    /// The screen being watched: its pill steps aside while the mouse rests.
+    pub watched: bool,
 }
 
 /// A video tile as the chrome needs it.
@@ -146,6 +149,7 @@ pub fn tile_chrome<S: BuildHasher>(
                 rect: cell_in_pixels(tile, stage.world, stage.pixels),
                 avatar,
                 chip,
+                watched: Some(slot) == watched,
             })
         })
         .collect();
@@ -188,6 +192,10 @@ struct GlowRing(String);
 #[derive(Component)]
 struct PillDot(String);
 
+/// The watched screen's name pill, which steps aside while the mouse rests.
+#[derive(Component)]
+struct WatchedPill;
+
 /// The tile chrome's view. Needs the render plugins.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct StageChromeViewPlugin;
@@ -200,6 +208,7 @@ impl Plugin for StageChromeViewPlugin {
             .init_resource::<PlacedChat>()
             .init_resource::<CallMembers>()
             .init_resource::<RemoteMedia>()
+            .init_resource::<WatchCalm>()
             .add_plugins(TileMenuPlugin)
             .add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
             .add_systems(
@@ -207,6 +216,7 @@ impl Plugin for StageChromeViewPlugin {
                 (
                     rebuild_chrome,
                     light_speakers.after(rebuild_chrome),
+                    rest_the_pill.after(rebuild_chrome),
                     show_menu,
                     close_menu_out_of_a_call,
                     show_in_a_call,
@@ -353,7 +363,7 @@ fn spawn_tile(root: &mut ChildSpawnerCommands, chrome: &TileChrome) {
             ));
             inner = outset;
         }
-        tile.spawn(if chrome.chip {
+        let mut pill = tile.spawn(if chrome.chip {
             // Beside the chip's picture, across the rest of it, with no pill of its own.
             (
                 Node {
@@ -386,8 +396,11 @@ fn spawn_tile(root: &mut ChildSpawnerCommands, chrome: &TileChrome) {
                 },
                 BackgroundColor(Color::srgba(0.02, 0.03, 0.06, 0.55)),
             )
-        })
-        .with_children(|pill| {
+        });
+        if chrome.watched {
+            pill.insert(WatchedPill);
+        }
+        pill.with_children(|pill| {
             pill.spawn((
                 PillDot(chrome.user.clone()),
                 Node {
@@ -753,6 +766,27 @@ fn watch_clicked(
     }
 }
 
+/// Hides the watched screen's pill while the mouse rests, and shows it again on input.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn rest_the_pill(
+    calm: Res<WatchCalm>,
+    added: Query<(), Added<WatchedPill>>,
+    mut pills: Query<&mut Visibility, With<WatchedPill>>,
+) {
+    if !calm.is_changed() && added.is_empty() {
+        return;
+    }
+    let wanted = if calm.0 {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    };
+    for mut visibility in &mut pills {
+        visibility.set_if_neq(wanted);
+    }
+}
+
 /// Shows the quad only in a call. [`FitChat`] keeps it on the stage.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
@@ -847,6 +881,11 @@ mod tests {
         let chrome = tile_chrome(&layout::STAGE, &slots, &view, &videos, &HashMap::new());
         let labels: Vec<&str> = chrome.iter().map(|c| c.label.as_str()).collect();
         assert_eq!(labels, ["c \u{b7} screen", "a", "b"]);
+        assert_eq!(
+            chrome.iter().map(|c| c.watched).collect::<Vec<_>>(),
+            [true, false, false],
+            "only the screen's pill steps aside"
+        );
         let stage = layout::STAGE.pixels.as_vec2();
         for face in &chrome[1..] {
             assert!(!face.chip, "faces are tiles, not chips");
