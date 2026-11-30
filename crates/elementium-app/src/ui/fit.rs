@@ -3,10 +3,10 @@
 //! Each quad marked [`FitToView`] is scaled about the view centre by
 //! [`layout::fit_scale`] for the window's aspect, so the logo and the panel under it shrink
 //! together in a narrow window and stay at full size in a wide one. Each quad marked
-//! [`FitChat`] goes where [`layout::chat_layout`] puts it: side by side in a wide window,
-//! stacked in a tall one, with the call's panels following them. While a call is held the
-//! call's panels join the group being fitted. [`PlacedChat`] says where the panels went, for
-//! what is placed by hand, such as the video tiles. A headset has no primary window, so there
+//! [`FitChat`] floats where [`layout::islands`] puts it, filling the window, or while a call is
+//! held where [`layout::call_islands`] does. Its image is resized to the pixels it covers.
+//! [`PlacedChat`] says where the panels went, for what is placed by hand, such as the video
+//! tiles. A headset has no primary window, so there
 //! the quads keep their place in the world.
 //!
 //! The pointer finds a panel by its [`PanelSurface`], so that moves with the quad.
@@ -30,6 +30,13 @@ pub struct FitToView(pub PanelSpec);
 #[derive(Component, Debug, Clone, Copy)]
 pub struct FitChat(pub ChatPanel);
 
+/// Place this [`FitChat`] quad this far nearer the camera than its panel, in world units.
+///
+/// A hair is enough for overlays on the stage to win the depth test against the video tiles
+/// without looking any larger. Negative puts it behind.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct FitInFront(pub f32);
+
 /// Where the chat and call panels were last placed; at design size until a window says
 /// otherwise.
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
@@ -49,7 +56,12 @@ impl Plugin for FitPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PlacedChat>().add_systems(
             PostUpdate,
-            (fit_to_window, fit_chat_to_window).before(TransformSystems::Propagate),
+            (
+                fit_to_window,
+                fit_chat_to_window,
+                refresh_resized_materials.after(fit_chat_to_window),
+            )
+                .before(TransformSystems::Propagate),
         );
     }
 }
@@ -121,66 +133,118 @@ fn stretched(panel: ChatPanel, spec: &PanelSpec, scale: f32) -> Transform {
 
 /// Resize the panel's image to `pixels` if it is another size, so its UI is laid out and drawn
 /// at a pixel for each pixel the panel covers on screen.
-fn resize_image(images: &mut Assets<Image>, surface: &PanelSurface, pixels: UVec2) {
+/// Resizes the panel's image to `pixels`; true when it changed size.
+fn resize_image(images: &mut Assets<Image>, surface: &PanelSurface, pixels: UVec2) -> bool {
     let NormalizedRenderTarget::Image(target) = &surface.target else {
-        return;
+        return false;
     };
     let Some(image) = images.get(&target.handle) else {
-        return;
+        return false;
     };
     if image.size() == pixels {
-        return;
+        return false;
     }
-    if let Some(mut image) = images.get_mut(&target.handle) {
-        image.resize(Extent3d {
-            width: pixels.x,
-            height: pixels.y,
-            depth_or_array_layers: 1,
-        });
+    let Some(mut image) = images.get_mut(&target.handle) else {
+        return false;
+    };
+    image.resize(Extent3d {
+        width: pixels.x,
+        height: pixels.y,
+        depth_or_array_layers: 1,
+    });
+    true
+}
+
+/// Frames a panel quad's material still owes a refresh after its image was resized.
+///
+/// A resized image gets a new GPU texture, but a material's bind group keeps the texture it was
+/// built with until the material itself changes, so the quad would go on showing the old
+/// picture, frozen, while the panel draws and takes clicks on the new one. The render world may
+/// prepare the material before the image in the same frame, so it is touched again the frame
+/// after, as the call stage does for video tiles.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefreshMaterial(pub u8);
+
+/// Touches the material of each quad whose image was just resized.
+fn refresh_resized_materials(
+    mut commands: Commands,
+    mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+    mut quads: Query<(
+        Entity,
+        &mut RefreshMaterial,
+        Option<&MeshMaterial3d<StandardMaterial>>,
+    )>,
+) {
+    for (entity, mut owed, material) in &mut quads {
+        if let (Some(materials), Some(material)) = (materials.as_mut(), material) {
+            // Only a mutable borrow of the asset counts as a change.
+            if let Some(touched) = materials.get_mut(&material.0) {
+                touched.into_inner();
+            }
+        }
+        owed.0 = owed.0.saturating_sub(1);
+        if owed.0 == 0 {
+            commands.entity(entity).remove::<RefreshMaterial>();
+        }
     }
 }
+
+type FittedQuad = (
+    Entity,
+    &'static FitChat,
+    Option<&'static FitInFront>,
+    &'static mut Transform,
+    Option<&'static mut PanelSurface>,
+    Option<&'static InheritedVisibility>,
+);
 
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 fn fit_chat_to_window(
+    mut commands: Commands,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     call: Option<Res<CallStatus>>,
     controls: Option<Res<ControlsStatus>>,
     mut placed: ResMut<PlacedChat>,
     mut images: Option<ResMut<Assets<Image>>>,
-    mut quads: Query<(&FitChat, &mut Transform, Option<&mut PanelSurface>)>,
+    mut quads: Query<FittedQuad>,
 ) {
     let Some(size) = window_size(window) else {
         return;
     };
-    let aspect = size.x / size.y;
     let in_call = call
         .zip(controls)
         .is_some_and(|(call, controls)| view_model(&call, &controls).is_some());
-    // The call keeps its own layout, sized to the design; out of a call the chat floats to fill
-    // the window.
     let chat = if in_call {
-        layout::chat_layout_in_call(aspect, true)
+        layout::call_islands(size)
     } else {
         layout::islands(size)
     };
     if placed.0 != chat {
         placed.0 = chat;
     }
-    for (fit, transform, surface) in &mut quads {
+    for (entity, fit, in_front, transform, surface, shown) in &mut quads {
         let spec = chat.spec(fit.0);
-        let wanted = stretched(fit.0, &spec, chat.scale);
+        let mut wanted = stretched(fit.0, &spec, chat.scale);
+        if let Some(FitInFront(nearer)) = in_front {
+            wanted.translation.z += nearer;
+        }
         let mut surface = surface;
         if let Some(surface) = surface.as_mut()
             && surface.spec.pixels != spec.pixels
         {
             surface.spec.pixels = spec.pixels;
         }
-        if let (Some(images), Some(surface)) = (images.as_mut(), surface.as_ref()) {
-            resize_image(images, surface, spec.pixels);
+        // A hidden panel keeps its one-pixel image until it is shown (panel::sleep_hidden_panels).
+        let asleep = shown.is_some_and(|shown| !shown.get());
+        if let (Some(images), Some(surface)) = (images.as_mut(), surface.as_ref())
+            && !asleep
+            && resize_image(images, surface, spec.pixels)
+        {
+            commands.entity(entity).insert(RefreshMaterial(2));
         }
         if place(transform, surface, wanted) {
-            debug!(scale = chat.scale, aspect, panel = ?fit.0, "fitting chat quad");
+            debug!(scale = chat.scale, ?size, panel = ?fit.0, "fitting chat quad");
         }
     }
 }
@@ -343,6 +407,73 @@ mod tests {
             .get(&image)
             .map(Image::size);
         assert_eq!(size, Some(wanted));
+    }
+
+    /// How many times the material changed over `frames` updates, by the `Modified` events
+    /// Bevy sent for it. Asset events go out a frame late, so one more update is run.
+    fn material_changes(app: &mut App, id: AssetId<StandardMaterial>, frames: usize) -> usize {
+        (0..=frames)
+            .map(|_| {
+                app.update();
+                app.world_mut()
+                    .resource_mut::<Messages<AssetEvent<StandardMaterial>>>()
+                    .drain()
+                    .filter(|event| *event == AssetEvent::Modified { id })
+                    .count()
+            })
+            .sum()
+    }
+
+    /// Regression: after a call the room list showed a frozen picture and seemed to take no
+    /// clicks, because its quad's material kept the texture from before its image was resized.
+    #[test]
+    fn a_resized_panel_refreshes_its_quad_so_it_never_shows_a_frozen_picture() {
+        use bevy::asset::AssetPlugin;
+
+        let mut app = app_with_window(1920, 1080);
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>();
+        let image = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::new_target_texture(
+                layout::ROOM_LIST.pixels.x,
+                layout::ROOM_LIST.pixels.y,
+                bevy::render::render_resource::TextureFormat::Rgba8Unorm,
+                None,
+            ));
+        let material = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial {
+                base_color_texture: Some(image.clone()),
+                ..default()
+            });
+        let mut aimed = surface(layout::ROOM_LIST);
+        aimed.target = bevy::camera::NormalizedRenderTarget::Image(image.into());
+        app.world_mut().spawn((
+            FitChat(ChatPanel::RoomList),
+            layout::ROOM_LIST.transform,
+            aimed,
+            MeshMaterial3d(material.clone()),
+        ));
+        let first = material_changes(&mut app, material.id(), 2);
+        assert_eq!(first, 2, "first fit");
+
+        // Nothing resized: the material is left alone.
+        assert_eq!(material_changes(&mut app, material.id(), 3), 0);
+
+        // The window changes size, as entering or leaving a call changes the panel sizes.
+        let mut windows = app.world_mut().query::<&mut Window>();
+        for mut window in windows.iter_mut(app.world_mut()) {
+            window.resolution.set_physical_resolution(1280, 900);
+        }
+        assert_eq!(
+            material_changes(&mut app, material.id(), 2),
+            2,
+            "a resize refreshes the material on that frame and the next"
+        );
     }
 
     #[test]

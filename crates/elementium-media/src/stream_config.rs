@@ -34,14 +34,12 @@ pub fn pick_preferred_config(
     preferred_rate: u32,
 ) -> Option<cpal::SupportedStreamConfig> {
     configs
-        .filter(|c| {
-            c.min_sample_rate().0 <= preferred_rate && preferred_rate <= c.max_sample_rate().0
-        })
+        .filter(|c| c.min_sample_rate() <= preferred_rate && preferred_rate <= c.max_sample_rate())
         .max_by(|a, b| {
             let stereo = (a.channels() == 2).cmp(&(b.channels() == 2));
             let format = (a.sample_format() == cpal::SampleFormat::F32)
                 .cmp(&(b.sample_format() == cpal::SampleFormat::F32));
             stereo.then(format)
         })
-        .map(|c| c.with_sample_rate(cpal::SampleRate(preferred_rate)))
+        .map(|c| c.with_sample_rate(preferred_rate))
 }

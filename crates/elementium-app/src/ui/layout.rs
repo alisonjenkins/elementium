@@ -115,6 +115,8 @@ pub struct ChatLayout {
     pub participants: PanelSpec,
     pub stage: PanelSpec,
     pub scale: f32,
+    /// Whether the room list shows. A narrow window hides it for a call.
+    pub rooms_shown: bool,
 }
 
 impl ChatLayout {
@@ -140,6 +142,7 @@ impl ChatLayout {
             participants: PARTICIPANTS,
             stage: STAGE,
             scale: 1.0,
+            rooms_shown: true,
         }
     }
 
@@ -151,6 +154,7 @@ impl ChatLayout {
             participants: STACKED_PARTICIPANTS,
             stage: STACKED_STAGE,
             scale: 1.0,
+            rooms_shown: true,
         }
     }
 
@@ -323,6 +327,126 @@ pub fn islands(window: Vec2) -> ChatLayout {
         room_list: on_chat_plane(rooms, window),
         timeline: on_chat_plane(chat, window),
         ..ChatLayout::design()
+    }
+}
+
+/// Narrower than this, a call drops the room list so the stage keeps its room.
+pub const CALL_ROOMS_FROM: f32 = 1280.0;
+/// The chat card's share of the width left beside the stage in a call, and its bounds in
+/// window pixels.
+const CALL_CHAT_SHARE: f32 = 0.3;
+const CALL_CHAT_MIN: f32 = 340.0;
+const CALL_CHAT_MAX: f32 = 520.0;
+/// The stage card's share of a narrow window's height, the chat taking the rest below it.
+const STACKED_STAGE_SHARE: f32 = 0.55;
+/// The strip at the foot of the stage card that the call's controls float in, in window
+/// pixels.
+pub const CALL_CONTROLS_HEIGHT: f32 = 72.0;
+/// How far the tiles keep from the stage card's sides and top, in window pixels.
+pub const STAGE_INSET: f32 = 10.0;
+
+/// Where a call's floating panels go in a window, in window pixels with the origin top left.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CallRects {
+    /// The room list, when the window is wide enough to keep it beside the call.
+    pub rooms: Option<Rect>,
+    /// The stage card: the tiles and, at its foot, the controls.
+    pub card: Rect,
+    /// Where the tiles go, inside the card.
+    pub stage: Rect,
+    pub chat: Rect,
+}
+
+/// Where a call's panels float in a window of this size.
+///
+/// A wide window keeps the room list on the left, then the stage card, then the chat. A
+/// window narrower than [`CALL_ROOMS_FROM`] drops the room list, and one narrower than
+/// [`STACK_BELOW`] puts the stage card above the chat.
+#[must_use]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+pub fn call_island_rects(window: Vec2) -> CallRects {
+    let inner = Rect::from_corners(Vec2::splat(ISLAND_MARGIN), window - ISLAND_MARGIN);
+    let (rooms, card, chat) = if window.x < STACK_BELOW {
+        let split = inner.min.y + ((inner.height() - ISLAND_GAP) * STACKED_STAGE_SHARE).round();
+        (
+            None,
+            Rect::from_corners(inner.min, Vec2::new(inner.max.x, split)),
+            Rect::from_corners(Vec2::new(inner.min.x, split + ISLAND_GAP), inner.max),
+        )
+    } else {
+        let (rooms, left) = if window.x < CALL_ROOMS_FROM {
+            (None, inner.min.x)
+        } else {
+            let split = inner.min.x + ROOM_COLUMN;
+            (
+                Some(Rect::from_corners(inner.min, Vec2::new(split, inner.max.y))),
+                split + ISLAND_GAP,
+            )
+        };
+        let chat_width = ((inner.max.x - left) * CALL_CHAT_SHARE)
+            .clamp(CALL_CHAT_MIN, CALL_CHAT_MAX)
+            .round();
+        let split = inner.max.x - chat_width;
+        (
+            rooms,
+            Rect::from_corners(
+                Vec2::new(left, inner.min.y),
+                Vec2::new(split - ISLAND_GAP, inner.max.y),
+            ),
+            Rect::from_corners(Vec2::new(split, inner.min.y), inner.max),
+        )
+    };
+    let stage = Rect::from_corners(
+        card.min + STAGE_INSET,
+        Vec2::new(card.max.x - STAGE_INSET, card.max.y - CALL_CONTROLS_HEIGHT),
+    );
+    CallRects {
+        rooms,
+        card,
+        stage,
+        chat,
+    }
+}
+
+/// As [`on_chat_plane`], for a panel on the [`STAGE_Z`] plane: it is drawn smaller and
+/// nearer the view's centre so the camera sees it covering `rect`.
+#[must_use]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+pub fn on_stage_plane(rect: Rect, window: Vec2) -> PanelSpec {
+    let near = (CAMERA_Z - STAGE_Z) / CAMERA_Z;
+    let seen = on_chat_plane(rect, window);
+    PanelSpec {
+        pixels: seen.pixels,
+        world: seen.world * near,
+        transform: Transform::from_translation(
+            (seen.transform.translation.truncate() * near).extend(STAGE_Z),
+        ),
+    }
+}
+
+/// The chat and the call as floating panels filling a window of this size, while a call is
+/// held.
+///
+/// The call bar's panel is the whole stage card, its controls at the card's foot; the
+/// stage is drawn over the rest of it. The participants card is not shown.
+#[must_use]
+pub fn call_islands(window: Vec2) -> ChatLayout {
+    let rects = call_island_rects(window);
+    let [rooms_out_of_call, _] = island_rects(window);
+    ChatLayout {
+        room_list: on_chat_plane(rects.rooms.unwrap_or(rooms_out_of_call), window),
+        timeline: on_chat_plane(rects.chat, window),
+        call_bar: on_chat_plane(rects.card, window),
+        participants: PARTICIPANTS,
+        stage: on_stage_plane(rects.stage, window),
+        scale: 1.0,
+        rooms_shown: rects.rooms.is_some(),
     }
 }
 

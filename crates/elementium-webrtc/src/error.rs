@@ -3,11 +3,8 @@
 //! Replaces the `Result<_, String>` that used to be threaded through
 //! `peer_connection.rs`/`engine.rs`/`livekit/*.rs`: callers inside this crate can now
 //! match on a real error kind (lock poisoning, an unknown track kind, a closed channel,
-//! ...) instead of parsing formatted text. The Tauri command layer still needs a plain
-//! `String` for its IPC boundary (`Result<T, String>` is what `#[tauri::command]`
-//! serializes), so `From<WebRtcError> for String` makes `?` keep working unchanged at
-//! every existing call site there -- this is purely an internal type-safety upgrade,
-//! not a breaking change to the command surface.
+//! ...) instead of parsing formatted text. `From<WebRtcError> for String` keeps `?`
+//! working at `Result<T, String>` call boundaries.
 
 use thiserror::Error;
 
@@ -165,25 +162,6 @@ pub enum DataChannelWriteError {
         #[source]
         source: str0m::RtcError,
     },
-}
-
-/// Codes for [`DataChannelWriteError`], read by the frontend's `RTCDataChannel.send()` shim
-/// (`webrtc-shim.ts`) to tell "retry once `onopen` fires" from "this channel is dead" from
-/// "the write itself failed" -- three conditions with three different right responses, which
-/// is exactly what the constitution's "act on it or ignore it" test asks for. `NotOpenYet`
-/// and `NoStream` both correspond to the DOM's own `InvalidStateError` for
-/// `RTCDataChannel.send()` on a channel whose `readyState` is not `"open"` (WebRTC 1.0
-/// §6.2); `Sctp` has no DOM analogue evidenced in the shipped bundle (nothing there catches
-/// a `send()` failure by name -- see X2's investigation), so it reaches the page as a
-/// generic rejection rather than a guessed exception name.
-impl elementium_types::IpcErrorCode for DataChannelWriteError {
-    fn ipc_code(&self) -> &'static str {
-        match self {
-            Self::NotOpenYet(_) => "data_channel_not_open",
-            Self::NoStream(_) => "data_channel_no_stream",
-            Self::Sctp { .. } => "data_channel_write_failed",
-        }
-    }
 }
 
 /// Which of the three call sites sharing the [`IoLoopError`] failure surface produced it.
@@ -437,9 +415,7 @@ pub enum WebRtcError {
     Signaling(#[from] SignalingError),
 }
 
-/// Lets `?` keep working unchanged at every `Result<_, String>` Tauri command boundary
-/// that calls into this crate -- see the module doc for why this is intentional, not a
-/// leaky abstraction.
+/// Lets `?` keep working unchanged at `Result<_, String>` call boundaries.
 impl From<WebRtcError> for String {
     fn from(e: WebRtcError) -> Self {
         e.to_string()

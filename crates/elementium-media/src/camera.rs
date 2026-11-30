@@ -11,7 +11,9 @@ use elementium_types::{I420Frame, MediaDevice, MediaDeviceKind};
 
 use crate::device_enumeration::{PumpEnd, pump, stop_thread};
 use crate::device_holders::{DeviceHolder, holders_of};
-use crate::pipewire_capture::{DEFAULT_CAPTURE_FPS, DEFAULT_CAPTURE_SIZE, PipewireCapturer};
+use crate::pipewire_capture::{
+    CaptureRequest, DEFAULT_CAPTURE_FPS, DEFAULT_CAPTURE_SIZE, PipewireCapturer, SourceProfile,
+};
 use crate::pipewire_nodes::{PipewireError, PipewireVideoSource, list_video_sources};
 
 /// How long a camera thread may take to open its node before the start is reported as failed.
@@ -69,11 +71,17 @@ fn start_camera_thread(
     let pump = std::thread::Builder::new()
         .name("camera-platform-capture".to_owned())
         .spawn(move || {
-            let capturer = match PipewireCapturer::start_at(
+            // MJPEG is handed over undecoded: the sink wants RGBA, and decoding straight to
+            // it skips the I420 -> RGBA conversion a decode to I420 would need.
+            let capturer = match PipewireCapturer::start_with(
                 node_id,
-                DEFAULT_CAPTURE_FPS,
-                DEFAULT_CAPTURE_SIZE,
-                elementium_codec::EncodeTarget::software(),
+                CaptureRequest {
+                    target_fps: DEFAULT_CAPTURE_FPS,
+                    target_size: DEFAULT_CAPTURE_SIZE,
+                    target: elementium_codec::EncodeTarget::software(),
+                    profile: SourceProfile::Camera,
+                    deliver_mjpeg: true,
+                },
             ) {
                 Ok(capturer) => {
                     let _ = ready_tx.send(Ok(()));
@@ -91,8 +99,10 @@ fn start_camera_thread(
                 || capturer.try_recv(),
                 || capturer.failed(),
                 |frame| {
-                    if let Some(planar) = frame.to_planar() {
-                        (*sink)(elementium_codec::pixel_convert::i420_to_rgba(&planar));
+                    // I420, not RGBA: MJPEG decodes straight to planes, raw formats are
+                    // converted once, and the encoder and the self-view both take I420.
+                    if let Some(planar) = frame.into_planar() {
+                        (*sink)(planar.into());
                     }
                 },
             );
@@ -296,11 +306,16 @@ fn decode_frame_to_rgba(w: u32, h: u32, raw: &[u8]) -> Option<Vec<u8>> {
     }
 
     if raw.len() >= 2 && raw.first() == Some(&0xFF) && raw.get(1) == Some(&0xD8) {
-        // MJPEG frame — decode JPEG to RGBA via libjpeg-turbo
-        match turbojpeg::decompress(raw, turbojpeg::PixelFormat::RGBA) {
-            Ok(image) => Some(image.pixels),
-            Err(e) => {
-                tracing::debug!("JPEG decode error: {e}");
+        // MJPEG frame: decode to RGBA in pure Rust. The JPEG's own size has to match the
+        // negotiated one, since the caller reads the pixels at `w` x `h`.
+        match crate::mjpeg::decode_to_rgba(raw) {
+            Some((jw, jh, pixels)) if (jw, jh) == (w, h) => Some(pixels),
+            Some((jw, jh, _)) => {
+                tracing::debug!(jw, jh, w, h, "JPEG size differs from the negotiated size");
+                None
+            }
+            None => {
+                tracing::debug!("JPEG decode failed");
                 None
             }
         }

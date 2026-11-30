@@ -1,5 +1,8 @@
-//! Turns what the capture sinks deliver into what the transport sends: Opus for the
-//! microphone, VP8 for the camera, written to the session's [`MediaWriter`].
+//! Turns what the capture sinks deliver into what the transport sends, written to the
+//! session's [`MediaWriter`].
+//!
+//! The microphone is Opus. Video is in the codec its track was published with
+//! ([`MediaWriter::video_codec`]): H.264 where this machine encodes it in hardware, else VP8.
 //!
 //! Decided overnight, review: one worker thread per track, fed by a bounded queue that drops
 //! its oldest item when full. A capture callback must never wait on an encoder, and a stale
@@ -50,18 +53,18 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use elementium_codec::{
-    EncoderConfig, NegotiatedEncoder, OpusEncoder, OpusEncoderConfig, VideoCodec, VideoEncoder,
-    rgba_to_i420, scale_i420, scaled_dimensions,
+    EncoderConfig, EncoderKind, NegotiatedEncoder, OpusEncoder, OpusEncoderConfig, VideoCodec,
+    VideoEncoder, rgba_to_i420, scale_i420, scaled_dimensions,
 };
 use elementium_media::audio_capture::{downmix_to_mono, downmix_to_stereo};
 use elementium_media::audio_playback::resample_interleaved;
 use elementium_platform::CodecImpl;
 use elementium_platform::call_media::{
-    AudioTrackSource, MediaWriter, OutboundAudioStats, OutboundVideoStats, TrackKind,
+    AudioTrackSource, FrameSlot, MediaWriter, OutboundAudioStats, OutboundVideoStats, TrackKind,
     TransportStats, VideoTrackSource,
 };
 use elementium_platform::capture::{AudioFrameSink, VideoFrameSink};
-use elementium_types::{AudioFrame, I420Frame, PlaintextMedia, VideoFrame};
+use elementium_types::{AudioFrame, I420Frame, PlaintextMedia, VideoPicture};
 
 use super::controls::MediaTap;
 
@@ -327,6 +330,8 @@ struct TrackCounters {
     keyframe_asks: AtomicU64,
     keyframe_answers: AtomicU64,
     first_encoded: OnceLock<Instant>,
+    /// What the video encoder is, once one has started.
+    encoder_kind: Mutex<Option<EncoderKind>>,
     /// Pictures the capture handed over, and frames sent, over the last second.
     capture_rate: RateMeter,
     send_rate: RateMeter,
@@ -522,9 +527,11 @@ impl AudioStage {
     }
 }
 
-/// Encodes captured pictures to VP8.
+/// Encodes captured pictures in the track's codec.
 struct VideoStage {
     profile: VideoProfile,
+    /// What the encoder must produce: the codec the track was published with.
+    codec: VideoCodec,
     encoder: Option<NegotiatedEncoder>,
     size: (u32, u32),
     /// The last picture, converted and scaled, kept so a repeat skips the conversion.
@@ -550,9 +557,23 @@ fn fit(max: (u32, u32), width: u32, height: u32) -> (u32, u32) {
 }
 
 impl VideoStage {
+    /// Encode in `codec` from the next picture on. A change drops the encoder, so the next
+    /// picture starts one in the new codec, with a keyframe.
+    fn use_codec(&mut self, codec: VideoCodec) {
+        if self.codec != codec {
+            self.codec = codec;
+            self.encoder = None;
+        }
+    }
+
+    fn encoder_kind(&self) -> Option<EncoderKind> {
+        self.encoder.as_ref().map(NegotiatedEncoder::kind)
+    }
+
     const fn new(profile: VideoProfile) -> Self {
         Self {
             profile,
+            codec: VideoCodec::Vp8,
             encoder: None,
             size: (0, 0),
             picture: None,
@@ -610,35 +631,71 @@ impl VideoStage {
 
     /// `asked`: a receiver wants a keyframe since the last picture. Recorded even when this
     /// picture fails, so the ask is answered by the next one.
+    ///
+    /// An I420 picture is encoded as captured, scaled first only when it is larger than the
+    /// track sends; an RGBA one is converted once. The captured picture goes on to `preview`
+    /// as soon as the encoder no longer needs it, before the encode: the self-view gets the
+    /// captured buffer itself rather than a copy, and does not wait for the encoder. Only an
+    /// I420 picture sent at its own size is both kept for repeats and shown, so that one is
+    /// copied (planes only, no colour conversion).
     fn push(
         &mut self,
-        frame: &VideoFrame,
+        frame: VideoPicture,
         now: Instant,
         asked: bool,
+        preview: Option<&FrameSlot>,
     ) -> Encoded<(PlaintextMedia, bool)> {
+        let release = |frame: VideoPicture| {
+            if let Some(preview) = preview {
+                preview.put(frame);
+            }
+        };
         self.note_ask(asked);
         let mut out = Encoded {
             packets: Vec::new(),
             failed: 0,
         };
-        let wanted = usize::try_from(frame.width)
-            .unwrap_or(usize::MAX)
-            .saturating_mul(usize::try_from(frame.height).unwrap_or(usize::MAX))
-            .saturating_mul(4);
-        if frame.width == 0 || frame.height == 0 || frame.data.len() < wanted {
+        let captured = (frame.width(), frame.height());
+        if captured.0 == 0 || captured.1 == 0 {
             out.failed = 1;
+            release(frame);
             return out;
         }
-        let mut picture = rgba_to_i420(frame.width, frame.height, &frame.data);
-        let size = fit(self.profile.max_size, frame.width, frame.height);
+        let size = fit(self.profile.max_size, captured.0, captured.1);
         self.picture = None;
-        if size != (frame.width, frame.height) {
-            let Some(scaled) = scale_i420(&picture, size.0, size.1) else {
-                out.failed = 1;
-                return out;
-            };
-            picture = scaled;
-        }
+        let picture = match frame {
+            VideoPicture::Rgba(frame) => {
+                let wanted = usize::try_from(frame.width)
+                    .unwrap_or(usize::MAX)
+                    .saturating_mul(usize::try_from(frame.height).unwrap_or(usize::MAX))
+                    .saturating_mul(4);
+                if frame.data.len() < wanted {
+                    out.failed = 1;
+                    release(VideoPicture::Rgba(frame));
+                    return out;
+                }
+                let converted = rgba_to_i420(frame.width, frame.height, &frame.data);
+                release(VideoPicture::Rgba(frame));
+                if size == captured {
+                    Some(converted)
+                } else {
+                    scale_i420(&converted, size.0, size.1)
+                }
+            }
+            VideoPicture::I420(frame) if size == captured => {
+                release(VideoPicture::I420(frame.clone()));
+                Some(frame)
+            }
+            VideoPicture::I420(frame) => {
+                let scaled = scale_i420(&frame, size.0, size.1);
+                release(VideoPicture::I420(frame));
+                scaled
+            }
+        };
+        let Some(picture) = picture else {
+            out.failed = 1;
+            return out;
+        };
         if self.encoder.is_none() || self.size != size {
             let config = EncoderConfig {
                 width: size.0,
@@ -646,20 +703,27 @@ impl VideoStage {
                 bitrate_kbps: self.profile.bitrate_kbps,
                 max_framerate: self.profile.max_framerate,
             };
-            match NegotiatedEncoder::new(VideoCodec::Vp8, config) {
+            match NegotiatedEncoder::new(self.codec, config) {
                 Ok(encoder) => {
                     tracing::info!(
                         track = self.profile.label,
                         width = size.0,
                         height = size.1,
-                        "VP8 encoder started"
+                        codec = self.codec.sdp_name(),
+                        encoder = %encoder.kind(),
+                        "video encoder started"
                     );
                     self.encoder = Some(encoder);
                     self.size = size;
                     self.last_keyframe = None;
                 }
                 Err(error) => {
-                    tracing::error!(%error, track = self.profile.label, "cannot create the VP8 encoder");
+                    tracing::error!(
+                        %error,
+                        track = self.profile.label,
+                        codec = self.codec.sdp_name(),
+                        "cannot create the video encoder"
+                    );
                     self.encoder = None;
                     out.failed = 1;
                     return out;
@@ -725,7 +789,7 @@ impl VideoStage {
             }
             Err(error) => {
                 out.failed = 1;
-                tracing::warn!(%error, "a VP8 frame failed to encode");
+                tracing::warn!(%error, codec = self.codec.sdp_name(), "a video frame failed to encode");
             }
         }
         out
@@ -759,17 +823,29 @@ fn run_audio(
     }
 }
 
+/// The codec the app encodes for a track published as `codec`. The transports publish only
+/// VP8 and H.264, which are the two the app's encoders make; anything else is VP8.
+const fn encodable(codec: elementium_platform::codec::VideoCodec) -> VideoCodec {
+    match codec {
+        elementium_platform::codec::VideoCodec::H264 => VideoCodec::H264,
+        elementium_platform::codec::VideoCodec::Vp8
+        | elementium_platform::codec::VideoCodec::Vp9
+        | elementium_platform::codec::VideoCodec::Av1 => VideoCodec::Vp8,
+    }
+}
+
 fn run_video(
-    queue: &DropOldest<VideoFrame>,
+    queue: &DropOldest<VideoPicture>,
     shared: &Shared,
     profile: VideoProfile,
     counters: CountersOf,
+    preview: Option<&FrameSlot>,
 ) {
     let counters = counters(shared);
     let mut stage = VideoStage::new(profile);
     // The newest picture not yet given to the encoder: one that came while no transport was
     // bound is sent once one is, rather than lost until the screen next changes.
-    let mut unsent: Option<VideoFrame> = None;
+    let mut unsent: Option<VideoPicture> = None;
     // When the last picture is repeated if no new one has come. `None`: wait for a picture.
     let mut repeat_at: Option<Instant> = None;
     loop {
@@ -777,8 +853,12 @@ fn run_video(
             || queue.pop().map_or(Popped::Closed, Popped::Item),
             |at| queue.pop_within(at.saturating_duration_since(Instant::now())),
         );
+        let mut arrived = false;
         match fresh {
-            Popped::Item(frame) => unsent = Some(frame),
+            Popped::Item(frame) => {
+                unsent = Some(frame);
+                arrived = true;
+            }
             Popped::Idle => {}
             Popped::Flushed => {
                 unsent = None;
@@ -790,16 +870,22 @@ fn run_video(
         }
         let started = Instant::now();
         let Some(writer) = shared.writer() else {
-            if unsent.is_some() {
+            if let Some(frame) = unsent.as_ref() {
                 bump(&counters.skipped_unbound);
+                // Kept to send once a transport is bound, so the self-view gets a copy. Only
+                // until then: once bound, the picture itself goes to the preview.
+                if arrived && let Some(preview) = preview {
+                    preview.put(frame.clone());
+                }
             }
             // Wake on the next picture, or on the next interval to look for a transport.
             repeat_at = profile.next_repeat(started);
             continue;
         };
+        stage.use_codec(encodable(writer.video_codec(stage.profile.track)));
         let asked = writer.take_keyframe_request(stage.profile.track);
         let out = match unsent.take() {
-            Some(frame) => stage.push(&frame, started, asked),
+            Some(frame) => stage.push(frame, started, asked, preview),
             None if profile.repeat_when_still => stage.repeat(started, asked),
             None => stage.answer(started, asked),
         };
@@ -817,6 +903,9 @@ fn run_video(
         counters
             .keyframe_answers
             .store(stage.keyframe_answers, Ordering::Relaxed);
+        if let Some(kind) = stage.encoder_kind() {
+            lock(&counters.encoder_kind).replace(kind);
+        }
         if !out.packets.is_empty() {
             // Before the first packet of a size, so the far end is told what is coming.
             let (width, height) = stage.size;
@@ -834,8 +923,8 @@ fn run_video(
 pub struct MediaPipeline {
     shared: Arc<Shared>,
     audio: Arc<DropOldest<AudioFrame>>,
-    video: Arc<DropOldest<VideoFrame>>,
-    screen: Arc<DropOldest<VideoFrame>>,
+    video: Arc<DropOldest<VideoPicture>>,
+    screen: Arc<DropOldest<VideoPicture>>,
     screen_audio: Arc<DropOldest<AudioFrame>>,
     workers: Vec<JoinHandle<()>>,
 }
@@ -846,6 +935,19 @@ impl MediaPipeline {
     /// # Errors
     /// The OS refused to start a worker thread.
     pub fn start() -> std::io::Result<Self> {
+        Self::start_with_previews(None, None)
+    }
+
+    /// [`Self::start`], with this user's own camera and screen pictures also left in
+    /// `camera` and `screen` for the self-view tiles. Each picture is handed over once the
+    /// encoder has converted it, not copied.
+    ///
+    /// # Errors
+    /// As [`Self::start`].
+    pub fn start_with_previews(
+        camera: Option<FrameSlot>,
+        screen: Option<FrameSlot>,
+    ) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             writer: Mutex::new(None),
             audio: TrackCounters::default(),
@@ -862,7 +964,7 @@ impl MediaPipeline {
             workers: Vec::new(),
         };
         let (audio, video) = (Arc::clone(&pipeline.audio), Arc::clone(&pipeline.video));
-        let (screen, screen_audio) = (
+        let (screen_queue, screen_audio) = (
             Arc::clone(&pipeline.screen),
             Arc::clone(&pipeline.screen_audio),
         );
@@ -879,12 +981,17 @@ impl MediaPipeline {
         let video_shared = Arc::clone(&shared);
         pipeline.workers.push(worker(
             "call-video-encode",
-            Box::new(move || run_video(&video, &video_shared, CAMERA_VIDEO, |s| &s.video)),
+            Box::new(move || {
+                run_video(&video, &video_shared, CAMERA_VIDEO, |s| &s.video, camera.as_ref());
+            }),
         )?);
         let screen_shared = Arc::clone(&shared);
         pipeline.workers.push(worker(
             "call-screen-encode",
-            Box::new(move || run_video(&screen, &screen_shared, SCREEN_VIDEO, |s| &s.screen)),
+            Box::new(move || {
+                let screen_preview = screen.as_ref();
+                run_video(&screen_queue, &screen_shared, SCREEN_VIDEO, |s| &s.screen, screen_preview);
+            }),
         )?);
         pipeline.workers.push(worker(
             "call-screen-audio-encode",
@@ -949,7 +1056,7 @@ fn audio_sink(
 }
 
 fn video_sink(
-    queue: &Arc<DropOldest<VideoFrame>>,
+    queue: &Arc<DropOldest<VideoPicture>>,
     shared: &Arc<Shared>,
     counters: CountersOf,
     label: &'static str,
@@ -989,12 +1096,13 @@ fn video_stats(
     source: VideoTrackSource,
     profile: VideoProfile,
     counters: &TrackCounters,
-    queue: &DropOldest<VideoFrame>,
+    queue: &DropOldest<VideoPicture>,
 ) -> Option<OutboundVideoStats> {
     if counters.captured.load(Ordering::Relaxed) == 0 {
         return None;
     }
     let now = Instant::now();
+    let kind = *lock(&counters.encoder_kind);
     Some(OutboundVideoStats {
         track: source,
         frames_captured: counters.captured.load(Ordering::Relaxed),
@@ -1007,8 +1115,16 @@ fn video_stats(
         bitrate_actual_kbps: counters.kbps(),
         encrypt_failures: 0,
         write_failures: counters.write_failures.load(Ordering::Relaxed),
-        encoder_kind: CodecImpl::Software {
-            codec: "vp8".to_owned(),
+        encoder_kind: match kind {
+            Some(EncoderKind::Hardware(api)) => CodecImpl::Hardware {
+                api: api.to_owned(),
+            },
+            Some(EncoderKind::Software(codec)) => CodecImpl::Software {
+                codec: codec.to_owned(),
+            },
+            None => CodecImpl::Software {
+                codec: "vp8".to_owned(),
+            },
         },
         fps_sent: counters.send_rate.rate(now),
         fps_captured: counters.capture_rate.rate(now),
@@ -1086,6 +1202,8 @@ impl MediaTap for MediaPipeline {
 // Panicking on a failed setup or a missing frame is how these tests fail.
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use elementium_types::VideoFrame;
+
     use super::*;
 
     #[test]
@@ -1203,7 +1321,7 @@ mod tests {
             let start = Instant::now();
             for frame in 0..10_u64 {
                 let at = start + Duration::from_millis(16 * frame);
-                let out = stage.push(&picture(64, 48), at, false);
+                let out = stage.push(picture(64, 48).into(), at, false, None);
                 assert!(
                     !out.packets.is_empty(),
                     "{}: picture {frame} was not sent",
@@ -1216,7 +1334,7 @@ mod tests {
     /// Whether the 64x48 picture pushed at `at`, with `asked`, came out a keyframe.
     fn sent_keyframe(stage: &mut VideoStage, at: Instant, asked: bool) -> bool {
         stage
-            .push(&picture(64, 48), at, asked)
+            .push(picture(64, 48).into(), at, asked, None)
             .packets
             .iter()
             .any(|(_, keyframe)| *keyframe)
@@ -1318,6 +1436,8 @@ mod tests {
         written: Mutex<Vec<(TrackKind, Vec<u8>)>>,
         announced: Mutex<Vec<(TrackKind, (u32, u32))>>,
         keyframe_wanted: std::sync::atomic::AtomicBool,
+        /// Set: every video track is published as H.264.
+        h264: std::sync::atomic::AtomicBool,
     }
 
     impl MediaWriter for Recorder {
@@ -1336,6 +1456,14 @@ mod tests {
 
         fn take_keyframe_request(&self, _track: TrackKind) -> bool {
             self.keyframe_wanted.swap(false, Ordering::Relaxed)
+        }
+
+        fn video_codec(&self, _track: TrackKind) -> elementium_platform::codec::VideoCodec {
+            if self.h264.load(Ordering::Relaxed) {
+                elementium_platform::codec::VideoCodec::H264
+            } else {
+                elementium_platform::codec::VideoCodec::Vp8
+            }
         }
     }
 
@@ -1360,7 +1488,7 @@ mod tests {
             TrackKind::Screen => pipeline.screen_sink(),
             _ => pipeline.video_sink(),
         };
-        sink(picture(sent.0, sent.1));
+        sink(picture(sent.0, sent.1).into());
         let started = Instant::now();
         while lock(&recorder.written).is_empty() && started.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(10));
@@ -1379,6 +1507,132 @@ mod tests {
         );
     }
 
+    /// A pipeline started with a preview slot hands the captured picture itself to the
+    /// self-view once the encoder has converted it: the same buffer, not a copy. A copy was a
+    /// full RGBA frame per captured frame per local track.
+    #[test]
+    fn the_preview_gets_the_captured_buffer_itself_once_converted() {
+        let preview = FrameSlot::default();
+        let pipeline = MediaPipeline::start_with_previews(Some(preview.clone()), None).unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let writer: Arc<dyn MediaWriter> = Arc::<Recorder>::clone(&recorder);
+        pipeline.bind(Some(writer));
+        let frame = picture(320, 240);
+        let sent = frame.data.as_ptr();
+        pipeline.video_sink()(frame.into());
+        assert!(wait_for_packets(&recorder, 1), "no first packet");
+        let shown = preview
+            .take()
+            .and_then(|shown| match shown {
+                VideoPicture::Rgba(frame) => Some(frame),
+                VideoPicture::I420(_) => None,
+            })
+            .unwrap();
+        assert_eq!((shown.width, shown.height), (320, 240));
+        assert_eq!(shown.data.as_ptr(), sent, "the captured buffer, not a copy");
+    }
+
+    fn planes(width: u32, height: u32) -> I420Frame {
+        let (w, h) = (usize::try_from(width).unwrap(), usize::try_from(height).unwrap());
+        let chroma = w.div_ceil(2).saturating_mul(h.div_ceil(2));
+        let len = w.saturating_mul(h).saturating_add(chroma.saturating_mul(2));
+        I420Frame::from_padded(width, height, vec![0x80; len], w, w.div_ceil(2), 0).unwrap()
+    }
+
+    /// A screen captured as I420 larger than the track sends is scaled from its planes, with
+    /// no RGBA anywhere, and the self-view gets the captured buffer itself.
+    #[test]
+    fn a_big_i420_screen_is_scaled_from_its_planes_and_previewed_without_a_copy() {
+        let preview = FrameSlot::default();
+        let pipeline = MediaPipeline::start_with_previews(None, Some(preview.clone())).unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let writer: Arc<dyn MediaWriter> = Arc::<Recorder>::clone(&recorder);
+        pipeline.bind(Some(writer));
+        let frame = planes(3840, 2160);
+        let sent = frame.y().as_ptr();
+        pipeline.screen_sink()(frame.into());
+        assert!(wait_for_packets(&recorder, 1), "no first packet");
+        assert_eq!(
+            lock(&recorder.announced).first().map(|(_, size)| *size),
+            Some((1920, 1080)),
+            "capped to 1080p"
+        );
+        let shown = preview
+            .take()
+            .and_then(|shown| match shown {
+                VideoPicture::I420(frame) => Some(frame),
+                VideoPicture::Rgba(_) => None,
+            })
+            .unwrap();
+        assert_eq!((shown.width(), shown.height()), (3840, 2160));
+        assert_eq!(shown.y().as_ptr(), sent, "the captured buffer, not a copy");
+    }
+
+    /// An I420 picture at the size the track sends is encoded as it is and shown.
+    #[test]
+    fn an_i420_camera_picture_is_encoded_and_shown() {
+        let preview = FrameSlot::default();
+        let pipeline = MediaPipeline::start_with_previews(Some(preview.clone()), None).unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let writer: Arc<dyn MediaWriter> = Arc::<Recorder>::clone(&recorder);
+        pipeline.bind(Some(writer));
+        pipeline.video_sink()(planes(320, 240).into());
+        assert!(wait_for_packets(&recorder, 1), "no first packet");
+        let shown = preview.take();
+        assert!(matches!(shown, Some(VideoPicture::I420(ref f)) if f.width() == 320));
+    }
+
+    /// A track published as H.264 is sent as H.264 (an Annex B stream that decodes), never
+    /// as VP8, whichever encoder this machine has.
+    #[test]
+    fn a_track_published_as_h264_is_sent_as_h264() {
+        let pipeline = MediaPipeline::start().unwrap();
+        let recorder = Arc::new(Recorder::default());
+        recorder.h264.store(true, Ordering::Relaxed);
+        let writer: Arc<dyn MediaWriter> = Arc::<Recorder>::clone(&recorder);
+        pipeline.bind(Some(writer));
+        pipeline.video_sink()(planes(320, 240).into());
+        assert!(wait_for_packets(&recorder, 1), "no first packet");
+        let first = lock(&recorder.written)
+            .first()
+            .map(|(_, p)| p.clone())
+            .unwrap();
+        assert!(
+            first.starts_with(&[0, 0, 0, 1]) || first.starts_with(&[0, 0, 1]),
+            "not an Annex B stream"
+        );
+        let mut decoder = elementium_codec::h264_codec::H264Decoder::new().unwrap();
+        let pictures = elementium_codec::VideoDecoder::decode(
+            &mut decoder,
+            &PlaintextMedia::from_decrypted(first),
+        )
+        .unwrap();
+        assert_eq!(
+            pictures.first().map(|p| (p.width(), p.height())),
+            Some((320, 240))
+        );
+    }
+
+    /// Before a transport is bound nothing is encoded, but the self-view still shows the
+    /// camera.
+    #[test]
+    fn the_preview_shows_pictures_while_no_transport_is_bound() {
+        let preview = FrameSlot::default();
+        let pipeline = MediaPipeline::start_with_previews(None, Some(preview.clone())).unwrap();
+        pipeline.screen_sink()(picture(64, 48).into());
+        let started = Instant::now();
+        let shown = loop {
+            if let Some(frame) = preview.take() {
+                break Some(frame);
+            }
+            if started.elapsed() > Duration::from_secs(5) {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(shown.map(|f| (f.width(), f.height())), Some((64, 48)));
+    }
+
     /// Starts a bound pipeline, gives `track` one picture, and waits for its first packet.
     fn one_picture(track: TrackKind) -> (MediaPipeline, Arc<Recorder>) {
         let pipeline = MediaPipeline::start().unwrap();
@@ -1389,7 +1643,7 @@ mod tests {
             TrackKind::Screen => pipeline.screen_sink(),
             _ => pipeline.video_sink(),
         };
-        sink(picture(320, 240));
+        sink(picture(320, 240).into());
         assert!(wait_for_packets(&recorder, 1), "no first packet");
         (pipeline, recorder)
     }
@@ -1528,7 +1782,7 @@ mod tests {
         let mut stage = VideoStage::new(SCREEN_VIDEO);
         let start = Instant::now();
         assert!(stage.repeat(start, false).packets.is_empty());
-        stage.push(&picture(64, 48), start, false);
+        stage.push(picture(64, 48).into(), start, false, None);
         let again = stage.repeat(start + Duration::from_millis(33), false);
         assert!(
             !again.packets.is_empty(),

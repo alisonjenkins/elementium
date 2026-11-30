@@ -109,8 +109,8 @@ impl SurfaceUpload {
     /// the driver refuses the copy.
     pub fn upload(&mut self, frame: &I420Frame, surface: SurfaceId) -> Result<(), Status> {
         let mut data: *mut core::ffi::c_void = std::ptr::null_mut();
-        // SAFETY: `image.buf` belongs to an image created in `new` on this display.
         check(
+            // SAFETY: `image.buf` belongs to an image created in `new` on this display.
             unsafe {
                 va::vaMapBuffer(
                     self.display.handle(),
@@ -138,9 +138,9 @@ impl SurfaceUpload {
         written?;
         unmapped?;
 
-        // SAFETY: the image and surface belong to this display, and the rectangle is the
-        // whole image, whose geometry libva itself reported.
         check(
+            // SAFETY: the image and surface belong to this display, and the rectangle is the
+            // whole image, whose geometry libva itself reported.
             unsafe {
                 va::vaPutImage(
                     self.display.handle(),
@@ -167,8 +167,8 @@ impl SurfaceUpload {
         // the pipeline being cold at the start and the copy winning the race thereafter,
         // which is the shape of a bug that survives casual testing and appears under load.
         //
-        // SAFETY: the surface belongs to this display and has just been written to.
         check(
+            // SAFETY: the surface belongs to this display and has just been written to.
             unsafe { va::vaSyncSurface(self.display.handle(), surface.raw()) },
             "vaSyncSurface",
         )
@@ -186,9 +186,9 @@ impl SurfaceUpload {
     ///
     /// Returns [`Status`] if the driver will not read the surface or map the result.
     pub fn download(&mut self, surface: SurfaceId) -> Result<Vec<u8>, Status> {
-        // SAFETY: image and surface belong to this display; the rectangle is the whole
-        // image, whose geometry libva reported.
         check(
+            // SAFETY: image and surface belong to this display; the rectangle is the whole
+            // image, whose geometry libva reported.
             unsafe {
                 va::vaGetImage(
                     self.display.handle(),
@@ -204,8 +204,8 @@ impl SurfaceUpload {
         )?;
 
         let mut data: *mut core::ffi::c_void = std::ptr::null_mut();
-        // SAFETY: `image.buf` belongs to an image created in `new` on this display.
         check(
+            // SAFETY: `image.buf` belongs to an image created in `new` on this display.
             unsafe {
                 va::vaMapBuffer(
                     self.display.handle(),
@@ -223,8 +223,8 @@ impl SurfaceUpload {
             // below.
             unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len) }.to_vec()
         };
-        // SAFETY: mapped immediately above, unmapped exactly once.
         check(
+            // SAFETY: mapped immediately above, unmapped exactly once.
             unsafe { va::vaUnmapBuffer(self.display.handle(), self.image.buf) },
             "vaUnmapBuffer",
         )?;
@@ -411,9 +411,9 @@ impl SurfaceDownload {
     ///
     /// Returns [`Status`] if the driver will not read the surface or map the result.
     pub fn read(&mut self, surface: SurfaceId) -> Result<Vec<u8>, Status> {
-        // SAFETY: image and surface belong to this display; the rectangle is the whole
-        // image, whose geometry libva reported.
         check(
+            // SAFETY: image and surface belong to this display; the rectangle is the whole
+            // image, whose geometry libva reported.
             unsafe {
                 va::vaGetImage(
                     self.display.handle(),
@@ -429,8 +429,8 @@ impl SurfaceDownload {
         )?;
 
         let mut data: *mut core::ffi::c_void = std::ptr::null_mut();
-        // SAFETY: `image.buf` belongs to an image created on this display.
         check(
+            // SAFETY: `image.buf` belongs to an image created on this display.
             unsafe {
                 va::vaMapBuffer(
                     self.display.handle(),
@@ -447,8 +447,8 @@ impl SurfaceDownload {
             // SAFETY: the driver's mapping of `data_size` bytes, valid until unmapped below.
             unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len) }.to_vec()
         };
-        // SAFETY: mapped immediately above, unmapped exactly once.
         check(
+            // SAFETY: mapped immediately above, unmapped exactly once.
             unsafe { va::vaUnmapBuffer(self.display.handle(), self.image.buf) },
             "vaUnmapBuffer",
         )?;

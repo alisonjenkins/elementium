@@ -151,7 +151,7 @@ async fn room_list_publishes_the_joined_rooms() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn subscribing_a_room_asks_the_server_for_its_timeline() {
-    use matrix_sdk::ruma::api::client::sync::sync_events::v5;
+    use matrix_sdk::ruma::api::client::sync::sync_events::msc4186 as v5;
 
     let server = MatrixMockServer::new().await;
     server
@@ -266,7 +266,7 @@ async fn a_room_in_m_direct_is_a_direct_message() {
             builder.add_global_account_data(
                 EventFactory::new()
                     .direct()
-                    .add_user(user_id!("@friend:example.org").to_owned().into(), dm),
+                    .add_user(user_id!("@friend:example.org"), dm),
             );
         })
         .await;
@@ -338,11 +338,7 @@ async fn a_direct_message_without_a_picture_shows_the_other_persons() {
     server
         .mock_sync()
         .ok_and_run(&client, |builder| {
-            builder.add_global_account_data(
-                EventFactory::new()
-                    .direct()
-                    .add_user(friend.to_owned().into(), dm),
-            );
+            builder.add_global_account_data(EventFactory::new().direct().add_user(friend, dm));
         })
         .await;
 
@@ -369,7 +365,7 @@ async fn a_room_lists_the_people_in_its_call_once_each() {
     let alice = user_id!("@alice:example.org");
     let bob = user_id!("@bob:example.org");
     let factory = EventFactory::new().room(room_id);
-    let in_call = |user, device: &str| {
+    let in_call = |user: &matrix_sdk::ruma::UserId, device: &str| {
         let content = CallMemberEventContent::new(
             Application::Call(CallApplicationContent::new(
                 "call".to_owned(),
@@ -378,7 +374,6 @@ async fn a_room_lists_the_people_in_its_call_once_each() {
             device.into(),
             ActiveFocus::Livekit(ActiveLivekitFocus::new()),
             vec![Focus::Livekit(LivekitFocus::new(
-                "alias".to_owned(),
                 "https://lk.example.org".to_owned(),
             ))],
             Some(MilliSecondsSinceUnixEpoch::now()),

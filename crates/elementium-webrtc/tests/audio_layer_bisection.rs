@@ -51,8 +51,6 @@
     clippy::arithmetic_side_effects
 )]
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use elementium_codec::{OpusDecoder, OpusEncoder, OpusEncoderConfig};
@@ -459,10 +457,6 @@ fn mint_token(identity: &str, room: &str) -> String {
     .expect("JWT encoding with a valid HS256 secret cannot fail")
 }
 
-fn empty_video_buffer() -> elementium_webrtc::engine::VideoFrameBuffer {
-    Arc::new(Mutex::new(HashMap::new()))
-}
-
 /// Publish `frame_count` mono frames from alice, count what bob decodes, and assert the
 /// delivery ratio.
 ///
@@ -486,7 +480,6 @@ async fn measure_sfu_delivery(
     let (mut alice, _alice_events) = LiveKitRoom::connect(
         SFU_URL,
         &mint_token("alice", &room_name),
-        empty_video_buffer(),
         CorrelationId::new(),
         policy_for(),
     )
@@ -496,7 +489,6 @@ async fn measure_sfu_delivery(
     let (_bob, _bob_events) = LiveKitRoom::connect(
         SFU_URL,
         &mint_token("bob", &room_name),
-        empty_video_buffer(),
         CorrelationId::new(),
         policy_for(),
     )

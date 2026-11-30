@@ -15,10 +15,9 @@
 //! The self-view needs pixels whatever the encoder does, so on the accelerated path a
 //! frame that reaches the encoder untouched is still decoded for the preview. Two things
 //! make that acceptable: the preview is rate-limited well below capture, so at 60fps most
-//! frames are never decoded at all, and it is decoded at half size, which libjpeg-turbo
-//! does for roughly a quarter of the work rather than by decoding and then shrinking.
+//! frames are never decoded at all, and it is decoded once and halved.
 
-use elementium_types::I420Frame;
+use elementium_types::{I420Frame, VideoFrame};
 
 /// A frame from a capture source.
 #[derive(Debug, Clone)]
@@ -27,9 +26,10 @@ pub enum CapturedFrame {
     Planar(I420Frame),
     /// One complete baseline JPEG, undecoded.
     ///
-    /// Produced only when the negotiated encoder can decode it in hardware. There is no
-    /// point carrying compressed bytes to a consumer that will only have to decode them on
-    /// the CPU anyway, and doing so would move the cost rather than remove it.
+    /// Produced when the negotiated encoder can decode it in hardware, or when the
+    /// consumer asked for it (`CaptureRequest::deliver_mjpeg`) because it decodes to a
+    /// format of its own. Otherwise carrying compressed bytes to a consumer would only move
+    /// the decode, not remove it.
     Mjpeg {
         data: Vec<u8>,
         width: u32,
@@ -77,12 +77,42 @@ impl CapturedFrame {
         }
     }
 
+    /// The frame as pixels, consuming it: decoded pixels are handed over, not copied.
+    ///
+    /// Prefer this to [`Self::to_planar`] whenever the frame is not needed afterwards; that
+    /// one clones a planar frame, which is a full I420 copy.
+    #[must_use]
+    pub fn into_planar(self) -> Option<I420Frame> {
+        match self {
+            Self::Planar(frame) => Some(frame),
+            Self::Mjpeg { data, .. } => crate::pipewire_capture::decode_mjpeg_to_i420(&data),
+        }
+    }
+
+    /// The frame as RGBA, decoding a JPEG straight to it.
+    ///
+    /// For a consumer that wants RGBA: one decode, with no I420 in between to convert.
+    /// Returns `None` only if the JPEG cannot be decoded.
+    #[must_use]
+    pub fn to_rgba(&self) -> Option<VideoFrame> {
+        match self {
+            Self::Planar(frame) => Some(elementium_codec::pixel_convert::i420_to_rgba(frame)),
+            Self::Mjpeg { data, .. } => {
+                let (width, height, data) = crate::mjpeg::decode_to_rgba(data)?;
+                Some(VideoFrame {
+                    width,
+                    height,
+                    data,
+                    timestamp_us: 0,
+                })
+            }
+        }
+    }
+
     /// The frame as pixels at half size, for the self-view.
     ///
-    /// Half size because that is what the preview displays, and arriving there directly is
-    /// far cheaper than arriving at full size and shrinking. libjpeg-turbo decodes at 1/2
-    /// scale for roughly a quarter of the work, since it can skip most of each block's
-    /// coefficients rather than reconstructing them and throwing them away.
+    /// Half size because that is what the preview displays. A JPEG is decoded at full size
+    /// and then halved, which costs far less than the decode itself.
     #[must_use]
     pub fn to_preview(&self) -> Option<I420Frame> {
         match self {
@@ -97,5 +127,67 @@ impl CapturedFrame {
 impl From<I420Frame> for CapturedFrame {
     fn from(frame: I420Frame) -> Self {
         Self::Planar(frame)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+
+    use super::CapturedFrame;
+    use jpeg_encoder::{ColorType, Encoder};
+
+    fn red_jpeg(width: u16, height: u16) -> Vec<u8> {
+        let pixels = [220_u8, 30, 30].repeat(usize::from(width) * usize::from(height));
+        let mut out = Vec::new();
+        Encoder::new(&mut out, 90)
+            .encode(&pixels, width, height, ColorType::Rgb)
+            .expect("encode fixture");
+        out
+    }
+
+    #[test]
+    fn an_mjpeg_frame_decodes_straight_to_rgba() {
+        let frame = CapturedFrame::Mjpeg {
+            data: red_jpeg(64, 48),
+            width: 64,
+            height: 48,
+        };
+        let rgba = frame.to_rgba().expect("decodes");
+        assert_eq!((rgba.width, rgba.height), (64, 48));
+        assert_eq!(rgba.data.len(), 64 * 48 * 4);
+        let px = &rgba.data[(24 * 64 + 32) * 4..][..4];
+        assert!(px[0] > 180 && px[1] < 70 && px[2] < 70 && px[3] == 255, "{px:?}");
+    }
+
+    /// Consuming a planar frame hands over its buffer: no pixel is copied.
+    #[test]
+    fn into_planar_hands_over_the_decoded_buffer() {
+        let pixels =
+            elementium_types::I420Frame::from_planes(2, 2, &[1; 4], &[2], &[3], 0).expect("frame");
+        let before = pixels.y().as_ptr();
+        let out = CapturedFrame::Planar(pixels).into_planar().expect("planar");
+        assert_eq!(out.y().as_ptr(), before);
+    }
+
+    #[test]
+    fn into_planar_decodes_a_jpeg() {
+        let frame = CapturedFrame::Mjpeg {
+            data: red_jpeg(64, 48),
+            width: 64,
+            height: 48,
+        };
+        let out = frame.into_planar().expect("decodes");
+        assert_eq!((out.width(), out.height()), (64, 48));
+    }
+
+    #[test]
+    fn a_corrupt_mjpeg_frame_gives_none() {
+        let frame = CapturedFrame::Mjpeg {
+            data: vec![0xFF, 0xD8, 0xFF, 0x00, 1, 2, 3],
+            width: 64,
+            height: 48,
+        };
+        assert!(frame.to_rgba().is_none());
     }
 }

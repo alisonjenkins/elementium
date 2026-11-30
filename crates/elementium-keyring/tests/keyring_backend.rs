@@ -85,8 +85,7 @@ impl CredentialBuilderApi for MemBuilder {
 
 static INSTALL: Once = Once::new();
 
-/// The probe writes one shared key, so it runs once per process. Parallel tests would
-/// otherwise race each other's probe entry.
+/// One backend per process; the probe itself is covered in `keyring_probe.rs`.
 static BACKEND: OnceLock<KeyringBackend> = OnceLock::new();
 
 /// Install the in-memory builder once for this process, before any test makes an entry.
@@ -100,12 +99,6 @@ fn backend() -> &'static KeyringBackend {
     BACKEND.get_or_init(|| {
         KeyringBackend::try_new_with_service("elementium-keyring-test").expect("fake keyring probe")
     })
-}
-
-#[test]
-fn probe_succeeds_against_the_fake_and_leaves_nothing_behind() {
-    let backend = backend();
-    assert_eq!(backend.get("__elementium_test").unwrap(), None);
 }
 
 #[test]

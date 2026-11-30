@@ -268,6 +268,9 @@ enum EncoderImpl {
     /// H.264 on the GPU. Only where VAAPI is compiled in and a device offers it.
     #[cfg(all(target_os = "linux", feature = "vaapi"))]
     VaapiH264(crate::vaapi::H264Encoder),
+    /// H.264 on the CPU: where the GPU encoder cannot start, for a track already published
+    /// as H.264.
+    SoftwareH264(crate::h264_codec::H264Encoder),
 }
 
 /// Which implementation is producing the video, for the call diagnostics (`encoder_kind`).
@@ -320,6 +323,7 @@ impl NegotiatedEncoder {
             EncoderImpl::Vp8(_) => EncoderKind::Software("vp8"),
             #[cfg(all(target_os = "linux", feature = "vaapi"))]
             EncoderImpl::VaapiH264(_) => EncoderKind::Hardware("vaapi"),
+            EncoderImpl::SoftwareH264(_) => EncoderKind::Software("h264"),
         }
     }
 
@@ -332,6 +336,29 @@ impl NegotiatedEncoder {
 }
 
 impl EncoderImpl {
+    /// H.264 on the GPU where it starts, on the CPU otherwise. Never VP8: a caller that
+    /// asked for H.264 has told the far end it will send H.264, and sending something else
+    /// produces a peer that receives undecodable video with nothing to explain it.
+    fn h264(config: EncoderConfig) -> Result<Self, CodecError> {
+        #[cfg(all(target_os = "linux", feature = "vaapi"))]
+        match crate::vaapi::H264Encoder::new(config.width, config.height, config.bitrate_kbps) {
+            Ok(encoder) => return Ok(Self::VaapiH264(encoder)),
+            Err(error) => tracing::warn!(
+                %error,
+                width = config.width,
+                height = config.height,
+                "the VAAPI H.264 encoder did not start; encoding H.264 in software"
+            ),
+        }
+        crate::h264_codec::H264Encoder::new(
+            config.width,
+            config.height,
+            config.bitrate_kbps,
+            config.max_framerate,
+        )
+        .map(Self::SoftwareH264)
+    }
+
     fn new(codec: VideoCodec, config: EncoderConfig) -> Result<Self, CodecError> {
         match codec {
             VideoCodec::Vp8 => Ok(Self::Vp8(crate::vpx_codec::Vp8Encoder::new(
@@ -340,21 +367,7 @@ impl EncoderImpl {
                 config.bitrate_kbps,
                 config.max_framerate,
             )?)),
-            #[cfg(all(target_os = "linux", feature = "vaapi"))]
-            VideoCodec::H264 => {
-                crate::vaapi::H264Encoder::new(config.width, config.height, config.bitrate_kbps)
-                    .map(Self::VaapiH264)
-                    .map_err(|e| CodecError::new(Codec::H264Vaapi, CodecErrorKind::Vaapi(e)))
-            }
-            // Negotiable but not encodable here. Reported as an error rather than silently
-            // substituting VP8: a caller that asked for H.264 has told the far end it will
-            // send H.264, and sending something else produces a peer that receives
-            // undecodable video with nothing to explain it.
-            #[cfg(not(all(target_os = "linux", feature = "vaapi")))]
-            VideoCodec::H264 => Err(CodecError::new(
-                Codec::H264Vaapi,
-                CodecErrorKind::Unsupported,
-            )),
+            VideoCodec::H264 => Self::h264(config),
             VideoCodec::Av1 => Err(CodecError::new(Codec::Av1, CodecErrorKind::Unsupported)),
         }
     }
@@ -366,6 +379,7 @@ impl VideoEncoder for NegotiatedEncoder {
             EncoderImpl::Vp8(e) => e.codec(),
             #[cfg(all(target_os = "linux", feature = "vaapi"))]
             EncoderImpl::VaapiH264(e) => e.codec(),
+            EncoderImpl::SoftwareH264(e) => e.codec(),
         }
     }
 
@@ -374,6 +388,7 @@ impl VideoEncoder for NegotiatedEncoder {
             EncoderImpl::Vp8(e) => VideoEncoder::size(e),
             #[cfg(all(target_os = "linux", feature = "vaapi"))]
             EncoderImpl::VaapiH264(e) => VideoEncoder::size(e),
+            EncoderImpl::SoftwareH264(e) => VideoEncoder::size(e),
         }
     }
 
@@ -382,6 +397,7 @@ impl VideoEncoder for NegotiatedEncoder {
             EncoderImpl::Vp8(e) => e.preferred_input(),
             #[cfg(all(target_os = "linux", feature = "vaapi"))]
             EncoderImpl::VaapiH264(e) => e.preferred_input(),
+            EncoderImpl::SoftwareH264(e) => e.preferred_input(),
         }
     }
 
@@ -390,6 +406,7 @@ impl VideoEncoder for NegotiatedEncoder {
             EncoderImpl::Vp8(e) => VideoEncoder::encode(e, frame),
             #[cfg(all(target_os = "linux", feature = "vaapi"))]
             EncoderImpl::VaapiH264(e) => VideoEncoder::encode(e, frame),
+            EncoderImpl::SoftwareH264(e) => VideoEncoder::encode(e, frame),
         }?;
         self.count_keyframes(&frames);
         Ok(frames)
@@ -400,6 +417,7 @@ impl VideoEncoder for NegotiatedEncoder {
             EncoderImpl::Vp8(e) => e.encode_mjpeg(jpeg),
             #[cfg(all(target_os = "linux", feature = "vaapi"))]
             EncoderImpl::VaapiH264(e) => e.encode_mjpeg(jpeg),
+            EncoderImpl::SoftwareH264(e) => e.encode_mjpeg(jpeg),
         };
         if let Some(Ok(frames)) = &result {
             self.count_keyframes(frames);
@@ -412,6 +430,7 @@ impl VideoEncoder for NegotiatedEncoder {
             EncoderImpl::Vp8(e) => e.request_keyframe(),
             #[cfg(all(target_os = "linux", feature = "vaapi"))]
             EncoderImpl::VaapiH264(e) => e.request_keyframe(),
+            EncoderImpl::SoftwareH264(e) => e.request_keyframe(),
         }
     }
 
@@ -420,6 +439,7 @@ impl VideoEncoder for NegotiatedEncoder {
             EncoderImpl::Vp8(e) => VideoEncoder::set_bitrate(e, kbps),
             #[cfg(all(target_os = "linux", feature = "vaapi"))]
             EncoderImpl::VaapiH264(e) => VideoEncoder::set_bitrate(e, kbps),
+            EncoderImpl::SoftwareH264(e) => VideoEncoder::set_bitrate(e, kbps),
         }
     }
 }

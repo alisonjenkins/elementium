@@ -474,3 +474,124 @@ mod islands {
         }
     }
 }
+
+mod call_islands {
+    use bevy::math::{Rect, Vec2};
+    use elementium_app::ui::layout::{
+        CALL_CONTROLS_HEIGHT, CALL_ROOMS_FROM, ISLAND_GAP, ISLAND_MARGIN, ROOM_COLUMN, STAGE_Z,
+        call_island_rects, call_islands, overlaps, seen_rect, world_per_pixel,
+    };
+
+    const WIDE: Vec2 = Vec2::new(1920.0, 1080.0);
+    const MIDDLING: Vec2 = Vec2::new(1100.0, 800.0);
+    const TALL: Vec2 = Vec2::new(700.0, 1000.0);
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.5
+    }
+
+    fn inside(inner: Rect, outer: Rect) -> bool {
+        inner.min.x >= outer.min.x - 0.5
+            && inner.min.y >= outer.min.y - 0.5
+            && inner.max.x <= outer.max.x + 0.5
+            && inner.max.y <= outer.max.y + 0.5
+    }
+
+    fn window_rect(window: Vec2) -> Rect {
+        Rect::new(
+            ISLAND_MARGIN,
+            ISLAND_MARGIN,
+            window.x - ISLAND_MARGIN,
+            window.y - ISLAND_MARGIN,
+        )
+    }
+
+    #[test]
+    fn a_wide_call_keeps_the_rooms_then_the_stage_then_the_chat() {
+        let rects = call_island_rects(WIDE);
+        let Some(rooms) = rects.rooms else {
+            return assert!(rects.rooms.is_some(), "a wide window keeps the room list");
+        };
+        assert!(close(rooms.width(), ROOM_COLUMN));
+        assert!(close(rects.card.min.x, rooms.max.x + ISLAND_GAP));
+        assert!(close(rects.chat.min.x, rects.card.max.x + ISLAND_GAP));
+        assert!(close(rects.chat.max.x, WIDE.x - ISLAND_MARGIN));
+        assert!(
+            rects.card.width() > 2.0 * rects.chat.width(),
+            "the stage gets the most room: {rects:?}"
+        );
+        for rect in [rooms, rects.card, rects.chat] {
+            assert!(close(rect.min.y, ISLAND_MARGIN) && close(rect.max.y, WIDE.y - ISLAND_MARGIN));
+        }
+    }
+
+    #[test]
+    fn a_middling_window_drops_the_rooms_for_the_call() {
+        const { assert!(MIDDLING.x < CALL_ROOMS_FROM) };
+        let rects = call_island_rects(MIDDLING);
+        assert_eq!(rects.rooms, None);
+        assert!(close(rects.card.min.x, ISLAND_MARGIN));
+        assert!(close(rects.chat.min.x, rects.card.max.x + ISLAND_GAP));
+        assert!(rects.card.width() > rects.chat.width());
+    }
+
+    #[test]
+    fn a_tall_window_puts_the_stage_above_the_chat() {
+        let rects = call_island_rects(TALL);
+        assert_eq!(rects.rooms, None);
+        assert!(close(rects.chat.min.y, rects.card.max.y + ISLAND_GAP));
+        for rect in [rects.card, rects.chat] {
+            assert!(close(rect.min.x, ISLAND_MARGIN) && close(rect.max.x, TALL.x - ISLAND_MARGIN));
+        }
+    }
+
+    #[test]
+    fn the_tiles_sit_in_the_card_above_the_controls() {
+        for window in [WIDE, MIDDLING, TALL] {
+            let rects = call_island_rects(window);
+            assert!(inside(rects.stage, rects.card), "{window}");
+            assert!(
+                rects.card.max.y - rects.stage.max.y >= CALL_CONTROLS_HEIGHT - 0.5,
+                "the controls get their strip at {window}"
+            );
+            for rect in [rects.card, rects.chat] {
+                assert!(inside(rect, window_rect(window)), "{window}");
+            }
+        }
+    }
+
+    /// The panel's rectangle in window pixels, top left origin, from where the camera sees it.
+    fn on_screen(seen: Rect, window: Vec2) -> Rect {
+        let per = world_per_pixel(window.y);
+        let to_px = |p: Vec2| Vec2::new(p.x / per + window.x / 2.0, window.y / 2.0 - p.y / per);
+        Rect::from_corners(to_px(seen.min), to_px(seen.max))
+    }
+
+    fn sits_on(spec_seen: Rect, rect: Rect, window: Vec2) -> bool {
+        let seen = on_screen(spec_seen, window);
+        close(seen.min.x, rect.min.x)
+            && close(seen.max.x, rect.max.x)
+            && close(seen.min.y, rect.min.y)
+            && close(seen.max.y, rect.max.y)
+    }
+
+    #[test]
+    fn the_camera_sees_each_call_panel_where_its_rectangle_is() {
+        for window in [WIDE, MIDDLING, TALL] {
+            let rects = call_island_rects(window);
+            let layout = call_islands(window);
+            assert!(sits_on(seen_rect(&layout.timeline), rects.chat, window));
+            assert!(sits_on(seen_rect(&layout.call_bar), rects.card, window));
+            assert!(sits_on(seen_rect(&layout.stage), rects.stage, window));
+            assert!((layout.stage.transform.translation.z - STAGE_Z).abs() < f32::EPSILON);
+            assert_eq!(layout.stage.pixels.as_vec2(), rects.stage.size().round());
+            assert!(!overlaps(&layout.call_bar, &layout.timeline), "{window}");
+            assert!((layout.scale - 1.0).abs() < f32::EPSILON);
+            assert_eq!(layout.rooms_shown, rects.rooms.is_some());
+            if let Some(rooms) = rects.rooms {
+                assert!(sits_on(seen_rect(&layout.room_list), rooms, window));
+                assert!(!overlaps(&layout.room_list, &layout.call_bar));
+            }
+        }
+    }
+}

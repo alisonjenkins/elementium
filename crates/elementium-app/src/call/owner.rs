@@ -85,6 +85,8 @@ impl SharedStatus {
         let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         inner.snapshot = snapshot;
         inner.revision = inner.revision.wrapping_add(1);
+        drop(inner);
+        elementium_platform::ui_wake::request();
     }
 
     fn read(&self) -> (u64, CallSnapshot) {

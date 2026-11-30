@@ -31,8 +31,6 @@
 //! during the disagreement -- which sounds like part of a sentence going missing, not like
 //! silence. A static-key test cannot see it.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use elementium_types::{MediaTrackKey, AudioFrame, CorrelationId};
@@ -353,13 +351,9 @@ async fn main() {
         EncryptionPolicy::Encrypted,
     );
 
-    let video_frames: elementium_webrtc::engine::VideoFrameBuffer =
-        Arc::new(Mutex::new(HashMap::new()));
-
     let (mut room_conn, _events) = LiveKitRoom::connect(
         &sfu,
         &mint_token(&identity, &room),
-        video_frames,
         CorrelationId::new(),
         policy,
     )

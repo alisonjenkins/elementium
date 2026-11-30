@@ -266,7 +266,10 @@ fn handle_refresh(
         |result, world: &mut World| {
             let mut flow = world.resource_mut::<RecoveryFlow>();
             match result {
-                Ok(status) => flow.status = Some(status),
+                Ok(status) => {
+                    tracing::info!(?status, "encryption.status");
+                    flow.status = Some(status);
+                }
                 Err(error) => {
                     tracing::warn!(%error, cause = ?std::error::Error::source(&error), "encryption status not read");
                     flow.error = Some(error);

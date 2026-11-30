@@ -24,7 +24,7 @@ use elementium_app::client_port::{ClientPortError, FakePort, Password, PasswordS
 use elementium_app::runtime::RuntimePlugin;
 use elementium_app::ui::ChatLogicPlugin;
 use elementium_app::ui::focus::{FocusStop, OpenPanels, UiFocus, stops_with};
-use elementium_app::ui::recovery::{self, RecoveryAction, RecoveryInput};
+use elementium_app::ui::recovery::{self, RecoveryAction, RecoveryActionPicked, RecoveryInput};
 use elementium_app::ui::verification::{self, VerificationAction};
 use elementium_client::fake::{FakeClient, Operation};
 use elementium_client::{
@@ -459,7 +459,10 @@ fn app_with_status(client: &FakeClient, wanted: &EncryptionStatus) -> (App, Enti
         .world_mut()
         .spawn((RecoveryInput, EditableText::new("")))
         .id();
-    tap(&mut app, &OPEN_RECOVERY);
+    // A device missing its keys has the panel open already.
+    if !app.world().resource::<OpenPanels>().recovery {
+        tap(&mut app, &OPEN_RECOVERY);
+    }
     assert_eq!(stop(&app), FocusStop::Recovery);
     (app, input)
 }
@@ -542,6 +545,87 @@ fn restore_takes_the_typed_key_clears_the_field_and_unlocks_history() {
     }));
 }
 
+fn pick(app: &mut App, action: RecoveryAction) {
+    app.world_mut().write_message(RecoveryActionPicked(action));
+    app.update();
+}
+
+#[test]
+fn picking_restore_with_a_typed_key_restores_and_clears_the_field() {
+    let client = fake();
+    let (mut app, input) = app_with_status(&client, &incomplete());
+    type_into(&mut app, input, KEY);
+
+    pick(&mut app, RecoveryAction::Restore);
+
+    assert_eq!(input_text(&mut app), "", "cleared at hand-off");
+    assert!(run_until(&mut app, |w| w
+        .resource::<RecoveryFlow>()
+        .restored
+        == 1));
+}
+
+#[test]
+fn picking_close_hides_the_panel_and_returns_to_the_room_list() {
+    let client = fake();
+    let (mut app, input) = app_with_status(&client, &incomplete());
+    type_into(&mut app, input, KEY);
+
+    pick(&mut app, RecoveryAction::Close);
+
+    assert!(!app.world().resource::<OpenPanels>().recovery);
+    assert_eq!(stop(&app), FocusStop::RoomList);
+    assert_eq!(input_text(&mut app), "", "nothing typed is left behind");
+}
+
+#[test]
+fn an_action_the_panel_does_not_offer_is_ignored() {
+    let client = fake();
+    let (mut app, _) = app_with_status(&client, &incomplete());
+
+    pick(&mut app, RecoveryAction::Done);
+    pick(&mut app, RecoveryAction::SetUp);
+
+    let flow = app.world().resource::<RecoveryFlow>();
+    assert!(flow.busy.is_none(), "set-up is not on offer here");
+    assert!(app.world().resource::<OpenPanels>().recovery);
+}
+
+#[test]
+fn enter_restores_while_the_field_has_input_focus_after_a_click_elsewhere() {
+    let client = fake();
+    let (mut app, input) = app_with_status(&client, &incomplete());
+    type_into(&mut app, input, KEY);
+    app.world_mut()
+        .insert_resource(InputFocus::from_entity(input));
+    app.world_mut().resource_mut::<UiFocus>().stop = FocusStop::RoomList;
+
+    tap(&mut app, &[KeyCode::Enter]);
+
+    assert_eq!(input_text(&mut app), "", "cleared at hand-off");
+    assert!(run_until(&mut app, |w| w
+        .resource::<RecoveryFlow>()
+        .restored
+        == 1));
+}
+
+#[test]
+fn up_and_down_move_the_selection_while_the_field_has_input_focus() {
+    let client = fake();
+    let (mut app, input) = app_with_status(&client, &incomplete());
+    app.world_mut()
+        .insert_resource(InputFocus::from_entity(input));
+    app.world_mut().resource_mut::<UiFocus>().stop = FocusStop::RoomList;
+
+    tap(&mut app, &[KeyCode::ArrowDown]);
+
+    assert_eq!(
+        app.world().resource::<recovery::RecoverySelection>().0,
+        1,
+        "Close, after Restore"
+    );
+}
+
 #[test]
 fn a_wrong_key_is_reported_as_text_and_the_field_is_still_cleared() {
     let client = fake();
@@ -599,4 +683,66 @@ fn secrets_never_show_in_debug_output() {
         passphrase: Some(RecoveryKey::new("hunter-two-passphrase".to_owned())),
     };
     assert!(!format!("{request:?}").contains("hunter-two"));
+}
+
+// ---- the recovery prompt ---------------------------------------------------------------------
+
+fn recovery_open(app: &App) -> bool {
+    app.world().resource::<OpenPanels>().recovery
+}
+
+const fn enabled() -> EncryptionStatus {
+    status(
+        RecoveryStatus::Enabled,
+        BackupStatus::Enabled { version: None },
+        OlderHistory::Available,
+    )
+}
+
+#[test]
+fn a_device_missing_its_keys_opens_the_recovery_panel_by_itself() {
+    let client = fake();
+    set_status(&client, incomplete());
+
+    let mut app = signed_in_app(&client);
+
+    assert!(run_until(&mut app, recovery_open_world));
+    assert_eq!(stop(&app), FocusStop::Recovery);
+    assert_eq!(recovery_actions(&app)[0], RecoveryAction::Restore);
+}
+
+fn recovery_open_world(world: &World) -> bool {
+    world.resource::<OpenPanels>().recovery
+}
+
+#[test]
+fn a_device_with_its_keys_is_not_prompted() {
+    let client = fake();
+    set_status(&client, enabled());
+
+    let mut app = signed_in_app(&client);
+    for _ in 0..10 {
+        app.update();
+    }
+
+    assert!(!recovery_open(&app));
+    assert_eq!(stop(&app), FocusStop::RoomList);
+}
+
+#[test]
+fn a_closed_prompt_stays_closed_when_the_status_is_read_again() {
+    let client = fake();
+    set_status(&client, incomplete());
+    let mut app = signed_in_app(&client);
+    assert!(run_until(&mut app, recovery_open_world));
+
+    tap(&mut app, &OPEN_RECOVERY);
+    assert!(!recovery_open(&app));
+    app.world_mut()
+        .write_message(elementium_app::client_bridge::RefreshEncryptionRequested);
+    for _ in 0..10 {
+        app.update();
+    }
+
+    assert!(!recovery_open(&app), "asked once per sign-in");
 }

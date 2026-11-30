@@ -33,6 +33,7 @@ pub enum Operation {
     OpenTimeline,
     PaginateBack,
     SendMessage,
+    SendFile,
     React,
     Edit,
     Redact,
@@ -637,6 +638,36 @@ impl FakeClient {
         Ok(())
     }
 
+    /// Append the file `filename` from the signed-in user, already `Sent`: a picture when the
+    /// name says it is one, a file card otherwise. Its media is a made-up `mxc://` URI.
+    ///
+    /// # Errors
+    /// [`FakeError::UnknownRoom`] for a room that was not added.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn send_file(
+        &self,
+        room_id: &str,
+        filename: &str,
+        bytes: &[u8],
+    ) -> Result<(), FakeError> {
+        let media = Media::plain(&format!("mxc://fake.local/sent-{filename}"));
+        let content = if crate::is_image(filename) {
+            ItemContent::Image {
+                body: filename.to_owned(),
+                media,
+                width: None,
+                height: None,
+            }
+        } else {
+            ItemContent::File {
+                name: filename.to_owned(),
+                size: u64::try_from(bytes.len()).ok(),
+                media,
+            }
+        };
+        self.append_own(room_id, Operation::SendFile, content, None, None)
+    }
+
     fn append_own_text(
         &self,
         room_id: &str,
@@ -644,11 +675,29 @@ impl FakeClient {
         thread_root: Option<&str>,
         in_reply_to: Option<&str>,
     ) -> Result<(), FakeError> {
+        let content = ItemContent::Text {
+            body: body.to_owned(),
+        };
+        self.append_own(
+            room_id,
+            Operation::SendMessage,
+            content,
+            thread_root,
+            in_reply_to,
+        )
+    }
+
+    fn append_own(
+        &self,
+        room_id: &str,
+        operation: Operation,
+        content: ItemContent,
+        thread_root: Option<&str>,
+        in_reply_to: Option<&str>,
+    ) -> Result<(), FakeError> {
         let mut state = self.state();
-        Self::check(&mut state, Operation::SendMessage)?;
-        let user_id = Self::signed_in(&state, Operation::SendMessage)?
-            .user_id
-            .clone();
+        Self::check(&mut state, operation)?;
+        let user_id = Self::signed_in(&state, operation)?.user_id.clone();
         state.next_local = state.next_local.saturating_add(1);
         let local = format!("local-{}", state.next_local);
         let in_reply_to = in_reply_to.map(|event_id| ReplyQuote {
@@ -680,9 +729,7 @@ impl FakeClient {
                     display_name: None,
                 },
                 timestamp_ms: 0,
-                content: ItemContent::Text {
-                    body: body.to_owned(),
-                },
+                content,
                 decryption: Decryption::Plain,
                 send_state: Some(SendState::Sent),
                 thread_root: thread_root.map(ToOwned::to_owned),

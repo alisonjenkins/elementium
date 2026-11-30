@@ -495,8 +495,8 @@ impl H264Encoder {
         let handle = self.display.handle();
         let context = self.context.id().raw();
 
-        // SAFETY: the surface belongs to this display's pool and the context is live.
         check(
+            // SAFETY: the surface belongs to this display's pool and the context is live.
             unsafe { va::vaBeginPicture(handle, context, surface.raw()) },
             "vaBeginPicture",
         )?;
@@ -526,8 +526,8 @@ impl H264Encoder {
 
         // SAFETY: a picture is in progress on this context.
         check(unsafe { va::vaEndPicture(handle, context) }, "vaEndPicture")?;
-        // SAFETY: the surface was just submitted; this blocks until the GPU is done with it.
         check(
+            // SAFETY: the surface was just submitted; this blocks until the GPU is done with it.
             unsafe { va::vaSyncSurface(handle, surface.raw()) },
             "vaSyncSurface",
         )
@@ -542,9 +542,9 @@ impl H264Encoder {
     fn read_coded(&self, coded: &Buffer) -> Result<Vec<u8>, Status> {
         let handle = self.display.handle();
         let mut mapped: *mut core::ffi::c_void = std::ptr::null_mut();
-        // SAFETY: `coded` is a live buffer on this display; libva writes the address of the
-        // first segment into `mapped`.
         check(
+            // SAFETY: `coded` is a live buffer on this display; libva writes the address of the
+            // first segment into `mapped`.
             unsafe { va::vaMapBuffer(handle, coded.id().raw(), std::ptr::addr_of_mut!(mapped)) },
             "vaMapBuffer",
         )?;
@@ -565,8 +565,8 @@ impl H264Encoder {
             segment = current.next.cast::<va::VACodedBufferSegment>();
         }
 
-        // SAFETY: mapped immediately above, unmapped exactly once.
         check(
+            // SAFETY: mapped immediately above, unmapped exactly once.
             unsafe { va::vaUnmapBuffer(handle, coded.id().raw()) },
             "vaUnmapBuffer",
         )?;

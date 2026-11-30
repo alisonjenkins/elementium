@@ -200,8 +200,8 @@ impl JpegDecoder {
         let handle = self.display.handle();
         let context = self.context.id().raw();
 
-        // SAFETY: the surface belongs to this decoder's pool and the context is live.
         check(
+            // SAFETY: the surface belongs to this decoder's pool and the context is live.
             unsafe { va::vaBeginPicture(handle, context, surface.raw()) },
             "vaBeginPicture",
         )?;
@@ -230,8 +230,8 @@ impl JpegDecoder {
         check(unsafe { va::vaEndPicture(handle, context) }, "vaEndPicture")?;
         // Waited for here rather than by the caller: the surface is handed on immediately,
         // and a consumer reading it before the decode lands sees the previous frame.
-        // SAFETY: the surface was just submitted.
         check(
+            // SAFETY: the surface was just submitted.
             unsafe { va::vaSyncSurface(handle, surface.raw()) },
             "vaSyncSurface",
         )
@@ -405,13 +405,18 @@ mod tests {
         let bytes = download.read(surface).expect("read the surface back");
         let layout = download.layout().expect("two planes");
 
-        let reference = turbojpeg::decompress_to_yuv(&jpeg).expect("software decode");
+        let mut software = zune_jpeg::JpegDecoder::new_with_options(
+            zune_core::bytestream::ZCursor::new(jpeg.as_slice()),
+            zune_core::options::DecoderOptions::default()
+                .jpeg_set_out_colorspace(zune_core::colorspace::ColorSpace::Luma),
+        );
+        let reference = software.decode().expect("software decode");
         let (w, h) = (WIDTH, HEIGHT);
         let mut total = 0_u64;
         for row in 0..h {
             for col in 0..w {
                 let gpu = u32::from(bytes[layout.luma_offset + row * layout.luma_pitch + col]);
-                let cpu = u32::from(reference.pixels[row * w + col]);
+                let cpu = u32::from(reference[row * w + col]);
                 total += u64::from(gpu.abs_diff(cpu));
             }
         }

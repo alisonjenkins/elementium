@@ -61,7 +61,10 @@ impl AsyncBridge {
             let completion: Completion = Box::new(move |world| on_done(result, world));
             // The receiver lives as long as the bridge; a closed channel means the app is
             // shutting down and nobody is left to hear the result.
-            drop(sender.send(completion));
+            if sender.send(completion).is_ok() {
+                // The UI draws only when something changed; this result is a change.
+                elementium_platform::ui_wake::request();
+            }
         };
         self.executor.spawn(task);
     }

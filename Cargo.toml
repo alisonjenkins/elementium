@@ -1,7 +1,6 @@
 [workspace]
 resolver = "2"
 members = [
-    "src-tauri",
     "crates/elementium-types",
     "crates/elementium-platform",
     "crates/elementium-codec",
@@ -21,6 +20,11 @@ members = [
 # findings we act on, so they fail the build instead.
 [workspace.lints.rust]
 unused = { level = "deny", priority = -1 }
+# Memory safety: `unsafe` is refused everywhere except the FFI modules that must call C
+# (the VAAPI/libvpx bindings in elementium-codec and the DMA-BUF mapping in
+# elementium-media), which opt in with a scoped `#[allow(unsafe_code)]`. A new `unsafe`
+# anywhere else fails the build instead of slipping in unreviewed.
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }
@@ -42,6 +46,9 @@ panic_in_result_fn = "deny"
 panic = "deny"
 exit = "deny"
 as_conversions = "deny"
+# Every `unsafe` block that is allowed still has to say why it is sound.
+undocumented_unsafe_blocks = "deny"
+unnecessary_safety_comment = "deny"
 
 [workspace.package]
 version = "0.1.0"
@@ -81,8 +88,8 @@ uuid = { version = "1", features = ["v4"] }
 str0m = "0.26"
 
 # Audio
-cpal = "0.15"
-opus = "0.3"
+cpal = "0.18"
+opus = "0.4"
 
 # Video
 vpx-encode = "0.6"
@@ -98,34 +105,24 @@ env-libvpx-sys = { version = "5.1", features = ["generate"] }
 openh264 = "0.9"
 
 # Camera
-nokhwa = { version = "0.10", features = ["input-native"] }
-turbojpeg = { version = "1", default-features = false, features = ["pkg-config"] }
+# No default features: nokhwa's default `decoding` pulls in mozjpeg (C). Frames are decoded
+# in elementium-media (src/mjpeg.rs) instead.
+nokhwa = { version = "0.10", default-features = false, features = ["input-native"] }
 
 # Screen capture
-xcap = "0.4"
+xcap = "0.9"
 
 # LiveKit signaling
-livekit-protocol = "0.7"
-tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
+livekit-protocol = "0.9"
+# rustls, not native-tls: native-tls is OpenSSL on Linux, a C TLS stack parsing bytes off the
+# network. Native roots keep trusting the same system CA store native-tls did.
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 futures-util = "0.3"
-prost = "0.12"
+prost = "0.14"
 url = "2"
 
 # LiveKit access token minting (test-only, for the local-server integration test)
 jsonwebtoken = "9"
-
-# Tauri
-tauri = { version = "2", features = [] }
-tauri-build = "2"
-tauri-plugin-notification = "2"
-tauri-plugin-store = "2"
-tauri-plugin-deep-link = "2"
-tauri-plugin-updater = "2"
-tauri-plugin-opener = "2"
-# Serves the embedded frontend over http://localhost instead of Tauri's `tauri://` custom
-# protocol. Required for login: WebKitGTK refuses to follow an HTTP redirect whose target
-# has a non-HTTP(S) scheme, so SSO could never come back to a `tauri://localhost` origin.
-tiny_http = "0.12"
 
 # The browser build (`just web-build`). Size matters on the wire: the T013 spike measured the
 # default release wasm at 122 MB and this set at 81 MB before wasm-opt (R1 criterion 3).
@@ -144,8 +141,8 @@ codegen-units = 1
 # capture fault. Debugging a media application in a build where the media does not run is
 # not debugging it.
 #
-# Only the crates that touch pixels and samples are optimised, so app logic, the Tauri
-# command layer, and everything worth stepping through keep full debug behaviour.
+# Only the crates that touch pixels and samples are optimised, so app logic, the UI
+# layer, and everything worth stepping through keep full debug behaviour.
 [profile.dev.package.elementium-codec]
 opt-level = 3
 

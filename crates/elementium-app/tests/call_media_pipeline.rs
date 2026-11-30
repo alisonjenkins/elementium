@@ -133,12 +133,15 @@ impl CameraBackend for Camera {
         sink: VideoFrameSink,
     ) -> BoxFuture<'_, Result<CaptureHandle, CameraError>> {
         Box::pin(async move {
-            sink(VideoFrame {
-                width: 64,
-                height: 48,
-                data: vec![0x80; 64 * 48 * 4],
-                timestamp_us: 0,
-            });
+            sink(
+                VideoFrame {
+                    width: 64,
+                    height: 48,
+                    data: vec![0x80; 64 * 48 * 4],
+                    timestamp_us: 0,
+                }
+                .into(),
+            );
             Ok(CaptureHandle::new(|| Ok(())))
         })
     }
@@ -289,12 +292,15 @@ async fn screen_share_frames_are_written_under_the_screen_track_keys() {
     session.join(Duration::ZERO).await.unwrap();
     pipeline.bind(session.media_writer());
 
-    (pipeline.screen_sink())(VideoFrame {
-        width: 128,
-        height: 96,
-        data: vec![0x40; 128 * 96 * 4],
-        timestamp_us: 0,
-    });
+    (pipeline.screen_sink())(
+        VideoFrame {
+            width: 128,
+            height: 96,
+            data: vec![0x40; 128 * 96 * 4],
+            timestamp_us: 0,
+        }
+        .into(),
+    );
     (pipeline.screen_audio_sink())(AudioFrame {
         sample_rate: 48_000,
         channels: 2,
