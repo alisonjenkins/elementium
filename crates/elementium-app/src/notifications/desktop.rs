@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use bevy::prelude::*;
-use bevy::window::Window;
+use bevy::window::{PrimaryWindow, Window};
 
 use super::ShowNotification;
 use crate::client_bridge::OpenRoomRequested;
@@ -106,7 +106,7 @@ fn show_and_wait(show: &ShowNotification, clicks: &Sender<String>) {
 #[allow(clippy::needless_pass_by_value)]
 fn open_clicked(
     clicks: Res<Clicks>,
-    mut windows: Query<&mut Window>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut opens: MessageWriter<OpenRoomRequested>,
 ) {
     let clicked: Vec<String> = clicks
