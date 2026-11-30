@@ -217,7 +217,7 @@ pub(super) mod synthetic {
         paced(
             "camera-synthetic",
             Duration::from_millis(1000 / FPS),
-            move |count, micros| (*sink)(frame(count.wrapping_mul(STEP), micros)),
+            move |count, micros| (*sink)(frame(count.wrapping_mul(STEP), micros).into()),
         )
     }
 

@@ -187,6 +187,7 @@ mod browser {
     use std::cell::RefCell;
     use std::rc::Rc;
 
+    use elementium_platform::call_media::TrackKind;
     use elementium_platform::{
         AudioFrameSink, AudioScope, BoxFuture, CaptureHandle, CaptureStartError, PickError,
         PickRequest, ScreenCaptureBackend, ScreenCaptureCaps, ShareAudioBackend, ShareAudioCaps,
@@ -204,6 +205,7 @@ mod browser {
     use crate::browser_pump::{
         StopPump, capture_handle, dom_error_parts, pump_audio, pump_video, track_channels,
     };
+    use crate::call_media::TrackProvider;
     use crate::constraints::Constraint;
 
     type SharedStreams = Rc<RefCell<Shares<MediaStream>>>;
@@ -262,6 +264,27 @@ mod browser {
     #[derive(Debug)]
     pub struct WebScreenCapture {
         shares: SharedStreams,
+    }
+
+    impl WebScreenCapture {
+        /// `devices`, with the screen and its audio read from the latest pick, so the media
+        /// backend sends the share's own tracks.
+        ///
+        /// Decided overnight, review: the latest pick, as [`WebShareAudio`] does. The controls
+        /// start one share at a time, and a share's tracks leave with it when it stops.
+        #[must_use]
+        pub fn track_provider(&self, devices: TrackProvider) -> TrackProvider {
+            let shares = Rc::clone(&self.shares);
+            Rc::new(move |kind| match kind {
+                TrackKind::Screen | TrackKind::ScreenAudio => {
+                    let stream = shares.borrow().latest()?;
+                    tracks_of(&stream, kind == TrackKind::Screen)
+                        .into_iter()
+                        .next()
+                }
+                _ => devices(kind),
+            })
+        }
     }
 
     impl ScreenCaptureBackend for WebScreenCapture {

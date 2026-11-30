@@ -9,11 +9,9 @@ pub mod keys;
 pub mod media_pipeline;
 pub mod members;
 pub mod owner;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod participants;
 pub mod picture;
 pub mod presence;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod presence_feed;
 #[cfg(target_os = "linux")]
 pub mod real;
@@ -25,6 +23,8 @@ pub mod stage;
 pub mod state;
 pub mod tiles;
 pub mod unsupported;
+#[cfg(target_arch = "wasm32")]
+pub mod web;
 pub mod zoom;
 
 use bevy::prelude::*;

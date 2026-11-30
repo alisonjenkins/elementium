@@ -1,3 +1,10 @@
+#![cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::future_not_send,
+        reason = "the browser's ports are !Send on wasm32, where everything runs on the one browser thread"
+    )
+)]
 //! Native `MatrixRTC` signalling. The wire shapes are in
 //! `specs/009-standalone-3d-rewrite/contracts/matrixrtc-wire.md`.
 

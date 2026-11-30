@@ -16,23 +16,23 @@ use matrix_sdk::{Client, ThreadingSupport};
 
 mod attachment;
 pub mod auth;
+mod call_members;
 mod create_room;
 mod diff;
 mod dm;
 mod error;
 #[cfg(feature = "fake")]
 pub mod fake;
-#[cfg(not(target_arch = "wasm32"))]
 mod http;
 mod invites;
 mod key_backfill;
 mod media;
+mod permalink;
 pub mod recovery;
 mod rooms;
 mod session;
 mod session_watch;
 mod timeline;
-#[cfg(not(target_arch = "wasm32"))]
 mod to_device;
 mod typing;
 pub mod verification;
@@ -41,6 +41,7 @@ pub use attachment::{content_type, is_image};
 pub use auth::{
     OAuthSignInRequest, PasswordCredentials, sign_in_with_oauth, sign_in_with_password, sign_out,
 };
+pub use call_members::{CallMemberReadError, CallMemberWatch};
 pub use create_room::{CreateRoomError, NewRoom, RoomPrivacy, create_room};
 pub use diff::{ListDiff, ListMirror, ListUpdates, apply_diffs};
 pub use dm::{StartDmError, dm_target, start_dm};
@@ -50,10 +51,10 @@ pub use error::{
     RecoveryRestoreError, RecoverySetupError, SessionRestoreError, SessionSaveError,
     SessionSignOutError, SignOutError, SyncError, TimelineError, VerificationError,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub use http::{CallAccount, CallAccountError, ClientHttp};
 pub use invites::{InviteError, accept_invite, decline_invite};
 pub use media::{Media, MediaError, MediaSize, fetch_media};
+pub use permalink::{PermalinkError, event_permalink};
 pub use recovery::{BackupStatus, EncryptionStatus, OlderHistory, RecoveryKey, RecoveryStatus};
 pub use rooms::{
     CallMember, Membership, RoomKind, RoomListUpdates, RoomSummary, SyncHandle, SyncStatus,
@@ -68,7 +69,6 @@ pub use timeline::{
     map_content, map_membership_change, map_profile_change, map_room_change, map_send_state,
     map_timeline_item, map_trust, map_utd_reason,
 };
-#[cfg(not(target_arch = "wasm32"))]
 pub use to_device::{CallKeyFeed, CallKeyInbox, ClientToDevice, FeedGuard};
 pub use typing::TypingWatch;
 pub use verification::{

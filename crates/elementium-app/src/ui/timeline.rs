@@ -21,7 +21,7 @@ use elementium_client::{
 
 use crate::client_bridge::{BridgeSet, RoomOpenState, RoomsState, ThreadState, TimelineState};
 
-pub use view::{OpenFolds, ReplyQuoteText, TimelineViewPlugin};
+pub use view::{LINK_TEXT, MessageLink, MessageRow, OpenFolds, ReplyQuoteText, TimelineViewPlugin};
 
 /// One line of the conversation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

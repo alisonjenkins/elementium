@@ -73,6 +73,10 @@ fn mint_token(identity: &str, room: &str) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    // Empty only if the secret were empty, which it never is; same fallback as a failed encode.
+    let Ok(key) = EncodingKey::from_secret(DEV_API_SECRET.as_bytes()) else {
+        return String::new();
+    };
     encode(
         &Header::new(Algorithm::HS256),
         &Claims {
@@ -91,7 +95,7 @@ fn mint_token(identity: &str, room: &str) -> String {
                 can_publish_data: true,
             },
         },
-        &EncodingKey::from_secret(DEV_API_SECRET.as_bytes()),
+        &key,
     )
     .unwrap_or_default()
 }

@@ -11,6 +11,8 @@ pub mod select;
 use std::fmt;
 use std::future::Future;
 
+use elementium_platform::{MaybeSend, MaybeSync};
+
 /// A `LiveKit` JWT. A bearer secret: it never appears in `Debug` output, and has no `Display`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Jwt(String);
@@ -72,17 +74,17 @@ pub enum SfuGrantError {
 
 /// Source of SFU grants. Implementations: legacy and delegated; a selector composes them.
 ///
-/// Native async written as `-> impl Future + Send` rather than `async fn`, so the `Send`
+/// Native async written as `-> impl Future + MaybeSend` rather than `async fn`, so the `Send`
 /// bound is part of the contract (the `async_fn_in_trait` lint asks for exactly this). There
 /// is no dyn dispatch: callers are generic and the path selector holds its two providers as
 /// concrete types, so no boxed future is needed. Decided overnight, review.
-pub trait SfuGrantProvider: Sync {
+pub trait SfuGrantProvider: MaybeSync {
     /// # Errors
     /// Returns [`SfuGrantError`] when the grant cannot be obtained.
     fn grant(
         &self,
         request: &GrantRequest,
-    ) -> impl Future<Output = Result<SfuGrant, SfuGrantError>> + Send;
+    ) -> impl Future<Output = Result<SfuGrant, SfuGrantError>> + MaybeSend;
 }
 
 #[cfg(test)]
