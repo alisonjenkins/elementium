@@ -23,7 +23,7 @@ zeroize = "1"
 tempfile = "3"
 
 # App data directory
-dirs = "5"
+dirs = "7"
 
 # Platform trait this crate implements
 elementium-platform = { workspace = true }

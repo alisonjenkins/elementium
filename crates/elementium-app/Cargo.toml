@@ -90,7 +90,7 @@ tokio = { workspace = true }
 # The log file is native only; the browser build logs to the console (R13).
 tracing-appender = "0.2.5"
 tracing-log = "0.2"
-dirs = "6.0.0"
+dirs = "7.0.0"
 # Desktop notifications for new messages (notifications/desktop.rs).
 notify-rust = "4.19"
 # Opens saved files with the desktop's default app (ui/files.rs).
