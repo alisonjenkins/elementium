@@ -226,6 +226,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
                 Heard::Tick => {
                     tick_media(&session, &controls, &mut keys, &mut diagnostics);
                     let mut changed = speakers_changed(&session, &mut speaking);
+                    changed |= drop_left_sfu(&mut session, &known, &mut waiting);
                     changed |= retry_waiting(&mut session, &mut waiting).await;
                     changed |= controls.end_share_if_gone(&mut session).await;
                     changed |= controls.follow_share_audio(keys.now()).await;
@@ -555,6 +556,39 @@ async fn subscribe_new<M, G, S>(
         }
     }
     *known = now_in_call;
+}
+
+/// Drops the tracks of every subscribed participant the SFU reports gone, while their Matrix
+/// membership may linger until it expires. Those still in `known` go back to `waiting`, so
+/// they get their tiles again if they return. Returns whether anything was dropped.
+fn drop_left_sfu<M, G, S>(
+    session: &mut CallSession<M, G, S>,
+    known: &[ParticipantId],
+    waiting: &mut Vec<(ParticipantId, TrackKind)>,
+) -> bool
+where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+{
+    let gone = session.left_sfu();
+    for participant in &gone {
+        tracing::info!(
+            ?participant,
+            "participant left the SFU; dropping their tiles"
+        );
+        session.forget(participant);
+        if !known.contains(participant) {
+            continue;
+        }
+        for track in SUBSCRIBED_TRACKS {
+            let entry = (participant.clone(), track);
+            if !waiting.contains(&entry) {
+                waiting.push(entry);
+            }
+        }
+    }
+    !gone.is_empty()
 }
 
 /// Tries every track in `waiting` again. Returns whether any subscription went through, so
@@ -1057,6 +1091,10 @@ pub mod fake {
 
         fn screen_sharers(&self) -> Vec<ParticipantId> {
             lock(&self.state).sharers.clone()
+        }
+
+        fn on_sfu(&self, participant: &ParticipantId) -> Option<bool> {
+            Some(!lock(&self.state).off_sfu.contains(participant))
         }
 
         fn set_volume(&self, user_id: &str, gain: f32) {

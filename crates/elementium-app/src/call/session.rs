@@ -420,6 +420,22 @@ where
         dropped
     }
 
+    /// The subscribed participants the SFU reports gone. Empty while there is no media session
+    /// or the transport does not say who is present.
+    #[must_use]
+    pub fn left_sfu(&self) -> Vec<ParticipantId> {
+        let Some(media) = self.media.as_ref() else {
+            return Vec::new();
+        };
+        let mut gone: Vec<ParticipantId> = Vec::new();
+        for (participant, _, _) in &self.subscribed {
+            if !gone.contains(participant) && media.on_sfu(participant) == Some(false) {
+                gone.push(participant.clone());
+            }
+        }
+        gone
+    }
+
     /// Gives the current media session the stored playback settings.
     fn restore_playback(&self) {
         let Some(media) = self.media.as_ref() else {

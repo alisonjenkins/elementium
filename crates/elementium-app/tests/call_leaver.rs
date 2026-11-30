@@ -1,5 +1,5 @@
-//! A device that leaves the call membership loses its tile, its member entry and its place in
-//! the count.
+//! A device that leaves the call loses its tile, its member entry and its place in the count,
+//! whether the leave shows in the Matrix membership or on the SFU first.
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(
     clippy::arithmetic_side_effects,
@@ -93,4 +93,31 @@ fn a_device_that_leaves_the_membership_loses_its_tile() {
         .resource::<CallStatus>()
         .participants
         == 0));
+}
+
+#[test]
+fn a_device_that_drops_off_the_sfu_loses_its_tile_and_gets_it_back_on_return() {
+    let harness = FakeCallHarness::new(Vec::new());
+    let mut app = connected(&harness);
+    let other = other_device(&harness);
+
+    harness.set_participants(vec![other.clone()]);
+    assert!(run_until(&mut app, |w| has_tile_of(w, &other)));
+
+    // Gone from the SFU while its membership lingers, as after a crash or a closed tab.
+    harness.set_off_sfu(vec![other.clone()]);
+    assert!(
+        run_until(&mut app, |w| !has_tile_of(w, &other)),
+        "the device that left the SFU kept its tile"
+    );
+    assert!(run_until(&mut app, |w| w
+        .resource::<CallStatus>()
+        .participants
+        == 0));
+
+    harness.set_off_sfu(Vec::new());
+    assert!(
+        run_until(&mut app, |w| has_tile_of(w, &other)),
+        "the device that came back to the SFU got no tile"
+    );
 }
