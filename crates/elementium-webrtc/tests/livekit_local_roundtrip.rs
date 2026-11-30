@@ -93,7 +93,8 @@ fn mint_token(identity: &str, room: &str) -> String {
     encode(
         &Header::new(Algorithm::HS256),
         &claims,
-        &EncodingKey::from_secret(DEV_API_SECRET.as_bytes()),
+        &EncodingKey::from_secret(DEV_API_SECRET.as_bytes())
+            .expect("the HS256 secret is not empty"),
     )
     .expect("JWT encoding with a valid HS256 secret cannot fail")
 }
