@@ -114,9 +114,10 @@ bevy = { version = "=0.20.1", default-features = false, features = ["system_font
 # The only platform back-ends that exist today. `platform.rs` builds them; other targets get
 # none until their back-end is written. Only this table names the back-end crates.
 [target.'cfg(target_os = "linux")'.dependencies]
-# The desktop portal's file chooser for attaching a file (ui/attach.rs). The same ashpd 0.13
-# that elementium-screen already uses for the screencast portal.
-ashpd = { version = "0.13", features = ["tokio", "file_chooser"] }
+# The desktop portal's file chooser for attaching a file (ui/attach.rs). The same ashpd 0.14
+# that elementium-screen already uses for the screencast portal. It runs on async-io, not
+# tokio: xcap turns async-io on for its ashpd, and ashpd refuses both at once.
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "file_chooser"] }
 # Turns the portal's file:// URIs into paths.
 url = { workspace = true }
 elementium-codec = { workspace = true }

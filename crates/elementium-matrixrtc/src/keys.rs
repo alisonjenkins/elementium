@@ -14,7 +14,7 @@ use base64::alphabet;
 use base64::engine::DecodePaddingMode;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
 use elementium_types::CorrelationId;
-use rand::RngCore as _;
+use rand::Rng as _;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
@@ -106,7 +106,8 @@ pub struct OsKeySource;
 impl KeySource for OsKeySource {
     fn generate(&mut self) -> CallKey {
         let mut bytes = Zeroizing::new(vec![0_u8; KEY_LEN]);
-        rand::rngs::OsRng.fill_bytes(&mut bytes);
+        // `UnwrapErr` panics if the OS has no entropy, as `OsRng` did before rand 0.10.
+        rand::rand_core::UnwrapErr(rand::rngs::SysRng).fill_bytes(&mut bytes);
         CallKey::from_bytes(bytes.to_vec())
     }
 }

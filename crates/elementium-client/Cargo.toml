@@ -28,7 +28,7 @@ tokio = { version = "1", default-features = false, features = ["sync"] }
 # One SDK version, two stores. The default feature set is dropped on both targets because it
 # enables `sqlite` and `native-tls`, neither of which exists on wasm32.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-getrandom = "0.2"
+getrandom = "0.4"
 elementium-matrixrtc = { workspace = true }
 # Names the error type `matrix-sdk`'s `Client::http_client()` returns; the SDK already builds this version.
 reqwest = { version = "=0.13.5", default-features = false }
@@ -41,7 +41,7 @@ matrix-sdk-base = { version = "=0.20.0", default-features = false, features = ["
 tokio = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-getrandom = { version = "0.2", features = ["js"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
 # Deletes the IndexedDB databases of a store nobody can open any more.
 web-sys = { version = "0.3.107", features = ["IdbFactory", "IdbOpenDbRequest", "Window"] }
 # `automatic-room-key-forwarding` is a default feature: without it a missing room key is never

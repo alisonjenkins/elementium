@@ -12,7 +12,7 @@ use elementium_platform::BoxFuture;
 
 use super::{
     AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, SsoSignIn, ThreadUpdate,
-    TimelineUpdate, VerificationCommand, VerificationUpdate,
+    TimelineUpdate, TypingUpdate, VerificationCommand, VerificationUpdate,
 };
 
 /// How many older items one [`ClientPort::paginate_back`] reveals; small, so a test can page
@@ -299,6 +299,31 @@ impl ClientPort for FakePort {
             push_own_echo(&timeline, &room_id, items.last().cloned());
             Ok(())
         })
+    }
+
+    fn set_typing(
+        &self,
+        room_id: String,
+        typing: bool,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let client = self.client.clone();
+        Box::pin(async move {
+            client
+                .set_typing(&room_id, typing)
+                .await
+                .map_err(|error| map_error("Sending a typing notice", error))
+        })
+    }
+
+    fn poll_typing(&self) -> Option<TypingUpdate> {
+        let room_id = self
+            .timeline
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .room_id
+            .clone()?;
+        let names = self.client.take_others_typing(&room_id)?;
+        Some(TypingUpdate { room_id, names })
     }
 
     fn toggle_reaction(

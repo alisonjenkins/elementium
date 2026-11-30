@@ -14,14 +14,14 @@ use elementium_client::{
     RecoveryKey, RecoveryRestoreError, RecoverySetupError, RoomListUpdates, RoomSummary,
     SessionMeta, SessionRestoreError, SessionWatch, SignedIn, StartDmError, StateStream,
     StoreLocation, SyncHandle, SyncStatus, TimelineError, TimelineHandle, TimelineSender,
-    VerificationHandle, accept_invite, create_room, decline_invite, fetch_media, recovery,
-    sign_in_with_oauth, sign_in_with_password, sign_out, start_dm, verification,
+    TypingWatch, VerificationHandle, accept_invite, create_room, decline_invite, fetch_media,
+    recovery, sign_in_with_oauth, sign_in_with_password, sign_out, start_dm, verification,
 };
 use elementium_platform::{BoxFuture, SecretStore, ui_wake};
 
 use super::{
     AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, SsoSignIn, ThreadUpdate,
-    TimelineUpdate, VerificationCommand, VerificationUpdate, cause,
+    TimelineUpdate, TypingUpdate, VerificationCommand, VerificationUpdate, cause,
 };
 use crate::session_meta::SessionMetaFile;
 
@@ -58,6 +58,7 @@ struct OpenTimeline {
     room_id: String,
     handle: TimelineHandle,
     sender: TimelineSender,
+    typing: TypingWatch,
 }
 
 struct OpenThread {
@@ -530,11 +531,13 @@ impl ClientPort for RealPort {
             let handle =
                 opened.map_err(|error| map_timeline("Opening the room", &room_id, &error))?;
             let sender = handle.sender();
+            let typing = handle.typing();
             if let Some(live) = inner.live().as_mut() {
                 live.timeline = Some(OpenTimeline {
                     room_id: room_id.clone(),
                     handle,
                     sender,
+                    typing,
                 });
                 live.thread = None;
             }
@@ -600,6 +603,40 @@ impl ClientPort for RealPort {
                 .await
                 .map_err(|error| map_timeline("Replying to a message", &room_id, &error))
         })
+    }
+
+    fn set_typing(
+        &self,
+        room_id: String,
+        typing: bool,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let sender = inner
+                .live()
+                .as_ref()
+                .ok_or(ClientPortError::NotSignedIn)?
+                .timeline
+                .as_ref()
+                .filter(|open| open.room_id == room_id)
+                .map(|open| open.sender.clone());
+            let sender = sender.ok_or_else(|| ClientPortError::UnknownRoom {
+                room_id: room_id.clone(),
+            })?;
+            sender
+                .set_typing(typing)
+                .await
+                .map_err(|error| map_timeline("Sending a typing notice", &room_id, &error))
+        })
+    }
+
+    fn poll_typing(&self) -> Option<TypingUpdate> {
+        let mut live = self.inner.live();
+        let open = live.as_mut()?.timeline.as_mut()?;
+        let names = open.typing.try_latest()?;
+        let room_id = open.room_id.clone();
+        drop(live);
+        Some(TypingUpdate { room_id, names })
     }
 
     fn toggle_reaction(
