@@ -1427,10 +1427,10 @@ impl platform::MediaSession for LiveKitMediaSession {
                 return Err(platform::SessionError::TrackNotFound { track_id });
             };
             let room = state.room.as_ref().ok_or(platform::SessionError::Closed)?;
-            // The room has no unpublish request yet: muting tells the SFU and every other
-            // participant that the track carries nothing, and the capture side stops
-            // writing when its source is stopped.
-            room.set_track_muted(key, true)
+            // Unpublished, not muted: a muted track stays listed to every other participant,
+            // and a screen share stopped that way stayed on their stages, black. The capture
+            // side stops writing when its source is stopped.
+            room.unpublish_track(key)
                 .map_err(|e| platform::SessionError::Transport {
                     source: Box::new(e),
                 })?;

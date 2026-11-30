@@ -20,7 +20,7 @@ use crate::client_port::{Password, PasswordSignIn, SsoSignIn};
 use crate::ui::focus::{FocusSet, FocusStop, UiFocus};
 use crate::ui::passphrase::vault_open;
 
-pub use view::SignInViewPlugin;
+pub use view::{DEFAULT_SERVER, RememberedServer, SignInViewPlugin, initial_server};
 
 /// Which field an `EditableText` is.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,8 +220,9 @@ fn submit_sso(
     mut requests: MessageWriter<SsoSignInRequested>,
     mut form_error: ResMut<SignInFormError>,
 ) {
-    if submits.read().count() == 0 || matches!(*auth, AuthState::SigningIn | AuthState::SigningOut)
-    {
+    // Not while signing in: a press then replaces a single sign-on still waiting on the browser,
+    // and the client bridge decides that.
+    if submits.read().count() == 0 || matches!(*auth, AuthState::SigningOut) {
         return;
     }
     let homeserver = fields

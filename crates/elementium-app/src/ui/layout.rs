@@ -117,8 +117,16 @@ pub struct ChatLayout {
     pub scale: f32,
     /// Whether the room list shows. A narrow window hides it for a call.
     pub rooms_shown: bool,
-    /// Whether the chat shows. A watch party can fold it away for the stream.
+    /// Whether the chat shows. A watch party can fold it away for the stream, and the room
+    /// list opened over it in a narrow call hides it.
     pub chat_shown: bool,
+    /// Whether the room list has a column of its own at this window size. Where it has not,
+    /// showing it opens it over the chat instead ([`PanelSizes::drawer`]).
+    pub rooms_fit: bool,
+    /// The gap that drags the room list's width, in window pixels, while it can be dragged.
+    pub rooms_divider: Option<Rect>,
+    /// The gap that drags the call's chat width, in window pixels, while it can be dragged.
+    pub chat_divider: Option<Rect>,
 }
 
 impl ChatLayout {
@@ -146,6 +154,9 @@ impl ChatLayout {
             scale: 1.0,
             rooms_shown: true,
             chat_shown: true,
+            rooms_fit: true,
+            rooms_divider: None,
+            chat_divider: None,
         }
     }
 
@@ -159,6 +170,9 @@ impl ChatLayout {
             scale: 1.0,
             rooms_shown: true,
             chat_shown: true,
+            rooms_fit: true,
+            rooms_divider: None,
+            chat_divider: None,
         }
     }
 
@@ -250,14 +264,49 @@ pub fn chat_layout_in_call(aspect: f32, in_call: bool) -> ChatLayout {
 
 /// The window's edge left clear around the floating panels, in window pixels.
 pub const ISLAND_MARGIN: f32 = 12.0;
-/// The gap between two floating panels, in window pixels.
+/// The gap between two floating panels, in window pixels. Where a panel can be resized, its
+/// gap is the handle that drags it.
 pub const ISLAND_GAP: f32 = 10.0;
-/// The room list's width beside the chat in a wide window, spaces rail included.
+/// The room list's width beside the chat until the user drags it, spaces rail included.
 pub const ROOM_COLUMN: f32 = 318.0;
+/// The narrowest the room list can be dragged: the spaces rail and short room names.
+pub const ROOMS_MIN: f32 = 220.0;
+/// The widest the room list can be dragged.
+pub const ROOMS_MAX: f32 = 560.0;
+/// Out of a call the chat keeps at least this width beside the room list.
+pub const CHAT_MIN: f32 = 360.0;
 /// Narrower than this, the room list goes above the chat instead of beside it.
 pub const STACK_BELOW: f32 = 760.0;
 /// The room list's share of a tall window's height when stacked.
 const STACKED_ROOM_SHARE: f32 = 0.38;
+
+/// The sizes the user chose for the chat's panels, and whether they want the room list.
+///
+/// Every width is a wish: the layout clamps it to its bounds and to what the window can
+/// hold, so a value saved on a wide screen still lays out on a small one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PanelSizes {
+    /// The room list's width in a column, in window pixels.
+    pub rooms_width: f32,
+    /// The chat's width beside a call, or `None` for a share of the window.
+    pub call_chat_width: Option<f32>,
+    /// The user hid the room list where it has a column.
+    pub rooms_hidden: bool,
+    /// The user opened the room list where it has no column: it covers the chat until
+    /// closed.
+    pub drawer: bool,
+}
+
+impl Default for PanelSizes {
+    fn default() -> Self {
+        Self {
+            rooms_width: ROOM_COLUMN,
+            call_chat_width: None,
+            rooms_hidden: false,
+            drawer: false,
+        }
+    }
+}
 
 /// World units a window pixel spans on the chat's plane, for a window this many pixels high.
 #[must_use]
@@ -269,30 +318,76 @@ pub fn world_per_pixel(window_height: f32) -> f32 {
     2.0 * CAMERA_Z * (PerspectiveProjection::default().fov / 2.0).tan() / window_height.max(1.0)
 }
 
-/// Where the room list and the timeline float in a window of this size, out of a call.
+/// The window less its margin: the area the floating panels share.
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+fn inner_rect(window: Vec2) -> Rect {
+    Rect::from_corners(Vec2::splat(ISLAND_MARGIN), window - ISLAND_MARGIN)
+}
+
+/// The gap between two side-by-side panels, from `left`'s right edge to `right`'s left.
+const fn gap_between(left: Rect, right: Rect) -> Rect {
+    Rect::from_corners(
+        Vec2::new(left.max.x, left.min.y),
+        Vec2::new(right.min.x, left.max.y),
+    )
+}
+
+/// Where the chat's panels float out of a call.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IslandRects {
+    /// The room list, unless the user hid it.
+    pub rooms: Option<Rect>,
+    pub chat: Rect,
+    /// The gap that drags the room list's width, when it is beside the chat.
+    pub divider: Option<Rect>,
+}
+
+/// Where the room list and the timeline float in a window of this size, out of a call, at
+/// the default sizes.
 ///
 /// In window pixels with the origin top left: the rooms in a column on the left and the chat
 /// filling the rest, or in a narrow window the rooms above the chat.
+#[must_use]
+pub fn island_rects(window: Vec2) -> [Rect; 2] {
+    let rects = island_rects_with(window, &PanelSizes::default());
+    [rects.rooms.unwrap_or_default(), rects.chat]
+}
+
+/// As [`island_rects`], at the user's sizes. A hidden room list gives the chat the window.
 #[must_use]
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "f32 geometry has no overflow to guard"
 )]
-pub fn island_rects(window: Vec2) -> [Rect; 2] {
-    let inner = Rect::from_corners(Vec2::splat(ISLAND_MARGIN), window - ISLAND_MARGIN);
+pub fn island_rects_with(window: Vec2, sizes: &PanelSizes) -> IslandRects {
+    let inner = inner_rect(window);
+    if sizes.rooms_hidden {
+        return IslandRects {
+            rooms: None,
+            chat: inner,
+            divider: None,
+        };
+    }
     if window.x < STACK_BELOW {
         let rooms_height = ((inner.height() - ISLAND_GAP) * STACKED_ROOM_SHARE).round();
         let split = inner.min.y + rooms_height;
-        [
-            Rect::from_corners(inner.min, Vec2::new(inner.max.x, split)),
-            Rect::from_corners(Vec2::new(inner.min.x, split + ISLAND_GAP), inner.max),
-        ]
-    } else {
-        let split = inner.min.x + ROOM_COLUMN;
-        [
-            Rect::from_corners(inner.min, Vec2::new(split, inner.max.y)),
-            Rect::from_corners(Vec2::new(split + ISLAND_GAP, inner.min.y), inner.max),
-        ]
+        return IslandRects {
+            rooms: Some(Rect::from_corners(inner.min, Vec2::new(inner.max.x, split))),
+            chat: Rect::from_corners(Vec2::new(inner.min.x, split + ISLAND_GAP), inner.max),
+            divider: None,
+        };
+    }
+    let widest = (inner.width() - ISLAND_GAP - CHAT_MIN).clamp(ROOMS_MIN, ROOMS_MAX);
+    let split = inner.min.x + sizes.rooms_width.clamp(ROOMS_MIN, widest).round();
+    let rooms = Rect::from_corners(inner.min, Vec2::new(split, inner.max.y));
+    let chat = Rect::from_corners(Vec2::new(split + ISLAND_GAP, inner.min.y), inner.max);
+    IslandRects {
+        rooms: Some(rooms),
+        chat,
+        divider: Some(gap_between(rooms, chat)),
     }
 }
 
@@ -341,26 +436,41 @@ pub fn over_window(window: Vec2, z: f32) -> PanelSpec {
     }
 }
 
-/// The chat as floating panels filling a window of this size, out of a call. The call's
-/// panels keep their design places: they show only in a call, which is laid out by
-/// [`chat_layout_in_call`].
+/// The chat as floating panels filling a window of this size, out of a call, at the default
+/// sizes.
+///
+/// The call's panels keep their design places: they show only in a call, which is laid
+/// out by [`call_islands`].
 #[must_use]
 pub fn islands(window: Vec2) -> ChatLayout {
-    let [rooms, chat] = island_rects(window);
+    islands_with(window, &PanelSizes::default())
+}
+
+/// As [`islands`], at the user's sizes.
+#[must_use]
+pub fn islands_with(window: Vec2, sizes: &PanelSizes) -> ChatLayout {
+    let rects = island_rects_with(window, sizes);
+    let [default_rooms, _] = island_rects(window);
     ChatLayout {
-        room_list: on_chat_plane(rooms, window),
-        timeline: on_chat_plane(chat, window),
+        room_list: on_chat_plane(rects.rooms.unwrap_or(default_rooms), window),
+        timeline: on_chat_plane(rects.chat, window),
+        rooms_shown: rects.rooms.is_some(),
+        rooms_divider: rects.divider,
         ..ChatLayout::design()
     }
 }
 
-/// Narrower than this, a call drops the room list so the stage keeps its room.
-pub const CALL_ROOMS_FROM: f32 = 1280.0;
 /// The chat card's share of the width left beside the stage in a call, and its bounds in
-/// window pixels.
+/// window pixels, until the user drags it.
 const CALL_CHAT_SHARE: f32 = 0.3;
-const CALL_CHAT_MIN: f32 = 340.0;
-const CALL_CHAT_MAX: f32 = 520.0;
+const CALL_CHAT_AUTO_MIN: f32 = 340.0;
+const CALL_CHAT_AUTO_MAX: f32 = 520.0;
+/// The narrowest and widest the chat beside a call can be dragged.
+pub const CALL_CHAT_MIN: f32 = 300.0;
+pub const CALL_CHAT_MAX: f32 = 760.0;
+/// The stage card keeps at least this width: the chat and then the room list give way first,
+/// and where the room list still does not fit it leaves its column.
+pub const STAGE_MIN: f32 = 640.0;
 /// The stage card's share of a narrow window's height, the chat taking the rest below it.
 const STACKED_STAGE_SHARE: f32 = 0.55;
 /// The strip at the foot of the stage card that the call's controls float in, in window
@@ -372,63 +482,109 @@ pub const STAGE_INSET: f32 = 10.0;
 /// Where a call's floating panels go in a window, in window pixels with the origin top left.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CallRects {
-    /// The room list, when the window is wide enough to keep it beside the call.
+    /// The room list: in its column when the window holds one, or over the chat when the
+    /// user opened it where it has none.
     pub rooms: Option<Rect>,
     /// The stage card: the tiles and, at its foot, the controls.
     pub card: Rect,
     /// Where the tiles go, inside the card.
     pub stage: Rect,
     pub chat: Rect,
+    /// False while the room list covers the chat.
+    pub chat_shown: bool,
+    /// Whether the window holds a column for the room list beside the call.
+    pub rooms_fit: bool,
+    /// The gap that drags the room list's width, while it has its column.
+    pub rooms_divider: Option<Rect>,
+    /// The gap that drags the chat's width, while the chat is beside the stage.
+    pub chat_divider: Option<Rect>,
 }
 
-/// Where a call's panels float in a window of this size.
+/// Where a call's panels float in a window of this size, at the default sizes.
+#[must_use]
+pub fn call_island_rects(window: Vec2) -> CallRects {
+    call_island_rects_with(window, &PanelSizes::default())
+}
+
+/// Where a call's panels float in a window of this size, at the user's sizes.
 ///
-/// A wide window keeps the room list on the left, then the stage card, then the chat. A
-/// window narrower than [`CALL_ROOMS_FROM`] drops the room list, and one narrower than
-/// [`STACK_BELOW`] puts the stage card above the chat.
+/// A wide window keeps the room list on the left, then the stage card, then the chat. When
+/// the stage would be narrower than [`STAGE_MIN`] the chat and then the room list shrink to
+/// their least, and if that is not enough the room list leaves its column: then it shows
+/// only when opened over the chat. A window narrower than [`STACK_BELOW`] puts the stage card
+/// above the chat.
 #[must_use]
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "f32 geometry has no overflow to guard"
 )]
-pub fn call_island_rects(window: Vec2) -> CallRects {
-    let inner = Rect::from_corners(Vec2::splat(ISLAND_MARGIN), window - ISLAND_MARGIN);
-    let (rooms, card, chat) = if window.x < STACK_BELOW {
+pub fn call_island_rects_with(window: Vec2, sizes: &PanelSizes) -> CallRects {
+    let inner = inner_rect(window);
+    if window.x < STACK_BELOW {
         let split = inner.min.y + ((inner.height() - ISLAND_GAP) * STACKED_STAGE_SHARE).round();
-        (
-            None,
-            Rect::from_corners(inner.min, Vec2::new(inner.max.x, split)),
-            Rect::from_corners(Vec2::new(inner.min.x, split + ISLAND_GAP), inner.max),
-        )
-    } else {
-        let (rooms, left) = if window.x < CALL_ROOMS_FROM {
-            (None, inner.min.x)
-        } else {
-            let split = inner.min.x + ROOM_COLUMN;
-            (
-                Some(Rect::from_corners(inner.min, Vec2::new(split, inner.max.y))),
-                split + ISLAND_GAP,
-            )
+        let card = Rect::from_corners(inner.min, Vec2::new(inner.max.x, split));
+        let chat = Rect::from_corners(Vec2::new(inner.min.x, split + ISLAND_GAP), inner.max);
+        return CallRects {
+            rooms: sizes.drawer.then_some(chat),
+            card,
+            stage: stage_in(card),
+            chat,
+            chat_shown: !sizes.drawer,
+            rooms_fit: false,
+            rooms_divider: None,
+            chat_divider: None,
         };
-        let chat_width = ((inner.max.x - left) * CALL_CHAT_SHARE)
+    }
+    let wanted_chat = |beside: f32| {
+        sizes
+            .call_chat_width
+            .unwrap_or_else(|| {
+                (beside * CALL_CHAT_SHARE).clamp(CALL_CHAT_AUTO_MIN, CALL_CHAT_AUTO_MAX)
+            })
             .clamp(CALL_CHAT_MIN, CALL_CHAT_MAX)
-            .round();
-        let split = inner.max.x - chat_width;
-        (
-            rooms,
-            Rect::from_corners(
-                Vec2::new(left, inner.min.y),
-                Vec2::new(split - ISLAND_GAP, inner.max.y),
-            ),
-            Rect::from_corners(Vec2::new(split, inner.min.y), inner.max),
-        )
     };
-    let stage = stage_in(card);
+    // Whether the room list keeps a column, and how wide it and the chat are.
+    let mut rooms_width = sizes.rooms_width.clamp(ROOMS_MIN, ROOMS_MAX);
+    let mut chat_width = wanted_chat(inner.width() - rooms_width - ISLAND_GAP);
+    let mut over = 2.0f32.mul_add(ISLAND_GAP, rooms_width + chat_width + STAGE_MIN) - inner.width();
+    let chat_gives = over.clamp(0.0, chat_width - CALL_CHAT_MIN);
+    chat_width -= chat_gives;
+    over -= chat_gives;
+    let rooms_give = over.clamp(0.0, rooms_width - ROOMS_MIN);
+    rooms_width -= rooms_give;
+    over -= rooms_give;
+    let rooms_fit = over <= 0.0;
+    let docked = rooms_fit && !sizes.rooms_hidden;
+    if !docked {
+        // The stage keeps its least width while the chat can give; past that the stage gives.
+        chat_width = wanted_chat(inner.width())
+            .min(inner.width() - ISLAND_GAP - STAGE_MIN)
+            .max(CALL_CHAT_MIN);
+    }
+    let chat_width = chat_width.round();
+    let rooms = docked.then(|| {
+        Rect::from_corners(
+            inner.min,
+            Vec2::new(inner.min.x + rooms_width.round(), inner.max.y),
+        )
+    });
+    let left = rooms.map_or(inner.min.x, |rooms| rooms.max.x + ISLAND_GAP);
+    let split = inner.max.x - chat_width;
+    let card = Rect::from_corners(
+        Vec2::new(left, inner.min.y),
+        Vec2::new(split - ISLAND_GAP, inner.max.y),
+    );
+    let chat = Rect::from_corners(Vec2::new(split, inner.min.y), inner.max);
+    let drawer = !rooms_fit && sizes.drawer;
     CallRects {
-        rooms,
+        rooms: rooms.or_else(|| drawer.then_some(chat)),
         card,
-        stage,
+        stage: stage_in(card),
         chat,
+        chat_shown: !drawer,
+        rooms_fit,
+        rooms_divider: rooms.map(|rooms| gap_between(rooms, card)),
+        chat_divider: (!drawer).then(|| gap_between(card, chat)),
     }
 }
 
@@ -464,13 +620,19 @@ pub fn on_stage_plane(rect: Rect, window: Vec2) -> PanelSpec {
 }
 
 /// The chat and the call as floating panels filling a window of this size, while a call is
-/// held.
+/// held, at the default sizes.
 ///
 /// The call bar's panel is the whole stage card, its controls at the card's foot; the
 /// stage is drawn over the rest of it. The participants card is not shown.
 #[must_use]
 pub fn call_islands(window: Vec2) -> ChatLayout {
-    let rects = call_island_rects(window);
+    call_islands_with(window, &PanelSizes::default())
+}
+
+/// As [`call_islands`], at the user's sizes.
+#[must_use]
+pub fn call_islands_with(window: Vec2, sizes: &PanelSizes) -> ChatLayout {
+    let rects = call_island_rects_with(window, sizes);
     let [rooms_out_of_call, _] = island_rects(window);
     ChatLayout {
         room_list: on_chat_plane(rects.rooms.unwrap_or(rooms_out_of_call), window),
@@ -480,25 +642,32 @@ pub fn call_islands(window: Vec2) -> ChatLayout {
         stage: on_stage_plane(rects.stage, window),
         scale: 1.0,
         rooms_shown: rects.rooms.is_some(),
-        chat_shown: true,
+        chat_shown: rects.chat_shown,
+        rooms_fit: rects.rooms_fit,
+        rooms_divider: rects.rooms_divider,
+        chat_divider: rects.chat_divider,
     }
 }
 
 /// A call with the chat folded away, for a watch party: the stage card fills the window, and
 /// the room list and the chat are hidden.
 #[must_use]
-#[allow(
-    clippy::arithmetic_side_effects,
-    reason = "f32 geometry has no overflow to guard"
-)]
 pub fn folded_call_islands(window: Vec2) -> ChatLayout {
-    let card = Rect::from_corners(Vec2::splat(ISLAND_MARGIN), window - ISLAND_MARGIN);
+    folded_call_islands_with(window, &PanelSizes::default())
+}
+
+/// As [`folded_call_islands`]; the sizes only matter once the chat is unfolded.
+#[must_use]
+pub fn folded_call_islands_with(window: Vec2, sizes: &PanelSizes) -> ChatLayout {
+    let card = inner_rect(window);
     ChatLayout {
         call_bar: on_chat_plane(card, window),
         stage: on_stage_plane(stage_in(card), window),
         rooms_shown: false,
         chat_shown: false,
-        ..call_islands(window)
+        rooms_divider: None,
+        chat_divider: None,
+        ..call_islands_with(window, sizes)
     }
 }
 

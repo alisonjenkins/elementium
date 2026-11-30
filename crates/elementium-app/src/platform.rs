@@ -1070,6 +1070,15 @@ pub fn default_session_meta_path() -> Option<std::path::PathBuf> {
     }
 }
 
+/// Where the chat's panel sizes are kept, beside the session metadata.
+///
+/// A file natively and a `localStorage` key of the same name in the browser. Read and written with
+/// [`read_session_meta`] and [`write_session_meta`].
+#[must_use]
+pub fn default_panel_prefs_path() -> Option<std::path::PathBuf> {
+    default_session_meta_path().map(|path| path.with_file_name("panels.json"))
+}
+
 /// Waits `duration` on this target's timer: tokio natively, `setTimeout` in the browser.
 pub async fn sleep(duration: std::time::Duration) {
     #[cfg(not(target_arch = "wasm32"))]
