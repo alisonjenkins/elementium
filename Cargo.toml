@@ -122,7 +122,7 @@ prost = "0.14"
 url = "2"
 
 # LiveKit access token minting (test-only, for the local-server integration test)
-jsonwebtoken = "9"
+jsonwebtoken = "12"
 
 # The browser build (`just web-build`). Size matters on the wire: the T013 spike measured the
 # default release wasm at 122 MB and this set at 81 MB before wasm-opt (R1 criterion 3).
