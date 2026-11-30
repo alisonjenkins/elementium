@@ -42,6 +42,7 @@ use super::controls::{CallControlRequest, CallControls, ControlsPlugin, Controls
 use super::diagnostics::DiagnosticsReporter;
 use super::keys::{KeyExchange, KeyState};
 use super::members::{CallMembers, Speaking};
+use super::mic_muted::MicMuted;
 use super::remote::{RemoteMedia, visible_tiles};
 use super::session::{CallSession, CallSessionError, MembershipPort};
 use super::state::{CallError, CallState, JoiningProgress, ReconnectPhase};
@@ -67,6 +68,8 @@ pub struct CallSnapshot {
     pub tiles: Vec<TileTrack>,
     pub members: CallMembers,
     pub speaking: Speaking,
+    /// Who has their microphone off.
+    pub mic_muted: MicMuted,
     pub remote: RemoteMedia,
 }
 
@@ -171,16 +174,23 @@ pub async fn run_call<M, G, S, A, C, P, T>(
     let shown_cameras = Mutex::new(None);
     let report = |session: &CallSession<M, G, S>, controls: &CallControls<A, C>| {
         *shown_cameras.lock().unwrap_or_else(PoisonError::into_inner) = camera_senders(session);
+        let (controls, members) = (controls.status(), members_of(session, &own));
+        let mic_muted = MicMuted::of(
+            &members,
+            session.microphone_senders().as_deref(),
+            controls.microphone_live,
+        );
         status.set(CallSnapshot {
             call: CallStatus {
                 room_id: Some(room_id.clone()),
                 state: session.state().clone(),
                 participants: distinct_participants(session),
             },
-            controls: controls.status(),
+            controls,
             tiles: visible_tiles(tracks_of(session), session.playback()),
-            members: members_of(session, &own),
+            members,
             speaking: Speaking::new(session.active_speakers()),
+            mic_muted,
             remote: RemoteMedia::new(others_sharing(session, &own), session.playback()),
         });
     };
@@ -193,6 +203,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
         (Vec::<ParticipantId>::new(), DiagnosticsReporter::default());
     let mut waiting = Vec::<(ParticipantId, TrackKind)>::new();
     let mut speaking = Speaking::default();
+    let mut microphones = None;
     let mut sharing = Vec::<String>::new();
     loop {
         let waiting_until = match session.state() {
@@ -237,6 +248,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
                 Heard::Tick => {
                     tick_media(&session, &controls, &mut keys, &mut diagnostics);
                     let mut changed = speakers_changed(&session, &mut speaking);
+                    changed |= microphones_changed(&session, &mut microphones);
                     changed |= drop_left_sfu(&mut session, &known, &mut waiting);
                     changed |= retry_waiting(&mut session, &mut waiting).await;
                     changed |= controls.end_share_if_gone(&mut session).await;
@@ -390,6 +402,33 @@ where
     now
 }
 
+/// Refreshes `last` from who the media hears sending a microphone, and says whether it
+/// differs: someone muted or unmuted. The SFU pushes each mute to the media as it happens;
+/// this picks it up on the connected loop's next wake.
+fn microphones_changed<M, G, S>(
+    session: &CallSession<M, G, S>,
+    last: &mut Option<Vec<ParticipantId>>,
+) -> bool
+where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+{
+    let mut now = session.microphone_senders();
+    if let Some(senders) = now.as_mut() {
+        senders.sort_by(|a, b| (&a.user_id, &a.device_id).cmp(&(&b.user_id, &b.device_id)));
+    }
+    if now == *last {
+        return false;
+    }
+    tracing::debug!(
+        senders = now.as_ref().map(Vec::len),
+        "remote microphone senders changed"
+    );
+    *last = now;
+    true
+}
+
 /// Refreshes `last` from the media and says whether it differs, logging each change once.
 fn speakers_changed<M, G, S>(session: &CallSession<M, G, S>, last: &mut Speaking) -> bool
 where
@@ -540,6 +579,7 @@ fn joining(room_id: &str) -> CallSnapshot {
         tiles: Vec::new(),
         members: CallMembers::default(),
         speaking: Speaking::default(),
+        mic_muted: MicMuted::default(),
         remote: RemoteMedia::default(),
     }
 }
@@ -744,6 +784,7 @@ pub(crate) async fn fail_until_left(
         tiles: Vec::new(),
         members: CallMembers::default(),
         speaking: Speaking::default(),
+        mic_muted: MicMuted::default(),
         remote: RemoteMedia::default(),
     });
     while let Some(request) = requests.next().await {
@@ -760,6 +801,7 @@ pub(crate) async fn fail_until_left(
         tiles: Vec::new(),
         members: CallMembers::default(),
         speaking: Speaking::default(),
+        mic_muted: MicMuted::default(),
         remote: RemoteMedia::default(),
     });
 }
@@ -817,6 +859,7 @@ impl Plugin for CallOwnerPlugin {
         app.init_resource::<TileRoster>()
             .init_resource::<CallMembers>()
             .init_resource::<Speaking>()
+            .init_resource::<MicMuted>()
             .init_resource::<RemoteMedia>()
             .insert_resource(CallOwner::new(Arc::clone(&self.builder)))
             .add_systems(
@@ -886,6 +929,7 @@ fn publish_status(
     mut roster: ResMut<TileRoster>,
     mut members: ResMut<CallMembers>,
     mut speaking: ResMut<Speaking>,
+    mut mic_muted: ResMut<MicMuted>,
     mut remote: ResMut<RemoteMedia>,
     mut seen: Local<u64>,
 ) {
@@ -902,6 +946,7 @@ fn publish_status(
     if *speaking != snapshot.speaking {
         *speaking = snapshot.speaking;
     }
+    mic_muted.set_if_neq(snapshot.mic_muted);
     if *remote != snapshot.remote {
         *remote = snapshot.remote;
     }
@@ -1008,6 +1053,9 @@ pub mod fake {
         /// Participants whose camera is turned off: the media leaves them out of the camera
         /// senders.
         cameras_off: Vec<ParticipantId>,
+        /// Participants whose microphone is off: the media leaves them out of the microphone
+        /// senders.
+        microphones_off: Vec<ParticipantId>,
         feed: Option<UnboundedSender<ReceivedToDevice>>,
     }
 
@@ -1166,6 +1214,18 @@ pub mod fake {
             )
         }
 
+        fn microphone_senders(&self) -> Option<Vec<ParticipantId>> {
+            let state = lock(&self.state);
+            Some(
+                state
+                    .peers
+                    .iter()
+                    .filter(|peer| !state.microphones_off.contains(peer))
+                    .cloned()
+                    .collect(),
+            )
+        }
+
         fn set_volume(&self, user_id: &str, gain: f32) {
             lock(&self.state).playback.push(PlaybackChange::Volume {
                 user_id: user_id.to_owned(),
@@ -1267,6 +1327,11 @@ pub mod fake {
         /// Replaces whose camera is turned off, as when they mute or unpublish it.
         pub fn set_cameras_off(&self, participants: Vec<ParticipantId>) {
             lock(&self.state).cameras_off = participants;
+        }
+
+        /// Replaces whose microphone is off, as when they mute it or never publish one.
+        pub fn set_microphones_off(&self, participants: Vec<ParticipantId>) {
+            lock(&self.state).microphones_off = participants;
         }
 
         /// Replaces who the call's media reports as speaking.

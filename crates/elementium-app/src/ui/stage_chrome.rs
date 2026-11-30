@@ -208,9 +208,10 @@ struct TileEdge(String);
 #[derive(Component)]
 struct GlowRing(String);
 
-/// The dot in a tile's pill, lit while its user speaks.
+/// The dot in a tile's pill, lit while its user speaks. The muted badge
+/// ([`super::mic_badge`]) sits beside it.
 #[derive(Component)]
-struct PillDot(String);
+pub struct PillDot(pub String);
 
 /// The watched screen's name pill and stop button, which step aside while the mouse rests.
 #[derive(Component)]
