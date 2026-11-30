@@ -22,7 +22,7 @@ jobs:
   # never take a home runner slot.
   light:
     name: light (boundaries + clippy)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     if: github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'queue:ready')
     timeout-minutes: 90
     steps:
@@ -33,9 +33,9 @@ jobs:
           sudo docker image prune --all --force >/dev/null
           df -h /
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
@@ -62,11 +62,11 @@ jobs:
   # point: it is how we hear about one.
   deny:
     name: deny (advisories, licences, bans, sources)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     if: github.event_name == 'push' || github.event.action != 'labeled' || github.event.label.name == 'queue:ready'
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check
@@ -94,7 +94,7 @@ jobs:
          (github.event.action != 'labeled' || github.event.label.name == 'queue:ready'))))
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Builds through the host's nix-daemon (mounted socket + RO store), so the
       # dev shell comes from the warm host store instead of a fresh install.

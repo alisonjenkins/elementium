@@ -300,15 +300,15 @@ pub async fn start_share() -> Result<ShareSession, ShareError> {
 fn source_types_for(
     monitors: bool,
     windows: bool,
-) -> ashpd::enumflags2::BitFlags<ashpd::desktop::screencast::SourceType> {
+) -> ashpd::desktop::screencast::SourceType {
     use ashpd::desktop::screencast::SourceType;
 
-    let mut source_types = ashpd::enumflags2::BitFlags::<SourceType>::empty();
+    let mut source_types = SourceType::empty();
     if monitors {
-        source_types |= SourceType::Monitor;
+        source_types |= SourceType::MONITOR;
     }
     if windows {
-        source_types |= SourceType::Window;
+        source_types |= SourceType::WINDOW;
     }
     source_types
 }
@@ -364,7 +364,7 @@ pub async fn start_share_for(monitors: bool, windows: bool) -> Result<ShareSessi
         .select_sources(
             &session,
             SelectSourcesOptions::default()
-                .set_cursor_mode(CursorMode::Embedded)
+                .set_cursor_mode(CursorMode::EMBEDDED)
                 // Both, so the compositor's picker can offer window selection where it has it.
                 // Which of the two the user actually chose comes back on the stream.
                 .set_sources(source_types)
@@ -397,9 +397,11 @@ pub async fn start_share_for(monitors: bool, windows: bool) -> Result<ShareSessi
     let stream = response.streams().first().ok_or(ShareError::Cancelled)?;
 
     let source_kind = stream.source_type().and_then(|t| match t {
-        SourceType::Monitor => Some(CaptureSourceKind::Monitor),
-        SourceType::Window => Some(CaptureSourceKind::Window),
-        SourceType::Virtual => None,
+        SourceType::MONITOR => Some(CaptureSourceKind::Monitor),
+        SourceType::WINDOW => Some(CaptureSourceKind::Window),
+        // A virtual source, or a value the portal spec doesn't define (ashpd 0.14 made
+        // `SourceType` a bitflags type, so the match is no longer exhaustive by itself).
+        _ => None,
     });
     let node_id = stream.pipe_wire_node_id();
 
@@ -887,17 +889,17 @@ mod source_type_tests {
 
     #[test]
     fn each_kind_asked_for_is_offered_and_only_that_kind() {
-        assert!(source_types_for(true, false).contains(SourceType::Monitor));
-        assert!(!source_types_for(true, false).contains(SourceType::Window));
-        assert!(source_types_for(false, true).contains(SourceType::Window));
-        assert!(!source_types_for(false, true).contains(SourceType::Monitor));
+        assert!(source_types_for(true, false).contains(SourceType::MONITOR));
+        assert!(!source_types_for(true, false).contains(SourceType::WINDOW));
+        assert!(source_types_for(false, true).contains(SourceType::WINDOW));
+        assert!(!source_types_for(false, true).contains(SourceType::MONITOR));
     }
 
     #[test]
     fn both_kinds_are_offered_together_and_neither_offers_nothing() {
         let both = source_types_for(true, true);
-        assert!(both.contains(SourceType::Monitor));
-        assert!(both.contains(SourceType::Window));
+        assert!(both.contains(SourceType::MONITOR));
+        assert!(both.contains(SourceType::WINDOW));
         assert!(source_types_for(false, false).is_empty());
     }
 }

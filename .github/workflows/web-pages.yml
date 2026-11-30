@@ -37,7 +37,7 @@ jobs:
     name: build the browser app
     # GitHub-hosted (free for a public repo), so it never takes a home
     # runner slot.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:
       - name: Free disk space
@@ -48,9 +48,9 @@ jobs:
           sudo docker image prune --all --force >/dev/null
           df -h /
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
@@ -76,7 +76,7 @@ jobs:
           done
           ls target/web/assets/fonts/* >/dev/null
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         if: github.event_name != 'pull_request'
         with:
           path: target/web
@@ -85,7 +85,7 @@ jobs:
     name: deploy to GitHub Pages
     needs: build
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       pages: write
       id-token: write
@@ -94,4 +94,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

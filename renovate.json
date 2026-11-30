@@ -18,6 +18,16 @@
       "description": "The matrix-sdk crates are pinned to one exact release and must move together.",
       "matchPackageNames": ["matrix-sdk", "matrix-sdk-base", "matrix-sdk-ui", "matrix-sdk-test"],
       "groupName": "matrix-sdk"
+    },
+    {
+      "description": "The RustCrypto crates, rand and getrandom share digest, crypto-common and rand_core majors, so a lone bump fails to build. Move them together.",
+      "matchPackageNames": ["aes-gcm", "argon2", "hkdf", "hmac", "sha2", "digest", "getrandom", "rand", "rand_core"],
+      "groupName": "RustCrypto and rand"
+    },
+    {
+      "description": "xcap turns on ashpd's async-io runtime, and ashpd refuses tokio and async-io together, so ashpd moves with xcap.",
+      "matchPackageNames": ["ashpd", "xcap"],
+      "groupName": "ashpd and xcap"
     }
   ]
 }

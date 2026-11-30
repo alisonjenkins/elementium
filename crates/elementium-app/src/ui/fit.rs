@@ -18,7 +18,9 @@ use super::layout::{self, ChatLayout, ChatPanel, SIGNED_OUT};
 use super::panel::{PanelSpec, PanelSurface};
 use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
+use crate::call::stage::ShownFocus;
 use crate::ui::call_bar::view_model;
+use crate::ui::chat_fold::{ChatFold, chat_folded};
 use bevy::camera::NormalizedRenderTarget;
 use bevy::render::render_resource::Extent3d;
 
@@ -203,8 +205,8 @@ type FittedQuad = (
 fn fit_chat_to_window(
     mut commands: Commands,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
-    call: Option<Res<CallStatus>>,
-    controls: Option<Res<ControlsStatus>>,
+    (call, controls): (Option<Res<CallStatus>>, Option<Res<ControlsStatus>>),
+    fold: (Option<Res<ShownFocus>>, Option<Res<ChatFold>>),
     mut placed: ResMut<PlacedChat>,
     mut images: Option<ResMut<Assets<Image>>>,
     mut quads: Query<FittedQuad>,
@@ -215,7 +217,13 @@ fn fit_chat_to_window(
     let in_call = call
         .zip(controls)
         .is_some_and(|(call, controls)| view_model(&call, &controls).is_some());
-    let chat = if in_call {
+    let folded = match fold {
+        (Some(view), Some(fold)) => chat_folded(&view, *fold),
+        _ => false,
+    };
+    let chat = if in_call && folded {
+        layout::folded_call_islands(size)
+    } else if in_call {
         layout::call_islands(size)
     } else {
         layout::islands(size)

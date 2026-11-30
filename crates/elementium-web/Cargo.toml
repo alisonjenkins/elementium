@@ -9,16 +9,16 @@ description = "Browser implementations of the platform traits, for wasm32"
 # Default features are off: aes-gcm's `getrandom` feature pulls a getrandom that has no
 # wasm32-unknown-unknown backend here. Nonces and salts come from getrandom 0.2 (below).
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
-argon2 = { version = "0.5", default-features = false, features = ["alloc", "std"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 elementium-e2ee = { workspace = true }
 elementium-platform = { workspace = true }
 elementium-types = { workspace = true }
-getrandom = "0.2"
+getrandom = "0.4"
 livekit-protocol = { workspace = true }
 prost = { workspace = true }
 regex = "1"
 serde = { workspace = true }
-sha2 = "0.10"
+sha2 = "0.11"
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
@@ -29,7 +29,7 @@ zeroize = "1"
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futures-channel = "0.3"
 futures-util = { workspace = true }
-getrandom = { version = "0.2", features = ["js"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
 idb = "0.6"
 js-sys = "0.3.107"
 # elementium-types' uuid has no randomness source on wasm32; matrix-sdk's `js` feature

@@ -21,7 +21,7 @@ use elementium_platform::local_actor::{LocalActor, LocalFuture};
 
 use crate::client_port::{
     AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, RealPort, SsoSignIn,
-    ThreadUpdate, TimelineUpdate, VerificationCommand, VerificationUpdate,
+    ThreadUpdate, TimelineUpdate, TypingUpdate, VerificationCommand, VerificationUpdate,
 };
 
 /// Updates the actor has pulled out of the client and the UI has not read yet.
@@ -30,6 +30,7 @@ struct Inbox {
     rooms: Mutex<VecDeque<Vec<ListDiff<RoomSummary>>>>,
     timeline: Mutex<VecDeque<TimelineUpdate>>,
     thread: Mutex<VecDeque<ThreadUpdate>>,
+    typing: Mutex<VecDeque<TypingUpdate>>,
     verification: Mutex<VecDeque<VerificationUpdate>>,
     /// A pump is queued or running, so asking for another would only pile jobs up.
     pumping: AtomicBool,
@@ -110,6 +111,9 @@ impl WebClientPort {
                 locked(&inbox.thread).push_back(update);
                 found = true;
             }
+            while let Some(update) = port.poll_typing() {
+                locked(&inbox.typing).push_back(update);
+            }
             while let Some(update) = port.poll_verification() {
                 locked(&inbox.verification).push_back(update);
                 found = true;
@@ -185,6 +189,20 @@ impl ClientPort for WebClientPort {
         self.forward("Replying to a message", move |port| {
             port.send_reply(room_id, in_reply_to, body)
         })
+    }
+
+    fn set_typing(
+        &self,
+        room_id: String,
+        typing: bool,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        self.forward("Sending a typing notice", move |port| {
+            port.set_typing(room_id, typing)
+        })
+    }
+
+    fn poll_typing(&self) -> Option<TypingUpdate> {
+        self.next(|inbox| &inbox.typing)
     }
 
     fn toggle_reaction(
