@@ -13,8 +13,8 @@ use std::fmt;
 
 use elementium_client::CallAccount;
 use elementium_client::{
-    CorrelationId, EncryptionStatus, ListDiff, Media, MediaSize, NewRoom, RecoveryKey, RoomSummary,
-    SyncStatus, TimelineItem, VerificationState,
+    CorrelationId, EncryptionStatus, ListDiff, Media, MediaSize, Mention, NewRoom, RecoveryKey,
+    RoomMember, RoomSummary, SyncStatus, TimelineItem, VerificationState,
 };
 use elementium_platform::{BoxError, BoxFuture, MaybeSend, MaybeSync};
 use zeroize::Zeroizing;
@@ -216,6 +216,19 @@ pub(crate) fn cause(error: &(dyn std::error::Error + 'static)) -> BoxError {
         next = inner.source();
     }
     Box::new(Cause(text))
+}
+
+/// A text message to send: where it goes, its plain text, and who in it is mentioned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutgoingText {
+    pub room_id: String,
+    pub body: String,
+    /// The root event id of the open thread to reply in, or `None` for the room itself.
+    pub thread_root: Option<String>,
+    /// The event id of the room message this answers. Ignored inside a thread.
+    pub in_reply_to: Option<String>,
+    /// The people mentioned, by where their names sit in `body`.
+    pub mentions: Vec<Mention>,
 }
 
 /// The client operations sign-in, the room list and the timeline need. Add a method here when a screen
@@ -527,6 +540,36 @@ pub trait ClientPort: MaybeSend + MaybeSync {
                 operation: "Replying in a thread",
             })
         })
+    }
+
+    /// Send a text message that may mention people: to the thread at `thread_root`, as a reply
+    /// to `in_reply_to`, or to the room. Ports that cannot mark mentions send the plain text.
+    fn send_message(
+        &self,
+        message: OutgoingText,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let OutgoingText {
+            room_id,
+            body,
+            thread_root,
+            in_reply_to,
+            mentions: _,
+        } = message;
+        match (thread_root, in_reply_to) {
+            (Some(root), _) => self.send_thread_text(room_id, root, body),
+            (None, Some(event_id)) => self.send_reply(room_id, event_id, body),
+            (None, None) => self.send_text(room_id, body),
+        }
+    }
+
+    /// The joined members of `room_id`, to offer when the user types `@`. Ports that cannot
+    /// list them return none.
+    fn room_members(
+        &self,
+        room_id: String,
+    ) -> BoxFuture<'static, Result<Vec<RoomMember>, ClientPortError>> {
+        let _ = room_id;
+        Box::pin(async { Ok(Vec::new()) })
     }
 
     /// Read whether recovery and key backup are set up and whether older history can be read.

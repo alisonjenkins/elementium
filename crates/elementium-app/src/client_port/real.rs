@@ -10,19 +10,19 @@ use futures_util::StreamExt;
 
 use elementium_client::{
     CreateRoomError, EncryptionStatus, IncomingRequests, InviteError, ListDiff, Media, MediaSize,
-    NewRoom, OAuthSignInError, OAuthSignInRequest, PasswordCredentials, PasswordSignInError,
-    PermalinkError, RecoveryKey, RecoveryRestoreError, RecoverySetupError, RoomListUpdates,
-    RoomSummary, SessionMeta, SessionRestoreError, SessionWatch, SignedIn, StartDmError,
-    StateStream, StoreLocation, SyncHandle, SyncStatus, TimelineError, TimelineHandle,
-    TimelineSender, TypingWatch, VerificationHandle, accept_invite, create_room, decline_invite,
-    event_permalink, fetch_media, recovery, sign_in_with_oauth, sign_in_with_password, sign_out,
-    start_dm, verification,
+    MembersError, NewRoom, OAuthSignInError, OAuthSignInRequest, PasswordCredentials,
+    PasswordSignInError, PermalinkError, RecoveryKey, RecoveryRestoreError, RecoverySetupError,
+    RoomListUpdates, RoomSummary, SessionMeta, SessionRestoreError, SessionWatch, SignedIn,
+    StartDmError, StateStream, StoreLocation, SyncHandle, SyncStatus, TimelineError,
+    TimelineHandle, TimelineSender, TypingWatch, VerificationHandle, accept_invite, create_room,
+    decline_invite, event_permalink, fetch_media, recovery, room_members, sign_in_with_oauth,
+    sign_in_with_password, sign_out, start_dm, verification,
 };
 use elementium_platform::{BoxFuture, SecretStore, ui_wake};
 
 use super::{
-    AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, SsoSignIn, ThreadUpdate,
-    TimelineUpdate, TypingUpdate, VerificationCommand, VerificationUpdate, cause,
+    AccountInfo, ClientPort, ClientPortError, OpenedRoom, OutgoingText, PasswordSignIn, SsoSignIn,
+    ThreadUpdate, TimelineUpdate, TypingUpdate, VerificationCommand, VerificationUpdate, cause,
 };
 use crate::session_meta::SessionMetaFile;
 
@@ -340,6 +340,37 @@ fn map_restore(error: &SessionRestoreError) -> ClientPortError {
     }
 }
 
+/// The sender for a message to `room_id`, or to its thread at `thread_root`, which must be the
+/// open one: a thread timeline's sender is what puts a message in the thread.
+fn live_sender(
+    live: Option<&Live>,
+    room_id: &str,
+    thread_root: Option<&str>,
+) -> Result<TimelineSender, ClientPortError> {
+    let live = live.ok_or(ClientPortError::NotSignedIn)?;
+    thread_root.map_or_else(
+        || {
+            live.timeline
+                .as_ref()
+                .filter(|open| open.room_id == room_id)
+                .map(|open| open.sender.clone())
+                .ok_or_else(|| ClientPortError::UnknownRoom {
+                    room_id: room_id.to_owned(),
+                })
+        },
+        |root| {
+            live.thread
+                .as_ref()
+                .filter(|open| open.room_id == room_id && open.root == root)
+                .map(|open| open.sender.clone())
+                .ok_or(ClientPortError::Failed {
+                    operation: "Replying in the thread",
+                    source: Box::new(super::Cause("that thread is not open".to_owned())),
+                })
+        },
+    )
+}
+
 impl ClientPort for RealPort {
     fn call_account(&self) -> Result<elementium_client::CallAccount, ClientPortError> {
         let (client, call_keys) = self
@@ -606,6 +637,56 @@ impl ClientPort for RealPort {
                 .send_reply(&body, &in_reply_to)
                 .await
                 .map_err(|error| map_timeline("Replying to a message", &room_id, &error))
+        })
+    }
+
+    fn send_message(
+        &self,
+        message: OutgoingText,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let OutgoingText {
+                room_id,
+                body,
+                thread_root,
+                in_reply_to,
+                mentions,
+            } = message;
+            let sender = live_sender(inner.live().as_ref(), &room_id, thread_root.as_deref())?;
+            match (thread_root, in_reply_to) {
+                (None, Some(event_id)) => sender
+                    .send_reply_mentioning(&body, &mentions, &event_id)
+                    .await
+                    .map_err(|error| map_timeline("Replying to a message", &room_id, &error)),
+                (Some(_), _) => sender
+                    .send_mentioning(&body, &mentions)
+                    .await
+                    .map_err(|error| map_timeline("Replying in the thread", &room_id, &error)),
+                (None, None) => sender
+                    .send_mentioning(&body, &mentions)
+                    .await
+                    .map_err(|error| map_timeline("Sending the message", &room_id, &error)),
+            }
+        })
+    }
+
+    fn room_members(
+        &self,
+        room_id: String,
+    ) -> BoxFuture<'static, Result<Vec<elementium_client::RoomMember>, ClientPortError>> {
+        let inner = Arc::clone(&self.inner);
+        Box::pin(async move {
+            let signed_in = inner.signed_in()?;
+            room_members(&signed_in, &room_id)
+                .await
+                .map_err(|error| match error {
+                    MembersError::UnknownRoom { .. } => ClientPortError::UnknownRoom { room_id },
+                    MembersError::Load(_) => ClientPortError::Failed {
+                        operation: "Reading the room's members",
+                        source: cause(&error),
+                    },
+                })
         })
     }
 

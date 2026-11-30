@@ -27,6 +27,7 @@ mod http;
 mod invites;
 mod key_backfill;
 mod media;
+mod mentions;
 mod permalink;
 pub mod recovery;
 mod rooms;
@@ -54,6 +55,7 @@ pub use error::{
 pub use http::{CallAccount, CallAccountError, ClientHttp};
 pub use invites::{InviteError, accept_invite, decline_invite};
 pub use media::{Media, MediaError, MediaSize, fetch_media};
+pub use mentions::{MembersError, Mention, RoomMember, mention_content, room_members};
 pub use permalink::{PermalinkError, event_permalink};
 pub use recovery::{BackupStatus, EncryptionStatus, OlderHistory, RecoveryKey, RecoveryStatus};
 pub use rooms::{
