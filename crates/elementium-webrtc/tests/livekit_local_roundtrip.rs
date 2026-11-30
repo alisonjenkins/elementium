@@ -27,6 +27,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use elementium_media::audio_playback::{install_null_shared_sink, shared_sink_is_null};
 use elementium_observability_test::LogCapture;
 use elementium_types::{CorrelationId, MediaTrackKey};
 use elementium_webrtc::livekit::room::LiveKitRoom;
@@ -36,6 +37,18 @@ use serde::Serialize;
 const DEV_API_KEY: &str = "devkey";
 const DEV_API_SECRET: &str = "secret";
 const SFU_URL: &str = "http://127.0.0.1:7880";
+
+/// Makes this process's audio output the null sink before anything can open a real one.
+/// These tests subscribe to real audio, a test tone included, and the subscriber plays
+/// what it decodes into the shared output: without this, a run plays it out loud on
+/// whoever's machine it is.
+fn silence_speakers() {
+    let _first = install_null_shared_sink();
+    assert!(
+        shared_sink_is_null(),
+        "a real audio output opened before the null sink"
+    );
+}
 
 // The 4 bools mirror LiveKit's own JWT video-grant schema field-for-field (an external API
 // contract, not a design choice made here); splitting into an enum would just add an
@@ -140,6 +153,7 @@ fn sine_wave_chunks(duration_ms: u32, freq_hz: f32) -> Vec<Vec<f32>> {
 #[ignore = "needs a local livekit-server (see module docs for the docker run command)"]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 async fn audio_survives_real_publish_subscribe_round_trip() {
+    silence_speakers();
     let capture = LogCapture::new();
     capture.install_global();
 
@@ -258,6 +272,7 @@ async fn audio_survives_real_publish_subscribe_round_trip() {
 #[ignore = "needs the local SFU; run with --ignored"]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::as_conversions, clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 async fn encrypted_h264_survives_our_own_publish_subscribe_round_trip() {
+    silence_speakers();
     let capture = LogCapture::new();
     capture.install_global();
 
@@ -449,6 +464,7 @@ async fn published_sources(room: &str, identity: &str) -> Vec<String> {
 #[ignore = "needs the local SFU; run with --ignored"]
 #[allow(clippy::expect_used)]
 async fn a_stopped_screen_share_leaves_the_sfu_and_can_start_again() {
+    silence_speakers();
     let room_name = format!(
         "elementium-unpublish-{}",
         SystemTime::now()
