@@ -1500,6 +1500,16 @@ impl platform::MediaSession for LiveKitMediaSession {
             .collect()
     }
 
+    fn camera_senders(&self) -> Option<Vec<platform::ParticipantId>> {
+        Some(
+            self.video
+                .camera_senders()
+                .iter()
+                .map(|identity| participant_of(identity))
+                .collect(),
+        )
+    }
+
     fn on_sfu(&self, participant: &platform::ParticipantId) -> Option<bool> {
         let mut state = self.state.lock().ok()?;
         state.room.as_ref()?;

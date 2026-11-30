@@ -1234,6 +1234,11 @@ impl MediaSession for WebMediaSession {
         Ok(())
     }
 
+    /// The browser room does not report remote track mutes yet, so every camera stays shown.
+    fn camera_senders(&self) -> Option<Vec<ParticipantId>> {
+        None
+    }
+
     fn stats(&self) -> TransportStats {
         let mut stats = self.inner.stats.borrow().published.clone();
         stats.call = CallStats {
