@@ -441,7 +441,7 @@ impl ClientPort for RealPort {
             .map(|live| Arc::clone(&live.sync));
         Box::pin(async move {
             if let Some(sync) = sync {
-                sync.start().await;
+                sync.restart().await;
             }
         })
     }
