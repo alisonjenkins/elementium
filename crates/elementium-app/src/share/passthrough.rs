@@ -1,0 +1,220 @@
+//! A share whose frames arrive encoded and go to the transport as they are (spec 012).
+//!
+//! The pump reads [`EncodedMedia`] from the source and writes it through the call's
+//! [`MediaWriter`]: no decode, no encode, no copy beyond moving the buffer. A receiver's
+//! keyframe ask on the screen track is passed back to the source (OBS gets a PLI). The pump is
+//! a plain future the caller spawns on whatever executor it has; stopping the feed aborts it.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use elementium_platform::BoxFuture;
+use elementium_platform::call_media::{MediaWriter, TrackKind, WriteError};
+use elementium_platform::encoded_share::{EncodedShareEnd, EncodedShareSource};
+use futures_util::future::{AbortHandle, Abortable};
+
+use super::feed::ShareFeed;
+use super::publish::{ShareEnd, ShareStopError};
+
+/// Feeds a published screen track from an [`EncodedShareSource`].
+pub struct PassthroughFeed {
+    source: Arc<dyn EncodedShareSource>,
+    abort: AbortHandle,
+    ended: Arc<Mutex<Option<EncodedShareEnd>>>,
+}
+
+impl std::fmt::Debug for PassthroughFeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PassthroughFeed")
+            .field("ended", &self.ended)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PassthroughFeed {
+    /// The feed and the pump that drives it. The caller spawns the pump; the feed stops it.
+    #[must_use]
+    pub fn start(
+        source: Arc<dyn EncodedShareSource>,
+        writer: Arc<dyn MediaWriter>,
+    ) -> (Self, impl Future<Output = ()> + Send + 'static) {
+        let ended = Arc::new(Mutex::new(None));
+        let (abort, registration) = AbortHandle::new_pair();
+        let pump = Abortable::new(
+            pump(Arc::clone(&source), writer, Arc::clone(&ended)),
+            registration,
+        );
+        let feed = Self {
+            source,
+            abort,
+            ended,
+        };
+        (feed, async move {
+            // Aborted is the normal end of a stopped share.
+            let _ = pump.await;
+        })
+    }
+
+    /// Why the source ended, once it has.
+    #[must_use]
+    pub fn end_reason(&self) -> Option<EncodedShareEnd> {
+        self.ended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+async fn pump(
+    source: Arc<dyn EncodedShareSource>,
+    writer: Arc<dyn MediaWriter>,
+    ended: Arc<Mutex<Option<EncodedShareEnd>>>,
+) {
+    let mut written: u64 = 0;
+    while let Some(media) = source.next().await {
+        if media.track == TrackKind::Screen && writer.take_keyframe_request(TrackKind::Screen) {
+            source.request_keyframe();
+        }
+        match writer.write(media.track, media.data) {
+            Ok(()) => written = written.saturating_add(1),
+            Err(WriteError::Full) if media.track == TrackKind::Screen => {
+                // A lost video frame breaks the ones after it until the next keyframe.
+                source.request_keyframe();
+            }
+            Err(WriteError::Full | WriteError::Unsupported { .. }) => {}
+            Err(WriteError::Closed) => break,
+        }
+    }
+    let reason = source
+        .end_reason()
+        .unwrap_or(EncodedShareEnd::ConnectionLost);
+    tracing::info!(%reason, written, "encoded share ended");
+    ended
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert(reason);
+}
+
+impl ShareFeed for PassthroughFeed {
+    fn label(&self) -> &'static str {
+        "passthrough"
+    }
+
+    fn ended(&self) -> Option<ShareEnd> {
+        self.end_reason().map(|reason| match reason {
+            EncodedShareEnd::Stopped => ShareEnd::UserStopped,
+            EncodedShareEnd::SourceStopped
+            | EncodedShareEnd::ConnectionLost
+            | EncodedShareEnd::NoMedia { .. }
+            | EncodedShareEnd::Unsupported { .. } => ShareEnd::SourceGone,
+        })
+    }
+
+    fn stop(self: Box<Self>) -> BoxFuture<'static, Result<(), ShareStopError>> {
+        Box::pin(async move {
+            self.abort.abort();
+            self.source.stop().await;
+            Ok(())
+        })
+    }
+}
+
+#[cfg(all(test, feature = "fake"))]
+mod tests {
+    use std::sync::Arc;
+
+    use elementium_platform::call_media::{
+        CallMediaBackend as _, MediaSession as _, SfuGrant, TrackKind,
+    };
+    use elementium_platform::encoded_share::{EncodedMedia, EncodedShareEnd};
+    use elementium_platform::fake::{FakeCallMedia, FakeEncodedShareSource};
+    use elementium_types::PlaintextMedia;
+
+    use super::PassthroughFeed;
+    use crate::share::feed::ShareFeed as _;
+    use crate::share::publish::ShareEnd;
+
+    fn frame(track: TrackKind, keyframe: bool, len: usize) -> EncodedMedia {
+        EncodedMedia {
+            track,
+            keyframe,
+            data: PlaintextMedia::from_encoder(vec![7; len]),
+        }
+    }
+
+    fn grant() -> SfuGrant {
+        SfuGrant {
+            url: "wss://sfu.invalid".to_owned(),
+            token: "t".to_owned(),
+        }
+    }
+
+    /// Every frame reaches the writer on its own track, unchanged in size, and the share ends
+    /// as the source did.
+    #[test]
+    fn frames_go_to_the_writer_as_they_are() {
+        let media = FakeCallMedia::default();
+        let session = bevy::tasks::block_on(media.connect(grant()));
+        let writer = session.ok().and_then(|s| s.media_writer());
+        assert!(writer.is_some(), "the fake session has a writer");
+        let Some(writer) = writer else { return };
+        let source = Arc::new(FakeEncodedShareSource::new(
+            vec![
+                frame(TrackKind::Screen, true, 1500),
+                frame(TrackKind::ScreenAudio, false, 80),
+                frame(TrackKind::Screen, false, 300),
+            ],
+            EncodedShareEnd::SourceStopped,
+        ));
+        let (feed, pump) = PassthroughFeed::start(source, writer);
+        bevy::tasks::block_on(pump);
+        assert_eq!(
+            media.written(),
+            vec![
+                (TrackKind::Screen, 1500),
+                (TrackKind::ScreenAudio, 80),
+                (TrackKind::Screen, 300)
+            ]
+        );
+        assert_eq!(feed.ended(), Some(ShareEnd::SourceGone));
+    }
+
+    /// A receiver's keyframe ask on the screen track reaches the source.
+    #[test]
+    fn a_keyframe_ask_reaches_the_source() {
+        let media = FakeCallMedia::default();
+        let session = bevy::tasks::block_on(media.connect(grant()));
+        let writer = session.ok().and_then(|s| s.media_writer());
+        assert!(writer.is_some(), "the fake session has a writer");
+        let Some(writer) = writer else { return };
+        let source = Arc::new(FakeEncodedShareSource::new(
+            vec![
+                frame(TrackKind::Screen, true, 10),
+                frame(TrackKind::Screen, false, 10),
+            ],
+            EncodedShareEnd::SourceStopped,
+        ));
+        media.request_keyframe(TrackKind::Screen);
+        let (_feed, pump) = PassthroughFeed::start(Arc::clone(&source) as _, writer);
+        bevy::tasks::block_on(pump);
+        assert_eq!(source.keyframe_requests(), 1);
+    }
+
+    /// Stopping ends the pump and the source, and reads as the user's stop.
+    #[test]
+    fn stopping_stops_the_source() {
+        let media = FakeCallMedia::default();
+        let session = bevy::tasks::block_on(media.connect(grant()));
+        let writer = session.ok().and_then(|s| s.media_writer());
+        assert!(writer.is_some(), "the fake session has a writer");
+        let Some(writer) = writer else { return };
+        let source = Arc::new(FakeEncodedShareSource::open());
+        let (feed, pump) = PassthroughFeed::start(Arc::clone(&source) as _, writer);
+        let feed: Box<dyn crate::share::feed::ShareFeed> = Box::new(feed);
+        assert!(bevy::tasks::block_on(feed.stop()).is_ok());
+        bevy::tasks::block_on(pump);
+        assert_eq!(
+            elementium_platform::encoded_share::EncodedShareSource::end_reason(&*source),
+            Some(EncodedShareEnd::Stopped)
+        );
+    }
+}

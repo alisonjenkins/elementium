@@ -14,7 +14,7 @@ use elementium_matrixrtc::membership_send::{self, JoinParams, SendError};
 use elementium_matrixrtc::sfu_grant::{GrantRequest, SfuGrantProvider};
 use elementium_platform::call_media::{
     CallMediaBackend, CallState as MediaCallState, FrameKey, FrameSlot, MediaSession, MediaWriter,
-    ParticipantId, SessionError, SfuGrant, TrackId, TrackKind, TransportStats,
+    ParticipantId, PublishSpec, SessionError, SfuGrant, TrackId, TrackKind, TransportStats,
 };
 use elementium_platform::{MaybeSend, MaybeSync};
 use elementium_types::CorrelationId;
@@ -195,6 +195,9 @@ pub struct CallSession<M, G, S> {
     grant: Option<SfuGrant>,
     media: Option<Box<dyn MediaSession>>,
     published: Vec<(TrackKind, TrackId)>,
+    /// The codec and size a caller dictated per kind, kept so a reconnect publishes the
+    /// track as it was: frames that arrive encoded (OBS) exist in one codec only.
+    publish_specs: Vec<(TrackKind, PublishSpec)>,
     publish_failed: Vec<(TrackKind, SessionError)>,
     subscribed: Vec<(ParticipantId, TrackKind, TrackId)>,
     /// What a reconnect still has to put back. Filled from the live lists when an attempt
@@ -235,6 +238,7 @@ where
             grant: None,
             media: None,
             published: Vec::new(),
+            publish_specs: Vec::new(),
             publish_failed: Vec::new(),
             subscribed: Vec::new(),
             to_republish: Vec::new(),
@@ -689,6 +693,38 @@ where
     /// [`CallSessionError::NoMedia`] without a media session outside a reconnect, or
     /// [`CallSessionError::Publish`] when the transport refuses.
     pub async fn publish(&mut self, track: TrackKind) -> Result<TrackId, CallSessionError> {
+        let spec = self
+            .publish_specs
+            .iter()
+            .find(|(kind, _)| *kind == track)
+            .map(|(_, spec)| *spec)
+            .unwrap_or_default();
+        self.publish_inner(track, spec).await
+    }
+
+    /// [`Self::publish`] with the codec and size `spec` dictates, remembered for reconnects
+    /// until the track is unpublished.
+    ///
+    /// # Errors
+    /// As [`Self::publish`]; a codec the call does not allow is
+    /// [`CallSessionError::Publish`] carrying [`SessionError::CodecNotAllowed`].
+    pub async fn publish_with(
+        &mut self,
+        track: TrackKind,
+        spec: PublishSpec,
+    ) -> Result<TrackId, CallSessionError> {
+        self.publish_specs.retain(|(kind, _)| *kind != track);
+        if !spec.is_transport_choice() {
+            self.publish_specs.push((track, spec));
+        }
+        self.publish_inner(track, spec).await
+    }
+
+    async fn publish_inner(
+        &mut self,
+        track: TrackKind,
+        spec: PublishSpec,
+    ) -> Result<TrackId, CallSessionError> {
         if let Some((_, id)) = self.published.iter().find(|(kind, _)| *kind == track) {
             return Ok(id.clone());
         }
@@ -706,7 +742,7 @@ where
             });
         };
         let id = media
-            .publish(track)
+            .publish_with(track, spec)
             .instrument(tracing::info_span!("call.publish", call_id = %self.call_id, kind = ?track))
             .await
             .map_err(|source| CallSessionError::Publish { track, source })?;
@@ -724,6 +760,7 @@ where
     /// [`CallSessionError::Unpublish`] when the transport refuses; the track then stays listed.
     pub async fn unpublish(&mut self, track: TrackKind) -> Result<(), CallSessionError> {
         self.to_republish.retain(|kind| *kind != track);
+        self.publish_specs.retain(|(kind, _)| *kind != track);
         let Some(position) = self.published.iter().position(|(kind, _)| *kind == track) else {
             return Ok(());
         };

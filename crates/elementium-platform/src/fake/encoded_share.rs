@@ -117,6 +117,8 @@ impl EncodedShareSource for FakeEncodedShareSource {
     fn stop(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             *lock(&self.planned_end) = Some(EncodedShareEnd::Stopped);
+            // Ended as soon as it is stopped, as the real source is: nobody may be reading.
+            lock(&self.ended).get_or_insert(EncodedShareEnd::Stopped);
             lock(&self.feed).take();
             // Replacing the receiver drops the frames still queued: a stopped share sends
             // nothing more.

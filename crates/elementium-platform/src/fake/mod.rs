@@ -514,6 +514,16 @@ pub struct FakeCallMedia {
     sharers: Arc<Mutex<Vec<ParticipantId>>>,
     /// Every volume and share-audio change any session was asked for, in order.
     playback: Arc<Mutex<Vec<PlaybackChange>>>,
+    /// Which dictated codecs sessions accept, and what each publish asked for.
+    publish_rules: Arc<PublishRules>,
+}
+
+/// How sessions answer [`MediaSession::publish_with`], and what they were asked.
+#[derive(Debug, Default)]
+struct PublishRules {
+    /// `None`: any dictated codec is allowed, as when the SFU names none.
+    allowed: Mutex<Option<Vec<crate::codec::VideoCodec>>>,
+    asked: Mutex<Vec<(TrackKind, crate::call_media::PublishSpec)>>,
 }
 
 /// A change to how remote audio plays, as a session was asked for it.
@@ -591,6 +601,19 @@ impl FakeCallMedia {
         lock(&self.playback).clone()
     }
 
+    /// Play an SFU that lets this client publish only `codecs`: a dictated codec outside them
+    /// is refused with [`SessionError::CodecNotAllowed`].
+    pub fn allow_codecs(&self, codecs: Vec<crate::codec::VideoCodec>) {
+        *lock(&self.publish_rules.allowed) = Some(codecs);
+    }
+
+    /// Every `publish_with` any session was asked for, in order; plain `publish` calls are
+    /// not listed.
+    #[must_use]
+    pub fn publish_specs(&self) -> Vec<(TrackKind, crate::call_media::PublishSpec)> {
+        lock(&self.publish_rules.asked).clone()
+    }
+
     /// Deliver `frame` as the newest decoded frame of `track_id`, replacing one nobody took.
     /// Returns `false` when no session handed out that track id.
     pub fn push_frame(&self, track_id: &TrackId, frame: impl Into<VideoPicture>) -> bool {
@@ -623,11 +646,13 @@ impl CallMediaBackend for FakeCallMedia {
         let speakers = Arc::clone(&self.speakers);
         let sharers = Arc::clone(&self.sharers);
         let playback = Arc::clone(&self.playback);
+        let publish_rules = Arc::clone(&self.publish_rules);
         Box::pin(async move {
             if let Some(error) = refusal {
                 return Err(error);
             }
             let session: Box<dyn MediaSession> = Box::new(FakeMediaSession {
+                publish_rules,
                 fail,
                 frames,
                 unsupported,
@@ -650,6 +675,7 @@ impl CallMediaBackend for FakeCallMedia {
 
 #[derive(Debug)]
 struct FakeMediaSession {
+    publish_rules: Arc<PublishRules>,
     fail: Arc<Script<SessionError>>,
     frames: Arc<Mutex<HashMap<TrackId, FrameSlot>>>,
     unsupported: Arc<Mutex<Vec<UnsupportedMedia>>>,
@@ -674,6 +700,23 @@ impl FakeMediaSession {
 }
 
 impl MediaSession for FakeMediaSession {
+    fn publish_with(
+        &self,
+        track: TrackKind,
+        spec: crate::call_media::PublishSpec,
+    ) -> BoxFuture<'_, Result<TrackId, SessionError>> {
+        lock(&self.publish_rules.asked).push((track, spec));
+        let refused = spec.codec.filter(|codec| {
+            lock(&self.publish_rules.allowed)
+                .as_ref()
+                .is_some_and(|allowed| !allowed.contains(codec))
+        });
+        match refused {
+            Some(codec) => Box::pin(async move { Err(SessionError::CodecNotAllowed { codec }) }),
+            None => self.publish(track),
+        }
+    }
+
     fn publish(&self, _track: TrackKind) -> BoxFuture<'_, Result<TrackId, SessionError>> {
         let refusal = self.fail.take();
         Box::pin(async move {
