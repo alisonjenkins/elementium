@@ -212,7 +212,7 @@ struct GlowRing(String);
 #[derive(Component)]
 struct PillDot(String);
 
-/// The watched screen's name pill, which steps aside while the mouse rests.
+/// The watched screen's name pill and stop button, which step aside while the mouse rests.
 #[derive(Component)]
 struct WatchedPill;
 
@@ -432,14 +432,34 @@ fn spawn_tile(root: &mut ChildSpawnerCommands, chrome: &TileChrome) {
                 TextColor(Color::WHITE),
                 TextLayout::no_wrap(),
             ));
-            if chrome.offer_watch && chrome.chip {
-                spawn_watch_button(pill, &chrome.user, None);
+            if let Some(label) = watch_button(chrome).filter(|_| chrome.chip) {
+                spawn_watch_button(pill, &chrome.user, label, ButtonPlace::InPill);
             }
         });
-        if chrome.offer_watch && !chrome.chip {
-            spawn_watch_button(tile, &chrome.user, Some(PILL_INSET));
+        if let Some(label) = watch_button(chrome).filter(|_| !chrome.chip) {
+            if chrome.watched {
+                // Top left, clear of the faces floating at the top right, and out of the
+                // picture's way with the name while the mouse rests.
+                spawn_watch_button(tile, &chrome.user, label, ButtonPlace::TopLeft)
+                    .insert(WatchedPill);
+            } else {
+                spawn_watch_button(tile, &chrome.user, label, ButtonPlace::TopRight);
+            }
         }
     });
+}
+
+/// The label of the button that watches a tile's screen or stops watching it, if it has one.
+/// The watched screen holds the stage, so it always offers the way back to the call.
+#[must_use]
+pub const fn watch_button(chrome: &TileChrome) -> Option<&'static str> {
+    if chrome.watched {
+        Some("Stop watching")
+    } else if chrome.offer_watch {
+        Some("Watch screen")
+    } else {
+        None
+    }
 }
 
 /// The rings round a tile with corners of `radius`, lit while `user` speaks.
@@ -469,10 +489,25 @@ fn spawn_glow(tile: &mut ChildSpawnerCommands, user: &str, radius: f32) {
     }
 }
 
-/// The "Watch screen" button on a sharer's tile: at its top right, `inset` in from the corner,
-/// or in line with a chip's name when `inset` is `None`. Its click asks to watch, and stops
-/// there rather than also focusing the tile.
-fn spawn_watch_button(parent: &mut ChildSpawnerCommands, user: &str, inset: Option<f32>) {
+/// Where a [`watch_button`] sits on its tile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ButtonPlace {
+    /// In line with a chip's name.
+    InPill,
+    /// [`PILL_INSET`] in from the tile's top left corner.
+    TopLeft,
+    /// [`PILL_INSET`] in from the tile's top right corner.
+    TopRight,
+}
+
+/// The [`watch_button`] on a sharer's tile, showing `label` at `place`. Its click toggles
+/// watching, and stops there rather than also focusing the tile.
+fn spawn_watch_button<'a>(
+    parent: &'a mut ChildSpawnerCommands,
+    user: &str,
+    label: &'static str,
+    place: ButtonPlace,
+) -> EntityCommands<'a> {
     let mut node = Node {
         height: px(PILL_HEIGHT),
         padding: UiRect::horizontal(px(12)),
@@ -482,34 +517,38 @@ fn spawn_watch_button(parent: &mut ChildSpawnerCommands, user: &str, inset: Opti
         border_radius: BorderRadius::all(px(PILL_HEIGHT / 2.0)),
         ..default()
     };
-    if let Some(inset) = inset {
+    if place != ButtonPlace::InPill {
         node.position_type = PositionType::Absolute;
-        node.top = px(inset);
-        node.right = px(inset);
+        node.top = px(PILL_INSET);
+    }
+    match place {
+        ButtonPlace::InPill => {}
+        ButtonPlace::TopLeft => node.left = px(PILL_INSET),
+        ButtonPlace::TopRight => node.right = px(PILL_INSET),
     }
     let user = user.to_owned();
-    parent
-        .spawn((
-            node,
-            BackgroundColor(ACCENT),
-            children![(
-                Text::new("Watch screen"),
-                text_font(PILL_FONT, FontWeight::SEMIBOLD),
-                TextColor(Color::WHITE),
-                TextLayout::no_wrap(),
-                Pickable::IGNORE,
-            )],
-        ))
-        .observe(
-            move |mut click: On<PointerClick>,
-                  remote: Res<RemoteMedia>,
-                  mut requests: MessageWriter<CallControlRequest>| {
-                click.propagate(false);
-                if click.button == PointerButton::Primary {
-                    requests.write(chip_request(&remote, &user, ChipAction::ToggleWatch));
-                }
-            },
-        );
+    let mut button = parent.spawn((
+        node,
+        BackgroundColor(ACCENT),
+        children![(
+            Text::new(label),
+            text_font(PILL_FONT, FontWeight::SEMIBOLD),
+            TextColor(Color::WHITE),
+            TextLayout::no_wrap(),
+            Pickable::IGNORE,
+        )],
+    ));
+    button.observe(
+        move |mut click: On<PointerClick>,
+              remote: Res<RemoteMedia>,
+              mut requests: MessageWriter<CallControlRequest>| {
+            click.propagate(false);
+            if click.button == PointerButton::Primary {
+                requests.write(chip_request(&remote, &user, ChipAction::ToggleWatch));
+            }
+        },
+    );
+    button
 }
 
 /// The column that holds a watch party's message cards.
@@ -1033,6 +1072,23 @@ mod tests {
             [false, true, false],
             "a watched screen is on the stage already"
         );
+    }
+
+    #[test]
+    fn the_watched_screen_offers_a_way_back_and_a_sharer_offers_their_screen() {
+        let tile = |watched, offer_watch| TileChrome {
+            slot: StageSlot::Avatar("@a:x".to_owned()),
+            user: "@a:x".to_owned(),
+            label: "A".to_owned(),
+            rect: Rect::default(),
+            avatar: false,
+            chip: false,
+            watched,
+            offer_watch,
+        };
+        assert_eq!(watch_button(&tile(true, false)), Some("Stop watching"));
+        assert_eq!(watch_button(&tile(false, true)), Some("Watch screen"));
+        assert_eq!(watch_button(&tile(false, false)), None);
     }
 
     #[test]

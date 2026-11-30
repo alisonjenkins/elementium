@@ -511,3 +511,118 @@ async fn a_stopped_screen_share_leaves_the_sfu_and_can_start_again() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(shares().await, 0, "the second share is gone too");
 }
+
+/// Send `steps` frames of a moving VP8 test pattern on `alice`'s screen share, 25 a second.
+#[allow(clippy::as_conversions, clippy::arithmetic_side_effects)]
+async fn send_screen_frames(
+    alice: &LiveKitRoom,
+    encoder: &mut elementium_codec::NegotiatedEncoder,
+    (width, height): (u32, u32),
+    steps: std::ops::Range<u32>,
+) {
+    let (cols, rows) = (width as usize, height as usize);
+    let chroma = (cols / 2) * (rows / 2);
+    for step in steps {
+        let luma: Vec<u8> = (0..cols * rows)
+            .map(|i| {
+                let block = (i % cols + step as usize * 4) / 16 + (i / cols) / 16;
+                if block.is_multiple_of(2) { 210 } else { 30 }
+            })
+            .collect();
+        if let Some(frame) = elementium_types::I420Frame::from_planes(
+            width,
+            height,
+            &luma,
+            &vec![100; chroma],
+            &vec![150; chroma],
+            0,
+        ) && let Ok(packets) = elementium_codec::VideoEncoder::encode(encoder, &frame)
+        {
+            for packet in packets {
+                let _ = alice
+                    .write_video(
+                        MediaTrackKey::screen_share(),
+                        packet.data,
+                        elementium_codec::VideoCodec::Vp8,
+                    )
+                    .await;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
+/// Video pictures `room` has decoded so far, over every inbound track.
+fn decoded_pictures(room: &LiveKitRoom) -> u64 {
+    room.video_router()
+        .inbound_tracks()
+        .iter()
+        .filter(|t| t.count.is_video)
+        .map(|t| t.count.decoded)
+        .sum()
+}
+
+/// A share nobody watches is left unsubscribed; watching it must then bring its pictures.
+/// This is the "Watch screen shows a black box" bug: the subscribe went out, but no picture
+/// ever came.
+#[tokio::test]
+#[ignore = "needs the local SFU; run with --ignored"]
+#[allow(clippy::expect_used)]
+async fn watching_an_unwatched_share_brings_its_pictures() {
+    silence_speakers();
+    let room_name = format!(
+        "elementium-watch-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_millis()
+    );
+    let connect = |identity: &'static str| {
+        let token = mint_token(identity, &room_name);
+        async move {
+            LiveKitRoom::connect(
+                SFU_URL,
+                &token,
+                CorrelationId::new(),
+                elementium_webrtc::EncryptionPolicy::ExplicitlyUnencrypted,
+            )
+            .await
+            .expect("connects")
+        }
+    };
+    let (mut alice, _ae) = connect("alice").await;
+    let size = (320, 240);
+    alice
+        .publish_video_track(
+            MediaTrackKey::screen_share(),
+            elementium_codec::VideoCodec::Vp8,
+            size.0,
+            size.1,
+        )
+        .expect("publish the screen");
+    let (bob, _be) = connect("bob").await;
+
+    let Ok(mut encoder) = elementium_codec::NegotiatedEncoder::new(
+        elementium_codec::VideoCodec::Vp8,
+        elementium_codec::EncoderConfig {
+            width: size.0,
+            height: size.1,
+            bitrate_kbps: 500,
+            max_framerate: 25,
+        },
+    ) else {
+        eprintln!("skipping: no VP8 encoder on this machine");
+        return;
+    };
+
+    send_screen_frames(&alice, &mut encoder, size, 0..100).await;
+    let unwatched = decoded_pictures(&bob);
+    eprintln!("decoded while unwatched: {unwatched}");
+
+    bob.video_router().set_share_audio_heard("alice", true);
+    bob.share_subscriptions().sync();
+    send_screen_frames(&alice, &mut encoder, size, 100..300).await;
+    let watched = decoded_pictures(&bob) - unwatched;
+    eprintln!("decoded once watched: {watched}");
+    assert!(watched > 0, "watching the share brought no pictures");
+}
