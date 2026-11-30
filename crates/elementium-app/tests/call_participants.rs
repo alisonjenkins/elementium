@@ -252,7 +252,7 @@ fn a_device_in_both_membership_forms_is_listed_once() {
     });
     let events = [member("@amy:example.test", "A1", 14_400_000), rtc];
 
-    let found = participants_in(&body(&events), now_ms(), &own).expect("a list");
+    let found = participants_from(&events, now_ms(), &own).others;
 
     assert_eq!(found, vec![id("@amy:example.test", "A1")]);
 }
@@ -266,7 +266,7 @@ fn another_device_of_this_user_is_listed() {
         member("@me:example.test", "PHONE", 14_400_000),
     ];
 
-    let found = participants_in(&body(&events), now_ms(), &own).expect("a list");
+    let found = participants_from(&events, now_ms(), &own).others;
 
     assert_eq!(found, vec![id("@me:example.test", "PHONE")]);
 }
