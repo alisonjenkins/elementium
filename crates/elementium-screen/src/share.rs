@@ -851,15 +851,28 @@ impl elementium_platform::ShareAudioBackend for PipewireShareAudio {
                 .map_err(|e| backend_error(Box::new(e)))?;
             let node = select_node(&scope, &nodes, self.own_pid)?;
             let node_id = node.node_id;
+            let kind = AudioSourceKind::AppStream {
+                serial: node.serial,
+            };
 
-            let capture = PipewireAudioCapture::start(node_id, AudioSourceKind::AppStream)
+            let capture = PipewireAudioCapture::start(node_id, kind)
                 .map_err(|e| backend_error(Box::new(e)))?;
             let running = std::sync::Arc::new(AtomicBool::new(true));
             let pump_running = std::sync::Arc::clone(&running);
             std::thread::Builder::new()
                 .name("share-audio".to_owned())
                 .spawn(move || {
+                    let mut reported_failure = false;
                     while pump_running.load(Ordering::SeqCst) {
+                        if !reported_failure && capture.failed() {
+                            // The session manager could not link the stream to its target and,
+                            // told not to fall back, failed it: the share now carries silence.
+                            tracing::warn!(
+                                node_id,
+                                "share audio capture failed; no audio is being sent"
+                            );
+                            reported_failure = true;
+                        }
                         if let Some(frame) = capture.try_recv() {
                             sink(frame);
                         } else {
