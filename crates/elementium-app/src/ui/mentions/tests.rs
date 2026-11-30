@@ -10,6 +10,7 @@ fn member(user_id: &str, name: Option<&str>) -> RoomMember {
     RoomMember {
         user_id: user_id.to_owned(),
         display_name: name.map(ToOwned::to_owned),
+        avatar: None,
     }
 }
 
@@ -17,6 +18,7 @@ fn candidate(user_id: &str, name: &str) -> Candidate {
     Candidate {
         user_id: user_id.to_owned(),
         name: name.to_owned(),
+        avatar: None,
     }
 }
 
@@ -154,4 +156,39 @@ fn the_highlight_wraps_round() {
     assert_eq!(picker.highlighted().map(|c| c.name.as_str()), Some("A"));
     picker.dismissed = Some(0);
     assert!(!picker.is_open());
+}
+
+#[test]
+fn only_an_open_list_wants_its_pictures() {
+    let mut picker = MentionPicker {
+        query: mention_query("@", 1),
+        results: vec![
+            Candidate {
+                avatar: Some("mxc://x/a".to_owned()),
+                ..candidate("@a:x", "A")
+            },
+            candidate("@b:x", "B"),
+        ],
+        ..MentionPicker::default()
+    };
+    let keys: Vec<String> = picker
+        .shown_avatars()
+        .iter()
+        .map(|media| media.key().to_owned())
+        .collect();
+    assert_eq!(keys, ["mxc://x/a"]);
+    picker.dismissed = Some(0);
+    assert!(picker.shown_avatars().is_empty());
+}
+
+#[test]
+fn candidates_keep_their_pictures() {
+    let members = [RoomMember {
+        avatar: Some("mxc://x/a".to_owned()),
+        ..member("@a:x", Some("A"))
+    }];
+    assert_eq!(
+        candidates(&members, None)[0].avatar.as_deref(),
+        Some("mxc://x/a")
+    );
 }

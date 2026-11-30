@@ -1,7 +1,7 @@
 //! Room, space and people pictures: each fetched once as a small square, decoded off the main
 //! thread, and drawn into any avatar circle that names it.
 //!
-//! The [`AvatarCache`] follows the room list and the open timeline: it asks for every
+//! The [`AvatarCache`] follows the room list, the open timeline and the `@` mention list: it asks for every
 //! [`wanted`] picture it has not seen and lets go of those no longer wanted. A view puts a [`picture_layer`] over
 //! an avatar's initial; once the picture is ready the layer shows it, covering the initial. A
 //! picture that cannot be fetched or read stays [`MediaState::Failed`], so the initial stays
@@ -16,6 +16,7 @@ use elementium_client::{Media, MediaSize};
 use crate::client_bridge::{BridgeSet, ClientHandle, RoomsState};
 use crate::runtime::AsyncBridge;
 use crate::ui::media::{DecodeError, MediaState, decode_within};
+use crate::ui::mentions::MentionPicker;
 use crate::ui::timeline::TimelineView;
 
 /// The side of the square kept for an avatar: twice the largest circle one is drawn in.
@@ -84,6 +85,11 @@ pub fn picture_layer(media: Option<&Media>, radius: BorderRadius) -> impl Bundle
     )
 }
 
+/// The avatar systems: what to fetch, finished decodes, and pictures into their layers. A view
+/// that changes an [`AvatarImage`] runs before them, so the picture shows the same frame.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AvatarSystems;
+
 /// Fetching and decoding room pictures. Needs `Assets<Image>` to finish them.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AvatarsPlugin;
@@ -98,7 +104,8 @@ impl Plugin for AvatarsPlugin {
                 show_ready,
             )
                 .chain()
-                .after(BridgeSet),
+                .after(BridgeSet)
+                .in_set(AvatarSystems),
         );
     }
 }
@@ -129,16 +136,28 @@ pub fn wanted<'a>(rooms: &'a RoomsState, view: &'a TimelineView) -> Vec<&'a Medi
 fn request_listed(
     rooms: Res<RoomsState>,
     view: Option<Res<TimelineView>>,
+    mentions: Option<Res<MentionPicker>>,
     mut cache: ResMut<AvatarCache>,
     client: Res<ClientHandle>,
     bridge: Res<AsyncBridge>,
 ) {
     let view_changed = view.as_ref().is_some_and(DetectChanges::is_changed);
-    if !rooms.is_changed() && !view_changed {
+    let mentions_changed = mentions.as_ref().is_some_and(DetectChanges::is_changed);
+    if !rooms.is_changed() && !view_changed && !mentions_changed {
         return;
     }
     let empty = TimelineView::default();
-    let listed = wanted(&rooms, view.as_deref().unwrap_or(&empty));
+    let mut listed = wanted(&rooms, view.as_deref().unwrap_or(&empty));
+    // The people the open mention list shows.
+    let mentioned = mentions
+        .as_deref()
+        .map(MentionPicker::shown_avatars)
+        .unwrap_or_default();
+    for media in &mentioned {
+        if listed.iter().all(|held| held.key() != media.key()) {
+            listed.push(media);
+        }
+    }
     let keys: HashSet<&str> = listed.iter().map(|media| media.key()).collect();
     if cache.entries.keys().any(|key| !keys.contains(key.as_str())) {
         cache.entries.retain(|key, _| keys.contains(key.as_str()));
@@ -162,8 +181,12 @@ fn request_listed(
             }
             match result {
                 Ok(bytes) => {
-                    let task = AsyncComputeTaskPool::get()
-                        .spawn(async move { decode_within(&bytes, AVATAR_SIDE) });
+                    let task = AsyncComputeTaskPool::get().spawn(async move {
+                        let decoded = decode_within(&bytes, AVATAR_SIDE);
+                        // The UI may be idle; draw a frame so the picture shows now.
+                        elementium_platform::ui_wake::request();
+                        decoded
+                    });
                     cache.decoding.push((key, task));
                 }
                 Err(error) => {

@@ -15,11 +15,12 @@ mod view;
 
 use bevy::prelude::*;
 use bevy::text::{EditableText, EditableTextSystems, FontCx, LayoutCx};
-use elementium_client::{Mention, RoomMember};
+use elementium_client::{Media, Mention, RoomMember};
 
 use crate::client_bridge::{AuthState, BridgeSet, ClientHandle, RoomOpenState};
 use crate::redraw::NextFrame;
 use crate::runtime::AsyncBridge;
+use crate::ui::avatars::AvatarSystems;
 use crate::ui::composer::ComposerInput;
 use crate::ui::focus::{FocusSet, FocusStop, UiFocus};
 
@@ -39,11 +40,13 @@ pub struct MentionQuery {
     pub text: String,
 }
 
-/// A member the list can offer: whom, and the name a pick inserts.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A member the list can offer: whom, the name a pick inserts, and their picture.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Candidate {
     pub user_id: String,
     pub name: String,
+    /// Their picture's `mxc://` URI, if they set one.
+    pub avatar: Option<String>,
 }
 
 /// The autocomplete's state.
@@ -76,6 +79,19 @@ impl MentionPicker {
             .as_ref()
             .is_some_and(|query| self.dismissed != Some(query.start))
             && !self.results.is_empty()
+    }
+
+    /// The pictures of the people the open list shows, for the avatar cache to fetch.
+    #[must_use]
+    pub fn shown_avatars(&self) -> Vec<Media> {
+        if !self.is_open() {
+            return Vec::new();
+        }
+        self.results
+            .iter()
+            .filter_map(|candidate| candidate.avatar.as_deref())
+            .map(Media::plain)
+            .collect()
     }
 
     /// The highlighted member, while the list is open.
@@ -279,6 +295,7 @@ pub fn candidates(members: &[RoomMember], own_user_id: Option<&str>) -> Vec<Cand
             Candidate {
                 user_id: member.user_id.clone(),
                 name: name.map_or_else(|| member.user_id.clone(), ToOwned::to_owned),
+                avatar: member.avatar.clone(),
             }
         })
         .collect()
@@ -310,6 +327,8 @@ impl Plugin for MentionsPlugin {
             .add_message::<MembersRead>()
             .init_resource::<MentionPicker>()
             .init_resource::<MentionDraft>()
+            // The avatar cache fetches the pictures of whom the list shows.
+            .configure_sets(Update, MentionsSet.before(AvatarSystems))
             .add_systems(
                 Update,
                 (
