@@ -33,6 +33,7 @@ mod session;
 mod session_watch;
 mod timeline;
 mod to_device;
+mod typing;
 pub mod verification;
 
 pub use attachment::{content_type, is_image};
@@ -65,6 +66,7 @@ pub use timeline::{
     UtdReason, map_content, map_send_state, map_timeline_item, map_trust, map_utd_reason,
 };
 pub use to_device::{CallKeyFeed, CallKeyInbox, ClientToDevice, FeedGuard};
+pub use typing::TypingWatch;
 pub use verification::{
     IncomingRequests, StateStream, VerificationHandle, VerificationState, direct_target,
 };

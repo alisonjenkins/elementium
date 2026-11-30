@@ -12,8 +12,9 @@ use bevy::prelude::*;
 use elementium_platform::call_media::{ParticipantId, TrackId, TrackKind};
 
 use super::members::{CallMembers, Speaking};
-use super::picture::{PictureLayout, TileMaterial, TilePicture};
+use super::picture::{PictureLayout, TileMaterial, TilePicture, WHOLE_PICTURE, view_of};
 use super::tiles::{TileRoster, TileTrack, VideoTile};
+use super::zoom::{ShareZoom, ZoomedShare};
 use crate::ui::fit::PlacedChat;
 use crate::ui::layout;
 
@@ -406,7 +407,10 @@ pub fn stage_layout(slots: &StageSlots, focus: &StageFocus, area: Vec2) -> Vec<(
 }
 
 /// A floating face's width while watching, as a share of the stage's.
-const FACE_WIDTH_SHARE: f32 = 0.13;
+const FACE_WIDTH_SHARE: f32 = 0.09;
+/// The narrowest a floating face gets, in world units, so a small stage keeps its faces
+/// readable; never more than a fifth of the picture.
+const FACE_MIN_WIDTH: f32 = 0.15;
 /// The most of the stage's height one column of floating faces takes before the next column
 /// starts to its left.
 const FACE_COLUMN_SHARE: f32 = 0.8;
@@ -425,7 +429,9 @@ fn watch_cells(count: usize, watched: usize, area: Vec2) -> Vec<Rect> {
         area.x.min(area.y * TILE_SHAPE),
         area.y.min(area.x / TILE_SHAPE),
     );
-    let width = picture.x * FACE_WIDTH_SHARE;
+    let width = (picture.x * FACE_WIDTH_SHARE)
+        .max(FACE_MIN_WIDTH)
+        .min(picture.x / 5.0);
     let face = Vec2::new(width, width / TILE_SHAPE) + GAP;
     let per_column = (1..=u16::MAX)
         .take_while(|rows| f32::from(*rows) * face.y <= picture.y * FACE_COLUMN_SHARE)
@@ -646,6 +652,7 @@ fn add_quads(
             extension: TilePicture {
                 layout: shown_layout(tile),
                 pixels: tile.image.clone(),
+                view: WHOLE_PICTURE,
             },
         });
         commands.entity(entity).insert((
@@ -797,6 +804,62 @@ fn update_shown_focus(
     }
 }
 
+/// The share a zoom applies to: the screen being watched, if one is.
+#[must_use]
+pub fn zoomable(view: &ShownFocus) -> Option<TrackId> {
+    match view.focus.0.as_ref().filter(|_| view.watch) {
+        Some(StageSlot::Video(track_id)) => Some(track_id.clone()),
+        _ => None,
+    }
+}
+
+/// Starts the zoom again at fitted whenever another share, or none, is watched.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn follow_watched_share(
+    view: Res<ShownFocus>,
+    mut share: ResMut<ZoomedShare>,
+    mut zoom: ResMut<ShareZoom>,
+) {
+    if !view.is_changed() {
+        return;
+    }
+    let wanted = zoomable(&view);
+    if share.0 != wanted {
+        share.0 = wanted;
+        *zoom = ShareZoom::FIT;
+    }
+}
+
+/// Shows the zoomed part of the watched share on its quad, and all of every other picture.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn apply_zoom(
+    (zoom, share): (Res<ShareZoom>, Res<ZoomedShare>),
+    added: Query<(), Added<MeshMaterial3d<TileMaterial>>>,
+    tiles: Query<(&VideoTile, &MeshMaterial3d<TileMaterial>)>,
+    mut materials: ResMut<Assets<TileMaterial>>,
+) {
+    if !zoom.is_changed() && !share.is_changed() && added.is_empty() {
+        return;
+    }
+    for (tile, material) in &tiles {
+        let wanted = if share.0.as_ref() == Some(&tile.track_id) {
+            view_of(zoom.view())
+        } else {
+            WHOLE_PICTURE
+        };
+        // Only a mutable borrow of the asset counts as a change, so look first.
+        if materials
+            .get(&material.0)
+            .is_some_and(|shown| shown.extension.view != wanted)
+            && let Some(mut shown) = materials.get_mut(&material.0)
+        {
+            shown.extension.view = wanted;
+        }
+    }
+}
+
 /// Shows the tiles in the scene. Needs `Assets<Mesh>`; registers the tile material.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct StagePlugin;
@@ -809,6 +872,8 @@ impl Plugin for StagePlugin {
             .init_resource::<StageFocus>()
             .init_resource::<ShownFocus>()
             .init_resource::<Speaking>()
+            .init_resource::<ShareZoom>()
+            .init_resource::<ZoomedShare>()
             .add_systems(
                 Update,
                 (
@@ -818,6 +883,8 @@ impl Plugin for StagePlugin {
                     add_quads,
                     lay_out,
                     refresh_resized,
+                    follow_watched_share,
+                    apply_zoom,
                 )
                     .chain()
                     .after(super::tiles::upload_frames),

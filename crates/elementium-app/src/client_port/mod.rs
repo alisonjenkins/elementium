@@ -91,6 +91,14 @@ pub struct TimelineUpdate {
     pub diffs: Vec<ListDiff<TimelineItem>>,
 }
 
+/// Who else is typing in the open room, by display name; empty when nobody is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypingUpdate {
+    /// The room the names belong to, so an update that outlives a room switch is dropped.
+    pub room_id: String,
+    pub names: Vec<String>,
+}
+
 /// A batch of diffs for the open thread. The first batch after opening is a `Reset`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadUpdate {
@@ -296,6 +304,27 @@ pub trait ClientPort: MaybeSend + MaybeSync {
                 operation: "Replying to a message",
             })
         })
+    }
+
+    /// Tell the open room `room_id` whether this account is typing. Safe to call on every
+    /// keystroke; repeats are throttled further down.
+    fn set_typing(
+        &self,
+        room_id: String,
+        typing: bool,
+    ) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        let _ = (room_id, typing);
+        Box::pin(async {
+            Err(ClientPortError::Unsupported {
+                operation: "Sending a typing notice",
+            })
+        })
+    }
+
+    /// Who else is typing in the open room, once each time it changes; `None` when it has not
+    /// changed or no room is open. Never blocks.
+    fn poll_typing(&self) -> Option<TypingUpdate> {
+        None
     }
 
     /// Add this account's `key` reaction to the event `event_id` in the open room `room_id`,

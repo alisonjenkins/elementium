@@ -27,7 +27,7 @@ libspa = "0.10.0"
 libc = "0.2"
 # Camera MJPEG decode, pure Rust (src/mjpeg.rs). Replaces libjpeg-turbo.
 zune-jpeg = "0.5.15"
-zune-core = "0.5.1"
+zune-core = "0.5.4"
 
 [dev-dependencies]
 tracing-subscriber = { workspace = true }
@@ -38,7 +38,8 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 # elementium-screen already makes, but depending on that crate from here would be a
 # dependency in the wrong direction (elementium-screen depends on elementium-media, not the
 # other way round), so the example makes the portal call directly instead.
-ashpd = { version = "0.13", features = ["tokio", "screencast"] }
+# async-io, not tokio: xcap turns async-io on for the same ashpd, and ashpd refuses both.
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "screencast"] }
 tokio = { workspace = true }
 
 [lints]

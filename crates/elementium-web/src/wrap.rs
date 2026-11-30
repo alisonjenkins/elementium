@@ -140,7 +140,7 @@ impl MasterKey {
         // Decided overnight, review: a fresh random 96-bit nonce per value. Random nonces
         // are safe under one key up to about 2^32 messages, far above what a secret store
         // holds, and need no counter state that IndexedDB would have to keep consistent.
-        getrandom::getrandom(&mut nonce).map_err(WrapError::Random)?;
+        getrandom::fill(&mut nonce).map_err(WrapError::Random)?;
         #[allow(deprecated)]
         let sealed = self
             .cipher()
@@ -219,7 +219,7 @@ impl VaultHeader {
     /// [`WrapError`] when the random source, KDF or cipher fails.
     pub fn create(passphrase: &[u8], params: KdfParams) -> Result<(Self, MasterKey), WrapError> {
         let mut salt = [0u8; SALT_LEN];
-        getrandom::getrandom(&mut salt).map_err(WrapError::Random)?;
+        getrandom::fill(&mut salt).map_err(WrapError::Random)?;
         let key = MasterKey::derive(passphrase, &salt, params)?;
         let verifier = key.seal_with_aad(VERIFIER_AAD, VERIFIER_PLAINTEXT)?;
         Ok((

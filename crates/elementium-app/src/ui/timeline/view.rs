@@ -22,8 +22,9 @@ use crate::call::{CallJoinRequested, CallStatus};
 use crate::client_bridge::{
     AnswerInviteRequested, AuthState, CloseThreadRequested, HistoryState, InviteFlow,
     LoadOlderRequested, OpenRoomRequested, OpenThreadRequested, OutgoingState, RoomOpenState,
-    RoomsState, TimelineState, ToggleReactionRequested,
+    RoomsState, TimelineState, ToggleReactionRequested, TypingState,
 };
+use crate::ui::fit::PlacedChat;
 use crate::ui::attach::OpenAttachRequested;
 use crate::ui::avatars::{AvatarImage, picture_layer};
 use crate::ui::call_bar::{back_to_call_request, join_label, join_request};
@@ -49,6 +50,7 @@ use crate::ui::style::{
     EDGE_COLOR, LINE, MUTED_TEXT, PRIMARY_BUTTON, SECONDARY_BUTTON, TEXT, TEXT_3, avatar_color,
     card, initial, radius, rounded, size, text_font,
 };
+use crate::ui::typing::typing_line;
 use crate::ui::wheel_scroll::{max_scroll, scroll_with_wheel};
 use bevy::text::FontWeight;
 
@@ -102,6 +104,9 @@ struct NoticeText;
 
 #[derive(Component)]
 struct SendNoticeText;
+
+#[derive(Component)]
+struct TypingText;
 
 #[derive(Component)]
 struct DiagnosticsText;
@@ -161,7 +166,7 @@ impl Plugin for TimelineViewPlugin {
                     show_title_and_notice,
                     show_room_avatar,
                     collapse_empty_notes,
-                    show_send_notice,
+                    (show_send_notice, show_typing),
                     show_diagnostics_status,
                     show_only_with_a_room,
                     show_header_call_button,
@@ -266,6 +271,12 @@ fn spawn_view(
                         NoticeText
                     ),
                     invite_card(),
+                    (
+                        Text::new(""),
+                        font(NOTE_FONT),
+                        TextColor(MUTED_TEXT),
+                        TypingText
+                    ),
                     reply_pill(),
                     (
                         Node {
@@ -1482,6 +1493,7 @@ fn show_room_avatar(
 type Note = Or<(
     With<NoticeText>,
     With<SendNoticeText>,
+    With<TypingText>,
     With<DiagnosticsText>,
 )>;
 
@@ -1525,6 +1537,15 @@ fn show_send_notice(
 
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
+fn show_typing(typing: Res<TypingState>, mut text: Single<&mut Text, With<TypingText>>) {
+    let wanted = typing_line(&typing.others).unwrap_or_default();
+    if text.0 != wanted {
+        text.0 = wanted;
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
 fn show_diagnostics_status(
     status: Option<Res<SaveDiagnosticsStatus>>,
     mut text: Single<&mut Text, With<DiagnosticsText>>,
@@ -1540,9 +1561,14 @@ fn show_diagnostics_status(
 fn show_only_with_a_room(
     auth: Res<AuthState>,
     open: Res<RoomOpenState>,
+    placed: Option<Res<PlacedChat>>,
     mut quads: Query<&mut Visibility, (With<TimelineQuad>, With<PanelQuad>)>,
 ) {
-    let shown = matches!(*auth, AuthState::SignedIn(_)) && !matches!(*open, RoomOpenState::Idle);
+    // A watch party can fold the chat away.
+    let room_for_it = placed.is_none_or(|placed| placed.0.chat_shown);
+    let shown = matches!(*auth, AuthState::SignedIn(_))
+        && !matches!(*open, RoomOpenState::Idle)
+        && room_for_it;
     let wanted = if shown {
         Visibility::Inherited
     } else {

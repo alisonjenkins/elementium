@@ -31,7 +31,7 @@ tokio = { version = "1", default-features = false, features = ["sync"] }
 # One SDK version, two stores. The default feature set is dropped on both targets because it
 # enables `sqlite` and `native-tls`, neither of which exists on wasm32.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-getrandom = "0.2"
+getrandom = "0.4"
 # `automatic-room-key-forwarding` is a default feature: without it a missing room key is never
 # requested from the user's other devices, and never shared with them (tests/missing_keys.rs).
 matrix-sdk = { version = "=0.20.0", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "qrcode", "sqlite", "bundled-sqlite", "rustls-aws-lc-rs", "experimental-send-custom-to-device"] }
@@ -41,7 +41,7 @@ matrix-sdk-base = { version = "=0.20.0", default-features = false, features = ["
 tokio = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-getrandom = { version = "0.2", features = ["js"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
 # `automatic-room-key-forwarding` is a default feature: without it a missing room key is never
 # requested from the user's other devices, and never shared with them (tests/missing_keys.rs).
 matrix-sdk = { version = "=0.20.0", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "qrcode", "indexeddb", "js", "experimental-send-custom-to-device"] }
