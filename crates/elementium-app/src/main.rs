@@ -62,6 +62,9 @@ fn main() -> AppExit {
     ));
     assembly::add_call_plugins(&mut app);
     app.add_plugins(elementium_app::xr::XrPlugin);
+    app.add_plugins(elementium_app::network::NetworkPlugin::new(
+        platform::network_watch(),
+    ));
     // Decided overnight, review: only a `fake` build runs calls over the fakes. A real Linux
     // build joins over the signed-in client, and so does the browser, on the client's own
     // thread; other targets have no media back-end yet and keep the builder that fails the call

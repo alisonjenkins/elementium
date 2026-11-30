@@ -8,6 +8,7 @@ members = [
     "crates/elementium-screen",
     "crates/elementium-webrtc",
     "crates/elementium-keyring",
+    "crates/elementium-network",
     "crates/elementium-e2ee",
     "crates/elementium-observability-test",
     "crates/elementium-matrixrtc",
@@ -65,6 +66,7 @@ elementium-media = { path = "crates/elementium-media" }
 elementium-screen = { path = "crates/elementium-screen" }
 elementium-webrtc = { path = "crates/elementium-webrtc" }
 elementium-keyring = { path = "crates/elementium-keyring" }
+elementium-network = { path = "crates/elementium-network" }
 elementium-e2ee = { path = "crates/elementium-e2ee" }
 elementium-observability-test = { path = "crates/elementium-observability-test" }
 elementium-matrixrtc = { path = "crates/elementium-matrixrtc" }

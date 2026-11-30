@@ -12,6 +12,7 @@
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
+use elementium_app::call::controls::CallControlRequest;
 use elementium_app::call::owner::CallOwnerPlugin;
 use elementium_app::call::owner::fake::FakeCallHarness;
 use elementium_app::call::state::{CallError, CallState};
@@ -177,4 +178,45 @@ fn a_call_whose_attempts_all_fail_ends_failed() {
         state(w),
         CallState::Failed(CallError::ReconnectGaveUp { attempts: 3 })
     )));
+}
+
+#[test]
+fn a_network_change_reconnects_a_connected_call_at_once() {
+    // After a Wi-Fi or VPN switch the transport looks alive but carries nothing; the call
+    // does not wait for it to notice.
+    let harness = FakeCallHarness::new(vec![peer()]);
+    let mut app = connected_call(&harness);
+    let published_before = harness.published().len();
+
+    app.world_mut()
+        .write_message(CallControlRequest::NetworkChanged);
+
+    assert!(
+        run_until(&mut app, |w| harness.connects() == 2
+            && state(w) == CallState::Connected),
+        "the call should be on a second media session"
+    );
+    assert_eq!(harness.published().len(), published_before * 2);
+}
+
+#[test]
+fn a_call_that_gave_up_reconnects_when_the_network_comes_back() {
+    let harness = FakeCallHarness::new(vec![peer()]);
+    let mut app = connected_call(&harness);
+
+    harness.refuse_connects(3);
+    harness.drop_transport();
+    assert!(run_until(&mut app, |w| matches!(
+        state(w),
+        CallState::Failed(CallError::ReconnectGaveUp { attempts: 3 })
+    )));
+
+    app.world_mut()
+        .write_message(CallControlRequest::NetworkChanged);
+
+    assert!(
+        run_until(&mut app, |w| harness.connects() == 2
+            && state(w) == CallState::Connected),
+        "the network coming back should bring the call back"
+    );
 }

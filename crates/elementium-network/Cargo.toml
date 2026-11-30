@@ -1,0 +1,19 @@
+[package]
+name = "elementium-network"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Watches the host's network (Wi-Fi, VPN, cable) for changes that break open connections"
+
+[dependencies]
+elementium-platform = { workspace = true }
+tracing = { workspace = true }
+
+# The OS's own change notifications (netlink on Linux, the route socket on macOS and the BSDs,
+# IP Helper on Windows), not polling, so an idle app wakes for nothing. No async runtime: its
+# callback runs on the crate's own thread, which only hands the news on.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+netwatcher = "0.8"
+
+[lints]
+workspace = true

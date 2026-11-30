@@ -81,6 +81,9 @@ pub enum CallControlRequest {
         user_id: String,
         watched: bool,
     },
+    /// The host's network changed. Not the user's ask: the network watch sends it so a call
+    /// that lost the SFU tries again on the new network at once. The call owner handles it.
+    NetworkChanged,
     Leave,
 }
 
@@ -823,6 +826,9 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
                 session.watch_share(&user_id, watched).await;
                 Ok(())
             }
+            // The call owner runs it against the session (`CallSession::network_changed`);
+            // there is nothing for the controls themselves to do.
+            CallControlRequest::NetworkChanged => Ok(()),
             CallControlRequest::Leave => return self.leave(session, now).await.map(Some),
         }
         .map(|()| None)

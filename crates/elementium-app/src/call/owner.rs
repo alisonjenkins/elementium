@@ -257,6 +257,15 @@ pub async fn run_call<M, G, S, A, C, P, T>(
             report(&session, &controls);
             return;
         };
+        if request == CallControlRequest::NetworkChanged {
+            tracing::info!(state = session.state().name(), "the network changed");
+            if let Err(error) = session.network_changed(keys.now()).await {
+                tracing::warn!(%error, "reconnecting on the new network could not start");
+            }
+            controls.end_share_if_not_restored(&mut session).await;
+            report(&session, &controls);
+            continue;
+        }
         let leaving = request == CallControlRequest::Leave;
         if leaving {
             diagnostics.finish(&call_stats(&session, &controls));
