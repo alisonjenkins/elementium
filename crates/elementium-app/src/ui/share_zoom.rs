@@ -48,7 +48,7 @@ pub fn percent_label(zoom: &ShareZoom) -> String {
 }
 
 /// Notches in a wheel move, whichever unit it came in.
-fn notches(unit: MouseScrollUnit, y: f32) -> f32 {
+pub(crate) fn notches(unit: MouseScrollUnit, y: f32) -> f32 {
     match unit {
         MouseScrollUnit::Line => y,
         MouseScrollUnit::Pixel => y / PIXELS_PER_NOTCH,

@@ -78,6 +78,9 @@ pub enum FocusStop {
     EmojiPicker,
     /// The call bar's "Follow tab" button, while the bar shows it.
     FollowTab,
+    /// The image viewer, while it is open: the arrows step through the pictures, Escape
+    /// closes it.
+    ImageViewer,
 }
 
 impl FocusStop {
@@ -168,7 +171,8 @@ impl FocusStop {
             | Self::SignOut
             | Self::DeleteConfirm
             | Self::EmojiPicker
-            | Self::FollowTab => None,
+            | Self::FollowTab
+            | Self::ImageViewer => None,
         }
     }
 
@@ -247,6 +251,8 @@ pub struct OpenPanels {
     pub delete_confirm: bool,
     /// The emoji picker. While it is open it is the only thing that takes keys.
     pub emoji_picker: bool,
+    /// The image viewer. While it is open it is the only thing that takes keys.
+    pub image_viewer: bool,
     /// A call has taken the room list's side of the screen, so Tab and Escape pass it by.
     pub room_list_hidden: bool,
     /// The call bar shows its "Follow tab" button.
@@ -325,6 +331,9 @@ pub fn stops_with(signed_in: bool, room_open: bool, panels: OpenPanels) -> Vec<F
     }
     if signed_in && panels.emoji_picker {
         return vec![FocusStop::EmojiPicker];
+    }
+    if signed_in && panels.image_viewer {
+        return vec![FocusStop::ImageViewer];
     }
     let mut all = stops(signed_in, room_open).to_vec();
     if panels.room_list_hidden {
