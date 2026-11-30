@@ -12,7 +12,9 @@
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use elementium_client::{Membership, RoomSummary, TimelineItem, apply_diffs};
+use elementium_client::{
+    ListDiff, ListDiffError, Membership, RoomSummary, TimelineItem, apply_diffs,
+};
 
 use crate::client_port::{
     AccountInfo, ClientPort, ClientPortError, OpenedRoom, PasswordSignIn, SsoSignIn,
@@ -203,6 +205,29 @@ pub struct TimelineState {
     pub room_id: Option<String>,
     pub items: Vec<TimelineItem>,
     pub error: Option<ClientPortError>,
+    /// The items have had the open timeline's first `Reset`. Until then, batches from the
+    /// timeline the room had before it was opened again are dropped: they describe a list
+    /// this one no longer is.
+    pub synced: bool,
+}
+
+impl TimelineState {
+    /// Apply one batch of the open room's timeline. A batch that opens with a `Reset` starts
+    /// the list again and clears an earlier failure; a batch before the first `Reset` is
+    /// dropped.
+    ///
+    /// # Errors
+    /// The batch does not fit the items, so they may be stale until the next `Reset`.
+    pub fn apply(&mut self, diffs: Vec<ListDiff<TimelineItem>>) -> Result<(), ListDiffError> {
+        if matches!(diffs.first(), Some(ListDiff::Reset { .. })) {
+            self.synced = true;
+            self.error = None;
+        }
+        if !self.synced {
+            return Ok(());
+        }
+        apply_diffs(&mut self.items, diffs)
+    }
 }
 
 /// A thread: its room and the event id of its root.
@@ -625,7 +650,7 @@ fn poll_timeline(
         if timeline.room_id.as_deref() != Some(update.room_id.as_str()) {
             continue;
         }
-        if let Err(error) = apply_diffs(&mut timeline.items, update.diffs) {
+        if let Err(error) = timeline.apply(update.diffs) {
             tracing::warn!(%error, room_id = %update.room_id, "timeline diff did not fit; the timeline may be stale");
             timeline.error = Some(ClientPortError::Failed {
                 operation: "Updating the timeline",
