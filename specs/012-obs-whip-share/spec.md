@@ -1,7 +1,7 @@
 # Feature Specification: Share OBS Output Over WHIP
 
 **Created**: 2026-11-30
-**Status**: Draft (for review)
+**Status**: Accepted (questions answered 2026-11-30)
 **Input**: Alison, via the project thread: "I want to be able to share what OBS is
 creating", then chose the WHIP option ("4") over the projector-window, virtual-camera and
 PipeWire-source options.
@@ -192,11 +192,11 @@ overlay shows the share path as "OBS → passthrough (H.264)" or "OBS → transc
    keyring, so OBS is set up once. The feature is on by default and can be turned off
   in settings. Being on costs nothing until it is picked in a call (SC-6).
 
+3. **Simulcast:** not in the first version. Simulcast means the sender encodes the same
+   video at several sizes at once and the SFU gives each viewer the layer their link and
+   window can take. Once single-layer passthrough works, a follow-up stage forwards OBS's
+   WHIP simulcast layers, if the installed OBS can send them.
+
 ## Open questions for Alison
 
-1. **Simulcast.** Simulcast means the sender encodes the same video at several sizes at
-   once (for example 1080p, 540p and 270p), and the SFU gives each viewer the layer their
-   connection and window can take. Without it, a viewer on a slow link either gets the full
-   1080p stream or stalls. Recent OBS releases may be able to send WHIP simulcast. Plan:
-   single layer first, check OBS's support during planning, and forward all layers as a
-   follow-up if it is there.
+None.
