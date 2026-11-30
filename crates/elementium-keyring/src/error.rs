@@ -13,10 +13,10 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum SecretStoreError {
     #[error("keyring error: {0}")]
-    Keyring(#[source] keyring::Error),
+    Keyring(#[source] keyring_core::Error),
 
     /// `KeyringBackend::try_new`'s probe wrote a value to the OS keyring and read back a
-    /// different one. Not a `keyring::Error` -- the backend reported success on both calls;
+    /// different one. Not a `keyring_core::Error` -- the backend reported success on both calls;
     /// there is no crate error to preserve, only the fact that it lied about persisting the
     /// value we asked for.
     #[error(
@@ -76,17 +76,17 @@ pub type Result<T> = std::result::Result<T, SecretStoreError>;
 mod tests {
     use super::SecretStoreError;
 
-    /// Pins the split of the old `Keyring(String)`: the real `keyring::Error` must be
+    /// Pins the split of the old `Keyring(String)`: the real `keyring_core::Error` must be
     /// walkable via `source()`, not just folded into a rendered message.
     #[test]
     fn keyring_failure_carries_the_keyring_error_as_its_source() {
-        let err = SecretStoreError::Keyring(keyring::Error::NoEntry);
+        let err = SecretStoreError::Keyring(keyring_core::Error::NoEntry);
         assert!(matches!(err, SecretStoreError::Keyring(_)));
         assert!(std::error::Error::source(&err).is_some());
     }
 
     /// New variant: the OS keyring reporting success on both write and read but returning a
-    /// different value than was written has no `keyring::Error` to preserve -- there is no
+    /// different value than was written has no `keyring_core::Error` to preserve -- there is no
     /// cause, only the fact of the mismatch.
     #[test]
     fn probe_mismatch_has_no_underlying_source() {

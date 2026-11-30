@@ -1,7 +1,8 @@
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use keyring::Entry;
+use keyring_core::{CredentialStore, Entry};
 use tracing::{debug, warn};
 
 use crate::error::{Result, SecretStoreError};
@@ -15,7 +16,44 @@ pub struct KeyringBackend {
 /// Build an OS-keyring `Entry` for `key` under `service`, mapping the (rare,
 /// environment-level) construction failure into our own error type.
 fn entry(service: &str, key: &str) -> Result<Entry> {
+    install_store().map_err(SecretStoreError::Keyring)?;
     Entry::new(service, key).map_err(SecretStoreError::Keyring)
+}
+
+/// Make this OS's credential store keyring-core's default, once per process. A default that
+/// is already set is kept, which is how the tests put an in-memory store in its place. A
+/// failure is not remembered, so the next try opens the store again: the keyring daemon may
+/// still be starting.
+fn install_store() -> keyring_core::Result<()> {
+    static INSTALL: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = INSTALL.lock().unwrap_or_else(PoisonError::into_inner);
+    if keyring_core::get_default_store().is_none() {
+        keyring_core::set_default_store(platform_store()?);
+    }
+    Ok(())
+}
+
+/// The Secret Service. It finds items by their `service` and `username` attributes, as
+/// keyring 3 did, so secrets saved before keyring 4 still read back.
+#[cfg(target_os = "linux")]
+fn platform_store() -> keyring_core::Result<Arc<CredentialStore>> {
+    Ok(zbus_secret_service_keyring_store::Store::new()?)
+}
+
+#[cfg(target_os = "macos")]
+fn platform_store() -> keyring_core::Result<Arc<CredentialStore>> {
+    Ok(apple_native_keyring_store::keychain::Store::new()?)
+}
+
+#[cfg(target_os = "windows")]
+fn platform_store() -> keyring_core::Result<Arc<CredentialStore>> {
+    Ok(windows_native_keyring_store::Store::new()?)
+}
+
+/// No OS keyring here yet, so the caller falls back to the encrypted file.
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn platform_store() -> keyring_core::Result<Arc<CredentialStore>> {
+    Err(keyring_core::Error::NoDefaultStore)
 }
 
 /// How often, and how patiently, to try opening the keyring before giving up.
@@ -115,7 +153,7 @@ impl SecretStore for KeyringBackend {
 
         match entry.get_password() {
             Ok(val) => Ok(Some(val)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(e) => {
                 warn!("keyring get({key}) failed: {e}");
                 Err(SecretStoreError::Keyring(e))
@@ -133,7 +171,7 @@ impl SecretStore for KeyringBackend {
         let entry = entry(self.service, key)?;
 
         match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()), // already gone
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()), // already gone
             Err(e) => Err(SecretStoreError::Keyring(e)),
         }
     }
