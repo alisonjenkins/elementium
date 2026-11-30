@@ -31,11 +31,11 @@ impl UnsupportedNotice {
         };
         let why = match &self.reason {
             UnsupportedReason::Codec { codec } => {
-                format!("it uses the {codec} codec, which Elementium cannot decode")
+                format!("it uses the {codec} codec, which Photon cannot decode")
             }
             UnsupportedReason::Encryption { setting } => {
                 format!(
-                    "it uses the {setting} encryption setting, which Elementium does not support"
+                    "it uses the {setting} encryption setting, which Photon does not support"
                 )
             }
         };

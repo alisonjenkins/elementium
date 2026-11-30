@@ -24,7 +24,7 @@ pub enum VaultError {
     Missing,
     #[error("The saved sign-in is damaged. Forget it to start again.")]
     Damaged,
-    #[error("The browser would not let Elementium reach its storage.")]
+    #[error("The browser would not let Photon reach its storage.")]
     Storage,
 }
 

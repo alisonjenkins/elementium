@@ -4101,6 +4101,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "wasm-bindgen-futures",
+ "web-sys",
  "wgpu",
  "zeroize",
 ]
@@ -4129,6 +4130,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "web-sys",
  "wiremock",
  "zeroize",
 ]

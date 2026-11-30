@@ -233,6 +233,10 @@ impl ClientPort for WebClientPort {
         })
     }
 
+    fn mark_read(&self, room_id: String) -> BoxFuture<'static, Result<(), ClientPortError>> {
+        self.forward("Marking a room read", move |port| port.mark_read(room_id))
+    }
+
     fn send_file(
         &self,
         room_id: String,

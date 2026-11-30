@@ -387,4 +387,10 @@ pub enum TimelineError {
         #[source]
         source: matrix_sdk_ui::timeline::Error,
     },
+    #[error("marking {room_id} read")]
+    MarkRead {
+        room_id: String,
+        #[source]
+        source: matrix_sdk::Error,
+    },
 }

@@ -41,7 +41,7 @@ fn main() -> AppExit {
         Err(error) => {
             tracing::error!(%error, "cannot start");
             explain(
-                "Elementium cannot sign in on this system",
+                "Photon cannot sign in on this system",
                 &error.to_string(),
             );
             drop(logging);
