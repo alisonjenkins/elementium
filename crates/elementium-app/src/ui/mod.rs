@@ -42,13 +42,14 @@ pub mod style;
 pub mod sync_banner;
 pub mod tile_menu;
 pub mod timeline;
+pub mod typing;
 pub mod verification;
 pub mod watch_idle;
 pub mod wheel_scroll;
 
 use crate::client_bridge::{
     ClientBridgePlugin, CreateRoomBridgePlugin, EncryptionBridgePlugin, HistoryBridgePlugin,
-    InviteBridgePlugin, StartDmBridgePlugin,
+    InviteBridgePlugin, StartDmBridgePlugin, TypingBridgePlugin,
 };
 use attach::AttachPlugin;
 use avatars::AvatarsPlugin;
@@ -79,6 +80,7 @@ use stage_chrome::StageChromeViewPlugin;
 use start_dm::{StartDmPlugin, StartDmViewPlugin};
 use sync_banner::{SyncBannerPlugin, SyncBannerViewPlugin};
 use timeline::{TimelineLogicPlugin, TimelineViewPlugin};
+use typing::TypingPlugin;
 use verification::{VerificationPlugin, VerificationViewPlugin};
 
 /// The chat screens' logic: the client bridge, the focus model, the sign-in form, the room
@@ -119,8 +121,8 @@ impl Plugin for ChatLogicPlugin {
                 MediaPlugin,
                 DeletePlugin,
                 EmojiPickerPlugin,
-                (FilesPlugin, AttachPlugin),
-                AvatarsPlugin,
+                (FilesPlugin, AttachPlugin, AvatarsPlugin),
+                (TypingBridgePlugin, TypingPlugin),
             ),
         ));
     }

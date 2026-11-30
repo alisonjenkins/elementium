@@ -567,6 +567,12 @@ impl TimelineHandle {
         Self::open_thread(&room, root_event_id, session_id).await
     }
 
+    /// Watch who else is typing in this room.
+    #[must_use]
+    pub fn typing(&self) -> crate::TypingWatch {
+        crate::TypingWatch::watch(self.timeline.room())
+    }
+
     async fn subscribe(timeline: Timeline, room_id: String, session_id: &CorrelationId) -> Self {
         #[cfg_attr(
             target_arch = "wasm32",
@@ -814,6 +820,24 @@ impl TimelineSender {
             })?;
         tracing::debug!(added, "reaction toggled");
         Ok(())
+    }
+
+    /// Tell the room whether this account is typing. Safe to call on every keystroke: the SDK
+    /// sends at most one "typing" notice every few seconds, and the server ends it on its own
+    /// when no new one follows.
+    ///
+    /// # Errors
+    /// [`TimelineError::Typing`] when the notice cannot be sent.
+    #[tracing::instrument(name = "timeline.set_typing", skip_all, fields(room_id = %self.room_id, session_id = %self.session_id))]
+    pub async fn set_typing(&self, typing: bool) -> Result<(), TimelineError> {
+        self.timeline
+            .room()
+            .typing_notice(typing)
+            .await
+            .map_err(|source| TimelineError::Typing {
+                room_id: self.room_id.clone(),
+                source,
+            })
     }
 
     /// Replaces the text of a message this account sent. The timeline shows the new text, marked

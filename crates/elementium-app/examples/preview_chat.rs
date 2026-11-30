@@ -13,7 +13,8 @@
 //! `PREVIEW_EMOJI=1` it opens the emoji picker on one message. With
 //! `PREVIEW_MEDIA=1` the room ends with a picture and a file; adding `PREVIEW_SAVE=1` saves the
 //! file to Downloads, so the composer shows the saved notice. With `PREVIEW_ATTACH=1` it sends
-//! a picture as if picked in the file chooser. With
+//! a picture as if picked in the file chooser. With `PREVIEW_TYPING=1` two people are typing
+//! in the room. With
 //! `PREVIEW_CALL=1 PREVIEW_SHARE=1` the call also carries our own share of a tab's audio,
 //! followed. With `PREVIEW_CALL=1 PREVIEW_CALL_PEOPLE=6` six more people with no camera join, for
 //! a big call's layout; adding `PREVIEW_CALL_CAMERAS=10` turns ten of their cameras on. With
@@ -906,10 +907,13 @@ fn main() -> AppExit {
     let mut app = App::new();
     app.add_plugins(platform::default_plugins(&logging));
     assembly::add_call_plugins(&mut app);
+    let client = client();
+    if std::env::var_os("PREVIEW_TYPING").is_some() {
+        client.set_others_typing("!general:example.org", &["Sam", "Robin"]);
+    }
     assembly::build(
         &mut app,
         ClientHandle::new(Arc::new(FakePort::new({
-            let client = client();
             client.set_media(PICTURE, picture_bytes());
             client.set_media(FILE, b"preview file".to_vec());
             for (mxc, colour) in AVATARS {

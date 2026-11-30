@@ -22,7 +22,7 @@ use crate::call::{CallJoinRequested, CallStatus};
 use crate::client_bridge::{
     AnswerInviteRequested, AuthState, CloseThreadRequested, HistoryState, InviteFlow,
     LoadOlderRequested, OpenRoomRequested, OpenThreadRequested, OutgoingState, RoomOpenState,
-    RoomsState, TimelineState, ToggleReactionRequested,
+    RoomsState, TimelineState, ToggleReactionRequested, TypingState,
 };
 use crate::ui::fit::PlacedChat;
 use crate::ui::attach::OpenAttachRequested;
@@ -50,6 +50,7 @@ use crate::ui::style::{
     EDGE_COLOR, LINE, MUTED_TEXT, PRIMARY_BUTTON, SECONDARY_BUTTON, TEXT, TEXT_3, avatar_color,
     card, initial, radius, rounded, size, text_font,
 };
+use crate::ui::typing::typing_line;
 use crate::ui::wheel_scroll::{max_scroll, scroll_with_wheel};
 use bevy::text::FontWeight;
 
@@ -103,6 +104,9 @@ struct NoticeText;
 
 #[derive(Component)]
 struct SendNoticeText;
+
+#[derive(Component)]
+struct TypingText;
 
 #[derive(Component)]
 struct DiagnosticsText;
@@ -162,7 +166,7 @@ impl Plugin for TimelineViewPlugin {
                     show_title_and_notice,
                     show_room_avatar,
                     collapse_empty_notes,
-                    show_send_notice,
+                    (show_send_notice, show_typing),
                     show_diagnostics_status,
                     show_only_with_a_room,
                     show_header_call_button,
@@ -267,6 +271,12 @@ fn spawn_view(
                         NoticeText
                     ),
                     invite_card(),
+                    (
+                        Text::new(""),
+                        font(NOTE_FONT),
+                        TextColor(MUTED_TEXT),
+                        TypingText
+                    ),
                     reply_pill(),
                     (
                         Node {
@@ -1483,6 +1493,7 @@ fn show_room_avatar(
 type Note = Or<(
     With<NoticeText>,
     With<SendNoticeText>,
+    With<TypingText>,
     With<DiagnosticsText>,
 )>;
 
@@ -1521,6 +1532,15 @@ fn show_send_notice(
     let tone = if problem { ERROR_COLOR } else { MUTED_TEXT };
     if color.0 != tone {
         color.0 = tone;
+    }
+}
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn show_typing(typing: Res<TypingState>, mut text: Single<&mut Text, With<TypingText>>) {
+    let wanted = typing_line(&typing.others).unwrap_or_default();
+    if text.0 != wanted {
+        text.0 = wanted;
     }
 }
 
