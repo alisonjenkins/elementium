@@ -1,8 +1,8 @@
 //! `KeyringBackend` against an in-memory credential store, never the OS keyring or D-Bus.
 //!
-//! The `keyring` crate routes every `Entry` through one process-wide credential builder. This
-//! file installs an in-memory builder before any entry is made, so every read, write and delete
-//! lands in a `HashMap` owned by the test. Each test binary is its own process, so the builder
+//! `keyring_core` routes every `Entry` through one process-wide default store. This
+//! file installs an in-memory store before any entry is made, so every read, write and delete
+//! lands in a `HashMap` owned by the test. Each test binary is its own process, so the store
 //! never leaks into another test file.
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
@@ -12,7 +12,8 @@ use std::sync::{Arc, Mutex, Once, OnceLock};
 
 use elementium_keyring::SecretStore;
 use elementium_keyring::keyring_backend::KeyringBackend;
-use keyring::credential::{Credential, CredentialApi, CredentialBuilder, CredentialBuilderApi};
+use keyring_core::api::{CredentialApi, CredentialStoreApi};
+use keyring_core::{Credential, CredentialStore, Entry};
 
 type Store = Arc<Mutex<HashMap<(String, String), Vec<u8>>>>;
 
@@ -30,7 +31,7 @@ impl MemCredential {
 }
 
 impl CredentialApi for MemCredential {
-    fn set_secret(&self, secret: &[u8]) -> keyring::Result<()> {
+    fn set_secret(&self, secret: &[u8]) -> keyring_core::Result<()> {
         self.store
             .lock()
             .expect("store lock")
@@ -38,21 +39,29 @@ impl CredentialApi for MemCredential {
         Ok(())
     }
 
-    fn get_secret(&self) -> keyring::Result<Vec<u8>> {
+    fn get_secret(&self) -> keyring_core::Result<Vec<u8>> {
         self.store
             .lock()
             .expect("store lock")
             .get(&self.slot())
             .cloned()
-            .ok_or(keyring::Error::NoEntry)
+            .ok_or(keyring_core::Error::NoEntry)
     }
 
-    fn delete_credential(&self) -> keyring::Result<()> {
+    fn delete_credential(&self) -> keyring_core::Result<()> {
         let removed = self.store.lock().expect("store lock").remove(&self.slot());
         match removed {
             Some(_) => Ok(()),
-            None => Err(keyring::Error::NoEntry),
+            None => Err(keyring_core::Error::NoEntry),
         }
+    }
+
+    fn get_credential(&self) -> keyring_core::Result<Option<Arc<Credential>>> {
+        self.get_secret().map(|_| None)
+    }
+
+    fn get_specifiers(&self) -> Option<(String, String)> {
+        Some(self.slot())
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -60,22 +69,30 @@ impl CredentialApi for MemCredential {
     }
 }
 
-struct MemBuilder {
+struct MemStore {
     store: Store,
 }
 
-impl CredentialBuilderApi for MemBuilder {
+impl CredentialStoreApi for MemStore {
+    fn vendor(&self) -> String {
+        "in-memory test store".to_owned()
+    }
+
+    fn id(&self) -> String {
+        "test".to_owned()
+    }
+
     fn build(
         &self,
-        _target: Option<&str>,
         service: &str,
         user: &str,
-    ) -> keyring::Result<Box<Credential>> {
-        Ok(Box::new(MemCredential {
+        _modifiers: Option<&HashMap<&str, &str>>,
+    ) -> keyring_core::Result<Entry> {
+        Ok(Entry::new_with_credential(Arc::new(MemCredential {
             store: Arc::clone(&self.store),
             service: service.to_owned(),
             user: user.to_owned(),
-        }))
+        })))
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -88,13 +105,13 @@ static INSTALL: Once = Once::new();
 /// One backend per process; the probe itself is covered in `keyring_probe.rs`.
 static BACKEND: OnceLock<KeyringBackend> = OnceLock::new();
 
-/// Install the in-memory builder once for this process, before any test makes an entry.
+/// Install the in-memory store once for this process, before any test makes an entry.
 fn backend() -> &'static KeyringBackend {
     INSTALL.call_once(|| {
-        let builder: Box<CredentialBuilder> = Box::new(MemBuilder {
+        let store: Arc<CredentialStore> = Arc::new(MemStore {
             store: Arc::new(Mutex::new(HashMap::new())),
         });
-        keyring::set_default_credential_builder(builder);
+        keyring_core::set_default_store(store);
     });
     BACKEND.get_or_init(|| {
         KeyringBackend::try_new_with_service("elementium-keyring-test").expect("fake keyring probe")
