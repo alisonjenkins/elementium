@@ -66,6 +66,38 @@ pub trait EncodedShareSource: MaybeSend + MaybeSync {
     fn stop(&self) -> BoxFuture<'_, ()>;
 }
 
+/// An encoded share source could not be opened.
+#[derive(Debug, thiserror::Error)]
+pub enum EncodedShareOpenError {
+    /// The feature is switched off in settings.
+    #[error("sharing from this source is turned off in settings")]
+    Disabled,
+    /// The port it listens on is taken or not allowed.
+    #[error("port {port} cannot be used; pick another in settings")]
+    PortUnavailable {
+        port: u16,
+        #[source]
+        source: crate::BoxError,
+    },
+    /// Anything else the platform could not do.
+    #[error("the source could not be opened")]
+    Platform(#[source] crate::BoxError),
+}
+
+/// Opens an [`EncodedShareSource`] when the user asks to share from it. Linux: OBS over WHIP.
+pub trait EncodedShareProvider: MaybeSend + MaybeSync {
+    /// What the user is told they are sharing ("OBS").
+    fn name(&self) -> &str;
+
+    /// Start listening for the source. It is live once it delivers frames.
+    ///
+    /// # Errors
+    /// [`EncodedShareOpenError`] when it is turned off or cannot listen.
+    fn open(
+        &self,
+    ) -> BoxFuture<'_, Result<std::sync::Arc<dyn EncodedShareSource>, EncodedShareOpenError>>;
+}
+
 #[cfg(test)]
 mod tests {
     use elementium_types::PlaintextMedia;

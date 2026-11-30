@@ -126,3 +126,66 @@ impl EncodedShareSource for FakeEncodedShareSource {
         })
     }
 }
+
+/// Hands out one scripted source, or refuses as told.
+#[derive(Debug)]
+pub struct FakeEncodedShareProvider {
+    source: Mutex<Option<std::sync::Arc<FakeEncodedShareSource>>>,
+    refusal: Mutex<Option<crate::encoded_share::EncodedShareOpenError>>,
+    opened: AtomicU64,
+}
+
+impl FakeEncodedShareProvider {
+    /// Opens to `source`, once.
+    #[must_use]
+    pub const fn new(source: std::sync::Arc<FakeEncodedShareSource>) -> Self {
+        Self {
+            source: Mutex::new(Some(source)),
+            refusal: Mutex::new(None),
+            opened: AtomicU64::new(0),
+        }
+    }
+
+    /// Refuses the next open with `error`.
+    #[must_use]
+    pub const fn refusing(error: crate::encoded_share::EncodedShareOpenError) -> Self {
+        Self {
+            source: Mutex::new(None),
+            refusal: Mutex::new(Some(error)),
+            opened: AtomicU64::new(0),
+        }
+    }
+
+    /// How many times it was opened.
+    #[must_use]
+    pub fn opened(&self) -> u64 {
+        self.opened.load(Ordering::Relaxed)
+    }
+}
+
+impl crate::encoded_share::EncodedShareProvider for FakeEncodedShareProvider {
+    fn name(&self) -> &'static str {
+        "OBS"
+    }
+
+    fn open(
+        &self,
+    ) -> BoxFuture<
+        '_,
+        Result<std::sync::Arc<dyn EncodedShareSource>, crate::encoded_share::EncodedShareOpenError>,
+    > {
+        self.opened.fetch_add(1, Ordering::Relaxed);
+        let refusal = lock(&self.refusal).take();
+        let source = lock(&self.source).take();
+        Box::pin(async move {
+            if let Some(error) = refusal {
+                return Err(error);
+            }
+            source
+                .map(|s| -> std::sync::Arc<dyn EncodedShareSource> { s })
+                .ok_or_else(|| {
+                    crate::encoded_share::EncodedShareOpenError::Platform("already opened".into())
+                })
+        })
+    }
+}

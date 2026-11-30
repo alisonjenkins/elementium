@@ -70,14 +70,26 @@ async fn pump(
     ended: Arc<Mutex<Option<EncodedShareEnd>>>,
 ) {
     let mut written: u64 = 0;
+    // The track was published after frames began to queue; a receiver can start only on a
+    // keyframe, so video waits for one and asks for it at once rather than at OBS's interval.
+    let mut awaiting_keyframe = true;
+    source.request_keyframe();
     while let Some(media) = source.next().await {
-        if media.track == TrackKind::Screen && writer.take_keyframe_request(TrackKind::Screen) {
+        let video = media.track == TrackKind::Screen;
+        if video && writer.take_keyframe_request(TrackKind::Screen) {
             source.request_keyframe();
+        }
+        if video {
+            awaiting_keyframe &= !media.keyframe;
+            if awaiting_keyframe {
+                continue;
+            }
         }
         match writer.write(media.track, media.data) {
             Ok(()) => written = written.saturating_add(1),
-            Err(WriteError::Full) if media.track == TrackKind::Screen => {
+            Err(WriteError::Full) if video => {
                 // A lost video frame breaks the ones after it until the next keyframe.
+                awaiting_keyframe = true;
                 source.request_keyframe();
             }
             Err(WriteError::Full | WriteError::Unsupported { .. }) => {}
@@ -178,6 +190,35 @@ mod tests {
         assert_eq!(feed.ended(), Some(ShareEnd::SourceGone));
     }
 
+    /// Video queued before the first keyframe is useless to a receiver and is not sent.
+    #[test]
+    fn video_before_the_first_keyframe_is_held_back() {
+        let media = FakeCallMedia::default();
+        let session = bevy::tasks::block_on(media.connect(grant()));
+        let writer = session.ok().and_then(|s| s.media_writer());
+        assert!(writer.is_some(), "the fake session has a writer");
+        let Some(writer) = writer else { return };
+        let source = Arc::new(FakeEncodedShareSource::new(
+            vec![
+                frame(TrackKind::Screen, false, 1),
+                frame(TrackKind::ScreenAudio, false, 2),
+                frame(TrackKind::Screen, true, 3),
+                frame(TrackKind::Screen, false, 4),
+            ],
+            EncodedShareEnd::SourceStopped,
+        ));
+        let (_feed, pump) = PassthroughFeed::start(source, writer);
+        bevy::tasks::block_on(pump);
+        assert_eq!(
+            media.written(),
+            vec![
+                (TrackKind::ScreenAudio, 2),
+                (TrackKind::Screen, 3),
+                (TrackKind::Screen, 4)
+            ]
+        );
+    }
+
     /// A receiver's keyframe ask on the screen track reaches the source.
     #[test]
     fn a_keyframe_ask_reaches_the_source() {
@@ -196,7 +237,11 @@ mod tests {
         media.request_keyframe(TrackKind::Screen);
         let (_feed, pump) = PassthroughFeed::start(Arc::clone(&source) as _, writer);
         bevy::tasks::block_on(pump);
-        assert_eq!(source.keyframe_requests(), 1);
+        assert_eq!(
+            source.keyframe_requests(),
+            2,
+            "one at the start, one for the receiver"
+        );
     }
 
     /// Stopping ends the pump and the source, and reads as the user's stop.

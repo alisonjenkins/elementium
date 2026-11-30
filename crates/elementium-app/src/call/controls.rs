@@ -469,7 +469,10 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             Err(error) => {
                 self.indicator.audio_ended();
                 // The stream may be gone: a browser replaces a tab's stream when it reloads.
-                self.share_audio_choices = backends.audio.choices(share.source());
+                self.share_audio_choices = share
+                    .source()
+                    .map(|source| backends.audio.choices(source))
+                    .unwrap_or_default();
                 return Err(ControlsError::ShareAudio(error));
             }
         }
@@ -497,10 +500,13 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             self.follower.reset();
             return false;
         };
+        let Some(source) = share.source() else {
+            return false;
+        };
         #[cfg(not(target_arch = "wasm32"))]
-        let activity = playing_streams(&backends.audio, share.source()).await;
+        let activity = playing_streams(&backends.audio, source).await;
         #[cfg(target_arch = "wasm32")]
-        let activity = backends.audio.stream_activity(share.source());
+        let activity = backends.audio.stream_activity(source);
         let Some(switch) = self.follower.observe(&current, &activity, now) else {
             return false;
         };
