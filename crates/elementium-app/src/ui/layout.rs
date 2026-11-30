@@ -321,6 +321,26 @@ pub fn on_chat_plane(rect: Rect, window: Vec2) -> PanelSpec {
     }
 }
 
+/// A panel `z` nearer the camera than the chat's plane that covers the whole window, with a
+/// pixel for each window pixel. For overlays over everything, such as the image viewer.
+#[must_use]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "f32 geometry has no overflow to guard"
+)]
+pub fn over_window(window: Vec2, z: f32) -> PanelSpec {
+    let flat = on_chat_plane(Rect::from_corners(Vec2::ZERO, window), window);
+    // Nearer the camera, the same view covers less of the world.
+    let nearer = (CAMERA_Z - z) / CAMERA_Z;
+    PanelSpec {
+        pixels: flat.pixels,
+        world: flat.world * nearer,
+        transform: Transform::from_translation(
+            (flat.transform.translation.truncate() * nearer).extend(z),
+        ),
+    }
+}
+
 /// The chat as floating panels filling a window of this size, out of a call. The call's
 /// panels keep their design places: they show only in a call, which is laid out by
 /// [`chat_layout_in_call`].

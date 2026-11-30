@@ -38,6 +38,7 @@ use crate::ui::files::{FileNotice, SaveFileRequested};
 use crate::ui::fit::FitChat;
 use crate::ui::focus::{FocusStop, UiFocus};
 use crate::ui::focus_ring::{focus_on, ring};
+use crate::ui::image_viewer::OpenImageRequested;
 use crate::ui::layout::{self, ChatPanel};
 use crate::ui::media::{MediaCache, MediaState};
 use crate::ui::panel::{
@@ -776,25 +777,27 @@ fn spawn_body(parent: &mut ChildSpawnerCommands, row: &TimelineRow) {
             ..
         }) => {
             let size = image_box(*width, *height);
-            parent.spawn((
-                rounded(
-                    Node {
-                        width: px(size.x),
-                        height: px(size.y),
-                        margin: UiRect::vertical(px(4)),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        overflow: Overflow::clip(),
-                        ..default()
+            parent
+                .spawn((
+                    rounded(
+                        Node {
+                            width: px(size.x),
+                            height: px(size.y),
+                            margin: UiRect::vertical(px(4)),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            overflow: Overflow::clip(),
+                            ..default()
+                        },
+                        12.0,
+                    ),
+                    BackgroundColor(SECONDARY_BUTTON),
+                    MessageImage {
+                        key: media.key().to_owned(),
+                        sized: width.is_some() && height.is_some(),
                     },
-                    12.0,
-                ),
-                BackgroundColor(SECONDARY_BUTTON),
-                MessageImage {
-                    key: media.key().to_owned(),
-                    sized: width.is_some() && height.is_some(),
-                },
-            ));
+                ))
+                .observe(open_in_viewer(media.key().to_owned()));
         }
         Some(Attachment::File { name, size, .. }) => {
             parent
@@ -830,6 +833,14 @@ fn spawn_body(parent: &mut ChildSpawnerCommands, row: &TimelineRow) {
                 wrap_anywhere(),
             ));
         }
+    }
+}
+
+/// Observer for a picture in a message: a click opens it larger in the image viewer.
+fn open_in_viewer(key: String) -> impl FnMut(On<PointerClick>, MessageWriter<OpenImageRequested>) {
+    move |mut click, mut opens| {
+        click.propagate(false);
+        opens.write(OpenImageRequested { key: key.clone() });
     }
 }
 
