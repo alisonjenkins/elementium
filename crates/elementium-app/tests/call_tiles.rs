@@ -220,6 +220,28 @@ async fn a_tile_goes_when_its_track_leaves_the_roster_and_the_others_stay() {
     assert_eq!(tiles(&mut app), vec![(camera, None, TrackKind::Camera)]);
 }
 
+/// A camera turned off can leave its last frame waiting in the slot; turned back on, its tile
+/// starts from the placeholder rather than flashing that stale frame.
+#[tokio::test]
+async fn a_tile_that_comes_back_does_not_show_the_frame_left_when_it_went() {
+    let fake = Arc::new(FakeCallMedia::default());
+    let (mut session, _camera) = joined(&fake).await;
+    let remote = session.subscribe(bob(), TrackKind::Camera).await.unwrap();
+    let mut app = app();
+    show(&mut app, &session);
+
+    assert!(fake.push_frame(&remote, frame(4, 2, 0x40)));
+    let mut roster = tracks_of(&session);
+    roster.retain(|track| track.track_id != remote);
+    app.world_mut().resource_mut::<TileRoster>().set(roster);
+    app.update();
+    show(&mut app, &session);
+
+    let (width, height, _) = tile_image(&mut app, &remote);
+    assert_eq!((width, height), (1, 1), "the stale frame was shown");
+    assert_eq!(frames_shown(&mut app, &remote), 0);
+}
+
 #[tokio::test]
 async fn leaving_the_call_removes_every_tile_and_frees_the_images() {
     let fake = Arc::new(FakeCallMedia::default());

@@ -153,6 +153,8 @@ pub fn sync_tiles(
     for (entity, tile) in &tiles {
         if !roster.tracks().iter().any(|t| t.track_id == tile.track_id) {
             tracing::info!(track_id = ?tile.track_id, "video tile removed");
+            // A frame left waiting would flash on the tile if the track came back.
+            drop(tile.slot.take());
             commands.entity(entity).despawn();
         }
     }
