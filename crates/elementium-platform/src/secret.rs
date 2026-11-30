@@ -123,3 +123,30 @@ pub trait SecretStore: MaybeSend + MaybeSync {
     /// [`SecretDeleteError::NotFound`] when there is none.
     fn delete<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), SecretDeleteError>>;
 }
+
+/// One store shared by several holders (the client and the OBS page) forwards to the store.
+impl<S: SecretStore + ?Sized> SecretStore for std::sync::Arc<S> {
+    fn capabilities(&self) -> SecretStoreCaps {
+        (**self).capabilities()
+    }
+
+    fn kind(&self) -> SecretStoreKind {
+        (**self).kind()
+    }
+
+    fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<SecretValue, SecretGetError>> {
+        (**self).get(key)
+    }
+
+    fn set<'a>(
+        &'a self,
+        key: &'a str,
+        value: SecretValue,
+    ) -> BoxFuture<'a, Result<(), SecretSetError>> {
+        (**self).set(key, value)
+    }
+
+    fn delete<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), SecretDeleteError>> {
+        (**self).delete(key)
+    }
+}

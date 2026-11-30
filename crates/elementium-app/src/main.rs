@@ -40,7 +40,11 @@ fn main() -> AppExit {
     };
     let backends = builder.build();
     let vault = backends.vault;
-    let client = match platform::real_client(backends.secrets) {
+    #[cfg(target_os = "linux")]
+    let (client_secrets, obs_secrets) = elementium_app::obs::share_secrets(backends.secrets);
+    #[cfg(not(target_os = "linux"))]
+    let client_secrets = backends.secrets;
+    let client = match platform::real_client(client_secrets) {
         Ok(client) => client,
         Err(error) => {
             tracing::error!(%error, "cannot start");
@@ -72,17 +76,15 @@ fn main() -> AppExit {
     app.add_plugins(elementium_app::call::owner::CallOwnerPlugin::new(
         elementium_app::call::owner::fake::FakeCallBuilder,
     ));
-    // What the user chose for sharing from OBS, read by each call when a share is asked for.
-    let obs = elementium_app::obs::ObsWhipShared::default();
+    // Sharing from OBS: its settings page, and the provider each call opens when asked.
+    #[cfg(target_os = "linux")]
+    // A `fake` build runs calls over the fakes, which share nothing from OBS.
+    #[cfg_attr(feature = "fake", allow(unused_variables))]
+    let obs = elementium_app::obs::install(&mut app, obs_secrets);
     #[cfg(all(not(feature = "fake"), target_os = "linux"))]
     app.add_plugins(elementium_app::call::owner::CallOwnerPlugin::new(
-        elementium_app::call::real::RealCallBuilder::new(handle.port()).with_stream_provider(
-            std::sync::Arc::new(elementium_app::obs::provider::WhipShareProvider::new(
-                obs.clone(),
-            )),
-        ),
+        elementium_app::call::real::RealCallBuilder::new(handle.port()).with_stream_provider(obs),
     ));
-    app.insert_resource(obs);
     #[cfg(all(not(feature = "fake"), target_arch = "wasm32"))]
     app.add_plugins(elementium_app::call::owner::CallOwnerPlugin::new(
         client.calls,

@@ -8,6 +8,10 @@
 //! port.
 
 #[cfg(target_os = "linux")]
+pub mod keys;
+#[cfg(target_os = "linux")]
+pub mod page;
+#[cfg(target_os = "linux")]
 pub mod provider;
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -80,6 +84,40 @@ impl ObsWhipShared {
     pub fn set(&self, config: ObsWhipConfig) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = config;
     }
+}
+
+#[cfg(target_os = "linux")]
+use elementium_platform::SecretStore;
+
+/// The client's handle on the secret store, and the OBS page's.
+#[cfg(target_os = "linux")]
+pub type SharedSecrets = (Option<Box<dyn SecretStore>>, Option<Arc<dyn SecretStore>>);
+
+/// Split the platform's secret store so the client and the OBS page share it: the client
+/// keeps its session in it, the page the stream key.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn share_secrets(secrets: Option<Box<dyn SecretStore>>) -> SharedSecrets {
+    let shared: Option<Arc<dyn SecretStore>> = secrets.map(Arc::from);
+    let client = shared
+        .clone()
+        .map(|store| -> Box<dyn SecretStore> { Box::new(store) });
+    (client, shared)
+}
+
+/// Add the OBS settings page over `secrets`, and return the provider calls open when the
+/// user shares from OBS. Both read the same [`ObsWhipShared`].
+#[cfg(target_os = "linux")]
+pub fn install(
+    app: &mut App,
+    secrets: Option<Arc<dyn SecretStore>>,
+) -> Arc<dyn elementium_platform::encoded_share::EncodedShareProvider> {
+    let shared = ObsWhipShared::default();
+    app.insert_resource(shared.clone());
+    app.add_plugins(page::ObsPagePlugin::new(secrets.map(
+        |store| -> Arc<dyn keys::StreamKeyStore> { Arc::new(keys::SecretStreamKeys::new(store)) },
+    )));
+    Arc::new(provider::WhipShareProvider::new(shared))
 }
 
 #[cfg(test)]
