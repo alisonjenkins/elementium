@@ -185,6 +185,10 @@ impl ClientPort for FakePort {
         self.client.take_sync_status()
     }
 
+    fn poll_encryption_status(&self) -> Option<EncryptionStatus> {
+        self.client.take_encryption_status_change()
+    }
+
     fn restart_sync(&self) -> BoxFuture<'static, ()> {
         let client = self.client.clone();
         Box::pin(async move {

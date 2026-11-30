@@ -74,6 +74,8 @@ struct Live {
     watch: SessionWatch,
     sync: Arc<SyncHandle>,
     sync_status: elementium_client::SyncStatusReceiver,
+    /// Recovery and key backup changes, as the SDK reports them.
+    encryption: elementium_client::StatusWatch,
     rooms: Option<RoomListUpdates>,
     timeline: Option<OpenTimeline>,
     thread: Option<OpenThread>,
@@ -141,19 +143,21 @@ async fn end_live(inner: &Inner, live: Live) -> Result<(), ClientPortError> {
         watch,
         sync,
         sync_status,
+        encryption,
         rooms,
         timeline,
         thread,
         verification,
         incoming,
         pending,
-            call_keys: _,
+        call_keys: _,
         #[cfg(not(target_arch = "wasm32"))]
             runtime: _,
     } = live;
     drop((
         watch,
         sync_status,
+        encryption,
         rooms,
         timeline,
         thread,
@@ -258,11 +262,14 @@ impl Inner {
         // The first poll reports where sync stands now, not only later changes.
         sync_status.mark_changed();
         let incoming = verification::incoming_requests(&signed_in.client, &signed_in.session_id);
+        let encryption =
+            elementium_client::StatusWatch::start(&signed_in.client, &signed_in.session_id);
         *self.live() = Some(Live {
             signed_in,
             watch,
             sync: Arc::new(sync),
             sync_status,
+            encryption,
             rooms: None,
             verification: None,
             incoming,
@@ -439,6 +446,10 @@ impl ClientPort for RealPort {
         let status = receiver.borrow_and_update().clone();
         drop(guard);
         Some(status)
+    }
+
+    fn poll_encryption_status(&self) -> Option<EncryptionStatus> {
+        self.inner.live().as_mut()?.encryption.try_next()
     }
 
     fn restart_sync(&self) -> BoxFuture<'static, ()> {
