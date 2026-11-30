@@ -134,6 +134,10 @@ impl MediaSession for SpySession {
     fn stats(&self) -> TransportStats {
         self.inner.stats()
     }
+
+    fn camera_senders(&self) -> Option<Vec<ParticipantId>> {
+        self.inner.camera_senders()
+    }
 }
 
 struct Grants {

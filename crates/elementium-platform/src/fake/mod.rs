@@ -739,6 +739,10 @@ impl MediaSession for FakeMediaSession {
         lock(&self.sharers).clone()
     }
 
+    fn camera_senders(&self) -> Option<Vec<ParticipantId>> {
+        None
+    }
+
     fn set_volume(&self, user_id: &str, gain: f32) {
         lock(&self.playback).push(PlaybackChange::Volume {
             user_id: user_id.to_owned(),

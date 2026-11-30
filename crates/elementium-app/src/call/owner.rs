@@ -1097,6 +1097,10 @@ pub mod fake {
             Some(!lock(&self.state).off_sfu.contains(participant))
         }
 
+        fn camera_senders(&self) -> Option<Vec<ParticipantId>> {
+            self.inner.camera_senders()
+        }
+
         fn set_volume(&self, user_id: &str, gain: f32) {
             lock(&self.state).playback.push(PlaybackChange::Volume {
                 user_id: user_id.to_owned(),

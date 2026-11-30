@@ -423,6 +423,11 @@ pub trait MediaSession: MaybeSend + MaybeSync {
         Vec::new()
     }
 
+    /// The other devices sending camera video now, in no set order: a camera turned off,
+    /// muted or unpublished, is left out. `None` when the transport cannot tell, so every
+    /// camera track is taken as live.
+    fn camera_senders(&self) -> Option<Vec<ParticipantId>>;
+
     /// Play `user_id`'s audio, every device and track of theirs, at `gain` times its level:
     /// 0 is silent, 1 as sent. Until set, a user plays at 1.
     fn set_volume(&self, _user_id: &str, _gain: f32) {}
@@ -491,6 +496,10 @@ impl<T: MediaSession + ?Sized> MediaSession for Box<T> {
 
     fn screen_sharers(&self) -> Vec<ParticipantId> {
         (**self).screen_sharers()
+    }
+
+    fn camera_senders(&self) -> Option<Vec<ParticipantId>> {
+        (**self).camera_senders()
     }
 
     fn set_volume(&self, user_id: &str, gain: f32) {

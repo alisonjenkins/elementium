@@ -132,7 +132,8 @@ impl<B: ShareAudioBackend> ShareAudioBackend for Traced<B> {
     }
 
     fn stream_activity(&self, source: &ShareSource) -> Vec<StreamActivity> {
-        op_span!(self, "share_audio.stream_activity").in_scope(|| self.inner.stream_activity(source))
+        op_span!(self, "share_audio.stream_activity")
+            .in_scope(|| self.inner.stream_activity(source))
     }
 
     fn start(
@@ -321,6 +322,10 @@ impl<B: MediaSession> MediaSession for Traced<B> {
         self.inner.screen_sharers()
     }
 
+    fn camera_senders(&self) -> Option<Vec<ParticipantId>> {
+        self.inner.camera_senders()
+    }
+
     fn set_volume(&self, user_id: &str, gain: f32) {
         tracing::debug!(user_id, gain, "call.set_volume");
         self.inner.set_volume(user_id, gain);
@@ -464,6 +469,9 @@ mod share_audio_tests {
     fn the_wrapper_passes_the_stream_activity_through() {
         let traced = Traced::new(Listed, CorrelationId::new());
         let activity = traced.stream_activity(&window());
-        assert_eq!(activity.iter().map(|a| &a.scope).collect::<Vec<_>>(), [&stream("2")]);
+        assert_eq!(
+            activity.iter().map(|a| &a.scope).collect::<Vec<_>>(),
+            [&stream("2")]
+        );
     }
 }
