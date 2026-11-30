@@ -38,9 +38,7 @@ impl Plugin for MicBadgePlugin {
             .add_systems(Startup, decode_icon)
             .add_systems(
                 PostUpdate,
-                (add_badges, show_muted)
-                    .chain()
-                    .before(UiSystems::Prepare),
+                (add_badges, show_muted).chain().before(UiSystems::Prepare),
             );
     }
 }

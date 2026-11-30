@@ -96,7 +96,10 @@ fn this_device_shows_muted_from_its_own_mute_control() {
     let harness = FakeCallHarness::new(Vec::new());
     let mut app = connected(&harness);
     let own = harness.own().user_id;
-    assert!(!muted(app.world(), &own), "the call joins with the microphone on");
+    assert!(
+        !muted(app.world(), &own),
+        "the call joins with the microphone on"
+    );
 
     app.world_mut()
         .write_message(CallControlRequest::SetMuted(true));

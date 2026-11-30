@@ -110,14 +110,18 @@ mod tests {
 
         // This user's other device counts for them too.
         let mine = id("@me:x.test", "PHONE");
-        let muted = MicMuted::of(&members(&[mine.clone()]), Some(&[mine]), false);
+        let muted = MicMuted::of(&members(std::slice::from_ref(&mine)), Some(&[mine]), false);
         assert!(muted.users().is_empty());
     }
 
     #[test]
     fn media_that_cannot_tell_shows_only_this_device() {
         let a = id("@a:x.test", "A1");
-        assert!(MicMuted::of(&members(&[a.clone()]), None, true).users().is_empty());
+        assert!(
+            MicMuted::of(&members(std::slice::from_ref(&a)), None, true)
+                .users()
+                .is_empty()
+        );
         assert_eq!(
             MicMuted::of(&members(&[a]), None, false).users(),
             ["@me:x.test"]
@@ -126,13 +130,21 @@ mod tests {
 
     #[test]
     fn no_call_mutes_nobody() {
-        assert!(MicMuted::of(&CallMembers::default(), Some(&[]), false).users().is_empty());
+        assert!(
+            MicMuted::of(&CallMembers::default(), Some(&[]), false)
+                .users()
+                .is_empty()
+        );
     }
 
     #[test]
     fn the_same_users_in_any_order_are_equal() {
         assert_eq!(
-            MicMuted::new(vec!["@b:x".to_owned(), "@a:x".to_owned(), "@b:x".to_owned()]),
+            MicMuted::new(vec![
+                "@b:x".to_owned(),
+                "@a:x".to_owned(),
+                "@b:x".to_owned()
+            ]),
             MicMuted::new(vec!["@a:x".to_owned(), "@b:x".to_owned()])
         );
     }
