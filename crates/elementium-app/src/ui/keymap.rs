@@ -392,7 +392,7 @@ impl Shortcut {
 }
 
 /// Keys that only act in one place, listed on the help card beside the chords.
-pub const CONTEXT_KEYS: [(ShortcutGroup, &str, &str); 10] = [
+pub const CONTEXT_KEYS: [(ShortcutGroup, &str, &str); 11] = [
     (ShortcutGroup::Messages, "Enter", "Send"),
     (ShortcutGroup::Messages, "Shift+Enter", "New line"),
     (
@@ -401,6 +401,11 @@ pub const CONTEXT_KEYS: [(ShortcutGroup, &str, &str); 10] = [
         "Edit your last message (empty composer)",
     ),
     (ShortcutGroup::Messages, "Esc", "Cancel a reply or edit"),
+    (
+        ShortcutGroup::Messages,
+        "Ctrl+V",
+        "Paste a picture (Esc removes it)",
+    ),
     (ShortcutGroup::Messages, "@", "Mention someone"),
     (
         ShortcutGroup::Navigation,

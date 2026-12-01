@@ -33,6 +33,7 @@ pub mod panel_pointer;
 pub mod panel_sizes;
 pub mod participants;
 pub mod passphrase;
+pub mod paste;
 pub mod recovery;
 pub mod reply;
 pub mod room_list;
@@ -139,6 +140,7 @@ impl Plugin for ChatLogicPlugin {
                 (
                     FilesPlugin,
                     AttachPlugin,
+                    paste::PastePlugin,
                     AvatarsPlugin,
                     ImageViewerPlugin,
                     links::LinksPlugin,
@@ -201,6 +203,7 @@ impl Plugin for ChatViewPlugin {
                 chat_cards::ChatCardsPlugin,
                 panel_sizes::PanelSizesPlugin,
                 text_select::TextSelectPlugin,
+                paste::PasteViewPlugin,
             ),
             PanelPointerPlugin,
         ));
