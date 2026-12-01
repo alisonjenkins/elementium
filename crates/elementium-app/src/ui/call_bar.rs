@@ -50,7 +50,7 @@ use crate::call::state::CallState;
 use crate::call::{CallJoinRequested, CallStatus};
 use crate::client_bridge::{OpenRoomRequested, RoomOpenState};
 use crate::share::audio::scope_shown;
-use crate::share::indicator::{AudioIndicator, ShareIndicatorState};
+use crate::share::indicator::{AudioIndicator, ShareIndicatorState, VideoIndicator};
 use crate::ui::focus::{FocusSet, FocusStop, OpenPanels, UiFocus};
 use crate::ui::keymap::{Keymap, Shortcut};
 use elementium_platform::AudioScope;
@@ -71,6 +71,8 @@ pub enum CallIcon {
     ScreenShare,
     /// Stop the share this device is sending.
     StopShare,
+    /// Share what another app streams (OBS).
+    Cast,
     Volume,
     VolumeOff,
     FollowTab,
@@ -96,6 +98,8 @@ pub enum CallBarAction {
     Microphone,
     Camera,
     Share,
+    /// Share what OBS streams (spec 012). Offered only when the call can take it.
+    ShareObs,
     ShareAudio,
     /// "Follow active tab": the share's audio moves to the stream that is playing.
     FollowTab,
@@ -103,10 +107,11 @@ pub enum CallBarAction {
 }
 
 impl CallBarAction {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Microphone,
         Self::Camera,
         Self::Share,
+        Self::ShareObs,
         Self::ShareAudio,
         Self::FollowTab,
         Self::Leave,
@@ -119,6 +124,7 @@ impl CallBarAction {
             Self::Microphone => Shortcut::ToggleMicrophone,
             Self::Camera => Shortcut::ToggleCamera,
             Self::Share => Shortcut::ToggleScreenShare,
+            Self::ShareObs => Shortcut::ToggleObsShare,
             Self::ShareAudio => Shortcut::ToggleShareAudio,
             Self::FollowTab => Shortcut::FollowActiveTab,
             Self::Leave => Shortcut::JoinOrLeaveCall,
@@ -135,6 +141,9 @@ impl CallBarAction {
             Self::Camera => "Camera off",
             Self::Share if controls.screen_live => "Sharing",
             Self::Share => "Share screen",
+            Self::ShareObs if controls.stream_waiting => "Waiting for OBS",
+            Self::ShareObs if sharing_stream(controls) => "Sharing OBS",
+            Self::ShareObs => "Share OBS",
             Self::ShareAudio if share_audio_on(controls) => "Audio on",
             Self::ShareAudio => "Audio off",
             Self::FollowTab if controls.follow_active_tab => "Following tab",
@@ -150,6 +159,7 @@ impl CallBarAction {
             Self::Microphone => controls.microphone_live,
             Self::Camera => controls.camera_live,
             Self::Share => controls.screen_live,
+            Self::ShareObs => sharing_stream(controls),
             Self::ShareAudio => share_audio_on(controls),
             Self::FollowTab => controls.follow_active_tab,
             Self::Leave => false,
@@ -166,6 +176,8 @@ impl CallBarAction {
             Self::Camera => CallIcon::VideoOff,
             Self::Share if controls.screen_live => CallIcon::StopShare,
             Self::Share => CallIcon::ScreenShare,
+            Self::ShareObs if sharing_stream(controls) => CallIcon::StopShare,
+            Self::ShareObs => CallIcon::Cast,
             Self::ShareAudio if share_audio_on(controls) => CallIcon::Volume,
             Self::ShareAudio => CallIcon::VolumeOff,
             Self::FollowTab => CallIcon::FollowTab,
@@ -194,11 +206,23 @@ impl CallBarAction {
             Self::Camera => CallControlRequest::SetCameraOn(!controls.camera_live),
             Self::Share if controls.screen_live => CallControlRequest::StopScreenShare,
             Self::Share => CallControlRequest::StartScreenShare,
+            Self::ShareObs if sharing_stream(controls) => CallControlRequest::StopScreenShare,
+            Self::ShareObs => CallControlRequest::StartStreamShare,
             Self::ShareAudio => CallControlRequest::SetShareAudio(next_share_audio(controls)),
             Self::FollowTab => CallControlRequest::SetFollowActiveTab(!controls.follow_active_tab),
             Self::Leave => CallControlRequest::Leave,
         }
     }
+}
+
+/// Whether an OBS share is awaited or running.
+const fn sharing_stream(controls: &ControlsStatus) -> bool {
+    controls.stream_waiting
+        || (controls.screen_live
+            && matches!(
+                &controls.screen_indicator,
+                Some(indicator) if matches!(indicator.video, VideoIndicator::Stream { .. })
+            ))
 }
 
 /// Whether the share the controls report carries any audio.
@@ -247,6 +271,11 @@ const fn offers(action: CallBarAction, controls: &ControlsStatus) -> bool {
     match action {
         CallBarAction::ShareAudio => offers_share_audio(controls),
         CallBarAction::FollowTab => offers_follow_tab(controls),
+        // One share at a time: each share button steps aside while the other is in use.
+        CallBarAction::Share => !sharing_stream(controls),
+        CallBarAction::ShareObs => {
+            controls.stream_offered && (sharing_stream(controls) || !controls.screen_live)
+        }
         _ => true,
     }
 }

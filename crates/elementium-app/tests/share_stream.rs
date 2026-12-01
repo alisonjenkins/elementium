@@ -397,3 +397,18 @@ async fn asking_twice_opens_once() {
     h.ask(CallControlRequest::StartStreamShare).await.unwrap();
     assert_eq!(h.provider.opened(), 1);
 }
+
+/// A screen share asked for while OBS is awaited changes nothing: one share at a time.
+#[tokio::test]
+async fn a_screen_share_waits_its_turn_behind_obs() {
+    let mut h = joined().await;
+    assert!(h.controls.status().stream_offered);
+    h.ask(CallControlRequest::StartStreamShare).await.unwrap();
+    h.ask(CallControlRequest::StartScreenShare).await.unwrap();
+    let status = h.controls.status();
+    assert!(status.stream_waiting);
+    assert_eq!(
+        status.screen_indicator,
+        Some(ShareIndicator::for_stream("OBS"))
+    );
+}

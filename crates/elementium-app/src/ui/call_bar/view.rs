@@ -79,7 +79,7 @@ impl CallIcons {
 
 /// The icons are Lucide's (ISC licence, see `assets/icons/LICENSE-lucide`), drawn white at
 /// 48 px so they can be tinted and stay sharp at twice their size.
-const ICON_PNGS: [(CallIcon, &[u8]); 10] = [
+const ICON_PNGS: [(CallIcon, &[u8]); 11] = [
     (
         CallIcon::Mic,
         include_bytes!("../../../assets/icons/mic.png"),
@@ -103,6 +103,10 @@ const ICON_PNGS: [(CallIcon, &[u8]); 10] = [
     (
         CallIcon::StopShare,
         include_bytes!("../../../assets/icons/screen-share-off.png"),
+    ),
+    (
+        CallIcon::Cast,
+        include_bytes!("../../../assets/icons/cast.png"),
     ),
     (
         CallIcon::Volume,

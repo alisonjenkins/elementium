@@ -489,11 +489,11 @@ fn a_presence_reading_for_another_room_is_not_shown() {
     assert_eq!(hint(&app).as_deref(), Some("Ctrl+Shift+H to start a call"));
 }
 
-/// Six buttons 100 px wide with 10 px gaps, then the join hint on a row below.
+/// Seven buttons 100 px wide with 10 px gaps, then the join hint on a row below.
 fn areas() -> CallBarHitAreas {
     let mut found: Vec<_> = CallBarAction::ALL
         .into_iter()
-        .zip([0.0, 110.0, 220.0, 330.0, 440.0, 550.0])
+        .zip([0.0, 110.0, 220.0, 330.0, 440.0, 550.0, 660.0])
         .map(|(action, x)| {
             (
                 CallBarTarget::Button(action),
@@ -530,14 +530,18 @@ fn the_hit_test_maps_a_point_to_its_button_and_a_gap_to_nothing() {
     );
     assert_eq!(
         at(380.0, 25.0),
-        Some(CallBarTarget::Button(CallBarAction::ShareAudio))
+        Some(CallBarTarget::Button(CallBarAction::ShareObs))
     );
     assert_eq!(
         at(490.0, 25.0),
-        Some(CallBarTarget::Button(CallBarAction::FollowTab))
+        Some(CallBarTarget::Button(CallBarAction::ShareAudio))
     );
     assert_eq!(
         at(600.0, 25.0),
+        Some(CallBarTarget::Button(CallBarAction::FollowTab))
+    );
+    assert_eq!(
+        at(710.0, 25.0),
         Some(CallBarTarget::Button(CallBarAction::Leave))
     );
     assert_eq!(at(105.0, 25.0), None, "the gap between two buttons");
@@ -579,10 +583,12 @@ fn a_click_outside_every_button_or_on_a_button_not_offered_does_nothing() {
     click(&mut app, 50.0, 25.0);
     assert_eq!(sent(&mut app), vec![]);
     click(&mut app, 380.0, 25.0);
-    assert_eq!(sent(&mut app), vec![], "the audio button is not offered");
+    assert_eq!(sent(&mut app), vec![], "the OBS button is not offered");
     click(&mut app, 490.0, 25.0);
-    assert_eq!(sent(&mut app), vec![], "the follow button is not offered");
+    assert_eq!(sent(&mut app), vec![], "the audio button is not offered");
     click(&mut app, 600.0, 25.0);
+    assert_eq!(sent(&mut app), vec![], "the follow button is not offered");
+    click(&mut app, 710.0, 25.0);
     assert_eq!(sent(&mut app), vec![CallControlRequest::Leave]);
 }
 
@@ -843,7 +849,7 @@ fn a_click_on_the_follow_button_asks_for_what_ctrl_shift_f_asks_for() {
     set_controls(&mut app, |status| {
         sharing_two_streams(status, tab_shown("Tab two", "12"));
     });
-    click(&mut app, 490.0, 25.0);
+    click(&mut app, 600.0, 25.0);
     assert_eq!(
         sent(&mut app),
         vec![CallControlRequest::SetFollowActiveTab(true)]
@@ -924,4 +930,107 @@ fn enter_elsewhere_does_not_toggle_follow() {
     tap(&mut app, &[KeyCode::Enter]);
     tap(&mut app, &[KeyCode::Space]);
     assert_eq!(sent(&mut app), vec![]);
+}
+
+fn bar_actions(controls: &ControlsStatus) -> Vec<(CallBarAction, &'static str, bool)> {
+    let call = CallStatus {
+        room_id: None,
+        state: CallState::Connected,
+        participants: 0,
+    };
+    view_model(&call, controls)
+        .expect("a connected call has a bar")
+        .buttons
+        .iter()
+        .map(|button| (button.action, button.label, button.active))
+        .collect()
+}
+
+fn share_buttons(controls: &ControlsStatus) -> Vec<(CallBarAction, &'static str, bool)> {
+    bar_actions(controls)
+        .into_iter()
+        .filter(|(action, ..)| matches!(action, CallBarAction::Share | CallBarAction::ShareObs))
+        .collect()
+}
+
+/// The OBS button is there only when the call can take OBS, and not beside a screen share.
+#[test]
+fn the_obs_button_shows_only_when_the_call_can_take_obs_and_no_screen_is_shared() {
+    let mut controls = ControlsStatus::default();
+    assert_eq!(
+        share_buttons(&controls),
+        vec![(CallBarAction::Share, "Share screen", false)]
+    );
+    controls.stream_offered = true;
+    assert_eq!(
+        share_buttons(&controls),
+        vec![
+            (CallBarAction::Share, "Share screen", false),
+            (CallBarAction::ShareObs, "Share OBS", false),
+        ]
+    );
+    controls.screen_live = true;
+    controls.screen_indicator = Some(indicator(AudioIndicator::SystemMix));
+    assert_eq!(
+        share_buttons(&controls),
+        vec![(CallBarAction::Share, "Sharing", true)]
+    );
+}
+
+/// While OBS is awaited or shared the OBS button is lit, says which, and a press stops it; the
+/// screen button steps aside so the two shares cannot be started together.
+#[test]
+fn the_obs_button_waits_then_shares_and_a_press_stops_either() {
+    let mut app = connected();
+    set_controls(&mut app, |status| status.stream_offered = true);
+    press(&mut app, CallBarAction::ShareObs);
+    assert_eq!(sent(&mut app), vec![CallControlRequest::StartStreamShare]);
+
+    let mut controls = ControlsStatus {
+        stream_offered: true,
+        stream_waiting: true,
+        screen_indicator: Some(ShareIndicator::for_stream("OBS")),
+        ..ControlsStatus::default()
+    };
+    assert_eq!(
+        share_buttons(&controls),
+        vec![(CallBarAction::ShareObs, "Waiting for OBS", true)]
+    );
+    set_controls(&mut app, |status| *status = controls.clone());
+    press(&mut app, CallBarAction::ShareObs);
+    assert_eq!(sent(&mut app), vec![CallControlRequest::StopScreenShare]);
+
+    controls.stream_waiting = false;
+    controls.screen_live = true;
+    assert_eq!(
+        share_buttons(&controls),
+        vec![(CallBarAction::ShareObs, "Sharing OBS", true)]
+    );
+    let call = CallStatus {
+        room_id: None,
+        state: CallState::Connected,
+        participants: 0,
+    };
+    let obs_icon = |controls: &ControlsStatus| {
+        view_model(&call, controls).and_then(|view| {
+            view.buttons
+                .iter()
+                .find(|b| b.action == CallBarAction::ShareObs)
+                .map(|b| (b.icon, b.tone))
+        })
+    };
+    assert_eq!(
+        obs_icon(&controls),
+        Some((CallIcon::StopShare, ButtonTone::Lit))
+    );
+    assert_eq!(
+        obs_icon(&ControlsStatus {
+            stream_offered: true,
+            ..ControlsStatus::default()
+        }),
+        Some((CallIcon::Cast, ButtonTone::Plain))
+    );
+    set_controls(&mut app, |status| *status = controls.clone());
+    press(&mut app, CallBarAction::ShareObs);
+    assert_eq!(sent(&mut app), vec![CallControlRequest::StopScreenShare]);
 }

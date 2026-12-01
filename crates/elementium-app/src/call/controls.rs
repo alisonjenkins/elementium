@@ -119,6 +119,8 @@ pub struct ControlsStatus {
     pub follow_active_tab: bool,
     /// A stream share was asked for and the stream has not sent a picture yet.
     pub stream_waiting: bool,
+    /// The call can share a stream from another app (OBS), so the UI may offer it.
+    pub stream_offered: bool,
     pub microphone_device: Option<String>,
     pub camera_device: Option<String>,
     /// The microphones found by the last [`CallControlRequest::ListDevices`].
@@ -391,7 +393,7 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
 
     /// Asks the platform what to share and shares it: the indicator goes up, then the video
     /// track is published, then the share's audio when the source carries any. Does nothing
-    /// while a share is live. A share audio that will not start leaves the share without audio.
+    /// while a share is live or a stream share waits. A share audio that will not start leaves the share without audio.
     ///
     /// # Errors
     /// [`ControlsError`] when the call has no screen capture, the user cancels the picker, the
@@ -405,7 +407,8 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
         G: SfuGrantProvider,
         S: MembershipPort,
     {
-        if self.share.is_some() {
+        // One share at a time: a stream waiting for its first picture counts.
+        if self.share.is_some() || self.streams.as_ref().is_some_and(StreamShares::waiting) {
             return Ok(());
         }
         let (Some(backends), Some((video_sink, audio_sink))) =
@@ -674,6 +677,7 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             screen_error: self.screen_error.clone(),
             follow_active_tab: self.follow_active_tab,
             stream_waiting: self.streams.as_ref().is_some_and(StreamShares::waiting),
+            stream_offered: self.streams.is_some(),
             // A stream brings its own mix: there is nothing to choose.
             screen_audio_choices: if self.share.as_ref().is_some_and(|s| s.source().is_some()) {
                 std::iter::once(AudioScope::NoAudio)
