@@ -999,6 +999,11 @@ web equivalent (`backup_codec_policy`) and the log-only `delivered` flag in
 `Shared::receive` are excluded with reasons. Each run takes 40 to 60 minutes on this host
 because the matrix-sdk tests are slow; allow a two-hour timeout.
 
+`.cargo/mutants-clean` is not written yet. It is one base for the whole workspace, so
+marking T154's commit would hide every change to elementium-app, -matrixrtc, -webrtc,
+-e2ee and -screen that T090, T118 and T128 have still to mutate. Those passes run
+`just mutants-diff fcb24a0`; `just mutants-mark-clean` follows the last of them.
+
 ## R15. Protocol versions targeted (constitution VII)
 
 **Decision**: target the latest stable Matrix spec and the latest revisions of the
