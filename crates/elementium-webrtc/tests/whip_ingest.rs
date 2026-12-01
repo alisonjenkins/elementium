@@ -72,7 +72,12 @@ struct Obs {
 
 impl Obs {
     async fn new() -> Result<(Self, String, SdpPendingOffer), Box<dyn std::error::Error>> {
-        let socket = UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).await?;
+        Self::on(IpAddr::V4(Ipv4Addr::LOCALHOST)).await
+    }
+
+    /// An OBS whose socket is bound to `ip`, as OBS's ICE agent binds its LAN candidate.
+    async fn on(ip: IpAddr) -> Result<(Self, String, SdpPendingOffer), Box<dyn std::error::Error>> {
+        let socket = UdpSocket::bind(SocketAddr::new(ip, 0)).await?;
         let local = socket.local_addr()?;
         let mut rtc = Rtc::builder()
             .clear_codecs()
@@ -256,6 +261,75 @@ async fn obs_frames_come_out_byte_identical() -> TestResult {
     )?;
     check(got_audio > 0, "Opus came through as share audio")?;
     check_eq(&ingest.size(), &Some((1920, 1080)), "size from the SPS")?;
+    Ok(())
+}
+
+/// This machine's address on its LAN, if it has one: the address a socket would send from.
+fn lan_address() -> Option<IpAddr> {
+    let probe = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    // Connecting a UDP socket sends nothing; it only picks the route.
+    probe.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    let ip = probe.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
+/// OBS offers only its LAN candidates and sends from them, so its datagrams reach the loopback
+/// endpoint with this machine's LAN address as their source. They are this machine's, so the
+/// session connects and the stream comes through.
+#[tokio::test]
+async fn obs_sending_from_its_lan_address_connects() -> TestResult {
+    let Some(lan) = lan_address() else {
+        eprintln!("no LAN address here; nothing to check");
+        return Ok(());
+    };
+    let port = free_port();
+    let ingest = WhipIngest::arm(port, WhipToken::from_secret(TOKEN.to_owned())).await?;
+    let (mut obs, offer, pending) = Obs::on(lan).await?;
+    let (status, answer) = post_offer(port, TOKEN, &offer).await;
+    check_eq(&status, &201, &answer)?;
+    obs.rtc
+        .sdp_api()
+        .accept_answer(pending, SdpAnswer::from_sdp_string(&answer)?)?;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut connected = false;
+    while !connected && Instant::now() < deadline {
+        connected = obs.pump(Duration::from_millis(10)).await;
+    }
+    check(connected, "ICE/DTLS never connected from the LAN address")?;
+    let units = fixture_access_units();
+    let video = obs.video;
+    let first = units.first().ok_or("no fixture picture")?;
+    check(
+        obs.send(video, Codec::H264, 0, 90_000, first),
+        "write video",
+    )?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut got = None;
+    while got.is_none() && Instant::now() < deadline {
+        obs.pump(Duration::from_millis(5)).await;
+        got = next_within(&ingest, Duration::from_millis(5)).await;
+    }
+    check(got.is_some(), "the picture came through")?;
+    Ok(())
+}
+
+/// An offer the endpoint refuses leaves it open: OBS (or the user, after fixing what was
+/// refused) can offer again and get a session.
+#[tokio::test]
+async fn a_refused_offer_leaves_the_endpoint_open() -> TestResult {
+    let port = free_port();
+    let ingest = WhipIngest::arm(port, WhipToken::from_secret(TOKEN.to_owned())).await?;
+    let (_obs, offer, _pending) = Obs::new().await?;
+    // The audio section comes first; without it OBS's offer has no Opus.
+    let (head, rest) = offer.split_once("m=audio").ok_or("no audio section")?;
+    let (_, video) = rest.split_once("m=video").ok_or("no video section")?;
+    let video_only = format!("{head}m=video{video}");
+    let (status, _) = post_offer(port, TOKEN, &video_only).await;
+    check_eq(&status, &406, "an offer without audio is refused")?;
+    check_eq(&ingest.end_reason(), &None, "the endpoint did not end")?;
+    let (status, answer) = post_offer(port, TOKEN, &offer).await;
+    check_eq(&status, &201, &answer)?;
     Ok(())
 }
 

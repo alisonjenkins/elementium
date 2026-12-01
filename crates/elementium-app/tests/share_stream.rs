@@ -28,7 +28,8 @@ use elementium_platform::encoded_share::{
     EncodedMedia, EncodedShareEnd, EncodedShareOpenError, EncodedShareSource as _,
 };
 use elementium_platform::fake::{
-    FakeAudioDevices, FakeCallMedia, FakeCamera, FakeEncodedShareProvider, FakeEncodedShareSource, FakeVideoDecoderFactory,
+    FakeAudioDevices, FakeCallMedia, FakeCamera, FakeEncodedShareProvider, FakeEncodedShareSource,
+    FakeVideoDecoderFactory,
 };
 use elementium_types::PlaintextMedia;
 
@@ -302,9 +303,10 @@ async fn stopping_a_live_stream_share_stops_the_source() {
     assert_eq!(h.source.end_reason(), Some(EncodedShareEnd::Stopped));
 }
 
-/// Stopping while still waiting for OBS takes the indicator down and stops listening.
+/// Stopping while still waiting for OBS takes the indicator down; the source stays open on
+/// standby and sends nothing, even once OBS's picture arrives.
 #[tokio::test]
-async fn stopping_while_waiting_stops_listening() {
+async fn stopping_while_waiting_goes_back_to_standby() {
     let mut h = joined().await;
     h.ask(CallControlRequest::StartStreamShare).await.unwrap();
     h.ask(CallControlRequest::StopScreenShare).await.unwrap();
@@ -312,10 +314,62 @@ async fn stopping_while_waiting_stops_listening() {
     let status = h.controls.status();
     assert!(!status.stream_waiting);
     assert_eq!(status.screen_indicator, None);
-    assert_eq!(h.source.end_reason(), Some(EncodedShareEnd::Stopped));
+    assert_eq!(h.source.end_reason(), None, "still listening");
     h.source.set_size((1920, 1080));
-    assert!(!h.tick().await, "a cancelled wait never goes live");
+    assert!(!h.tick().await, "a withdrawn wait never goes live");
     assert!(!h.published(TrackKind::Screen));
+    assert_eq!(h.provider.opened(), 1);
+}
+
+/// In a call with nothing shared, the tick listens for OBS without sharing it: nothing is
+/// shown or published, and what OBS sends is drained.
+#[tokio::test]
+async fn the_call_listens_for_obs_before_anyone_asks() {
+    let mut h = joined().await;
+    h.source.set_size((1920, 1080));
+    assert!(!h.tick().await);
+    assert!(!h.tick().await);
+
+    assert_eq!(h.provider.opened(), 1);
+    let status = h.controls.status();
+    assert!(!status.stream_waiting);
+    assert_eq!(status.screen_indicator, None);
+    assert!(!h.published(TrackKind::Screen));
+    assert_eq!(h.pumps.count(), 1, "a drain keeps OBS's queue empty");
+}
+
+/// OBS streaming before the ask: the ask shares it at once, without waiting for a tick.
+#[tokio::test]
+async fn obs_streaming_first_goes_live_on_the_ask() {
+    let mut h = joined().await;
+    h.tick().await;
+    h.source.set_size((1920, 1080));
+    h.ask(CallControlRequest::StartStreamShare).await.unwrap();
+
+    assert!(h.published(TrackKind::Screen));
+    assert!(h.controls.status().screen_live);
+    assert_eq!(h.provider.opened(), 1);
+}
+
+/// A provider turned off is not an error until the user asks: standby stays quiet.
+#[tokio::test]
+async fn standby_on_a_provider_turned_off_says_nothing() {
+    let source = Arc::new(FakeEncodedShareSource::open());
+    let provider = Arc::new(FakeEncodedShareProvider::refusing(
+        EncodedShareOpenError::Disabled,
+    ));
+    let mut h = joined_with(provider, source).await;
+    assert!(!h.tick().await);
+    assert_eq!(h.controls.status().screen_error, None);
+}
+
+/// Leaving the call stops a source on standby, so nothing listens after the call.
+#[tokio::test]
+async fn leaving_stops_standby() {
+    let mut h = joined().await;
+    h.tick().await;
+    h.ask(CallControlRequest::Leave).await.unwrap();
+    assert_eq!(h.source.end_reason(), Some(EncodedShareEnd::Stopped));
 }
 
 /// Leaving the call while waiting stops listening too.
@@ -465,7 +519,11 @@ async fn a_call_that_refuses_h264_gets_the_stream_transcoded() {
         }),
         "the second try leaves the codec to the call"
     );
-    assert_eq!(h.pumps.count(), 0, "the transcode pump runs on its own thread");
+    assert_eq!(
+        h.pumps.count(),
+        0,
+        "the transcode pump runs on its own thread"
+    );
 
     h.source.push(frame(TrackKind::Screen, true, 900));
     h.source.push(frame(TrackKind::ScreenAudio, false, 60));

@@ -1,6 +1,7 @@
-//! The Linux [`EncodedShareProvider`] for OBS: arms the WHIP endpoint on the chosen port when a
-//! share is asked for. The endpoint closes when the share ends, so nothing listens between
-//! shares.
+//! The Linux [`EncodedShareProvider`] for OBS: arms the WHIP endpoint on the chosen port.
+//!
+//! It is opened on standby for the whole call (see [`crate::call::stream_share`]), and the
+//! endpoint closes when the stream ends or the call does.
 
 use std::io::ErrorKind;
 use std::sync::Arc;
