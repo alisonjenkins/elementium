@@ -26,11 +26,9 @@ use bevy::prelude::*;
 use crate::client_bridge::AuthState;
 use crate::settings::{Control, Edit, Row, SettingEdited, SettingsPages};
 use crate::ui::focus::{FocusSet, FocusStop, GateStops, OpenPanels, UiFocus};
+use crate::ui::keymap::{Keymap, Shortcut};
 
 pub use view::SettingsViewPlugin;
-
-/// The key after Ctrl that opens and closes the screen.
-pub const SETTINGS_KEY: KeyCode = KeyCode::Comma;
 
 /// The most digits a number being typed holds.
 const DRAFT_DIGITS: usize = 12;
@@ -429,6 +427,7 @@ impl Plugin for SettingsScreenPlugin {
             .add_message::<OpenSettingsRequested>()
             .add_message::<CloseSettings>()
             .init_resource::<SettingsScreen>()
+            .init_resource::<Keymap>()
             .add_systems(
                 Update,
                 (
@@ -497,6 +496,7 @@ fn shift(keys: &ButtonInput<KeyCode>) -> bool {
 #[allow(clippy::needless_pass_by_value)]
 fn shortcut(
     keys: Option<Res<ButtonInput<KeyCode>>>,
+    keymap: Res<Keymap>,
     panels: Res<OpenPanels>,
     mut open: MessageWriter<OpenSettingsRequested>,
     mut closes: MessageWriter<CloseSettings>,
@@ -504,7 +504,7 @@ fn shortcut(
     let Some(keys) = keys else {
         return;
     };
-    if !(ctrl(&keys) && keys.just_pressed(SETTINGS_KEY)) {
+    if !keymap.just_pressed(Shortcut::OpenSettings, &keys) {
         return;
     }
     if panels.settings {

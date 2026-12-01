@@ -502,7 +502,7 @@ fn rebuild_rail(
     });
 }
 
-/// The account's own initial at the foot of the rail opens the sign-out card, as Ctrl+Shift+O
+/// The account's own initial at the foot of the rail opens the sign-out card, as Ctrl+Alt+Shift+O
 /// does.
 fn spawn_account_icon(rail: &mut ChildSpawnerCommands, user_id: &str) {
     rail.spawn((
@@ -595,7 +595,7 @@ fn spawn_settings_icon(rail: &mut ChildSpawnerCommands, gear: Option<&GearIcon>)
     );
 }
 
-/// The "+" under the rail's icons opens the start-chat dialog under People, as Ctrl+Shift+P
+/// The "+" under the rail's icons opens the start-chat dialog under People, as Ctrl+Shift+K
 /// does, and the create-room dialog elsewhere, as Ctrl+Shift+N does.
 fn spawn_create_room_icon(rail: &mut ChildSpawnerCommands) {
     rail.spawn((

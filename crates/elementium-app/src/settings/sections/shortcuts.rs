@@ -1,8 +1,10 @@
-//! The keyboard shortcuts page: a list to read, nothing to change.
+//! The keyboard shortcuts page: what the [`Keymap`] binds, to read; nothing to change yet.
 
 use bevy::prelude::*;
 
 use crate::settings::{AppSettingsExt, PageInfo, Row, SettingsPages, publish_rows};
+use crate::ui::keymap::Keymap;
+use crate::ui::keymap::shortcuts_help::sections;
 
 /// The page's place in the list: last.
 pub const PAGE: PageInfo = PageInfo {
@@ -11,38 +13,14 @@ pub const PAGE: PageInfo = PageInfo {
     order: 90,
 };
 
-/// Each shortcut: its row id, what it does, and its keys.
-pub const SHORTCUTS: [(&str, &str, &str); 18] = [
-    ("settings", "Settings", "Ctrl+,"),
-    ("switch-room", "Switch room", "Ctrl+Shift+R"),
-    ("rooms", "Hide or show the room list", "Ctrl+Shift+B"),
-    ("new-room", "New room", "Ctrl+Shift+N"),
-    ("new-chat", "New direct chat", "Ctrl+Shift+P"),
-    ("attach", "Attach a file", "Ctrl+Shift+U"),
-    (
-        "join",
-        "Join the room's call, or go back to it",
-        "Ctrl+Shift+J",
-    ),
-    ("mute", "Mute or unmute", "Ctrl+Shift+M"),
-    ("camera", "Camera on or off", "Ctrl+Shift+C"),
-    ("share", "Share a screen", "Ctrl+Shift+S"),
-    ("share-audio", "Share the screen's audio", "Ctrl+Shift+A"),
-    ("leave", "Leave the call", "Ctrl+Shift+L"),
-    ("devices", "Switch microphone or camera", "Ctrl+Shift+G"),
-    ("fold", "Fold the chat while watching", "Ctrl+Shift+H"),
-    ("fullscreen", "Full screen", "F11"),
-    ("verify", "Verify this device", "Ctrl+Shift+E"),
-    ("recovery", "Recovery key", "Ctrl+Shift+K"),
-    ("diagnostics", "Save diagnostics", "Ctrl+Shift+D"),
-];
-
-/// The rows: one per shortcut.
+/// The rows: one per bound shortcut, then the keys that act in one place, as the shortcuts
+/// card lists them. A row's id is its description, which is unique across the keymap.
 #[must_use]
-pub fn rows() -> Vec<Row> {
-    SHORTCUTS
-        .iter()
-        .map(|&(id, what, keys)| Row::value(id, what, keys))
+pub fn rows(keymap: &Keymap) -> Vec<Row> {
+    sections(keymap)
+        .into_iter()
+        .flat_map(|(_, rows)| rows)
+        .map(|row| Row::value(row.description, row.description, row.keys))
         .collect()
 }
 
@@ -52,26 +30,37 @@ pub struct ShortcutsPagePlugin;
 
 impl Plugin for ShortcutsPagePlugin {
     fn build(&self, app: &mut App) {
-        app.add_settings_page(PAGE).add_systems(Update, publish);
+        app.init_resource::<Keymap>()
+            .add_settings_page(PAGE)
+            .add_systems(Update, publish);
     }
 }
 
-fn publish(mut pages: ResMut<SettingsPages>) {
-    if pages.is_added() {
-        publish_rows(&mut pages, PAGE.id, rows());
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn publish(keymap: Res<Keymap>, mut pages: ResMut<SettingsPages>) {
+    if pages.is_added() || keymap.is_changed() {
+        publish_rows(&mut pages, PAGE.id, rows(&keymap));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Control;
+    use crate::ui::keymap::{CONTEXT_KEYS, ModifierStyle, Shortcut};
 
     #[test]
-    fn every_shortcut_has_its_own_row() {
-        let rows = rows();
-        let mut ids: Vec<_> = rows.iter().map(|row| row.id).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        assert_eq!(ids.len(), SHORTCUTS.len());
+    fn every_shortcut_has_its_own_row_with_the_keymaps_keys() {
+        let keymap = Keymap::with_style(ModifierStyle::Pc);
+        let rows = rows(&keymap);
+        let ids: std::collections::HashSet<_> = rows.iter().map(|row| row.id).collect();
+        assert_eq!(ids.len(), rows.len());
+        assert_eq!(rows.len(), Shortcut::ALL.len() + CONTEXT_KEYS.len());
+        let settings = rows.iter().find(|row| row.id == "Settings");
+        assert_eq!(
+            settings.map(|row| row.control.clone()),
+            Some(Control::Value("Ctrl+,".to_owned()))
+        );
     }
 }

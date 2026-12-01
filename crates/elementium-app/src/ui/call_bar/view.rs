@@ -7,11 +7,11 @@ use bevy::prelude::*;
 use bevy::ui::{ComputedNode, UiGlobalTransform, UiTargetCamera};
 use bevy::window::PrimaryWindow;
 
+use super::fade::{BarFrame, BarPill, FadingQuad};
 use super::{
     ButtonTone, CallBarAction, CallBarClick, CallBarHitAreas, CallBarNotice, CallBarTarget,
     CallIcon, join_hint, view_model,
 };
-use super::fade::{BarFrame, BarPill, FadingQuad};
 use crate::call::CallStatus;
 use crate::call::controls::ControlsStatus;
 use crate::call::presence::CallPresence;
@@ -20,6 +20,7 @@ use crate::share::indicator::{ShareIndicator, ShareIndicatorState};
 use crate::ui::fit::FitChat;
 use crate::ui::focus::FocusStop;
 use crate::ui::focus_ring::ring;
+use crate::ui::keymap::Keymap;
 use crate::ui::layout;
 use crate::ui::layout::ChatPanel;
 use crate::ui::panel::{
@@ -208,9 +209,12 @@ fn spawn_view(
         5,
         PanelLook::Glass,
     );
-    commands
-        .entity(quad)
-.insert((CallBarQuad, FadingQuad, FitChat(ChatPanel::CallBar), Visibility::Hidden));
+    commands.entity(quad).insert((
+        CallBarQuad,
+        FadingQuad,
+        FitChat(ChatPanel::CallBar),
+        Visibility::Hidden,
+    ));
     // The card fills the image; the stage's tiles are drawn over its top, and the pill hugs
     // its buttons at its foot.
     let (frame, frame_fill, frame_edge) = card(Node {
@@ -223,7 +227,13 @@ fn spawn_view(
         ..default()
     });
     let frame = commands
-        .spawn((frame, frame_fill, frame_edge, BarFrame, UiTargetCamera(ui_camera)))
+        .spawn((
+            frame,
+            frame_fill,
+            frame_edge,
+            BarFrame,
+            UiTargetCamera(ui_camera),
+        ))
         .id();
     let (bar, fill, edge) = card(Node {
         max_width: percent(100),
@@ -394,10 +404,11 @@ fn show_join_hint(
     call: Res<CallStatus>,
     room: Res<RoomOpenState>,
     presence: Res<CallPresence>,
+    keymap: Res<Keymap>,
     mut hint: Single<&mut Text, With<JoinHintText>>,
 ) {
-    if call.is_changed() || room.is_changed() || presence.is_changed() {
-        join_hint(&call, &room, &presence)
+    if call.is_changed() || room.is_changed() || presence.is_changed() || keymap.is_changed() {
+        join_hint(&call, &room, &presence, &keymap)
             .unwrap_or_default()
             .clone_into(&mut hint.0);
     }

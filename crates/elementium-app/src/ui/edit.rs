@@ -5,6 +5,9 @@
 //! its next text as the new version. The pill's close button, or Escape in the composer,
 //! drops the draft and empties the composer. So does starting a reply, or moving to another
 //! room or into a thread.
+//!
+//! Up in an empty composer edits this account's last message, as in Discord, Slack and Element
+//! ([`last_editable`]).
 
 use bevy::input_focus::{FocusCause, InputFocus};
 use bevy::prelude::*;
@@ -55,6 +58,7 @@ impl Plugin for EditPlugin {
                 Update,
                 (
                     escape_cancels.run_if(resource_exists::<ButtonInput<KeyCode>>),
+                    up_edits_the_last_message.run_if(resource_exists::<ButtonInput<KeyCode>>),
                     (start_edit, cancel_edit, drop_when_out_of_view).chain(),
                 )
                     .chain()
@@ -78,6 +82,54 @@ fn escape_cancels(
         && keys.clear_just_pressed(KeyCode::Escape)
     {
         cancel.write(CancelEdit);
+    }
+}
+
+/// The newest message in `view` this account can still edit.
+#[must_use]
+pub fn last_editable(view: &TimelineView) -> Option<&str> {
+    view.rows
+        .iter()
+        .rev()
+        .filter(|row| row.editable)
+        .find_map(|row| row.event_id.as_deref())
+}
+
+/// Up, on its own, in the empty composer starts editing the last message this account sent.
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn up_edits_the_last_message(
+    keys: Res<ButtonInput<KeyCode>>,
+    focus: Res<UiFocus>,
+    draft: Res<EditDraft>,
+    view: Res<TimelineView>,
+    composers: Query<&EditableText, With<ComposerInput>>,
+    mut edits: MessageWriter<EditRequested>,
+) {
+    let modifiers = [
+        KeyCode::ShiftLeft,
+        KeyCode::ShiftRight,
+        KeyCode::ControlLeft,
+        KeyCode::ControlRight,
+        KeyCode::AltLeft,
+        KeyCode::AltRight,
+        KeyCode::SuperLeft,
+        KeyCode::SuperRight,
+    ];
+    if focus.stop != FocusStop::Composer
+        || draft.0.is_some()
+        || !keys.just_pressed(KeyCode::ArrowUp)
+        || keys.any_pressed(modifiers)
+        || composers
+            .iter()
+            .any(|text| !text.value().to_string().is_empty())
+    {
+        return;
+    }
+    if let Some(event_id) = last_editable(&view) {
+        edits.write(EditRequested {
+            event_id: event_id.to_owned(),
+        });
     }
 }
 

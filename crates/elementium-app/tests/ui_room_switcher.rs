@@ -1,6 +1,6 @@
 //! Switching rooms mid-call, headless, against the client fake: the call stays with its room,
-//! Ctrl+Shift+R picks another room from the keyboard while the room list is hidden, and
-//! Ctrl+Shift+J goes back to the call's room.
+//! Ctrl+K picks another room from the keyboard while the room list is hidden, and
+//! Ctrl+Shift+H goes back to the call's room.
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(
     clippy::arithmetic_side_effects,
@@ -136,6 +136,10 @@ fn tap(app: &mut App, keys: &[KeyCode]) {
     input.clear();
 }
 
+fn ctrl(app: &mut App, key: KeyCode) {
+    tap(app, &[KeyCode::ControlLeft, key]);
+}
+
 fn ctrl_shift(app: &mut App, key: KeyCode) {
     tap(app, &[KeyCode::ControlLeft, KeyCode::ShiftLeft, key]);
 }
@@ -194,7 +198,7 @@ fn the_room_list_comes_back_to_tab_after_the_call() {
 fn the_switcher_opens_another_room_and_the_call_stays() {
     let mut app = in_a_call();
 
-    ctrl_shift(&mut app, KeyCode::KeyR);
+    ctrl(&mut app, KeyCode::KeyK);
     assert!(app.world().resource::<OpenPanels>().room_switcher);
     assert_eq!(stop(&app), FocusStop::RoomSwitcher);
     assert_eq!(
@@ -219,7 +223,7 @@ fn the_switcher_opens_another_room_and_the_call_stays() {
 #[test]
 fn escape_closes_the_switcher_without_switching() {
     let mut app = in_a_call();
-    ctrl_shift(&mut app, KeyCode::KeyR);
+    ctrl(&mut app, KeyCode::KeyK);
     tap(&mut app, &[KeyCode::ArrowDown]);
 
     tap(&mut app, &[KeyCode::Escape]);
@@ -237,7 +241,7 @@ fn the_switcher_works_out_of_a_call_too() {
     app.world_mut().resource_mut::<CallStatus>().state = CallState::Idle;
     app.update();
 
-    ctrl_shift(&mut app, KeyCode::KeyR);
+    ctrl(&mut app, KeyCode::KeyK);
     tap(&mut app, &[KeyCode::ArrowDown]);
     tap(&mut app, &[KeyCode::Enter]);
 
@@ -245,22 +249,28 @@ fn the_switcher_works_out_of_a_call_too() {
 }
 
 #[test]
-fn ctrl_shift_j_goes_back_to_the_calls_room() {
+fn the_call_shortcut_goes_back_to_the_calls_room() {
     let mut app = in_a_call();
     open(&mut app, OTHER);
 
-    ctrl_shift(&mut app, KeyCode::KeyJ);
+    ctrl_shift(&mut app, KeyCode::KeyH);
 
     assert!(run_until(&mut app, |w| open_room(w).as_deref() == Some(CALL_ROOM)));
     assert!(app.world().resource::<Sent>().joins.is_empty());
+    assert!(
+        app.world().resource::<Sent>().controls.is_empty(),
+        "not left"
+    );
 }
 
 #[test]
-fn leave_still_targets_the_calls_room_from_another_room() {
+fn the_call_shortcut_leaves_from_the_calls_own_room() {
     let mut app = in_a_call();
     open(&mut app, OTHER);
+    ctrl_shift(&mut app, KeyCode::KeyH);
+    assert!(run_until(&mut app, |w| open_room(w).as_deref() == Some(CALL_ROOM)));
 
-    ctrl_shift(&mut app, KeyCode::KeyL);
+    ctrl_shift(&mut app, KeyCode::KeyH);
     app.update();
 
     assert_eq!(

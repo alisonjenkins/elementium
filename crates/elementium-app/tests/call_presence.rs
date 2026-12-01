@@ -23,15 +23,22 @@ fn a_person_with_two_devices_counts_once() {
 
 #[test]
 fn the_hint_says_how_many_are_in_the_call() {
-    assert_eq!(hint_text(0), "Ctrl+Shift+J to start a call");
+    let keys = Some("Ctrl+Shift+H");
+    assert_eq!(hint_text(0, keys), "Ctrl+Shift+H to start a call");
     assert_eq!(
-        hint_text(1),
-        "Call in progress \u{b7} 1 person \u{2014} Ctrl+Shift+J to join"
+        hint_text(1, keys),
+        "Call in progress \u{b7} 1 person \u{2014} Ctrl+Shift+H to join"
     );
     assert_eq!(
-        hint_text(3),
-        "Call in progress \u{b7} 3 people \u{2014} Ctrl+Shift+J to join"
+        hint_text(3, keys),
+        "Call in progress \u{b7} 3 people \u{2014} Ctrl+Shift+H to join"
     );
+}
+
+#[test]
+fn the_hint_names_no_chord_when_the_call_shortcut_is_unbound() {
+    assert_eq!(hint_text(0, None), "No call yet");
+    assert_eq!(hint_text(2, None), "Call in progress \u{b7} 2 people");
 }
 
 #[test]

@@ -17,10 +17,11 @@ use elementium_app::share::indicator::{
 };
 use elementium_app::ui::call_bar::{
     ButtonTone, CallBarAction, CallBarClick, CallBarHitAreas, CallBarNotice, CallBarPlugin,
-    CallBarTarget, CallIcon, JOIN_KEY, NOTICE_FOR, back_to_call_request, call_elsewhere, hit_test,
-    join_hint, join_label, view_model,
+    CallBarTarget, CallIcon, NOTICE_FOR, back_to_call_request, call_elsewhere, hit_test, join_hint,
+    join_label, view_model,
 };
 use elementium_app::ui::focus::{FocusPlugin, FocusStop, UiFocus};
+use elementium_app::ui::keymap::{Keymap, ModifierStyle, Shortcut};
 use elementium_platform::AudioScope;
 use elementium_types::CorrelationId;
 
@@ -69,11 +70,27 @@ fn tap(app: &mut App, keys: &[KeyCode]) {
     app.update();
 }
 
+/// The keys of `shortcut`'s default chord, modifiers first.
+fn chord_keys(shortcut: Shortcut) -> Vec<KeyCode> {
+    let chord = Keymap::with_style(ModifierStyle::Pc)
+        .chord(shortcut)
+        .expect("bound by default");
+    let mut keys = Vec::new();
+    if chord.primary {
+        keys.push(KeyCode::ControlLeft);
+    }
+    if chord.alt {
+        keys.push(KeyCode::AltLeft);
+    }
+    if chord.shift {
+        keys.push(KeyCode::ShiftLeft);
+    }
+    keys.push(chord.key);
+    keys
+}
+
 fn press(app: &mut App, action: CallBarAction) {
-    tap(
-        app,
-        &[KeyCode::ControlLeft, KeyCode::ShiftLeft, action.key()],
-    );
+    tap(app, &chord_keys(action.shortcut()));
 }
 
 fn sent(app: &mut App) -> Vec<CallControlRequest> {
@@ -160,7 +177,16 @@ fn a_letter_without_ctrl_and_shift_sends_nothing() {
     let mut app = connected();
     tap(&mut app, &[KeyCode::KeyM]);
     tap(&mut app, &[KeyCode::ControlLeft, KeyCode::KeyM]);
-    tap(&mut app, &[KeyCode::ShiftLeft, KeyCode::KeyL]);
+    tap(&mut app, &[KeyCode::ShiftLeft, KeyCode::KeyH]);
+    // The old letters do nothing now.
+    tap(
+        &mut app,
+        &[KeyCode::ControlLeft, KeyCode::ShiftLeft, KeyCode::KeyC],
+    );
+    tap(
+        &mut app,
+        &[KeyCode::ControlLeft, KeyCode::ShiftLeft, KeyCode::KeyL],
+    );
     assert_eq!(sent(&mut app), vec![]);
 }
 
@@ -347,7 +373,7 @@ fn joins_in(state: CallState) -> App {
 }
 
 fn join_keys(app: &mut App) -> Vec<CallJoinRequested> {
-    tap(app, &[KeyCode::ControlLeft, KeyCode::ShiftLeft, JOIN_KEY]);
+    tap(app, &chord_keys(Shortcut::JoinOrLeaveCall));
     std::mem::take(&mut app.world_mut().resource_mut::<Joins>().0)
 }
 
@@ -356,6 +382,7 @@ fn hint(app: &App) -> Option<String> {
         app.world().resource::<CallStatus>(),
         app.world().resource::<RoomOpenState>(),
         app.world().resource::<CallPresence>(),
+        &Keymap::with_style(ModifierStyle::Pc),
     )
 }
 
@@ -377,7 +404,7 @@ fn the_join_shortcut_asks_to_join_the_open_room() {
         }]
     );
     // Without Ctrl and Shift the letter does nothing.
-    tap(&mut app, &[JOIN_KEY]);
+    tap(&mut app, &[KeyCode::KeyH]);
     assert!(app.world().resource::<Joins>().0.is_empty());
 }
 
@@ -408,7 +435,7 @@ fn the_join_hint_shows_only_with_an_open_room_and_no_call() {
     let mut app = joins_in(CallState::Idle);
     assert_eq!(hint(&app), None, "no room is open");
     open_room(&mut app, "!open:example.test");
-    assert_eq!(hint(&app).as_deref(), Some("Ctrl+Shift+J to start a call"));
+    assert_eq!(hint(&app).as_deref(), Some("Ctrl+Shift+H to start a call"));
     app.world_mut().resource_mut::<CallStatus>().state = CallState::Connected;
     assert_eq!(hint(&app), None, "the call bar replaces it");
 }
@@ -420,15 +447,15 @@ fn the_join_hint_says_when_the_open_room_has_a_call_going() {
     set_presence(&mut app, "!open:example.test", 3);
     assert_eq!(
         hint(&app).as_deref(),
-        Some("Call in progress \u{b7} 3 people \u{2014} Ctrl+Shift+J to join")
+        Some("Call in progress \u{b7} 3 people \u{2014} Ctrl+Shift+H to join")
     );
     set_presence(&mut app, "!open:example.test", 1);
     assert_eq!(
         hint(&app).as_deref(),
-        Some("Call in progress \u{b7} 1 person \u{2014} Ctrl+Shift+J to join")
+        Some("Call in progress \u{b7} 1 person \u{2014} Ctrl+Shift+H to join")
     );
     set_presence(&mut app, "!open:example.test", 0);
-    assert_eq!(hint(&app).as_deref(), Some("Ctrl+Shift+J to start a call"));
+    assert_eq!(hint(&app).as_deref(), Some("Ctrl+Shift+H to start a call"));
 }
 
 fn label(app: &App) -> Option<&'static str> {
@@ -459,7 +486,7 @@ fn a_presence_reading_for_another_room_is_not_shown() {
     let mut app = joins_in(CallState::Idle);
     open_room(&mut app, "!open:example.test");
     set_presence(&mut app, "!other:example.test", 4);
-    assert_eq!(hint(&app).as_deref(), Some("Ctrl+Shift+J to start a call"));
+    assert_eq!(hint(&app).as_deref(), Some("Ctrl+Shift+H to start a call"));
 }
 
 /// Six buttons 100 px wide with 10 px gaps, then the join hint on a row below.

@@ -1,5 +1,5 @@
 //! Signing out, headless, against the client fake: the session ends on the homeserver and
-//! on this device, the chat state empties and the sign-in panel comes back. Ctrl+Shift+O asks
+//! on this device, the chat state empties and the sign-in panel comes back. Ctrl+Alt+Shift+O asks
 //! first, and a call is left before the session ends.
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(
@@ -194,10 +194,15 @@ fn tap(app: &mut App, keys: &[KeyCode]) {
     input.clear();
 }
 
-fn ctrl_shift_o(app: &mut App) {
+fn open_sign_out_shortcut(app: &mut App) {
     tap(
         app,
-        &[KeyCode::ControlLeft, KeyCode::ShiftLeft, KeyCode::KeyO],
+        &[
+            KeyCode::ControlLeft,
+            KeyCode::AltLeft,
+            KeyCode::ShiftLeft,
+            KeyCode::KeyO,
+        ],
     );
 }
 
@@ -215,10 +220,10 @@ fn in_a_call(app: &mut App) {
 }
 
 #[test]
-fn ctrl_shift_o_asks_and_escape_keeps_the_session() {
+fn open_sign_out_shortcut_asks_and_escape_keeps_the_session() {
     let mut app = signed_in_app(&fake());
 
-    ctrl_shift_o(&mut app);
+    open_sign_out_shortcut(&mut app);
     assert!(card_open(&app));
     assert_eq!(app.world().resource::<UiFocus>().stop, FocusStop::SignOut);
 
@@ -238,7 +243,7 @@ fn ctrl_shift_o_asks_and_escape_keeps_the_session() {
 #[test]
 fn enter_on_the_card_signs_out_and_closes_it() {
     let mut app = signed_in_app(&fake());
-    ctrl_shift_o(&mut app);
+    open_sign_out_shortcut(&mut app);
 
     tap(&mut app, &[KeyCode::Enter]);
 
@@ -252,7 +257,7 @@ fn enter_on_the_card_signs_out_and_closes_it() {
 fn the_card_does_not_open_while_signed_out() {
     let mut app = app_over(&fake());
 
-    ctrl_shift_o(&mut app);
+    open_sign_out_shortcut(&mut app);
 
     assert!(!card_open(&app));
 }
@@ -261,7 +266,7 @@ fn the_card_does_not_open_while_signed_out() {
 fn in_a_call_the_call_is_left_before_signing_out() {
     let mut app = signed_in_app(&fake());
     in_a_call(&mut app);
-    ctrl_shift_o(&mut app);
+    open_sign_out_shortcut(&mut app);
 
     tap(&mut app, &[KeyCode::Enter]);
     for _ in 0..5 {
@@ -292,7 +297,7 @@ fn in_a_call_the_call_is_left_before_signing_out() {
 fn a_call_that_will_not_end_does_not_hold_up_signing_out() {
     let mut app = signed_in_app(&fake());
     in_a_call(&mut app);
-    ctrl_shift_o(&mut app);
+    open_sign_out_shortcut(&mut app);
     tap(&mut app, &[KeyCode::Enter]);
     assert!(matches!(
         *app.world().resource::<SignOutCard>(),

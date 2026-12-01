@@ -1,10 +1,10 @@
 //! The room switcher: a card over everything that lists the rooms, for moving between them
 //! while a call has the room list's side of the screen. It works out of a call too.
 //!
-//! Ctrl+Shift+R opens or closes it. While it is open it holds the keyboard
+//! Ctrl+K opens or closes it. While it is open it holds the keyboard
 //! ([`FocusStop::RoomSwitcher`]): Up, Down, Home and End move the highlight, Enter opens the
 //! highlighted room and closes the card, and Escape closes it without switching. Opening a room
-//! leaves any call where it is; the call bar's Ctrl+Shift+J goes back to the call's room.
+//! leaves any call where it is; the call bar's Ctrl+Shift+H goes back to the call's room.
 
 mod view;
 
@@ -16,12 +16,10 @@ use crate::call::CallStatus;
 use crate::client_bridge::{AuthState, OpenRoomRequested, RoomOpenState, RoomsState};
 use crate::ui::call_bar::{held_call_room, open_room_id};
 use crate::ui::focus::{FocusSet, FocusStop, GateStops, OpenPanels, UiFocus};
+use crate::ui::keymap::{Keymap, Shortcut};
 use crate::ui::room_list::{RoomNav, moved_to, row_label};
 
 pub use view::{RoomSwitcherViewPlugin, window_start};
-
-/// The letter after Ctrl+Shift that opens and closes the switcher.
-pub const SWITCHER_KEY: KeyCode = KeyCode::KeyR;
 
 /// Ask for the switcher to open. Ignored while signed out, while the passphrase prompt is up,
 /// or while another dialog is open.
@@ -74,6 +72,7 @@ impl Plugin for RoomSwitcherPlugin {
         app.add_message::<OpenRoomSwitcherRequested>()
             .add_message::<CloseRoomSwitcher>()
             .add_message::<OpenRoomRequested>()
+            .init_resource::<Keymap>()
             .init_resource::<RoomSwitcher>()
             .init_resource::<CallStatus>()
             .add_systems(
@@ -96,12 +95,13 @@ fn close(panels: &mut OpenPanels, focus: &mut UiFocus, input: &mut InputFocus) {
     }
 }
 
-/// Ctrl+Shift+R opens or closes the switcher; Escape closes it. Runs before the focus model so
+/// Ctrl+K opens or closes the switcher; Escape closes it. Runs before the focus model so
 /// Escape's move lands on a screen without the card.
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
 fn shortcut_and_escape(
     keys: Option<Res<ButtonInput<KeyCode>>>,
+    keymap: Res<Keymap>,
     panels: Res<OpenPanels>,
     mut open: MessageWriter<OpenRoomSwitcherRequested>,
     mut cancel: MessageWriter<CloseRoomSwitcher>,
@@ -109,9 +109,7 @@ fn shortcut_and_escape(
     let Some(keys) = keys else {
         return;
     };
-    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    let toggle = ctrl && shift && keys.just_pressed(SWITCHER_KEY);
+    let toggle = keymap.just_pressed(Shortcut::QuickSwitcher, &keys);
     if panels.room_switcher && (toggle || keys.just_pressed(KeyCode::Escape)) {
         cancel.write(CloseRoomSwitcher);
     } else if toggle {

@@ -15,6 +15,7 @@ use elementium_client::{NewRoom, RoomPrivacy};
 
 use crate::client_bridge::{AuthState, CreateRoomFlow, CreateRoomRequested};
 use crate::ui::focus::{FocusSet, FocusStop, GateStops, OpenPanels, UiFocus};
+use crate::ui::keymap::{Keymap, Shortcut};
 
 pub use view::CreateRoomViewPlugin;
 
@@ -91,6 +92,7 @@ impl Plugin for CreateRoomPlugin {
         app.add_message::<OpenCreateRoomRequested>()
             .add_message::<SubmitCreateRoom>()
             .add_message::<CancelCreateRoom>()
+            .init_resource::<Keymap>()
             .init_resource::<CreateRoomForm>()
             .add_systems(
                 Update,
@@ -132,6 +134,7 @@ fn close(
 #[allow(clippy::needless_pass_by_value)]
 fn shortcut_and_escape(
     keys: Option<Res<ButtonInput<KeyCode>>>,
+    keymap: Res<Keymap>,
     panels: Res<OpenPanels>,
     mut open: MessageWriter<OpenCreateRoomRequested>,
     mut cancel: MessageWriter<CancelCreateRoom>,
@@ -139,9 +142,7 @@ fn shortcut_and_escape(
     let Some(keys) = keys else {
         return;
     };
-    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    let toggle = ctrl && shift && keys.just_pressed(KeyCode::KeyN);
+    let toggle = keymap.just_pressed(Shortcut::CreateRoom, &keys);
     if panels.create_room && (toggle || keys.just_pressed(KeyCode::Escape)) {
         cancel.write(CancelCreateRoom);
     } else if toggle {

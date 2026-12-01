@@ -33,7 +33,7 @@ const USER: &str = "@tester1:example.org";
 const PASSWORD: &str = "correct horse battery staple";
 const FRIEND: &str = "@friend:example.org";
 
-const OPEN: [KeyCode; 3] = [KeyCode::ControlLeft, KeyCode::ShiftLeft, KeyCode::KeyP];
+const OPEN: [KeyCode; 3] = [KeyCode::ControlLeft, KeyCode::ShiftLeft, KeyCode::KeyK];
 
 fn fake() -> FakeClient {
     FakeClient::new().with_account(USER, PASSWORD)
@@ -142,7 +142,7 @@ fn the_dialog_opens_only_when_signed_in_and_keeps_the_keyboard() {
 
     let mut app = signed_in_app(&client);
     tap(&mut app, &OPEN);
-    assert!(is_open(&app), "Ctrl+Shift+P opens it");
+    assert!(is_open(&app), "Ctrl+Shift+K opens it");
     assert_eq!(stop(&app), FocusStop::StartDmUserId);
 
     tap(&mut app, &[KeyCode::Tab]);

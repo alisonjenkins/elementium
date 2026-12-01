@@ -20,6 +20,7 @@ pub mod focus;
 pub mod focus_ring;
 pub mod image_viewer;
 pub mod invite;
+pub mod keymap;
 pub mod layout;
 pub mod links;
 pub mod logo;
@@ -76,6 +77,7 @@ use focus::FocusPlugin;
 use focus_ring::FocusRingViewPlugin;
 use image_viewer::{ImageViewerPlugin, ImageViewerViewPlugin};
 use invite::InvitePlugin;
+use keymap::KeymapPlugin;
 use media::MediaPlugin;
 use mentions::{MentionsPlugin, MentionsViewPlugin};
 use panel_pointer::PanelPointerPlugin;
@@ -140,6 +142,7 @@ impl Plugin for ChatLogicPlugin {
                     AvatarsPlugin,
                     ImageViewerPlugin,
                     links::LinksPlugin,
+                    KeymapPlugin,
                 ),
                 (
                     TypingBridgePlugin,
@@ -183,6 +186,7 @@ impl Plugin for ChatViewPlugin {
                 EmojiPickerViewPlugin,
                 ImageViewerViewPlugin,
                 MentionsViewPlugin,
+                keymap::shortcuts_help::ShortcutsHelpViewPlugin,
                 SettingsViewPlugin,
             ),
             CallBarViewPlugin,

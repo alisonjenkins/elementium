@@ -6,7 +6,7 @@
 //! actions, with no Bevy in it. The user types in the panel's text field ([`RecoveryInput`]),
 //! moves through the actions with Up and Down and picks one with Enter, while the focus model
 //! ([`UiFocus`]) is on [`FocusStop::Recovery`] or the field has Bevy's [`InputFocus`]. A click on
-//! an action's button picks it too; both arrive as [`RecoveryActionPicked`]. Ctrl+Shift+K opens or closes the panel. It
+//! an action's button picks it too; both arrive as [`RecoveryActionPicked`]. Ctrl+Alt+Shift+R opens or closes the panel. It
 //! also opens by itself, once per sign-in, when this device lacks its keys: without them a new
 //! session reads no history, and newer clients send it no new keys until it is verified.
 //!
@@ -28,6 +28,7 @@ use crate::client_bridge::{
 };
 use crate::client_port::ClientPortError;
 use crate::ui::focus::{FocusSet, FocusStop, OpenPanels, UiFocus};
+use crate::ui::keymap::{Keymap, Shortcut};
 
 pub use view::RecoveryViewPlugin;
 
@@ -195,6 +196,7 @@ pub struct RecoveryPlugin;
 impl Plugin for RecoveryPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RecoverySelection>()
+            .init_resource::<Keymap>()
             .add_message::<RecoveryActionPicked>()
             .add_message::<OpenRecoveryRequested>()
             .add_systems(
@@ -259,6 +261,7 @@ fn prompt_when_keys_missing(
 #[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)]
 fn open_panel(
     keys: Option<Res<ButtonInput<KeyCode>>>,
+    keymap: Res<Keymap>,
     auth: Res<AuthState>,
     mut panels: ResMut<OpenPanels>,
     mut focus: ResMut<UiFocus>,
@@ -272,11 +275,7 @@ fn open_panel(
     if !matches!(*auth, AuthState::SignedIn(_)) {
         return;
     }
-    let toggled = keys.is_some_and(|keys| {
-        let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
-        let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-        ctrl && shift && keys.just_pressed(KeyCode::KeyK)
-    });
+    let toggled = keys.is_some_and(|keys| keymap.just_pressed(Shortcut::Recovery, &keys));
     if !(toggled || (asked && !panels.recovery)) {
         return;
     }

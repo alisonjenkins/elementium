@@ -99,8 +99,18 @@ fn tap(app: &mut App, keys: &[KeyCode]) {
     input.clear();
 }
 
-const OPEN_VERIFICATION: [KeyCode; 3] = [KeyCode::ControlLeft, KeyCode::ShiftLeft, KeyCode::KeyE];
-const OPEN_RECOVERY: [KeyCode; 3] = [KeyCode::ControlLeft, KeyCode::ShiftLeft, KeyCode::KeyK];
+const OPEN_VERIFICATION: [KeyCode; 4] = [
+    KeyCode::ControlLeft,
+    KeyCode::AltLeft,
+    KeyCode::ShiftLeft,
+    KeyCode::KeyV,
+];
+const OPEN_RECOVERY: [KeyCode; 4] = [
+    KeyCode::ControlLeft,
+    KeyCode::AltLeft,
+    KeyCode::ShiftLeft,
+    KeyCode::KeyR,
+];
 
 fn stop(app: &App) -> FocusStop {
     app.world().resource::<UiFocus>().stop

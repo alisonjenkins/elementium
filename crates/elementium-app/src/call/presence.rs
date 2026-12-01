@@ -37,12 +37,19 @@ pub fn people(devices: &[ParticipantId]) -> usize {
     users.len()
 }
 
-/// What the join hint says for a room with `people` in its call.
+/// What the join hint says for a room with `people` in its call, naming the chord `keys` that
+/// joins; with no chord bound it says only whether a call is going.
 #[must_use]
-pub fn hint_text(people: usize) -> String {
-    match people {
-        0 => "Ctrl+Shift+J to start a call".to_owned(),
-        1 => "Call in progress \u{b7} 1 person \u{2014} Ctrl+Shift+J to join".to_owned(),
-        n => format!("Call in progress \u{b7} {n} people \u{2014} Ctrl+Shift+J to join"),
+pub fn hint_text(people: usize, keys: Option<&str>) -> String {
+    let going = match people {
+        0 => None,
+        1 => Some("Call in progress \u{b7} 1 person".to_owned()),
+        n => Some(format!("Call in progress \u{b7} {n} people")),
+    };
+    match (going, keys) {
+        (None, Some(keys)) => format!("{keys} to start a call"),
+        (None, None) => "No call yet".to_owned(),
+        (Some(going), Some(keys)) => format!("{going} \u{2014} {keys} to join"),
+        (Some(going), None) => going,
     }
 }

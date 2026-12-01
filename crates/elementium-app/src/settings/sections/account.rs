@@ -34,10 +34,10 @@ pub fn rows(auth: &AuthState, recovery: Option<&RecoveryFlow>) -> Vec<Row> {
     vec![
         Row::value("user", "Signed in as", user),
         Row::value("recovery", "Recovery key", recovery_status)
-            .hint("Keeps your encrypted history if this device is lost. Ctrl+Shift+K.")
+            .hint("Keeps your encrypted history if this device is lost. Ctrl+Alt+Shift+R.")
             .action("open-recovery", "Manage…"),
         Row::note("sign-out", "Sign out of this device")
-            .hint("Leaves any call first. Ctrl+Shift+O.")
+            .hint("Leaves any call first. Ctrl+Alt+Shift+O.")
             .action("sign-out", "Sign out…"),
     ]
 }

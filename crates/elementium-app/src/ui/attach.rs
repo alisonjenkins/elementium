@@ -10,6 +10,7 @@ use bevy::prelude::*;
 use crate::client_bridge::{OutgoingState, RoomOpenState, SendFileRequested};
 use crate::client_port::ClientPortError;
 use crate::runtime::AsyncBridge;
+use crate::ui::keymap::{Keymap, Shortcut};
 
 /// The largest file the chooser will attach. Matrix servers commonly refuse uploads past
 /// 50 to 100 MiB, and the whole file is held in memory while it is sent.
@@ -40,19 +41,22 @@ impl Plugin for AttachPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<OpenAttachRequested>()
             .init_resource::<AttachState>()
+            .init_resource::<Keymap>()
             .add_systems(Update, (shortcut, open_chooser).chain());
     }
 }
 
 // Bevy systems take their parameters by value.
 #[allow(clippy::needless_pass_by_value)]
-fn shortcut(keys: Option<Res<ButtonInput<KeyCode>>>, mut open: MessageWriter<OpenAttachRequested>) {
+fn shortcut(
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    keymap: Res<Keymap>,
+    mut open: MessageWriter<OpenAttachRequested>,
+) {
     let Some(keys) = keys else {
         return;
     };
-    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    if ctrl && shift && keys.just_pressed(KeyCode::KeyU) {
+    if keymap.just_pressed(Shortcut::Upload, &keys) {
         open.write(OpenAttachRequested);
     }
 }
