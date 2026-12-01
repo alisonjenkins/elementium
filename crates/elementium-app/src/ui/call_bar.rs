@@ -142,6 +142,7 @@ impl CallBarAction {
             Self::Share if controls.screen_live => "Sharing",
             Self::Share => "Share screen",
             Self::ShareObs if controls.stream_waiting => "Waiting for OBS",
+            Self::ShareObs if controls.stream_transcoded => "OBS, re-encoding",
             Self::ShareObs if sharing_stream(controls) => "Sharing OBS",
             Self::ShareObs => "Share OBS",
             Self::ShareAudio if share_audio_on(controls) => "Audio on",

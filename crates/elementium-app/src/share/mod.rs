@@ -9,6 +9,7 @@ pub mod indicator;
 pub mod passthrough;
 pub mod picker;
 pub mod publish;
+pub mod transcode;
 
 /// Registers the share resources and systems. The systems arrive with US2.
 pub struct SharePlugin;

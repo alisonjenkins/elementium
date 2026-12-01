@@ -1033,4 +1033,11 @@ fn the_obs_button_waits_then_shares_and_a_press_stops_either() {
     set_controls(&mut app, |status| *status = controls.clone());
     press(&mut app, CallBarAction::ShareObs);
     assert_eq!(sent(&mut app), vec![CallControlRequest::StopScreenShare]);
+
+    // A call that refused OBS's codec re-encodes it, and the button says so.
+    controls.stream_transcoded = true;
+    assert_eq!(
+        share_buttons(&controls),
+        vec![(CallBarAction::ShareObs, "OBS, re-encoding", true)]
+    );
 }

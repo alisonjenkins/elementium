@@ -60,6 +60,7 @@ use super::session::{CallSession, CallSessionConfig, HttpMembership};
 use super::state::{CallError, ReconnectPolicy};
 use super::stream_share::{SpawnPump, StreamShares};
 use crate::client_port::ClientPort;
+use elementium_platform::VideoDecoderFactory;
 use elementium_platform::encoded_share::EncodedShareProvider;
 
 /// Lifetime of the membership event we send; the contract's captured value (4 h).
@@ -282,7 +283,15 @@ fn assemble(
         let spawn: SpawnPump = Arc::new(|pump| {
             tokio::spawn(pump);
         });
-        controls = controls.with_stream_shares(StreamShares::new(provider).with_spawner(spawn));
+        // The fallback for a call that refuses H.264 decodes through the platform's decoder
+        // factory, where the spec 010 sandbox plugs in, and re-encodes with the screen encoder.
+        let decoders: Arc<dyn VideoDecoderFactory> =
+            Arc::new(Traced::new(elementium_codec::CodecFactory::new(), id.clone()));
+        controls = controls.with_stream_shares(
+            StreamShares::new(provider)
+                .with_spawner(spawn)
+                .with_transcoder(decoders),
+        );
     }
     Some(CallParts {
         session: CallSession::new(

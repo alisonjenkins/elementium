@@ -28,7 +28,7 @@ use elementium_platform::encoded_share::{
     EncodedMedia, EncodedShareEnd, EncodedShareOpenError, EncodedShareSource as _,
 };
 use elementium_platform::fake::{
-    FakeAudioDevices, FakeCallMedia, FakeCamera, FakeEncodedShareProvider, FakeEncodedShareSource,
+    FakeAudioDevices, FakeCallMedia, FakeCamera, FakeEncodedShareProvider, FakeEncodedShareSource, FakeVideoDecoderFactory,
 };
 use elementium_types::PlaintextMedia;
 
@@ -107,6 +107,17 @@ async fn joined_with(
     provider: Arc<FakeEncodedShareProvider>,
     source: Arc<FakeEncodedShareSource>,
 ) -> Harness {
+    joined_full(provider, source, None).await
+}
+
+/// Pictures the screen encoder was handed.
+type Pictures = Arc<Mutex<usize>>;
+
+async fn joined_full(
+    provider: Arc<FakeEncodedShareProvider>,
+    source: Arc<FakeEncodedShareSource>,
+    transcode: Option<Pictures>,
+) -> Harness {
     let fake = Arc::new(FakeCallMedia::default());
     let mut session = CallSession::new(
         SharedFake(Arc::clone(&fake)),
@@ -124,16 +135,23 @@ async fn joined_with(
     let pumps = Pumps::default();
     let audio_sink: AudioFrameSink = Arc::new(|_frame| {});
     let video_sink: VideoFrameSink = Arc::new(|_frame| {});
-    let controls = CallControls::new(
+    let mut streams = StreamShares::new(Arc::<FakeEncodedShareProvider>::clone(&provider))
+        .with_spawner(pumps.spawner());
+    let mut controls = CallControls::new(
         FakeAudioDevices::default(),
         FakeCamera::default(),
-        audio_sink,
-        video_sink,
-    )
-    .with_stream_shares(
-        StreamShares::new(Arc::<FakeEncodedShareProvider>::clone(&provider))
-            .with_spawner(pumps.spawner()),
+        Arc::clone(&audio_sink),
+        Arc::clone(&video_sink),
     );
+    if let Some(pictures) = transcode {
+        streams = streams.with_transcoder(Arc::new(FakeVideoDecoderFactory::default()));
+        let screen: VideoFrameSink = Arc::new(move |_picture| {
+            let mut seen = pictures.lock().unwrap();
+            *seen = seen.saturating_add(1);
+        });
+        controls = controls.with_screen_sinks(screen, audio_sink);
+    }
+    let controls = controls.with_stream_shares(streams);
     session.join(Duration::ZERO).await.unwrap();
     Harness {
         fake,
@@ -365,7 +383,7 @@ async fn no_provider_refuses_the_ask() {
     assert!(matches!(asked, Err(ControlsError::StreamUnavailable)));
 }
 
-/// A call whose SFU will not take H.264 refuses the track; until the transcode fallback lands
+/// Without a decoder to fall back on, a call whose SFU will not take H.264 refuses the track:
 /// that is reported, nothing stays published, and OBS's endpoint is closed.
 #[tokio::test]
 async fn a_call_that_refuses_h264_is_reported_and_stops_the_source() {
@@ -411,4 +429,57 @@ async fn a_screen_share_waits_its_turn_behind_obs() {
         status.screen_indicator,
         Some(ShareIndicator::for_stream("OBS"))
     );
+}
+
+/// A call that will not take H.264 gets the stream decoded and re-encoded: the screen track is
+/// published in the call's own codec at OBS's size, OBS's pictures reach the screen encoder,
+/// its audio still goes out as it is, and the status says the share is transcoded.
+#[tokio::test]
+async fn a_call_that_refuses_h264_gets_the_stream_transcoded() {
+    let source = Arc::new(FakeEncodedShareSource::open().with_size(None));
+    let provider = Arc::new(FakeEncodedShareProvider::new(Arc::clone(&source)));
+    let pictures: Pictures = Arc::default();
+    let mut h = joined_full(provider, source, Some(Arc::clone(&pictures))).await;
+    h.fake.allow_codecs(vec![VideoCodec::Vp8]);
+    h.ask(CallControlRequest::StartStreamShare).await.unwrap();
+    h.source.set_size((1280, 720));
+
+    assert!(h.tick().await);
+    let status = h.controls.status();
+    assert!(status.screen_live, "{:?}", status.screen_error);
+    assert!(status.stream_transcoded);
+    assert!(h.published(TrackKind::Screen));
+    assert!(h.published(TrackKind::ScreenAudio));
+    let screen_specs: Vec<PublishSpec> = h
+        .fake
+        .publish_specs()
+        .into_iter()
+        .filter(|(kind, _)| *kind == TrackKind::Screen)
+        .map(|(_, spec)| spec)
+        .collect();
+    assert_eq!(
+        screen_specs.last(),
+        Some(&PublishSpec {
+            codec: None,
+            size: Some((1280, 720)),
+        }),
+        "the second try leaves the codec to the call"
+    );
+    assert_eq!(h.pumps.count(), 0, "the transcode pump runs on its own thread");
+
+    h.source.push(frame(TrackKind::Screen, true, 900));
+    h.source.push(frame(TrackKind::ScreenAudio, false, 60));
+    h.source.push(frame(TrackKind::Screen, false, 200));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while (*pictures.lock().unwrap() < 2 || h.fake.written().is_empty())
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(*pictures.lock().unwrap(), 2);
+    assert_eq!(h.fake.written(), vec![(TrackKind::ScreenAudio, 60)]);
+
+    h.ask(CallControlRequest::StopScreenShare).await.unwrap();
+    assert!(!h.controls.status().stream_transcoded);
+    assert_eq!(h.source.end_reason(), Some(EncodedShareEnd::Stopped));
 }
