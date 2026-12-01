@@ -252,3 +252,15 @@ async fn a_key_for_another_room_does_not_reach_the_call() {
         "kept for its own room"
     );
 }
+
+#[tokio::test]
+async fn debug_names_the_port_and_the_inbox_without_the_client() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+
+    let port = format!("{:?}", ClientToDevice::new(client.clone()));
+    let inbox = format!("{:?}", CallKeyInbox::start(&client));
+
+    assert_eq!(port, "ClientToDevice { .. }");
+    assert_eq!(inbox, "CallKeyInbox { .. }");
+}
