@@ -1116,3 +1116,192 @@ async fn a_reply_to_something_that_is_not_an_event_id_is_refused() {
         "{error:?}"
     );
 }
+
+/// Syncs `events` into one joined room and waits until `found` picks something out of the
+/// mapped timeline.
+async fn first_mapped<T>(
+    builder: JoinedRoomBuilder,
+    mut found: impl FnMut(&elementium_client::EventItem) -> Option<T>,
+) -> T {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room = server.sync_room(&client, builder).await;
+    let mut handle = TimelineHandle::open(&room, &CorrelationId::new())
+        .await
+        .expect("opens");
+    let mut mirror = ListMirror::default();
+    for _ in 0..500 {
+        mirror.sync(&mut handle.updates).expect("fits");
+        let hit = mirror.items().iter().find_map(|i| match &i.body {
+            ItemBody::Event(e) => found(e),
+            _ => None,
+        });
+        if let Some(hit) = hit {
+            return hit;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the timeline never showed the item");
+}
+
+#[tokio::test]
+async fn an_image_keeps_the_size_its_sender_gave() {
+    use matrix_sdk::ruma::events::room::ImageInfo;
+    use matrix_sdk::ruma::events::room::message::{
+        ImageMessageEventContent, MessageType, RoomMessageEventContent,
+    };
+    use matrix_sdk::ruma::{UInt, mxc_uri};
+
+    let room_id = room_id!("!room:example.org");
+    let f = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@bob:example.org"));
+    let mut info = ImageInfo::new();
+    info.width = Some(UInt::from(640_u32));
+    info.height = Some(UInt::from(480_u32));
+    let image = ImageMessageEventContent::plain(
+        "cat.png".to_owned(),
+        mxc_uri!("mxc://example.org/cat").to_owned(),
+    )
+    .info(Some(Box::new(info)));
+    let builder = JoinedRoomBuilder::new(room_id).add_timeline_event(
+        f.event(RoomMessageEventContent::new(MessageType::Image(image)))
+            .event_id(event_id!("$cat")),
+    );
+
+    let size = first_mapped(builder, |e| match &e.content {
+        ItemContent::Image { width, height, .. } => Some((*width, *height)),
+        _ => None,
+    })
+    .await;
+
+    assert_eq!(size, (Some(640), Some(480)));
+}
+
+#[tokio::test]
+async fn an_edited_message_shows_its_new_text_marked_edited() {
+    use matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation;
+
+    let room_id = room_id!("!room:example.org");
+    let f = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@bob:example.org"));
+    let builder = JoinedRoomBuilder::new(room_id)
+        .add_timeline_event(f.text_msg("helo").event_id(event_id!("$first")))
+        .add_timeline_event(
+            f.text_msg("* hello")
+                .edit(
+                    event_id!("$first"),
+                    RoomMessageEventContentWithoutRelation::text_plain("hello"),
+                )
+                .event_id(event_id!("$fix")),
+        );
+
+    let edited = first_mapped(builder, |e| {
+        (e.content
+            == ItemContent::Text {
+                body: "hello".into(),
+            })
+        .then_some(e.edited)
+    })
+    .await;
+
+    assert!(edited);
+}
+
+#[tokio::test]
+async fn an_unedited_message_is_not_marked_edited() {
+    let room_id = room_id!("!room:example.org");
+    let f = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@bob:example.org"));
+    let builder = JoinedRoomBuilder::new(room_id)
+        .add_timeline_event(f.text_msg("hello").event_id(event_id!("$first")));
+
+    let edited = first_mapped(builder, |e| {
+        (e.content
+            == ItemContent::Text {
+                body: "hello".into(),
+            })
+        .then_some(e.edited)
+    })
+    .await;
+
+    assert!(!edited);
+}
+
+#[tokio::test]
+async fn a_reply_names_the_quoted_senders_display_name() {
+    let room_id = room_id!("!room:example.org");
+    let bob = user_id!("@bob:example.org");
+    let f = EventFactory::new().room(room_id);
+    let builder = JoinedRoomBuilder::new(room_id)
+        .add_state_event(f.member(bob).sender(bob).display_name("Bob Example"))
+        .add_timeline_event(f.text_msg("lunch?").sender(bob).event_id(event_id!("$ask")))
+        .add_timeline_event(
+            f.text_msg("yes")
+                .sender(user_id!("@alice:example.org"))
+                .event_id(event_id!("$answer"))
+                .reply_to(event_id!("$ask")),
+        );
+
+    let name = first_mapped(builder, |e| {
+        e.in_reply_to
+            .as_ref()
+            .and_then(|quote| quote.quoted.as_ref())
+            .and_then(|quoted| quoted.sender.display_name.clone())
+    })
+    .await;
+
+    assert_eq!(name, "Bob Example");
+}
+
+#[tokio::test]
+async fn reacting_editing_or_deleting_an_event_not_in_the_timeline_fails() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room = server
+        .sync_joined_room(&client, room_id!("!room:example.org"))
+        .await;
+    let handle = TimelineHandle::open(&room, &CorrelationId::new())
+        .await
+        .expect("opens");
+    let sender = handle.sender();
+
+    let reaction = sender
+        .toggle_reaction("$missing", "👍")
+        .await
+        .expect_err("not in the timeline");
+    let edit = sender
+        .edit("$missing", "new text")
+        .await
+        .expect_err("not in the timeline");
+    let redact = sender
+        .redact("$missing")
+        .await
+        .expect_err("not in the timeline");
+
+    assert!(
+        matches!(reaction, TimelineError::React { .. }),
+        "{reaction:?}"
+    );
+    assert!(matches!(edit, TimelineError::Edit { .. }), "{edit:?}");
+    assert!(matches!(redact, TimelineError::Redact { .. }), "{redact:?}");
+}
+
+#[tokio::test]
+async fn the_pager_debug_names_its_room() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room = server
+        .sync_joined_room(&client, room_id!("!room:example.org"))
+        .await;
+    let handle = TimelineHandle::open(&room, &CorrelationId::new())
+        .await
+        .expect("opens");
+
+    let shown = format!("{:?}", handle.pager());
+
+    assert!(shown.starts_with("TimelinePager"), "{shown}");
+    assert!(shown.contains("!room:example.org"), "{shown}");
+}
