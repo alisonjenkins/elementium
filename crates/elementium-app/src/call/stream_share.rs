@@ -7,11 +7,17 @@
 //! pump that moves frames to the call is handed to a spawner so the module carries no
 //! executor of its own; the default spawner is Bevy's I/O pool.
 //!
+//! While the call is up and nothing is shared, [`StreamShares::standby`] keeps the source open
+//! so OBS can connect before or after the user asks; its frames are thrown away until the ask
+//! ([`StreamShares::open`]), so nothing goes out until then. Withdrawing the ask
+//! ([`StreamShares::withdraw`]) goes back to standby; [`StreamShares::cancel`] stops listening.
+//!
 //! When the call will not take the stream's codec, and a decoder factory was given
 //! ([`StreamShares::with_transcoder`]), the share falls back to decoding the stream into the
 //! call's screen encoder ([`crate::share::transcode`]); the pump then runs on its own thread.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use elementium_platform::BoxFuture;
 use elementium_platform::VideoDecoderFactory;
@@ -65,11 +71,18 @@ struct Transcoder {
     decoders: Arc<dyn VideoDecoderFactory>,
 }
 
-/// The stream provider and the source waiting for its first picture.
+/// The stream provider and the open source: on standby, or asked for and waiting for its
+/// first picture.
 pub struct StreamShares {
     provider: Arc<dyn EncodedShareProvider>,
     spawn: SpawnPump,
     pending: Option<Arc<dyn EncodedShareSource>>,
+    /// The user asked for the open source to be shared.
+    asked: bool,
+    /// Bumped on every ask, withdrawal and new source; a drain stops once it changes.
+    epoch: Arc<AtomicU64>,
+    /// Why standby could not open last time, so it is logged once, not every tick.
+    standby_error: Option<String>,
     transcoder: Option<Transcoder>,
 }
 
@@ -94,6 +107,9 @@ impl StreamShares {
                     .detach();
             }),
             pending: None,
+            asked: false,
+            epoch: Arc::new(AtomicU64::new(0)),
+            standby_error: None,
             transcoder: None,
         }
     }
@@ -119,13 +135,20 @@ impl StreamShares {
         self.provider.name()
     }
 
-    /// A source is open and has not sent a picture yet.
+    /// The user asked to share the stream and it has not sent a picture yet.
     #[must_use]
     pub const fn waiting(&self) -> bool {
+        self.asked && self.pending.is_some()
+    }
+
+    /// A source is open, asked for or on standby.
+    #[must_use]
+    pub const fn listening(&self) -> bool {
         self.pending.is_some()
     }
 
-    /// Open the source and wait for it. Nothing to do while one already waits.
+    /// Ask for the stream to be shared: open the source unless standby already has, and wait
+    /// for its first picture. Nothing to do while one already waits.
     ///
     /// # Errors
     /// [`EncodedShareOpenError`] when the provider is turned off or cannot listen.
@@ -133,14 +156,73 @@ impl StreamShares {
         if self.pending.is_none() {
             self.pending = Some(self.provider.open().await?);
         }
+        self.asked = true;
+        // The drain stops, so the share's pump gets the frames from here on.
+        self.epoch.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
-    /// Stop the waiting source, if any, so nothing is left listening.
+    /// Keep a source open without sharing it, so the stream can connect before the user asks.
+    /// What it sends is thrown away. Nothing to do while one is open; a provider that will not
+    /// open (turned off, not set up, port taken) is tried again on the next call.
+    pub async fn standby(&mut self) {
+        if self.pending.is_some() {
+            return;
+        }
+        match self.provider.open().await {
+            Ok(source) => {
+                self.standby_error = None;
+                tracing::info!(
+                    provider = self.provider.name(),
+                    "listening for a stream share"
+                );
+                self.asked = false;
+                self.pending = Some(Arc::clone(&source));
+                self.drain(source);
+            }
+            Err(error) => {
+                let reason = error.to_string();
+                if self.standby_error.as_ref() != Some(&reason) {
+                    tracing::info!(%error, provider = self.provider.name(), "not listening for a stream share");
+                    self.standby_error = Some(reason);
+                }
+            }
+        }
+    }
+
+    /// Take back the ask: the source stays open on standby and nothing goes out.
+    pub fn withdraw(&mut self) {
+        if !self.asked {
+            return;
+        }
+        self.asked = false;
+        if let Some(source) = self.pending.as_ref() {
+            let source = Arc::clone(source);
+            self.drain(source);
+        }
+    }
+
+    /// Stop the open source, if any, so nothing is left listening.
     pub async fn cancel(&mut self) {
+        self.asked = false;
+        self.epoch.fetch_add(1, Ordering::Relaxed);
         if let Some(source) = self.pending.take() {
             source.stop().await;
         }
+    }
+
+    /// Throw away what `source` sends until the next ask, withdrawal or new source, so the
+    /// stream's queue never backs up (which would ask it for keyframes) while nobody shares it.
+    fn drain(&self, source: Arc<dyn EncodedShareSource>) {
+        let epoch = Arc::clone(&self.epoch);
+        let mine = epoch.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        (self.spawn)(Box::pin(async move {
+            while epoch.load(Ordering::Relaxed) == mine {
+                if source.next().await.is_none() {
+                    break;
+                }
+            }
+        }));
     }
 
     /// Publish the waiting source once it knows its picture size and the call has a writer.
@@ -156,13 +238,22 @@ impl StreamShares {
         };
         if let Some(end) = source.end_reason() {
             self.pending = None;
-            return StreamStep::Ended(end);
+            // On standby the stream came and went unasked: listen again on the next tick.
+            return if std::mem::take(&mut self.asked) {
+                StreamStep::Ended(end)
+            } else {
+                StreamStep::Idle
+            };
+        }
+        if !self.asked {
+            return StreamStep::Idle;
         }
         let (Some(size), Some(writer)) = (source.size(), writer) else {
             return StreamStep::Waiting;
         };
         let source = Arc::clone(source);
         self.pending = None;
+        self.asked = false;
         let refused = match ScreenShare::start_encoded(
             transport,
             Arc::clone(&source),

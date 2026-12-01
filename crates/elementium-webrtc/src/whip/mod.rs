@@ -180,14 +180,14 @@ impl WhipSessions for Sessions {
         if live.is_some() {
             return Err(OfferRefusal::Busy);
         }
-        let frames = self
-            .frames
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .ok_or(OfferRefusal::Busy)?;
+        let mut slot = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
+        let frames = slot.as_ref().ok_or(OfferRefusal::Busy)?.clone();
         let shared = Arc::new(SessionShared::default());
+        // A refused offer leaves the endpoint open for the next one: OBS retries, or the user
+        // fixes what was refused and starts again.
         let answer = session::accept(sdp, frames, Arc::clone(&shared), self.config)?;
+        slot.take();
+        drop(slot);
         let id = session_id();
         *live = Some((id.clone(), shared));
         drop(live);

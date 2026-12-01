@@ -31,7 +31,9 @@
 //! a provider ([`CallControls::with_stream_shares`]). The indicator goes up at the ask; the
 //! tracks are published on the call's tick once the stream sends its first picture
 //! ([`CallControls::start_stream_share_if_ready`]). From then on it is the share like any other:
-//! [`CallControlRequest::StopScreenShare`] ends it, as it ends a wait.
+//! [`CallControlRequest::StopScreenShare`] ends it, as it ends a wait. Decided 2026-12-01: while
+//! the call is up and nothing is shared, the tick keeps the provider listening on standby, so
+//! the stream can connect before or after the ask; nothing goes out until the ask.
 
 use bevy::prelude::*;
 use elementium_matrixrtc::sfu_grant::SfuGrantProvider;
@@ -383,8 +385,9 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
         self.indicator.clear();
         self.share_audio_choices.clear();
         self.follower.reset();
+        // A stream share asked for and not yet live is withdrawn; its source stays on standby.
         if let Some(streams) = self.streams.as_mut() {
-            streams.cancel().await;
+            streams.withdraw();
         }
         if let Some(share) = self.share.take()
             && let Err(error) = share.stop(session, reason).await
@@ -497,6 +500,10 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
         let Some(streams) = self.streams.as_mut() else {
             return false;
         };
+        if self.share.is_none() {
+            // Listen for the whole call, so the stream can connect before or after the ask.
+            streams.standby().await;
+        }
         let writer = session.media_writer();
         let screen = self.screen_sinks.as_ref().map(|(video, _)| video.clone());
         let name = streams.name().to_owned();
@@ -874,6 +881,9 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
         self.microphone.capture = None;
         self.camera_source.capture = None;
         self.stop_share(session, ShareEnd::UserStopped).await;
+        if let Some(streams) = self.streams.as_mut() {
+            streams.cancel().await;
+        }
         session.leave(now).await.map_err(ControlsError::Leave)
     }
 
@@ -911,6 +921,10 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             CallControlRequest::StartStreamShare => {
                 let started = self.start_stream_share().await;
                 self.screen_error = started.as_ref().err().map(error_chain);
+                if started.is_ok() {
+                    // A stream already connected on standby goes live now, not a tick later.
+                    self.start_stream_share_if_ready(session).await;
+                }
                 started
             }
             CallControlRequest::SetShareAudio(scope) => {

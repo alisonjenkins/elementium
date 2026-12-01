@@ -104,7 +104,7 @@ pub fn rows(prefs: ObsWhipPrefs, key: &ObsKey) -> Vec<Row> {
     vec![
         Row::toggle("enabled", "Share from OBS", prefs.enabled).hint(
             "Lets a call share what OBS streams, unchanged. Photon listens only while you are \
-             sharing from OBS.",
+             in a call.",
         ),
         Row::number(
             "port",
@@ -117,7 +117,7 @@ pub fn rows(prefs: ObsWhipPrefs, key: &ObsKey) -> Vec<Row> {
         key_row,
         Row::note("how", "In OBS").hint(
             "Settings › Stream: Service \"WHIP\", Server and Bearer Token from above. Then, in a \
-             call, press Share OBS first, then Start Streaming in OBS.",
+             call, press Start Streaming in OBS and Share OBS in Photon, in either order.",
         ),
         Row::note("audio", "Audio").hint(
             "The call hears OBS's own mix. Leave Photon out of OBS's audio sources, or people \

@@ -5,8 +5,11 @@
 //! Annex B access unit (video) or Opus packet (audio); it passes the stream gate and goes
 //! on as [`EncodedMedia`] without being decoded.
 //!
-//! Datagrams from anywhere but loopback are dropped before str0m sees them: the SDP lists
-//! OBS's LAN candidates, and the endpoint must stay local regardless (research R1).
+//! Datagrams from anywhere but this machine are dropped before str0m sees them: the SDP lists
+//! OBS's LAN candidates, and the endpoint must stay local regardless (research R1). OBS's ICE
+//! agent sends from a socket bound to its LAN candidate, so its datagrams reach the loopback
+//! socket with the machine's own LAN address as their source; an address counts as this
+//! machine's when a socket can bind to it.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -156,6 +159,7 @@ pub fn accept(
         shared,
         config,
         state: StreamState::new(now),
+        sources: Sources::default(),
     }));
     Ok(answer.to_sdp_string())
 }
@@ -169,6 +173,35 @@ struct Loop {
     shared: Arc<SessionShared>,
     config: SessionConfig,
     state: StreamState,
+    sources: Sources,
+}
+
+/// Which datagram sources are this machine, learnt as they arrive.
+#[derive(Default)]
+struct Sources {
+    own: Vec<IpAddr>,
+    foreign: Vec<IpAddr>,
+}
+
+impl Sources {
+    /// Whether `ip` is one of this machine's addresses. Each address is checked once; a
+    /// foreign one is logged once.
+    fn is_own(&mut self, ip: IpAddr) -> bool {
+        if ip.is_loopback() || self.own.contains(&ip) {
+            return true;
+        }
+        if self.foreign.contains(&ip) {
+            return false;
+        }
+        if std::net::UdpSocket::bind(SocketAddr::new(ip, 0)).is_ok() {
+            self.own.push(ip);
+            true
+        } else {
+            tracing::warn!(%ip, "WHIP media from off this machine dropped");
+            self.foreign.push(ip);
+            false
+        }
+    }
 }
 
 /// What the loop has learnt about the stream.
@@ -224,8 +257,7 @@ async fn drive(mut l: Loop) {
 
 /// Feed a datagram to str0m, if it came from this machine.
 fn receive(l: &mut Loop, datagram: &[u8], source: SocketAddr) {
-    if !source.ip().is_loopback() {
-        tracing::warn!(%source, "WHIP media from off this machine dropped");
+    if !l.sources.is_own(source.ip()) {
         return;
     }
     let Ok(contents) = datagram.try_into() else {
