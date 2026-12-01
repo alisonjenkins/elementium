@@ -904,17 +904,21 @@ miss a signal the log has.
   left out. Timeouts are reported apart.
 - Target: at least 80% caught per core and boundary crate.
 
-**Wasm-only code** (decided overnight, review): cargo-mutants builds and tests on the host,
-so code under `cfg(target_arch = "wasm32")` is never mutated. There is no elementium-web
-crate; the browser build is elementium-app and elementium-client compiled for
+**Wasm-only code** (decided overnight, review): cargo-mutants builds and tests on the host.
+The browser build is elementium-app, elementium-client and elementium-web compiled for
 wasm32-unknown-unknown. The rule is:
 
 - Logic lives in code that builds on both targets and is mutation-tested on the host.
 - Wasm-only branches stay thin glue (store choice, `js` executor, browser APIs) with no
   decisions of their own.
-- That glue is covered by `cargo check --target wasm32-unknown-unknown` and, once the
-  browser story lands, by its browser end-to-end tests, not by cargo-mutants.
-- No `exclude_re` entry is needed for it: host builds never contain it.
+- That glue is covered by `cargo check --target wasm32-unknown-unknown` and by the browser
+  end-to-end tests (T153), not by cargo-mutants.
+- It does need excluding (corrected 2026-11-29). cargo-mutants does not evaluate `cfg`, so
+  it mutates wasm32-only code that the host build never contains, and every such mutant
+  shows as missed. elementium-web's first run had 425 of them out of 811 mutants.
+  .cargo/mutants.toml excludes whole wasm32 modules by file (`exclude_globs`) and inline
+  ones by module path or function name (`exclude_re`). Only a wasm32 twin that shares its
+  name with a native body is anchored to its line, so the native mutants stay live.
 
 Running cargo-mutants against wasm-bindgen-test in a headless browser was rejected: it
 multiplies run time by the browser start-up per mutant, and the glue has little to mutate.
