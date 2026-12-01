@@ -67,6 +67,11 @@ exclude_re = [
     # browser's fetch does not say why it failed. Compiled out here; the native twin (line 118)
     # stays live and is tested in tests/http_port.rs.
     "http\\.rs:125:5: replace could_not_connect -> bool with true",
+    # `delivered` in Shared::receive only picks whether an info line says a call key arrived
+    # with no call open. Delivery itself is decided by the retain above and is tested in
+    # tests/call_to_device.rs; nothing a caller can observe changes.
+    "to_device\\.rs:\\d+:\\d+: replace \\|= with &= in Shared::receive",
+    "to_device\\.rs:\\d+:\\d+: delete ! in Shared::receive",
 
     # elementium-codec
     # The guard in create_encoder picks between falling back to software and returning the
