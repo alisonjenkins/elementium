@@ -130,7 +130,7 @@ elementium-keyring = { workspace = true }
 elementium-media = { workspace = true }
 elementium-screen = { workspace = true }
 # The OBS stream key (spec 012): from the OS random source, pure Rust.
-getrandom = "0.3"
+getrandom = "0.4"
 # `whip-ingest`: the loopback endpoint OBS streams to (spec 012).
 elementium-webrtc = { workspace = true, features = ["whip-ingest"] }
 
