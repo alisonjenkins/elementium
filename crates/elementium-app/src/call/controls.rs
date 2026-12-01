@@ -121,6 +121,9 @@ pub struct ControlsStatus {
     pub stream_waiting: bool,
     /// The call can share a stream from another app (OBS), so the UI may offer it.
     pub stream_offered: bool,
+    /// The live stream share is decoded and re-encoded because the call refused its codec,
+    /// which costs what passing it through saves.
+    pub stream_transcoded: bool,
     pub microphone_device: Option<String>,
     pub camera_device: Option<String>,
     /// The microphones found by the last [`CallControlRequest::ListDevices`].
@@ -178,6 +181,8 @@ pub enum ControlsError {
     StreamUnavailable,
     #[error("listening for the stream failed")]
     StreamOpen(#[source] EncodedShareOpenError),
+    #[error("sharing the stream failed")]
+    StreamStart(#[source] super::stream_share::StreamStartError),
     #[error("leaving the call failed")]
     Leave(#[source] CallSessionError),
 }
@@ -493,8 +498,9 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             return false;
         };
         let writer = session.media_writer();
+        let screen = self.screen_sinks.as_ref().map(|(video, _)| video.clone());
         let name = streams.name().to_owned();
-        match streams.poll_start(session, writer).await {
+        match streams.poll_start(session, writer, screen).await {
             StreamStep::Idle | StreamStep::Waiting => false,
             StreamStep::Started(share) => {
                 self.share = Some(share);
@@ -508,7 +514,7 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             }
             StreamStep::Failed(error) => {
                 self.indicator.clear();
-                self.screen_error = Some(error_chain(&ControlsError::ScreenStart(error)));
+                self.screen_error = Some(error_chain(&ControlsError::StreamStart(error)));
                 true
             }
         }
@@ -678,6 +684,10 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
             follow_active_tab: self.follow_active_tab,
             stream_waiting: self.streams.as_ref().is_some_and(StreamShares::waiting),
             stream_offered: self.streams.is_some(),
+            stream_transcoded: self
+                .share
+                .as_ref()
+                .is_some_and(|share| share.feed_label() == "transcode"),
             // A stream brings its own mix: there is nothing to choose.
             screen_audio_choices: if self.share.as_ref().is_some_and(|s| s.source().is_some()) {
                 std::iter::once(AudioScope::NoAudio)

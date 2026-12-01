@@ -271,6 +271,69 @@ impl ScreenShare {
         Ok((share, pump))
     }
 
+    /// The fallback for [`Self::start_encoded`] when the call refuses the source's codec:
+    /// publish the screen track in whatever codec the call chooses, at `size`, and the share
+    /// audio, then decode the source's video into `outputs.video` for the call's screen encoder
+    /// while its audio still goes to `outputs.writer` as it is. Returns the share and the pump,
+    /// which decodes, so the caller runs it off the async executor.
+    ///
+    /// # Errors
+    /// [`ShareStartError::Publish`] when the transport refuses the screen track. Nothing stays
+    /// published after an error.
+    pub async fn start_transcoded<T: ShareTransport>(
+        transport: &mut T,
+        source: Arc<dyn EncodedShareSource>,
+        size: (u32, u32),
+        decoder: Box<dyn elementium_platform::codec::VideoDecoder>,
+        outputs: super::transcode::TranscodeOutputs,
+    ) -> Result<(Self, BoxFuture<'static, ()>), ShareStartError> {
+        let call_id = transport.call_id().to_string();
+        let span = tracing::info_span!(
+            "share.start",
+            call_id = %call_id,
+            source_kind = "stream-transcode",
+            track_id = tracing::field::Empty,
+        );
+        let spec = PublishSpec {
+            codec: None,
+            size: Some(size),
+        };
+        let track_id = transport
+            .publish_with(TrackKind::Screen, spec)
+            .instrument(span.clone())
+            .await
+            .map_err(ShareStartError::Publish)?;
+        span.record("track_id", track_id.0.as_str());
+        let own_audio = match transport
+            .publish(TrackKind::ScreenAudio)
+            .instrument(span.clone())
+            .await
+        {
+            Ok(_) => true,
+            Err(error) => {
+                span.in_scope(|| tracing::warn!(%error, "the stream goes on without its audio"));
+                false
+            }
+        };
+        span.in_scope(|| {
+            tracing::info!(
+                width = size.0,
+                height = size.1,
+                "stream share published, transcoding: the call refused its codec"
+            );
+        });
+        let (feed, pump) = super::transcode::TranscodeFeed::start(source, decoder, outputs);
+        let share = Self {
+            source: None,
+            own_audio,
+            track_id,
+            feed: Box::new(feed),
+            call_id,
+            audio: None,
+        };
+        Ok((share, pump))
+    }
+
     /// Tie the share's audio to the share: [`Self::stop`] stops it too.
     pub fn attach_audio(&mut self, audio: ShareAudio) {
         self.audio = Some(audio);
