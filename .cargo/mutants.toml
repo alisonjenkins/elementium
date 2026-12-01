@@ -63,6 +63,10 @@ exclude_re = [
     # The wasm32 body of `boxed` in verification.rs: compiled out here, and its native twin
     # (line 169) stays live and is tested through the state stream. Decided overnight, review.
     "verification\\.rs:174:5: replace boxed",
+    # The wasm32 body of could_not_connect in http.rs, which is always false because the
+    # browser's fetch does not say why it failed. Compiled out here; the native twin (line 118)
+    # stays live and is tested in tests/http_port.rs.
+    "http\\.rs:125:5: replace could_not_connect -> bool with true",
 
     # elementium-codec
     # The guard in create_encoder picks between falling back to software and returning the
