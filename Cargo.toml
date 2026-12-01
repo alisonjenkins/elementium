@@ -16,6 +16,8 @@ members = [
     "crates/elementium-app",
     "crates/elementium-web",
 ]
+# Patched third-party crates (see vendor/README.md), built as dependencies, not members.
+exclude = ["vendor"]
 
 # Warnings that are only ever read once scroll past; these are the groups whose
 # findings we act on, so they fail the build instead.
@@ -157,3 +159,7 @@ opt-level = 3
 # Dependencies: libvpx, opus, the SIMD colour converters, str0m's crypto.
 [profile.dev.package."*"]
 opt-level = 3
+
+# A fix str0m has not released yet; vendor/README.md says what it is and when to drop it.
+[patch.crates-io]
+str0m = { path = "vendor/str0m" }
