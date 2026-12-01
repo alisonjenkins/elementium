@@ -618,9 +618,11 @@ fn handle_open_room(
     *state = RoomOpenState::Opening {
         room_id: room_id.clone(),
     };
+    let asked_at = bevy::platform::time::Instant::now();
     bridge.spawn(
         client.0.open_room(room_id.clone()),
         move |result, world: &mut World| {
+            let elapsed_ms = asked_at.elapsed().as_millis();
             // A newer request may have replaced this one while it ran.
             let current = matches!(
                 world.resource::<RoomOpenState>(),
@@ -630,9 +632,13 @@ fn handle_open_room(
                 return;
             }
             *world.resource_mut::<RoomOpenState>() = match result {
-                Ok(opened) => RoomOpenState::Open(opened),
+                Ok(opened) => {
+                    // A startup milestone: how long the room took to give its timeline.
+                    tracing::info!(%room_id, elapsed_ms, "room opened");
+                    RoomOpenState::Open(opened)
+                }
                 Err(error) => {
-                    tracing::warn!(%error, %room_id, "room not opened");
+                    tracing::warn!(%error, %room_id, elapsed_ms, "room not opened");
                     RoomOpenState::Failed { room_id, error }
                 }
             };
