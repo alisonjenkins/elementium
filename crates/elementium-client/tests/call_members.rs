@@ -57,6 +57,11 @@ async fn a_joiner_in_the_timeline_wakes_the_watch_and_is_in_the_store() {
         .await;
     let watch = CallMemberWatch::start(&client, ROOM);
     assert!(watch.events().await.unwrap().is_empty());
+    let debug = format!("{watch:?}");
+    assert!(
+        debug.starts_with("CallMemberWatch") && debug.contains("!call:example.org"),
+        "{debug}"
+    );
 
     let joiner = member("org.matrix.msc3401.call.member", "ALICEDEV");
     server
