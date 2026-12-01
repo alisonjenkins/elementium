@@ -14,7 +14,7 @@ use bevy_input::{
     mouse::{MouseButtonInput, MouseMotion, MouseScrollUnit, MouseWheel},
 };
 use bevy_log::{trace, warn};
-use bevy_math::{ivec2, DVec2, Vec2};
+use bevy_math::{DVec2, Vec2, ivec2};
 use bevy_platform::time::Instant;
 #[cfg(not(target_arch = "wasm32"))]
 use bevy_tasks::tick_global_task_pools_on_main_thread;
@@ -39,13 +39,14 @@ use bevy_window::{
 #[cfg(target_os = "android")]
 use bevy_window::{CursorOptions, PrimaryWindow, RawHandleWrapper};
 
+use crate::missed_frames;
 use crate::{
+    AppSendEvent, CreateMonitorParams, CreateWindowParams, RawWinitWindowEvent, UpdateMode,
+    WINIT_WINDOWS, WinitSettings, WinitUserEvent,
     accessibility::ACCESS_KIT_ADAPTERS,
     converters::{self, convert_touch_phase},
     create_windows,
-    system::{create_monitors, CachedWindow, WinitWindowPressedKeys},
-    AppSendEvent, CreateMonitorParams, CreateWindowParams, RawWinitWindowEvent, UpdateMode,
-    WinitSettings, WinitUserEvent, WINIT_WINDOWS,
+    system::{CachedWindow, WinitWindowPressedKeys, create_monitors},
 };
 
 /// Persistent state that is used to run the [`App`] according to the current
@@ -98,6 +99,13 @@ pub(crate) struct WinitAppRunnerState {
     >,
     /// time at which next tick is scheduled to run when `update_mode` is [`UpdateMode::Reactive`]
     scheduled_tick_start: Option<Instant>,
+    /// When the last update ran. (Photon change, see `missed_frames`.)
+    last_update: Option<Instant>,
+    /// A due update is waiting for a frame; the loop wakes by then to run it without one.
+    /// (Photon change, see `missed_frames`.)
+    frame_overdue_at: Option<Instant>,
+    /// The loop's wake was set for `frame_overdue_at`. (Photon change.)
+    wake_armed: bool,
 }
 
 impl WinitAppRunnerState {
@@ -125,6 +133,9 @@ impl WinitAppRunnerState {
             pending_modifiers: Vec::new(),
             windows_system_state,
             scheduled_tick_start: None,
+            last_update: None,
+            frame_overdue_at: None,
+            wake_armed: false,
         }
     }
 
@@ -432,6 +443,7 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                     }
                     WindowEvent::RedrawRequested => {
                         self.ran_update_since_last_redraw = false;
+                        self.frame_overdue_at = None;
 
                         // https://github.com/bevyengine/bevy/issues/17488
                         #[cfg(target_os = "windows")]
@@ -635,7 +647,16 @@ impl WinitAppRunnerState {
             // Additional condition for Windows OS.
             // If no windows are visible, redraw calls will never succeed, which results in no app update calls being performed.
             // This is a temporary solution, full solution is mentioned here: https://github.com/bevyengine/bevy/issues/1343#issuecomment-770091684
-            if !self.ran_update_since_last_redraw || all_invisible {
+            // Photon change: a window the compositor is not showing gets no frames, and waiting
+            // for one stopped every update. Wait only for `FRAME_GRACE`. See `missed_frames`.
+            let frame_missed = self.ran_update_since_last_redraw
+                && !all_invisible
+                && missed_frames::may_update_without_frame(self.last_update, begin_frame_time);
+            if frame_missed {
+                trace!("no frame from the compositor since the last update; updating without one");
+            }
+            if !self.ran_update_since_last_redraw || all_invisible || frame_missed {
+                self.frame_overdue_at = None;
                 self.run_app_update();
                 #[cfg(feature = "custom_cursor")]
                 self.update_cursors(event_loop);
@@ -644,6 +665,9 @@ impl WinitAppRunnerState {
                 self.ran_update_since_last_redraw = true;
             } else {
                 self.redraw_requested = true;
+                self.frame_overdue_at = self
+                    .last_update
+                    .and_then(|at| at.checked_add(missed_frames::FRAME_GRACE));
             }
 
             // Read RequestRedraw events that may have been sent during the update
@@ -748,6 +772,23 @@ impl WinitAppRunnerState {
             }
         }
 
+        // Photon change: an update waiting for a frame runs without one once the grace is
+        // over, so the loop must wake then even if nothing else wakes it.
+        // Once the frame has come, the wake is not needed: go back to the reactive tick, so a
+        // shown window does not run a spare update at the end of the grace.
+        if let Some(deadline) = self.frame_overdue_at {
+            event_loop
+                .set_control_flow(missed_frames::wake_by(event_loop.control_flow(), deadline));
+            self.wake_armed = true;
+        } else if core::mem::take(&mut self.wake_armed)
+            && matches!(update_mode, UpdateMode::Reactive { .. })
+        {
+            event_loop.set_control_flow(
+                self.scheduled_tick_start
+                    .map_or(ControlFlow::Wait, ControlFlow::WaitUntil),
+            );
+        }
+
         if self.redraw_requested && self.lifecycle != AppLifecycle::Suspended {
             WINIT_WINDOWS.with_borrow(|winit_windows| {
                 for window in winit_windows.windows.values() {
@@ -790,6 +831,7 @@ impl WinitAppRunnerState {
 
     fn run_app_update(&mut self) {
         self.reset_on_update();
+        self.last_update = Some(Instant::now());
 
         self.forward_bevy_events();
 
