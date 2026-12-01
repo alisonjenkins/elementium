@@ -209,6 +209,46 @@ pub fn shared_sink() -> Option<AudioSink> {
         .clone()
 }
 
+/// Where the shared output stream is, for a caller that must not wait for it.
+#[derive(Clone)]
+pub enum SharedSink {
+    /// Open and playing.
+    Ready(AudioSink),
+    /// Still being opened, on a thread of its own.
+    Opening,
+    /// Opening failed (logged once by [`shared_sink`]); it will not be retried.
+    Unavailable,
+}
+
+/// [`shared_sink`] without the wait: the first call starts opening the output on a thread
+/// of its own and every call returns at once.
+///
+/// Opening a cpal output can hang: on 2026-12-01 a stuck `PipeWire` graph left the open
+/// blocked for minutes. The subscriber media loop opened it inline before taking its first
+/// event, so a hung speaker meant no remote audio, no remote video and a full event queue,
+/// and the call looked like it had failed to join. Callers that handle media ask this
+/// instead and play nothing until it is [`SharedSink::Ready`].
+#[must_use]
+pub fn shared_sink_without_waiting() -> SharedSink {
+    static OPENING: std::sync::Once = std::sync::Once::new();
+    if let Some(opened) = shared_cell().get() {
+        return opened
+            .clone()
+            .map_or(SharedSink::Unavailable, SharedSink::Ready);
+    }
+    OPENING.call_once(|| {
+        let spawned = std::thread::Builder::new()
+            .name("audio-output-open".to_owned())
+            .spawn(|| {
+                let _opened = shared_sink();
+            });
+        if let Err(error) = spawned {
+            tracing::error!(%error, "could not start opening the audio output");
+        }
+    });
+    SharedSink::Opening
+}
+
 fn shared_cell() -> &'static std::sync::OnceLock<Option<AudioSink>> {
     static SHARED: std::sync::OnceLock<Option<AudioSink>> = std::sync::OnceLock::new();
     &SHARED
