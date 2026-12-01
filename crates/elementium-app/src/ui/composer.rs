@@ -1,6 +1,7 @@
 //! The composer (T081): a text field under the timeline.
 //!
-//! Enter sends and Shift+Enter starts a new line. The text is cleared only once the client
+//! Enter sends and Shift+Enter starts a new line. A pasted picture waiting above the field
+//! ([`PendingAttachment`]) goes first, and the typed text follows once the server has it. The text is cleared only once the client
 //! has accepted the message, so a failed send keeps what the user wrote; why it failed shows
 //! as text under the field.
 //!
@@ -13,11 +14,13 @@ use bevy::text::{EditableText, TextCursorStyle, TextEdit};
 use bevy::ui_widgets::TextInput;
 
 use crate::client_bridge::{
-    EditMessageRequested, OutgoingState, RoomOpenState, SendMessageRequested, ThreadState,
+    EditMessageRequested, OutgoingState, RoomOpenState, SendFileRequested, SendMessageRequested,
+    ThreadState,
 };
 use crate::ui::edit::EditDraft;
 use crate::ui::focus::{FocusSet, FocusStop, UiFocus};
 use crate::ui::mentions::MentionDraft;
+use crate::ui::paste::PendingAttachment;
 use crate::ui::reply::ReplyDraft;
 use crate::ui::style::{FIELD_BACKGROUND, MUTED_TEXT, rounded};
 
@@ -188,13 +191,15 @@ fn submit_composer(
     mut inputs: Query<&mut EditableText, With<ComposerInput>>,
     open: Res<RoomOpenState>,
     thread: Res<ThreadState>,
-    outgoing: Res<OutgoingState>,
+    mut outgoing: ResMut<OutgoingState>,
     draft: Res<ReplyDraft>,
     mut editing: ResMut<EditDraft>,
     mentions: Option<Res<MentionDraft>>,
+    attachment: Option<ResMut<PendingAttachment>>,
     mut sent: ResMut<SentText>,
     mut requests: MessageWriter<SendMessageRequested>,
     mut edits: MessageWriter<EditMessageRequested>,
+    mut files: MessageWriter<SendFileRequested>,
 ) {
     if submits.read().count() == 0 || outgoing.in_flight {
         return;
@@ -206,18 +211,37 @@ fn submit_composer(
         return;
     };
     let text = input.value().to_string();
-    let Some(body) = compose(&text) else {
-        return;
-    };
-    if let Some(edit) = editing.0.take_if(|edit| edit.room_id == room.room_id) {
+    let body = compose(&text);
+    if let Some(body) = &body
+        && let Some(edit) = editing.0.take_if(|edit| edit.room_id == room.room_id)
+    {
         input.clear();
         edits.write(EditMessageRequested {
             room_id: edit.room_id,
             event_id: edit.event_id,
-            body,
+            body: body.clone(),
         });
         return;
     }
+    // The picture first; `paste` submits the text again once the server has it.
+    if let Some(mut attachment) = attachment
+        && let Some(pending) = attachment.0.as_mut()
+        && pending.room_id == room.room_id
+    {
+        if !pending.sending {
+            pending.sending = true;
+            outgoing.error = None;
+            files.write(SendFileRequested {
+                room_id: pending.room_id.clone(),
+                filename: pending.image.filename.clone(),
+                bytes: pending.image.bytes.clone(),
+            });
+        }
+        return;
+    }
+    let Some(body) = body else {
+        return;
+    };
     let thread_root = thread
         .open
         .as_ref()

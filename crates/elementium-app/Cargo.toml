@@ -96,6 +96,9 @@ tokio = { workspace = true }
 tracing-appender = "0.2.5"
 tracing-log = "0.2"
 dirs = "7.0.0"
+# Reads a pasted picture off the clipboard (ui/paste.rs). Pure Rust: the Wayland
+# data-control protocol or X11. The same arboard Bevy's clipboard already builds.
+arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }
 # Desktop notifications for new messages (notifications/desktop.rs).
 notify-rust = "4.19"
 # Opens saved files with the desktop's default app (ui/files.rs).
@@ -140,8 +143,11 @@ wasm-bindgen-futures = "0.4"
 bevy = { version = "=0.20.1", default-features = false, features = ["webgpu"] }
 # The browser's secret store (IndexedDB sealed under a passphrase); `platform.rs` wires it in.
 elementium-web = { path = "../elementium-web" }
-# `localStorage` keeps the signed-in account's metadata between page loads.
-web-sys = { version = "0.3.107", features = ["Storage", "Window"] }
+# `localStorage` keeps the signed-in account's metadata between page loads. The Clipboard API
+# reads a pasted picture (ui/paste.rs).
+web-sys = { version = "0.3.107", features = ["Blob", "Clipboard", "ClipboardItem", "Navigator", "Storage", "Window"] }
+js-sys = "0.3.107"
+wasm-bindgen = "0.2.130"
 
 [features]
 # Native OTLP export of traces, logs and metrics, active only when OTEL_EXPORTER_OTLP_ENDPOINT
@@ -171,6 +177,10 @@ workspace = true
 
 [[test]]
 name = "ui_chat"
+required-features = ["fake"]
+
+[[test]]
+name = "ui_paste"
 required-features = ["fake"]
 
 [[test]]

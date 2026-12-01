@@ -288,6 +288,7 @@ fn spawn_view(
                         TypingText
                     ),
                     reply_pill(),
+                    crate::ui::paste::attachment_preview(font(NOTE_FONT)),
                     (
                         Node {
                             width: percent(100),

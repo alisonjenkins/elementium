@@ -255,6 +255,9 @@ pub struct OutgoingState {
     pub in_flight: bool,
     /// How many messages the client has accepted.
     pub sent: u64,
+    /// How many files the client has accepted. Kept apart from `sent`, which clears the
+    /// composer's text.
+    pub files_sent: u64,
     /// Why the latest send failed; cleared when the next one starts.
     pub error: Option<ClientPortError>,
 }
@@ -802,9 +805,12 @@ fn handle_send_file(
         bridge.spawn(send, |result, world: &mut World| {
             let mut outgoing = world.resource_mut::<OutgoingState>();
             outgoing.in_flight = false;
-            if let Err(error) = result {
-                tracing::warn!(%error, cause = ?std::error::Error::source(&error), "file not sent");
-                outgoing.error = Some(error);
+            match result {
+                Ok(()) => outgoing.files_sent = outgoing.files_sent.saturating_add(1),
+                Err(error) => {
+                    tracing::warn!(%error, cause = ?std::error::Error::source(&error), "file not sent");
+                    outgoing.error = Some(error);
+                }
             }
         });
     }
