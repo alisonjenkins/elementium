@@ -206,3 +206,34 @@ async fn request_then_cancel_reports_requested_then_cancelled() {
         "the stream ends after a terminal state"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_message_with_one_other_user_names_that_user() {
+    use matrix_sdk::ruma::{room_id, user_id};
+    use matrix_sdk_test::event_factory::EventFactory;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let dm = room_id!("!dm:example.org");
+    let plain = room_id!("!plain:example.org");
+    server.sync_joined_room(&client, dm).await;
+    server.sync_joined_room(&client, plain).await;
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_global_account_data(
+                EventFactory::new()
+                    .direct()
+                    .add_user(user_id!("@friend:example.org"), dm),
+            );
+        })
+        .await;
+
+    let target = elementium_client::direct_target(&client, dm.as_str()).expect("direct");
+
+    assert_eq!(target, "@friend:example.org");
+    assert!(matches!(
+        elementium_client::direct_target(&client, plain.as_str()),
+        Err(VerificationError::NotDirect { .. })
+    ));
+}
