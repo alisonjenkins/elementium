@@ -97,7 +97,7 @@ async fn starting_a_share_captures_the_source_and_publishes_the_screen_track() {
 
     assert_eq!(frames.load(Ordering::SeqCst), 1, "capture delivered frames");
     assert_eq!(screen_track(&session), Some(share.track_id()));
-    assert_eq!(share.source(), &window());
+    assert_eq!(share.source(), Some(&window()));
     assert_eq!(share.poll_end(), None);
     assert!(
         session

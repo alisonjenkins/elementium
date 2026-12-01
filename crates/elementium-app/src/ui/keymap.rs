@@ -239,6 +239,8 @@ pub enum Shortcut {
     ToggleMicrophone,
     ToggleCamera,
     ToggleScreenShare,
+    /// Shares what OBS streams (spec 012), or stops.
+    ToggleObsShare,
     ToggleShareAudio,
     FollowActiveTab,
     /// Joins the open room's call, goes back to the call from another room, or leaves it.
@@ -254,7 +256,7 @@ pub enum Shortcut {
 }
 
 impl Shortcut {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::QuickSwitcher,
         Self::PreviousRoom,
         Self::NextRoom,
@@ -268,6 +270,7 @@ impl Shortcut {
         Self::ToggleMicrophone,
         Self::ToggleCamera,
         Self::ToggleScreenShare,
+        Self::ToggleObsShare,
         Self::ToggleShareAudio,
         Self::FollowActiveTab,
         Self::JoinOrLeaveCall,
@@ -309,6 +312,8 @@ impl Shortcut {
             Self::ToggleCamera => Chord::ctrl_shift(KeyO),
             // Teams.
             Self::ToggleScreenShare => Chord::ctrl_shift(KeyE),
+            // Screen share's key with Alt: the other share. Ctrl+Shift+T is the browser's.
+            Self::ToggleObsShare => Chord::ctrl_shift(KeyE).with_alt(),
             Self::ToggleShareAudio => Chord::ctrl_shift(KeyA),
             Self::FollowActiveTab => Chord::ctrl_shift(KeyF),
             // Slack's huddle key, and Teams' hang up.
@@ -343,6 +348,7 @@ impl Shortcut {
             Self::ToggleMicrophone => "Mute or unmute",
             Self::ToggleCamera => "Camera on or off",
             Self::ToggleScreenShare => "Share your screen, or stop",
+            Self::ToggleObsShare => "Share from OBS, or stop",
             Self::ToggleShareAudio => "Share audio on or off",
             Self::FollowActiveTab => "Follow the active tab",
             Self::JoinOrLeaveCall => "Join, return to, or leave the call",
@@ -372,6 +378,7 @@ impl Shortcut {
             Self::ToggleMicrophone
             | Self::ToggleCamera
             | Self::ToggleScreenShare
+            | Self::ToggleObsShare
             | Self::ToggleShareAudio
             | Self::FollowActiveTab
             | Self::JoinOrLeaveCall

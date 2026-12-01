@@ -25,6 +25,9 @@
 //! started with them is encoded and sent. They also get the screen backends of `screen` (the
 //! platform's, or the synthetic ones of a test run), so `StartScreenShare` can run the share.
 //!
+//! Decided, spec 012: when the builder has a stream provider (OBS over WHIP), the controls get it,
+//! so `StartStreamShare` can listen for OBS; its pump runs on the call's tokio runtime.
+//!
 //! Not wired yet: remote audio is decoded and played by the room, not
 //! by the call layer, so it has no counters on the app's diagnostics line.
 
@@ -55,7 +58,9 @@ use super::participants::SyncParticipants;
 use super::screen;
 use super::session::{CallSession, CallSessionConfig, HttpMembership};
 use super::state::{CallError, ReconnectPolicy};
+use super::stream_share::{SpawnPump, StreamShares};
 use crate::client_port::ClientPort;
+use elementium_platform::encoded_share::EncodedShareProvider;
 
 /// Lifetime of the membership event we send; the contract's captured value (4 h).
 const MEMBERSHIP_EXPIRES_MS: u64 = 14_400_000;
@@ -67,6 +72,7 @@ const INTENT: &str = "video";
 #[derive(Clone)]
 pub struct RealCallBuilder {
     port: Arc<dyn ClientPort + Send + Sync>,
+    streams: Option<Arc<dyn EncodedShareProvider>>,
 }
 
 impl std::fmt::Debug for RealCallBuilder {
@@ -78,7 +84,17 @@ impl std::fmt::Debug for RealCallBuilder {
 impl RealCallBuilder {
     #[must_use]
     pub fn new(port: Arc<dyn ClientPort + Send + Sync>) -> Self {
-        Self { port }
+        Self {
+            port,
+            streams: None,
+        }
+    }
+
+    /// Let calls share the stream `provider` opens (OBS over WHIP).
+    #[must_use]
+    pub fn with_stream_provider(mut self, provider: Arc<dyn EncodedShareProvider>) -> Self {
+        self.streams = Some(provider);
+        self
     }
 }
 
@@ -90,6 +106,7 @@ impl CallBuilder for RealCallBuilder {
         status: SharedStatus,
     ) -> BoxFuture<'static, ()> {
         let port = Arc::clone(&self.port);
+        let streams = self.streams.clone();
         Box::pin(async move {
             let account = match port.call_account() {
                 Ok(account) => account,
@@ -128,7 +145,7 @@ impl CallBuilder for RealCallBuilder {
                 )
                 .await;
             };
-            let parts = assemble(account, &room_id, &service_url.livekit_service_url);
+            let parts = assemble(account, &room_id, &service_url.livekit_service_url, streams);
             let Some(parts) = parts else {
                 return fail_until_left(
                     room_id,
@@ -164,7 +181,12 @@ type Parts = CallParts<
 /// when the call starts.
 // One list of the call's parts; splitting it would only move lines between helpers.
 #[allow(clippy::too_many_lines)]
-fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> Option<Parts> {
+fn assemble(
+    account: CallAccount,
+    room_id: &str,
+    livekit_service_url: &str,
+    streams: Option<Arc<dyn EncodedShareProvider>>,
+) -> Option<Parts> {
     let (incoming, feed_guard) = account.key_feed(room_id).into_parts();
     let members = account.member_watch(room_id);
     let CallAccount {
@@ -247,9 +269,24 @@ fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> O
     let screen_sink = pipeline.screen_sink();
     let screen_audio_sink: AudioFrameSink = pipeline.screen_audio_sink();
     let screen_backends = screen::backends(&id);
+    let mut controls = CallControls::new(
+        Traced::new(CallAudio::from_env(), id.clone()),
+        Traced::new(CallCamera::from_env(), id.clone()),
+        audio_sink,
+        video_sink,
+    )
+    .with_screen_sinks(screen_sink, screen_audio_sink)
+    .with_screen_backends(screen_backends)
+    .with_media_tap(pipeline);
+    if let Some(provider) = streams {
+        let spawn: SpawnPump = Arc::new(|pump| {
+            tokio::spawn(pump);
+        });
+        controls = controls.with_stream_shares(StreamShares::new(provider).with_spawner(spawn));
+    }
     Some(CallParts {
         session: CallSession::new(
-            Traced::new(LiveKitCallMedia::default(), id.clone()),
+            Traced::new(LiveKitCallMedia::default(), id),
             grants,
             membership,
             CallSessionConfig {
@@ -263,15 +300,7 @@ fn assemble(account: CallAccount, room_id: &str, livekit_service_url: &str) -> O
         )
         .with_local_preview(TrackKind::Camera, camera_preview)
         .with_local_preview(TrackKind::Screen, screen_preview),
-        controls: CallControls::new(
-            Traced::new(CallAudio::from_env(), id.clone()),
-            Traced::new(CallCamera::from_env(), id),
-            audio_sink,
-            video_sink,
-        )
-        .with_screen_sinks(screen_sink, screen_audio_sink)
-        .with_screen_backends(screen_backends)
-        .with_media_tap(pipeline),
+        controls,
         participants,
         keys,
     })

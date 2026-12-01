@@ -103,6 +103,15 @@ impl MediaSession for SpySession {
         self.inner.publish(track)
     }
 
+    fn publish_with(
+        &self,
+        track: TrackKind,
+        spec: elementium_platform::call_media::PublishSpec,
+    ) -> BoxFuture<'_, Result<TrackId, SessionError>> {
+        self.log.note_media(format!("publish_with {track:?}"));
+        self.inner.publish_with(track, spec)
+    }
+
     fn unpublish(&self, track_id: TrackId) -> BoxFuture<'_, Result<(), SessionError>> {
         self.log
             .unpublish_attempts
@@ -555,5 +564,42 @@ async fn a_join_without_keys_publishes_without_installing_any() {
     assert_eq!(
         rig.log.media_calls(),
         ["publish Camera", "publish Microphone"]
+    );
+}
+
+/// A share that arrives encoded (OBS) dictates its codec and size; the transport is asked for
+/// exactly that, and a codec the call does not allow comes back as the transport's refusal so
+/// the caller can transcode instead.
+#[tokio::test]
+async fn a_dictated_codec_reaches_the_transport_or_is_refused_by_it() {
+    use elementium_platform::call_media::PublishSpec;
+    use elementium_platform::codec::VideoCodec;
+    let (mut session, rig) = rig();
+    session.join(NOW).await.unwrap();
+    let spec = PublishSpec {
+        codec: Some(VideoCodec::H264),
+        size: Some((1920, 1080)),
+    };
+
+    session.publish_with(TrackKind::Screen, spec).await.unwrap();
+    assert_eq!(
+        rig.fake.publish_specs().last(),
+        Some(&(TrackKind::Screen, spec))
+    );
+
+    session.unpublish(TrackKind::Screen).await.unwrap();
+    rig.fake.allow_codecs(vec![VideoCodec::Vp8]);
+    let refused = session.publish_with(TrackKind::Screen, spec).await;
+    assert!(
+        matches!(
+            refused,
+            Err(CallSessionError::Publish {
+                source: SessionError::CodecNotAllowed {
+                    codec: VideoCodec::H264
+                },
+                ..
+            })
+        ),
+        "{refused:?}"
     );
 }

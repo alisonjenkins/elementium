@@ -40,7 +40,11 @@ fn main() -> AppExit {
     };
     let backends = builder.build();
     let vault = backends.vault;
-    let client = match platform::real_client(backends.secrets) {
+    #[cfg(target_os = "linux")]
+    let (client_secrets, obs_secrets) = elementium_app::obs::share_secrets(backends.secrets);
+    #[cfg(not(target_os = "linux"))]
+    let client_secrets = backends.secrets;
+    let client = match platform::real_client(client_secrets) {
         Ok(client) => client,
         Err(error) => {
             tracing::error!(%error, "cannot start");
@@ -58,7 +62,8 @@ fn main() -> AppExit {
     app.add_plugins(platform::default_plugins(&logging));
     // The sign-in form offers the last server signed in to, which outlives a sign-out.
     app.insert_resource(elementium_app::ui::sign_in::RememberedServer(
-        platform::default_session_meta_path().map(elementium_app::session_meta::SessionMetaFile::new),
+        platform::default_session_meta_path()
+            .map(elementium_app::session_meta::SessionMetaFile::new),
     ));
     assembly::add_call_plugins(&mut app);
     app.add_plugins(elementium_app::xr::XrPlugin);
@@ -71,9 +76,14 @@ fn main() -> AppExit {
     app.add_plugins(elementium_app::call::owner::CallOwnerPlugin::new(
         elementium_app::call::owner::fake::FakeCallBuilder,
     ));
+    // Sharing from OBS: its settings page, and the provider each call opens when asked.
+    #[cfg(target_os = "linux")]
+    // A `fake` build runs calls over the fakes, which share nothing from OBS.
+    #[cfg_attr(feature = "fake", allow(unused_variables))]
+    let obs = elementium_app::obs::install(&mut app, obs_secrets);
     #[cfg(all(not(feature = "fake"), target_os = "linux"))]
     app.add_plugins(elementium_app::call::owner::CallOwnerPlugin::new(
-        elementium_app::call::real::RealCallBuilder::new(handle.port()),
+        elementium_app::call::real::RealCallBuilder::new(handle.port()).with_stream_provider(obs),
     ));
     #[cfg(all(not(feature = "fake"), target_arch = "wasm32"))]
     app.add_plugins(elementium_app::call::owner::CallOwnerPlugin::new(

@@ -12,6 +12,7 @@ pub mod call_media;
 pub mod capture;
 pub mod codec;
 pub mod devices;
+pub mod encoded_share;
 #[cfg(feature = "fake")]
 pub mod fake;
 pub mod local_actor;
@@ -30,7 +31,7 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 pub use call_media::{
     CallMediaBackend, CallMediaCaps, ConnectError, FrameSlot, KeyframeRequests, MediaSession,
-    MediaWriter, SessionError, SfuGrant, TransportStats, WriteError,
+    MediaWriter, PublishSpec, SessionError, SfuGrant, TransportStats, WriteError,
 };
 pub use capture::{AudioFrameSink, CaptureEnd, CaptureHandle, CaptureStopError, VideoFrameSink};
 pub use codec::{

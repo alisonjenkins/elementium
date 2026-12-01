@@ -252,6 +252,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
                     changed |= drop_left_sfu(&mut session, &known, &mut waiting);
                     changed |= retry_waiting(&mut session, &mut waiting).await;
                     changed |= controls.end_share_if_gone(&mut session).await;
+                    changed |= controls.start_stream_share_if_ready(&mut session).await;
                     changed |= controls.follow_share_audio(keys.now()).await;
                     changed |= sharers_changed(&mut session, &own, &mut sharing);
                     changed |= cameras_changed(&session, &shown_cameras);

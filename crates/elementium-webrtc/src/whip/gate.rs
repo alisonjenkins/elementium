@@ -1,0 +1,305 @@
+//! What OBS may send, checked before and while it is forwarded.
+//!
+//! Two gates. The offer gate reads the SDP and refuses an offer that has no H.264 in
+//! packetization mode 1 or no Opus, with a reason a user can act on. The stream gate reads
+//! each access unit as it passes: the SPS gives the coded size to announce, and the first
+//! B-slice ends the share, because WebRTC receivers (browsers, Element Call) do not reorder
+//! frames and would show stutter or garbage. B-slices are found from the slice header rather
+//! than trusted from the SPS's `max_num_reorder_frames`, which is optional VUI and often
+//! missing (research R4).
+//!
+//! Parsing bitstream syntax is `h264-reader`'s (`forbid(unsafe_code)`); this module only
+//! splits Annex B and reads two Exp-Golomb values per slice.
+
+use h264_reader::nal::sps::SeqParameterSet;
+use h264_reader::rbsp::{BitRead as _, BitReader, decode_nal};
+
+/// Why an offer or a stream cannot be forwarded as is.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum GateRefusal {
+    #[error("OBS offered no H.264 video (set the WHIP output's video encoder to H.264)")]
+    NoH264,
+    #[error("OBS offered H.264 only in packetization mode 0, which this client cannot receive")]
+    NoPacketizationMode1,
+    #[error("OBS offered no Opus audio")]
+    NoOpus,
+    #[error("B-frames are on in OBS; set B-frames to 0 in its output settings")]
+    BFrames,
+    #[error("the stream's sequence parameter set could not be read")]
+    BadSps,
+}
+
+/// Check an SDP offer carries what the endpoint accepts.
+///
+/// # Errors
+/// [`GateRefusal`] naming what is missing.
+pub fn check_offer(sdp: &str) -> Result<(), GateRefusal> {
+    let mut h264_pts = Vec::new();
+    let mut opus = false;
+    for line in sdp.lines() {
+        if let Some((pt, codec)) = rtpmap(line) {
+            if codec.eq_ignore_ascii_case("h264/90000") {
+                h264_pts.push(pt);
+            } else if codec.to_ascii_lowercase().starts_with("opus/48000") {
+                opus = true;
+            }
+        }
+    }
+    if h264_pts.is_empty() {
+        return Err(GateRefusal::NoH264);
+    }
+    let mode_1 = sdp.lines().any(|line| {
+        fmtp(line).is_some_and(|(pt, params)| {
+            h264_pts.contains(&pt)
+                && params
+                    .split(';')
+                    .any(|p| p.trim().eq_ignore_ascii_case("packetization-mode=1"))
+        })
+    });
+    if !mode_1 {
+        return Err(GateRefusal::NoPacketizationMode1);
+    }
+    if !opus {
+        return Err(GateRefusal::NoOpus);
+    }
+    Ok(())
+}
+
+fn rtpmap(line: &str) -> Option<(&str, &str)> {
+    let rest = line.trim_end().strip_prefix("a=rtpmap:")?;
+    let (pt, codec) = rest.split_once(' ')?;
+    Some((pt, codec.trim()))
+}
+
+fn fmtp(line: &str) -> Option<(&str, &str)> {
+    let rest = line.trim_end().strip_prefix("a=fmtp:")?;
+    rest.split_once(' ')
+}
+
+/// The coded picture an SPS describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpsInfo {
+    pub width: u32,
+    pub height: u32,
+    /// `profile_idc`: 66 Baseline, 77 Main, 100 High.
+    pub profile_idc: u8,
+}
+
+/// What one access unit carries, as far as forwarding cares.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AccessUnit {
+    /// It holds an IDR slice: a receiver can start here.
+    pub keyframe: bool,
+    /// The SPS it carries, if any.
+    pub sps: Option<SpsInfo>,
+}
+
+const NAL_TYPE_MASK: u8 = 0x1f;
+const NAL_SLICE: u8 = 1;
+const NAL_IDR: u8 = 5;
+const NAL_SPS: u8 = 7;
+/// `slice_type` values 0..=9; `% 5 == 1` is B.
+const SLICE_TYPE_B: u32 = 1;
+const SLICE_TYPES: u32 = 5;
+
+/// Read an Annex B access unit.
+///
+/// # Errors
+/// [`GateRefusal::BFrames`] on a B-slice, [`GateRefusal::BadSps`] on an SPS that will not
+/// parse. A slice header too short to read is passed over: str0m has already checked the
+/// framing, and a damaged slice is the decoder's problem, not a reason to end the share.
+pub fn inspect(access_unit: &[u8]) -> Result<AccessUnit, GateRefusal> {
+    let mut found = AccessUnit::default();
+    for nal in annex_b_units(access_unit) {
+        let Some(&header) = nal.first() else { continue };
+        match header & NAL_TYPE_MASK {
+            NAL_SPS => found.sps = Some(read_sps(nal)?),
+            kind @ (NAL_SLICE | NAL_IDR) => {
+                if kind == NAL_IDR {
+                    found.keyframe = true;
+                }
+                if slice_type(nal).is_some_and(|t| t % SLICE_TYPES == SLICE_TYPE_B) {
+                    return Err(GateRefusal::BFrames);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(found)
+}
+
+fn read_sps(nal: &[u8]) -> Result<SpsInfo, GateRefusal> {
+    let rbsp = decode_nal(nal).map_err(|_| GateRefusal::BadSps)?;
+    let sps =
+        SeqParameterSet::from_bits(BitReader::new(&*rbsp)).map_err(|_| GateRefusal::BadSps)?;
+    let (width, height) = sps.pixel_dimensions().map_err(|_| GateRefusal::BadSps)?;
+    Ok(SpsInfo {
+        width,
+        height,
+        profile_idc: u8::from(sps.profile_idc),
+    })
+}
+
+/// `slice_type` from a slice NAL: the second Exp-Golomb value after the header byte.
+fn slice_type(nal: &[u8]) -> Option<u32> {
+    let rbsp = decode_nal(nal).ok()?;
+    let mut bits = BitReader::new(&*rbsp);
+    bits.read_ue("first_mb_in_slice").ok()?;
+    bits.read_ue("slice_type").ok()
+}
+
+/// The NAL units of an Annex B byte stream, start codes removed. Trailing zero bytes before a
+/// start code belong to the next code, not the unit.
+pub fn annex_b_units(stream: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut rest = stream;
+    std::iter::from_fn(move || {
+        loop {
+            let start = find_start_code(rest)?;
+            let after = rest.get(start.end..)?;
+            let unit_len = find_start_code(after).map_or(after.len(), |next| next.start);
+            let unit = after.get(..unit_len)?;
+            rest = after.get(unit_len..).unwrap_or_default();
+            let trimmed = trim_trailing_zeros(unit);
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    })
+}
+
+/// The span of the first `00 00 01` (with any leading zero) in `bytes`.
+fn find_start_code(bytes: &[u8]) -> Option<std::ops::Range<usize>> {
+    let three = bytes.windows(3).position(|w| w == [0, 0, 1])?;
+    Some(three..three.checked_add(3)?)
+}
+
+fn trim_trailing_zeros(unit: &[u8]) -> &[u8] {
+    let end = unit
+        .iter()
+        .rposition(|&b| b != 0)
+        .map_or(0, |i| i.saturating_add(1));
+    unit.get(..end).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GateRefusal, annex_b_units, check_offer, inspect};
+
+    const OBS_OFFER: &str = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n\
+        m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 H264/90000\r\n\
+        a=fmtp:96 profile-level-id=42e01f;packetization-mode=1;level-asymmetry-allowed=1\r\n";
+
+    fn fixture(name: &str) -> Vec<u8> {
+        let path = format!("{}/tests/fixtures/whip/{name}", env!("CARGO_MANIFEST_DIR"));
+        // An unreadable fixture is an empty stream, which every test below fails on.
+        std::fs::read(path).unwrap_or_default()
+    }
+
+    /// Split a fixture byte stream into access units at each slice with `first_mb_in_slice == 0`, the
+    /// way str0m hands them over (one picture per frame).
+    fn access_units(stream: &[u8]) -> Vec<Vec<u8>> {
+        let mut units: Vec<Vec<u8>> = Vec::new();
+        let mut current: Vec<u8> = Vec::new();
+        for nal in annex_b_units(stream) {
+            let kind = nal.first().map_or(0, |h| h & 0x1f);
+            let starts_picture = matches!(kind, 1 | 5) && nal.get(1).is_some_and(|b| b & 0x80 != 0); // first_mb_in_slice == 0
+            if starts_picture && has_slice(&current) {
+                units.push(std::mem::take(&mut current));
+            }
+            current.extend_from_slice(&[0, 0, 0, 1]);
+            current.extend_from_slice(nal);
+        }
+        units.push(current);
+        units
+    }
+
+    fn has_slice(au: &[u8]) -> bool {
+        annex_b_units(au).any(|n| matches!(n.first().map(|h| h & 0x1f), Some(1 | 5)))
+    }
+
+    #[test]
+    fn an_obs_style_offer_passes() {
+        assert_eq!(check_offer(OBS_OFFER), Ok(()));
+    }
+
+    #[test]
+    fn an_offer_without_h264_says_so() {
+        let vp8 = OBS_OFFER.replace("H264/90000", "VP8/90000");
+        assert_eq!(check_offer(&vp8), Err(GateRefusal::NoH264));
+    }
+
+    #[test]
+    fn an_offer_in_packetization_mode_0_says_so() {
+        let mode_0 = OBS_OFFER.replace("packetization-mode=1", "packetization-mode=0");
+        assert_eq!(check_offer(&mode_0), Err(GateRefusal::NoPacketizationMode1));
+    }
+
+    #[test]
+    fn an_offer_without_opus_says_so() {
+        let no_audio = OBS_OFFER.replace("opus/48000/2", "PCMU/8000");
+        assert_eq!(check_offer(&no_audio), Err(GateRefusal::NoOpus));
+    }
+
+    /// The first access unit of a 1080p stream is a keyframe carrying an SPS that says so;
+    /// later ones are not keyframes.
+    #[test]
+    fn the_sps_gives_size_and_profile_and_idr_marks_keyframes() {
+        let units = access_units(&fixture("baseline-1080p.h264"));
+        let first = units.first().map(|au| inspect(au));
+        let sps = first.clone().and_then(Result::ok).and_then(|au| au.sps);
+        assert!(matches!(first, Some(Ok(au)) if au.keyframe), "{first:?}");
+        assert_eq!(
+            sps.map(|s| (s.width, s.height)),
+            Some((1920, 1080)),
+            "cropped to the coded size"
+        );
+        assert_eq!(sps.map(|s| s.profile_idc), Some(66), "Baseline");
+        let second = units.get(1).map(|au| inspect(au));
+        assert!(matches!(second, Some(Ok(au)) if !au.keyframe && au.sps.is_none()));
+    }
+
+    /// Frame cropping is applied: 854x478 is coded as 864x480 and cropped.
+    #[test]
+    fn a_cropped_size_is_reported_cropped() {
+        let units = access_units(&fixture("main-cropped-854x478.h264"));
+        let sps = units
+            .first()
+            .and_then(|au| inspect(au).ok())
+            .and_then(|au| au.sps);
+        assert_eq!(sps.map(|s| (s.width, s.height)), Some((854, 478)));
+    }
+
+    /// A stream with B-frames is refused at its first B-slice, and not before.
+    #[test]
+    fn the_first_b_slice_is_refused() {
+        let units = access_units(&fixture("high-bframes-720p.h264"));
+        let results: Vec<_> = units.iter().map(|au| inspect(au)).collect();
+        let first_b = results.iter().position(|r| *r == Err(GateRefusal::BFrames));
+        assert!(first_b.is_some_and(|i| i > 0), "{results:?}");
+        assert!(results.first().is_some_and(Result::is_ok));
+    }
+
+    #[test]
+    fn annex_b_handles_three_and_four_byte_start_codes() {
+        let stream = [
+            0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 4,
+        ];
+        let units: Vec<&[u8]> = annex_b_units(&stream).collect();
+        assert_eq!(
+            units,
+            vec![&[0x67, 1, 2][..], &[0x68, 3][..], &[0x65, 4][..]]
+        );
+    }
+
+    #[test]
+    fn garbage_is_not_a_panic() {
+        for bytes in [
+            &[][..],
+            &[0, 0, 1][..],
+            &[0, 0, 1, 0x67][..],
+            &[0, 0, 1, 0x65, 0xff][..],
+        ] {
+            let _ = inspect(bytes);
+        }
+    }
+}

@@ -141,7 +141,7 @@ pub fn scope_shown(indicator: &ShareIndicator) -> Option<AudioScope> {
             stream: stream.clone(),
         }),
         AudioIndicator::SystemMix => Some(AudioScope::SystemMix),
-        AudioIndicator::None => None,
+        AudioIndicator::Stream { .. } | AudioIndicator::None => None,
     }
 }
 

@@ -12,9 +12,14 @@
 use std::future::Future;
 
 use elementium_matrixrtc::sfu_grant::SfuGrantProvider;
-use elementium_platform::call_media::{CallMediaBackend, TrackId, TrackKind};
+use std::sync::Arc;
+
+use elementium_platform::call_media::{
+    CallMediaBackend, MediaWriter, PublishSpec, TrackId, TrackKind,
+};
+use elementium_platform::encoded_share::EncodedShareSource;
 use elementium_platform::{
-    CaptureHandle, CaptureStartError, CaptureStopError, ScreenCaptureBackend, ShareSource,
+    BoxFuture, CaptureStartError, CaptureStopError, ScreenCaptureBackend, ShareSource,
     VideoFrameSink,
 };
 use elementium_types::CorrelationId;
@@ -22,6 +27,7 @@ use thiserror::Error;
 use tracing::Instrument as _;
 
 use super::audio::{ShareAudio, ShareAudioStopError};
+use super::feed::{CapturedFeed, ShareFeed};
 use crate::call::session::{CallSession, CallSessionError, MembershipPort};
 
 /// The part of a call a share needs: publish and unpublish a track, and the call's id for
@@ -34,6 +40,16 @@ pub trait ShareTransport {
     fn publish(
         &mut self,
         track: TrackKind,
+    ) -> impl Future<Output = Result<TrackId, CallSessionError>>;
+
+    /// Publish with a dictated codec and size (a share that arrives encoded).
+    ///
+    /// # Errors
+    /// [`CallSessionError`] as [`Self::publish`], including a codec the call does not allow.
+    fn publish_with(
+        &mut self,
+        track: TrackKind,
+        spec: PublishSpec,
     ) -> impl Future<Output = Result<TrackId, CallSessionError>>;
 
     /// # Errors
@@ -57,6 +73,14 @@ where
         track: TrackKind,
     ) -> impl Future<Output = Result<TrackId, CallSessionError>> {
         Self::publish(self, track)
+    }
+
+    fn publish_with(
+        &mut self,
+        track: TrackKind,
+        spec: PublishSpec,
+    ) -> impl Future<Output = Result<TrackId, CallSessionError>> {
+        Self::publish_with(self, track, spec)
     }
 
     fn unpublish(
@@ -112,9 +136,13 @@ pub enum ShareStopError {
 /// A screen share that is capturing and published.
 #[derive(Debug)]
 pub struct ScreenShare {
-    source: ShareSource,
+    /// The captured monitor or window; `None` for a share that arrives encoded.
+    source: Option<ShareSource>,
+    /// Published alongside the picture by the share itself (an encoded stream's own audio),
+    /// unlike [`ShareAudio`], which the controls start from a backend.
+    own_audio: bool,
     track_id: TrackId,
-    capture: CaptureHandle,
+    feed: Box<dyn ShareFeed>,
     call_id: String,
     audio: Option<ShareAudio>,
 }
@@ -177,12 +205,70 @@ impl ScreenShare {
         span.record("track_id", track_id.0.as_str());
         tracing::info!("screen track published");
         Ok(Self {
-            source,
+            source: Some(source),
+            own_audio: false,
             track_id,
-            capture,
+            feed: Box::new(CapturedFeed::new(capture)),
             call_id,
             audio: None,
         })
+    }
+
+    /// Publish a share whose frames arrive encoded: the screen track in the source's codec at
+    /// `size`, the share-audio track for its audio, then a [`PassthroughFeed`] that writes
+    /// what arrives to `writer`. Returns the share and the pump the caller must spawn.
+    ///
+    /// # Errors
+    /// [`ShareStartError::Publish`] when the transport refuses the screen track; a codec the
+    /// call does not allow comes back as that refusal, for the caller to transcode instead.
+    /// Nothing stays published after an error.
+    ///
+    /// [`PassthroughFeed`]: super::passthrough::PassthroughFeed
+    pub async fn start_encoded<T: ShareTransport>(
+        transport: &mut T,
+        source: Arc<dyn EncodedShareSource>,
+        size: (u32, u32),
+        writer: Arc<dyn MediaWriter>,
+    ) -> Result<(Self, BoxFuture<'static, ()>), ShareStartError> {
+        let call_id = transport.call_id().to_string();
+        let span = tracing::info_span!(
+            "share.start",
+            call_id = %call_id,
+            source_kind = "stream",
+            track_id = tracing::field::Empty,
+        );
+        let spec = PublishSpec {
+            codec: Some(source.video_codec()),
+            size: Some(size),
+        };
+        let track_id = transport
+            .publish_with(TrackKind::Screen, spec)
+            .instrument(span.clone())
+            .await
+            .map_err(ShareStartError::Publish)?;
+        span.record("track_id", track_id.0.as_str());
+        let own_audio = match transport
+            .publish(TrackKind::ScreenAudio)
+            .instrument(span.clone())
+            .await
+        {
+            Ok(_) => true,
+            Err(error) => {
+                span.in_scope(|| tracing::warn!(%error, "the stream goes on without its audio"));
+                false
+            }
+        };
+        span.in_scope(|| tracing::info!(width = size.0, height = size.1, "stream share published"));
+        let (feed, pump) = super::passthrough::PassthroughFeed::start(source, writer);
+        let share = Self {
+            source: None,
+            own_audio,
+            track_id,
+            feed: Box::new(feed),
+            call_id,
+            audio: None,
+        };
+        Ok((share, pump))
     }
 
     /// Tie the share's audio to the share: [`Self::stop`] stops it too.
@@ -213,9 +299,16 @@ impl ScreenShare {
         self.audio.as_mut()
     }
 
+    /// The captured monitor or window; `None` for a share that arrives encoded.
     #[must_use]
-    pub const fn source(&self) -> &ShareSource {
-        &self.source
+    pub const fn source(&self) -> Option<&ShareSource> {
+        self.source.as_ref()
+    }
+
+    /// Which kind of feed keeps the picture going: "captured", "passthrough"...
+    #[must_use]
+    pub fn feed_label(&self) -> &'static str {
+        self.feed.label()
     }
 
     #[must_use]
@@ -223,11 +316,11 @@ impl ScreenShare {
         &self.track_id
     }
 
-    /// `Some(SourceGone)` once the backend has reported the shared source gone. The caller
+    /// `Some` once the source has ended by itself (for a capture, `SourceGone`). The caller
     /// then calls [`Self::stop`]; polling does not end anything itself.
     #[must_use]
     pub fn poll_end(&self) -> Option<ShareEnd> {
-        self.capture.source_ended().then_some(ShareEnd::SourceGone)
+        self.feed.ended()
     }
 
     /// End the share: stop capturing and unpublish the screen track. Both are attempted; the
@@ -253,20 +346,25 @@ impl ScreenShare {
                 Some(audio) => audio.stop(transport).await,
                 None => Ok(()),
             };
-            let captured = self.capture.stop();
+            if self.own_audio
+                && let Err(error) = transport.unpublish(TrackKind::ScreenAudio).await
+            {
+                tracing::warn!(%error, "the stream's audio track did not unpublish");
+            }
+            let captured = self.feed.stop().await;
             let unpublished = transport.unpublish(TrackKind::Screen).await;
             if let Err(error) = &audio {
                 tracing::warn!(%error, "share audio did not stop cleanly");
             }
             if let Err(error) = &captured {
-                tracing::warn!(%error, "screen capture did not stop cleanly");
+                tracing::warn!(%error, "the share's source did not stop cleanly");
             }
             if let Err(error) = &unpublished {
                 tracing::warn!(%error, "screen track did not unpublish");
             }
             audio.map_err(ShareStopError::Audio)?;
             unpublished.map_err(ShareStopError::Unpublish)?;
-            captured.map_err(ShareStopError::Capture)?;
+            captured?;
             tracing::info!("share stopped");
             Ok(())
         }

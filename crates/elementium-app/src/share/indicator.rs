@@ -11,8 +11,16 @@ use elementium_platform::{AudioScope, ShareSource};
 /// The video half: which monitor or window is on the wire.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VideoIndicator {
-    Monitor { name: String },
-    Window { title: String },
+    Monitor {
+        name: String,
+    },
+    Window {
+        title: String,
+    },
+    /// A stream another app sends already encoded, such as OBS over WHIP.
+    Stream {
+        name: String,
+    },
 }
 
 /// The audio half: what the share will carry.
@@ -26,6 +34,8 @@ pub enum AudioIndicator {
     },
     /// Everything the desktop plays.
     SystemMix,
+    /// The audio the streaming app sends with its picture, such as OBS's mix.
+    Stream { name: String },
     /// No audio goes with the share.
     None,
 }
@@ -60,6 +70,19 @@ impl ShareIndicator {
         }
     }
 
+    /// A stream from `name` (OBS), carrying its own audio.
+    #[must_use]
+    pub fn for_stream(name: &str) -> Self {
+        Self {
+            video: VideoIndicator::Stream {
+                name: name.to_owned(),
+            },
+            audio: AudioIndicator::Stream {
+                name: name.to_owned(),
+            },
+        }
+    }
+
     /// The same share, now carrying `scope`.
     #[must_use]
     pub fn with_audio(self, scope: AudioScope) -> Self {
@@ -84,10 +107,12 @@ impl ShareIndicator {
         let video = match &self.video {
             VideoIndicator::Monitor { name } => format!("Sharing monitor \"{name}\""),
             VideoIndicator::Window { title } => format!("Sharing window \"{title}\""),
+            VideoIndicator::Stream { name } => format!("Sharing the stream from {name}"),
         };
         let audio = match &self.audio {
             AudioIndicator::Application { name, .. } => format!("audio: only {name}"),
             AudioIndicator::SystemMix => "audio: all system sound".to_owned(),
+            AudioIndicator::Stream { name } => format!("audio: {name}'s mix"),
             AudioIndicator::None => "no audio".to_owned(),
         };
         format!("{video}, {audio}")
