@@ -1,6 +1,8 @@
 pub mod capture_format;
 pub mod codec_error;
+pub mod h264_bitstream;
 pub mod h264_codec;
+pub mod h264_slice_header;
 pub mod hardware;
 pub mod opus_codec;
 pub mod pixel_convert;

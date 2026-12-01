@@ -106,29 +106,7 @@ impl SliceHeader {
     }
 }
 
-/// Strip the emulation-prevention bytes an encoder inserted.
-///
-/// The inverse of what [`super::bitstream::nal_unit`] does on the way out. Skipping it
-/// works until a header happens to contain `00 00 03`, and then one particular frame size
-/// or quantiser fails while everything else works.
-#[must_use]
-pub fn unescape_rbsp(nal: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(nal.len());
-    let mut zeroes = 0_usize;
-    for &b in nal {
-        if zeroes >= 2 && b == 0x03 {
-            zeroes = 0;
-            continue;
-        }
-        if b == 0 {
-            zeroes = zeroes.saturating_add(1);
-        } else {
-            zeroes = 0;
-        }
-        out.push(b);
-    }
-    out
-}
+pub use crate::h264_bitstream::unescape_rbsp;
 
 /// Parse a sequence parameter set from a NAL unit payload, header byte excluded.
 ///

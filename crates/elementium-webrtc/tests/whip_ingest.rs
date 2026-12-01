@@ -10,9 +10,10 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
+use elementium_codec::h264_slice_header::move_pps_id_into_the_clear;
 use elementium_platform::call_media::TrackKind;
 use elementium_platform::encoded_share::{EncodedMedia, EncodedShareEnd, EncodedShareSource};
-use elementium_webrtc::whip::gate::annex_b_units;
+use elementium_webrtc::whip::gate::{annex_b_units, inspect};
 use elementium_webrtc::whip::session::SessionConfig;
 use elementium_webrtc::whip::{WhipIngest, WhipToken};
 use str0m::change::{SdpAnswer, SdpPendingOffer};
@@ -199,7 +200,8 @@ async fn next_within(ingest: &WhipIngest, wait: Duration) -> Option<EncodedMedia
         .flatten()
 }
 
-/// The whole path: offer, answer, connect, stream; frames out are the frames in.
+/// The whole path: offer, answer, connect, stream; frames out are the frames in, bar the
+/// keyframe fix-up for encryption.
 #[tokio::test]
 async fn obs_frames_come_out_byte_identical() -> TestResult {
     let port = free_port();
@@ -249,15 +251,34 @@ async fn obs_frames_come_out_byte_identical() -> TestResult {
             }
         }
     }
+    // x264 writes IDR slices as `slice_type` 7, which end-to-end encryption would hide the
+    // PPS id behind; the keyframe comes out with exactly that rewritten, and nothing else.
+    let frame_num_bits = units
+        .first()
+        .and_then(|u| inspect(u).ok())
+        .and_then(|au| au.sps)
+        .and_then(|sps| sps.frame_num_bits);
+    check_eq(&frame_num_bits, &Some(4), "x264's log2_max_frame_num")?;
+    let keyframe = units
+        .first()
+        .zip(frame_num_bits)
+        .and_then(|(u, bits)| move_pps_id_into_the_clear(u, bits));
+    check(
+        keyframe.is_some(),
+        "the x264 keyframe needed its PPS id moved",
+    )?;
     let expected: Vec<(bool, Vec<u8>)> = units
         .iter()
         .enumerate()
-        .map(|(i, u)| (i == 0, u.clone()))
+        .map(|(i, u)| match (i, &keyframe) {
+            (0, Some(k)) => (true, k.clone()),
+            _ => (i == 0, u.clone()),
+        })
         .collect();
     check_eq(
         &got_video,
         &expected,
-        "video passes through unchanged, first is the keyframe",
+        "video passes through with only the keyframe's slice header changed",
     )?;
     check(got_audio > 0, "Opus came through as share audio")?;
     check_eq(&ingest.size(), &Some((1920, 1080)), "size from the SPS")?;
