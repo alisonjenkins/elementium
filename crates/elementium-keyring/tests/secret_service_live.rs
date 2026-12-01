@@ -27,11 +27,11 @@ fn round_trip(service: &'static str) {
 #[test]
 #[ignore = "needs a Secret Service daemon: run `just keyring-live`"]
 fn a_secret_round_trips_through_the_secret_service_from_a_plain_thread() {
-    round_trip("com.alisonjenkins.photon.test.plain");
+    round_trip("photon-keyring-live-test.plain");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a Secret Service daemon: run `just keyring-live`"]
 async fn a_secret_round_trips_through_the_secret_service_from_a_tokio_worker() {
-    round_trip("com.alisonjenkins.photon.test.tokio");
+    round_trip("photon-keyring-live-test.tokio");
 }
