@@ -9,9 +9,9 @@ mod common;
 use elementium_client::fake::{FakeClient, FakeError, Operation};
 use elementium_client::{
     AuthKind, BackupStatus, Decryption, EncryptionStatus, EventItem, EventRef, ItemBody,
-    ItemContent, Membership, NewRoom, OlderHistory, QuotedEvent, Reaction, RecoveryStatus,
-    ReplyQuote, RoomKind, RoomPrivacy, RoomSummary, SendState, Sender, SyncStatus, TimelineItem,
-    UnreadCounts, VerificationState,
+    ItemContent, Media, MediaSize, Membership, NewRoom, OlderHistory, QuotedEvent, Reaction,
+    RecoveryStatus, ReplyQuote, RoomKind, RoomPrivacy, RoomSummary, SendState, Sender, SyncStatus,
+    TimelineItem, UnreadCounts, VerificationState,
 };
 
 const ROOM: &str = "!room:example.org";
@@ -752,4 +752,60 @@ async fn a_restart_needs_a_session_and_can_be_scripted_to_fail() {
     ));
     assert_eq!(fake.sync_restarts(), 0);
     assert_eq!(fake.take_sync_status(), None);
+}
+
+#[tokio::test]
+async fn a_stored_file_comes_back_and_an_unknown_one_is_named() {
+    let fake = client();
+    fake.sign_in_with_oauth().await.expect("sign in");
+    fake.set_media("mxc://example.org/photo", vec![7, 8, 9]);
+    let size = MediaSize::Square { side: 32 };
+
+    let bytes = fake
+        .fetch_media(&Media::plain("mxc://example.org/photo"), size)
+        .await
+        .expect("stored");
+
+    assert_eq!(bytes, vec![7, 8, 9]);
+    assert_eq!(
+        fake.fetch_media(&Media::plain("mxc://example.org/other"), size)
+            .await,
+        Err(FakeError::UnknownMedia {
+            key: "mxc://example.org/other".into()
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_dm_is_reused_when_it_is_the_only_room() {
+    let fake = FakeClient::new().with_account("@alice:example.org", "hunter2");
+    fake.sign_in_with_oauth().await.expect("sign in");
+    let first = fake.start_dm(FRIEND).await.expect("started");
+
+    let again = fake.start_dm(FRIEND).await.expect("reused");
+
+    assert_eq!(again, first);
+    assert_eq!(fake.room_list().await.expect("rooms").len(), 1);
+}
+
+#[tokio::test]
+async fn an_ended_session_signs_out_forgets_the_save_and_is_reported_once() {
+    let fake = client();
+    fake.sign_in_with_oauth().await.expect("sign in");
+    assert!(!fake.take_session_ended(), "nothing ended yet");
+
+    fake.end_session();
+
+    assert!(fake.take_session_ended());
+    assert!(!fake.take_session_ended(), "read once");
+    assert_eq!(
+        fake.room_list().await.expect_err("signed out"),
+        FakeError::SignedOut {
+            operation: Operation::RoomList
+        }
+    );
+    assert_eq!(
+        fake.restore().await.expect_err("nothing saved"),
+        FakeError::NothingToRestore
+    );
 }
