@@ -14,7 +14,8 @@
 //! Then every delta frame is withheld behind the sequence gap the dropped keyframe left,
 //! so the receiver counts packets, assembles nothing, and asks for a keyframe forever.
 //!
-//! Whether the id survives comes down to arithmetic. Our driver writes `slice_type` 7 --
+//! Whether the id survives comes down to arithmetic. Our VAAPI driver, and x264 when OBS
+//! streams into Photon over WHIP, write `slice_type` 7 --
 //! "I, and every slice in this picture is I" -- whose `ue(v)` is seven bits, so with the
 //! one bit of `first_mb_in_slice` the id begins at bit eight, the first ciphertext byte.
 //! Chromium's own encoder writes `slice_type` 2, three bits, and its id fits with room to
@@ -27,8 +28,7 @@
 //! the header keeps its exact length and every bit after it is copied across untouched --
 //! including the entropy-coded slice data, which must not move.
 
-use super::bitstream::{BitReader, BitWriter, nal_unit};
-use super::h264_params::unescape_rbsp;
+use crate::h264_bitstream::{BitReader, BitWriter, nal_unit, unescape_rbsp};
 
 /// `slice_type` for an I slice, without the "all slices in the picture" claim.
 const SLICE_TYPE_I: u32 = 2;
@@ -62,16 +62,40 @@ fn smallest_ue_of_width(bits: usize) -> Option<u32> {
     span.checked_sub(1)
 }
 
-/// Rewrite the first IDR slice in `frame`, if its `pic_parameter_set_id` would be
-/// encrypted.
+/// Rewrite every IDR slice in `frame` whose `pic_parameter_set_id` would be encrypted.
+///
+/// `log2_max_frame_num` comes from the stream's SPS, and the caller must only pass one for
+/// a stream whose slice header goes straight from `frame_num` to `idr_pic_id`: progressive
+/// (`frame_mbs_only_flag` set) and without separate colour planes. Both our VAAPI encoder
+/// and x264 as OBS drives it write exactly that.
 ///
 /// Returns `None` when there is nothing to do: no IDR slice, a `slice_type` that already
 /// leaves room, or a header this cannot parse. `None` means "use the frame as it is" in
 /// every case, because a frame we do not understand is one we must not rewrite.
 #[must_use]
 pub fn move_pps_id_into_the_clear(frame: &[u8], log2_max_frame_num: u8) -> Option<Vec<u8>> {
-    let (start, payload_start, end) = first_idr_slice(frame)?;
-    let payload = frame.get(payload_start..end)?;
+    let mut out: Option<Vec<u8>> = None;
+    // Where in `frame` the copy into `out` has reached.
+    let mut copied = 0_usize;
+    for (start, header_at, end) in idr_slices(frame) {
+        let header = *frame.get(header_at)?;
+        let payload = frame.get(header_at.saturating_add(1)..end)?;
+        let Some(rewritten) = rewrite_slice(payload, log2_max_frame_num) else {
+            continue;
+        };
+        let buf = out.get_or_insert_with(|| Vec::with_capacity(frame.len().saturating_add(8)));
+        buf.extend_from_slice(frame.get(copied..start)?);
+        // The original header byte, so `nal_ref_idc` is whatever the encoder said.
+        buf.extend_from_slice(&nal_unit((header >> 5) & 0x3, header & 0x1F, &rewritten));
+        copied = end;
+    }
+    let mut buf = out?;
+    buf.extend_from_slice(frame.get(copied..)?);
+    Some(buf)
+}
+
+/// One IDR slice's escaped payload, header byte excluded, rewritten as an RBSP.
+fn rewrite_slice(payload: &[u8], log2_max_frame_num: u8) -> Option<Vec<u8>> {
     let rbsp = unescape_rbsp(payload);
 
     let mut r = BitReader::new(&rbsp);
@@ -108,30 +132,26 @@ pub fn move_pps_id_into_the_clear(frame: &[u8], log2_max_frame_num: u8) -> Optio
     while let Some(bit) = r.bit() {
         w.bit(bit);
     }
-    let rewritten = w.finish();
-
-    let mut out = Vec::with_capacity(frame.len().saturating_add(8));
-    out.extend_from_slice(frame.get(..start)?);
-    // `nal_ref_idc` 3: an IDR is always a reference picture.
-    out.extend_from_slice(&nal_unit(3, NAL_IDR_SLICE, &rewritten));
-    out.extend_from_slice(frame.get(end..)?);
-    Some(out)
+    Some(w.finish())
 }
 
-/// `(start code offset, payload offset, end offset)` of the first IDR slice NAL unit.
-fn first_idr_slice(frame: &[u8]) -> Option<(usize, usize, usize)> {
+/// `(start code offset, NAL header offset, end offset)` of every IDR slice NAL unit.
+fn idr_slices(frame: &[u8]) -> Vec<(usize, usize, usize)> {
     let starts = start_code_offsets(frame);
+    let mut out = Vec::new();
     for (n, &(code_at, header_at)) in starts.iter().enumerate() {
-        let header = *frame.get(header_at)?;
+        let Some(&header) = frame.get(header_at) else {
+            continue;
+        };
         if header & 0x1F != NAL_IDR_SLICE {
             continue;
         }
         let end = starts
             .get(n.saturating_add(1))
             .map_or(frame.len(), |&(next_code, _)| next_code);
-        return Some((code_at, header_at.saturating_add(1), end));
+        out.push((code_at, header_at, end));
     }
-    None
+    out
 }
 
 /// Every `(start code offset, NAL header offset)` pair in an Annex B stream.
@@ -215,7 +235,11 @@ mod tests {
         let clear = &rewritten[payload_start..payload_start.saturating_add(1)];
         let mut r = BitReader::new(clear);
         assert_eq!(r.ue().unwrap(), 0, "first_mb_in_slice");
-        assert_eq!(r.ue().unwrap(), 2, "slice_type, no longer the seven-bit form");
+        assert_eq!(
+            r.ue().unwrap(),
+            2,
+            "slice_type, no longer the seven-bit form"
+        );
         assert_eq!(r.ue().unwrap(), 0, "pic_parameter_set_id, now readable");
     }
 
@@ -262,5 +286,40 @@ mod tests {
     fn a_frame_with_no_idr_slice_is_untouched() {
         let frame = super::nal_unit(2, 1, &[0x9a, 0x00, 0x11, 0x80]);
         assert!(move_pps_id_into_the_clear(&frame, FRAME_NUM_BITS).is_none());
+    }
+    /// What OBS sends: SPS and PPS ahead of the picture, and with x264's sliced threads
+    /// several IDR slices in one frame. Every slice is rewritten, the parameter sets are
+    /// untouched, and the encoder's `nal_ref_idc` is kept.
+    #[test]
+    fn every_idr_slice_in_an_obs_style_frame_is_rewritten() {
+        let sps = super::nal_unit(3, 7, &[0x64, 0x00, 0x1f, 0xac]);
+        let pps = super::nal_unit(3, 8, &[0xee, 0x3c, 0x80]);
+        let mut slice = driver_idr(&[0x11; 32]);
+        slice[4] = (2 << 5) | 5; // nal_ref_idc 2, as some encoders write
+        let mut frame = sps.clone();
+        frame.extend_from_slice(&pps);
+        frame.extend_from_slice(&slice);
+        frame.extend_from_slice(&driver_idr(&[0x22; 32]));
+
+        let rewritten = move_pps_id_into_the_clear(&frame, FRAME_NUM_BITS).unwrap();
+        assert_eq!(rewritten.len(), frame.len(), "headers keep their length");
+        assert_eq!(
+            &rewritten[..sps.len() + pps.len()],
+            &frame[..sps.len() + pps.len()]
+        );
+
+        let first = sps.len() + pps.len();
+        assert_eq!(rewritten[first + 4], (2 << 5) | 5, "nal_ref_idc kept");
+        let second = first + slice.len();
+        for at in [first, second] {
+            let mut r = BitReader::new(&rewritten[at + 5..at + 6]);
+            assert_eq!(r.ue().unwrap(), 0, "first_mb_in_slice");
+            assert_eq!(
+                r.ue().unwrap(),
+                2,
+                "slice_type rewritten in the slice at {at}"
+            );
+            assert_eq!(r.ue().unwrap(), 0, "pic_parameter_set_id in the clear");
+        }
     }
 }

@@ -11,7 +11,7 @@
 //! silent when ignored. Each of those is a segfault waiting to happen, and each is
 //! answered by a type here.
 
-pub mod bitstream;
+pub use crate::h264_bitstream as bitstream;
 pub mod display;
 pub mod h264;
 pub mod h264_decode;
@@ -20,7 +20,7 @@ pub mod image;
 pub mod jpeg;
 pub mod jpeg_headers;
 pub mod resource;
-pub mod slice_header;
+pub use crate::h264_slice_header as slice_header;
 pub mod status;
 pub mod vpp;
 

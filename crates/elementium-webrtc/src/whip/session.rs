@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use elementium_codec::h264_slice_header::move_pps_id_into_the_clear;
 use elementium_platform::call_media::TrackKind;
 use elementium_platform::encoded_share::{EncodedMedia, EncodedShareEnd};
 use elementium_types::PlaintextMedia;
@@ -312,6 +313,8 @@ struct StreamState {
     last_pli: Option<Instant>,
     /// After a gap or a drop: forward no video until a keyframe.
     awaiting_keyframe: bool,
+    /// From the latest SPS: what keyframes need to have their PPS id moved into the clear.
+    frame_num_bits: Option<u8>,
     /// Datagrams from this machine handed to str0m, and the first one's source, for the log.
     received: u64,
     first_source: Option<SocketAddr>,
@@ -324,6 +327,7 @@ impl StreamState {
             last_media: now,
             last_pli: None,
             awaiting_keyframe: true,
+            frame_num_bits: None,
             received: 0,
             first_source: None,
         }
@@ -516,6 +520,7 @@ fn on_video(l: &mut Loop, data: &MediaData) -> Result<(), EncodedShareEnd> {
         })?;
     if let Some(sps) = unit.sps {
         l.shared.set_size((sps.width, sps.height));
+        l.state.frame_num_bits = sps.frame_num_bits;
     }
     if !data.contiguous && !unit.keyframe {
         // A gap: frames after it reference what was lost. Wait for a keyframe and ask for one.
@@ -534,7 +539,7 @@ fn on_video(l: &mut Loop, data: &MediaData) -> Result<(), EncodedShareEnd> {
         EncodedMedia {
             track: TrackKind::Screen,
             keyframe: unit.keyframe,
-            data: PlaintextMedia::from_encoder(data.data.to_vec()),
+            data: PlaintextMedia::from_encoder(clear_pps_id(l, unit.keyframe, &data.data)),
         },
     ) {
         // A dropped video frame breaks the frames after it the same way a lost one does.
@@ -542,6 +547,20 @@ fn on_video(l: &mut Loop, data: &MediaData) -> Result<(), EncodedShareEnd> {
         l.shared.request_keyframe();
     }
     Ok(())
+}
+
+/// x264 marks IDR slices `slice_type` 7, which puts the PPS id past the bytes `LiveKit`'s
+/// encryption leaves in the clear, and Chromium then drops every keyframe ("No PPS with
+/// id"), so Element shows a grey tile. Rewrite them the way the VAAPI encoder does.
+fn clear_pps_id(l: &Loop, keyframe: bool, frame: &[u8]) -> Vec<u8> {
+    let rewritten = keyframe
+        .then_some(l.state.frame_num_bits)
+        .flatten()
+        .and_then(|bits| move_pps_id_into_the_clear(frame, bits));
+    if rewritten.is_some() {
+        tracing::debug!("WHIP keyframe slice_type rewritten so its PPS id is in the clear");
+    }
+    rewritten.unwrap_or_else(|| frame.to_vec())
 }
 
 /// Hand a frame on without waiting; `false` when the reader is behind and it was dropped.

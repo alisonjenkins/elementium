@@ -11,7 +11,7 @@
 //! Parsing bitstream syntax is `h264-reader`'s (`forbid(unsafe_code)`); this module only
 //! splits Annex B and reads two Exp-Golomb values per slice.
 
-use h264_reader::nal::sps::SeqParameterSet;
+use h264_reader::nal::sps::{FrameMbsFlags, SeqParameterSet};
 use h264_reader::rbsp::{BitRead as _, BitReader, decode_nal};
 
 /// Why an offer or a stream cannot be forwarded as is.
@@ -83,6 +83,11 @@ pub struct SpsInfo {
     pub height: u32,
     /// `profile_idc`: 66 Baseline, 77 Main, 100 High.
     pub profile_idc: u8,
+    /// `log2_max_frame_num`, when the slice header runs straight from `frame_num` to
+    /// `idr_pic_id` (progressive, no separate colour planes), which is what
+    /// [`elementium_codec::h264_slice_header::move_pps_id_into_the_clear`] needs to rewrite
+    /// a keyframe so it survives end-to-end encryption. `None` for anything else.
+    pub frame_num_bits: Option<u8>,
 }
 
 /// What one access unit carries, as far as forwarding cares.
@@ -133,10 +138,13 @@ fn read_sps(nal: &[u8]) -> Result<SpsInfo, GateRefusal> {
     let sps =
         SeqParameterSet::from_bits(BitReader::new(&*rbsp)).map_err(|_| GateRefusal::BadSps)?;
     let (width, height) = sps.pixel_dimensions().map_err(|_| GateRefusal::BadSps)?;
+    let plain = matches!(sps.frame_mbs_flags, FrameMbsFlags::Frames)
+        && !sps.chroma_info.separate_colour_plane_flag;
     Ok(SpsInfo {
         width,
         height,
         profile_idc: u8::from(sps.profile_idc),
+        frame_num_bits: plain.then(|| sps.log2_max_frame_num_minus4.saturating_add(4)),
     })
 }
 

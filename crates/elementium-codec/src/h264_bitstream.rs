@@ -199,7 +199,11 @@ impl<'a> BitReader<'a> {
     pub fn se(&mut self) -> Option<i32> {
         let mapped = self.ue()?;
         let half = i64::from(mapped.checked_add(1)? / 2);
-        let signed = if mapped % 2 == 1 { half } else { half.saturating_neg() };
+        let signed = if mapped % 2 == 1 {
+            half
+        } else {
+            half.saturating_neg()
+        };
         i32::try_from(signed).ok()
     }
 }
@@ -231,6 +235,30 @@ fn escape_into(payload: &[u8], out: &mut Vec<u8>) {
             zeroes = 0;
         }
     }
+}
+
+/// Strip the emulation-prevention bytes an encoder inserted.
+///
+/// The inverse of what [`nal_unit`] does on the way out. Skipping it
+/// works until a header happens to contain `00 00 03`, and then one particular frame size
+/// or quantiser fails while everything else works.
+#[must_use]
+pub fn unescape_rbsp(nal: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(nal.len());
+    let mut zeroes = 0_usize;
+    for &b in nal {
+        if zeroes >= 2 && b == 0x03 {
+            zeroes = 0;
+            continue;
+        }
+        if b == 0 {
+            zeroes = zeroes.saturating_add(1);
+        } else {
+            zeroes = 0;
+        }
+        out.push(b);
+    }
+    out
 }
 
 #[cfg(test)]
