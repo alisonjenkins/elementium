@@ -117,7 +117,7 @@ pub fn rows(prefs: ObsWhipPrefs, key: &ObsKey) -> Vec<Row> {
         key_row,
         Row::note("how", "In OBS").hint(
             "Settings › Stream: Service \"WHIP\", Server and Bearer Token from above. Then, in a \
-             call, choose Share › From OBS and press Start Streaming in OBS.",
+             call, press Share OBS first, then Start Streaming in OBS.",
         ),
         Row::note("audio", "Audio").hint(
             "The call hears OBS's own mix. Leave Photon out of OBS's audio sources, or people \
