@@ -151,7 +151,27 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::redact;
+    #![allow(clippy::unwrap_used)]
+
+    use std::io::Write;
+
+    use super::{RedactingWriter, redact};
+
+    #[test]
+    fn flush_writes_the_held_bytes_redacted() {
+        let mut writer = RedactingWriter::new(Vec::new());
+        writer.write_all(b"password=hunter2").unwrap();
+        assert!(
+            writer.inner.is_empty(),
+            "nothing is written before the flush"
+        );
+        writer.flush().unwrap();
+        let out = String::from_utf8_lossy(&writer.inner).into_owned();
+        assert!(
+            out.contains("password") && !out.contains("hunter2"),
+            "{out}"
+        );
+    }
 
     #[test]
     fn token_password_and_passphrase_are_removed() {

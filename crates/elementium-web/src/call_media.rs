@@ -930,6 +930,11 @@ mod tests {
         assert_eq!(video.source, i32::from(lk::TrackSource::ScreenShare));
         assert_eq!((video.width, video.height), (1280, 720));
         assert_eq!(video.encryption, i32::from(lk::encryption::Type::Gcm));
+        assert_eq!(video.name, "video_screen_share");
+        assert_eq!(
+            video.backup_codec_policy,
+            i32::from(lk::BackupCodecPolicy::PreferRegression)
+        );
         let codec = video.simulcast_codecs.first().expect("a declared codec");
         assert_eq!((codec.codec.as_str(), codec.cid.as_str()), ("vp8", "cid-1"));
 
@@ -1088,6 +1093,7 @@ a=mid:3\r\n";
     #[test]
     fn updates_report_joins_and_leaves_once_and_skip_ourselves() {
         let mut room = Room::from_join(&join(vec![]));
+        assert_eq!(room.participant_count(), 0);
         let changes = room
             .apply_participants(&[info("PA_a", "@a:x:A", &[]), info("PA_me", "@me:x:DEV", &[])]);
         assert_eq!(
@@ -1096,6 +1102,7 @@ a=mid:3\r\n";
                 identity: "@a:x:A".into()
             }]
         );
+        assert_eq!(room.participant_count(), 1);
         assert!(
             room.apply_participants(&[info("PA_a", "@a:x:A", &[])])
                 .is_empty()

@@ -39,6 +39,14 @@ fn commands_install_the_identity_and_key_the_codec_uses() {
     set_key(&[7; 16]).apply(&codec);
     let wire = codec.encrypt(&frame(), MediaKind::Audio).unwrap();
     assert_eq!(codec.decrypt(&wire, ME, MediaKind::Audio).unwrap(), frame());
+
+    // A codec keyed directly with the same bytes reads it: the command passed the key as given.
+    let direct = FrameCodec::new(E2eeOptions::default());
+    direct.set_key(ME, 2, &[7; 16]);
+    assert_eq!(
+        direct.decrypt(&wire, ME, MediaKind::Audio).unwrap(),
+        frame()
+    );
 }
 
 #[test]

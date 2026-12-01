@@ -35,12 +35,6 @@ impl Media {
     pub fn key(&self) -> &str {
         uri(&self.source).as_str()
     }
-
-    /// Whether the file is encrypted, so the server cannot make a thumbnail of it.
-    #[must_use]
-    pub const fn is_encrypted(&self) -> bool {
-        matches!(self.source, MediaSource::Encrypted(_))
-    }
 }
 
 impl PartialEq for Media {

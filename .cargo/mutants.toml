@@ -63,6 +63,15 @@ exclude_re = [
     # The wasm32 body of `boxed` in verification.rs: compiled out here, and its native twin
     # (line 169) stays live and is tested through the state stream. Decided overnight, review.
     "verification\\.rs:174:5: replace boxed",
+    # The wasm32 body of could_not_connect in http.rs, which is always false because the
+    # browser's fetch does not say why it failed. Compiled out here; the native twin (line 118)
+    # stays live and is tested in tests/http_port.rs.
+    "http\\.rs:125:5: replace could_not_connect -> bool with true",
+    # `delivered` in Shared::receive only picks whether an info line says a call key arrived
+    # with no call open. Delivery itself is decided by the retain above and is tested in
+    # tests/call_to_device.rs; nothing a caller can observe changes.
+    "to_device\\.rs:\\d+:\\d+: replace \\|= with &= in Shared::receive",
+    "to_device\\.rs:\\d+:\\d+: delete ! in Shared::receive",
 
     # elementium-codec
     # The guard in create_encoder picks between falling back to software and returning the
@@ -120,7 +129,32 @@ exclude_re = [
     # `<=`, the equal case takes the other branch, which also gives 0: equivalent mutants.
     "src/ui/logo\\.rs:[0-9:]+: replace > with >= in channel_alpha",
     "src/ui/logo\\.rs:[0-9:]+: replace < with <= in channel_alpha",
+
+    # elementium-web
+    # Browser glue compiled only for wasm32 (research R14): cargo-mutants mutates it but the host
+    # build never contains it, so every mutant "survives" untested. It is thin by rule and is
+    # exercised by the browser end-to-end tests in frontend/tests/web (T153), not by cargo-mutants.
+    # Inline wasm32 modules are matched by module path; whole wasm32 files are in exclude_globs.
+    "elementium-web/src/(devices|screen|call_capture)\\.rs:[0-9:]+: .*\\bbrowser::",
+    "elementium-web/src/e2ee_worker\\.rs:[0-9:]+: .*\\b(wire::|in_worker\\b)",
+    "elementium-web/src/e2ee\\.rs:[0-9:]+: .*\\b(glue::|process_js_frame\\b)",
+    "elementium-web/src/stats\\.rs:[0-9:]+: .*\\b(read_report|read_record|js_get)\\b",
+    "elementium-web/src/constraints\\.rs:[0-9:]+: .*\\bjs::",
+    # Equivalent: `BackupCodecPolicy::PreferRegression` is the proto enum's 0, which is also
+    # what `..Default::default()` fills in. The field is set to say the choice out loud.
+    "elementium-web/src/call_media\\.rs:[0-9:]+: delete field backup_codec_policy from struct lk::AddTrackRequest expression in add_track_request",
 ]
 
 # Files that are never mutated.
-exclude_globs = []
+exclude_globs = [
+    # elementium-web modules declared only for wasm32 (lib.rs, call_media.rs): see the
+    # elementium-web entry in exclude_re for why browser glue is not mutation-tested.
+    "crates/elementium-web/src/browser_pump.rs",
+    "crates/elementium-web/src/download.rs",
+    "crates/elementium-web/src/e2ee_attach.rs",
+    "crates/elementium-web/src/page_hook.rs",
+    "crates/elementium-web/src/secret.rs",
+    "crates/elementium-web/src/time.rs",
+    "crates/elementium-web/src/tracing_layer.rs",
+    "crates/elementium-web/src/call_media/browser.rs",
+]

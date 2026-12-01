@@ -187,6 +187,7 @@ async fn connection_failure_reports_the_host_only() {
         .expect_err("nothing listens");
 
     assert_eq!(error.host, "127.0.0.1");
+    assert_eq!(error.reason, "could not connect");
     let text = error.to_string();
     assert!(
         !text.contains("secret")
@@ -194,6 +195,44 @@ async fn connection_failure_reports_the_host_only() {
             && !text.contains(&port_number.to_string()),
         "{text}"
     );
+}
+
+#[tokio::test]
+async fn a_cut_off_body_is_a_body_failure_not_a_connect_failure() {
+    use std::io::{Read, Write};
+
+    let server = MatrixMockServer::new().await;
+    let client = signed_in(&server).await;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port_number = listener.local_addr().expect("addr").port();
+    let peer = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut request = [0_u8; 1024];
+        let _ = stream.read(&mut request).expect("read request");
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nshort")
+            .expect("write");
+    });
+    let port = ClientHttp::new(client);
+
+    let error = port
+        .send(request(format!("http://127.0.0.1:{port_number}/"), false))
+        .await
+        .expect_err("the body ends early");
+    peer.join().expect("peer");
+
+    assert_eq!(error.reason, "the response body could not be read");
+}
+
+#[tokio::test]
+async fn debug_names_the_adapter_and_hides_the_client() {
+    let server = MatrixMockServer::new().await;
+    let port = ClientHttp::new(signed_in(&server).await);
+
+    let text = format!("{port:?}");
+
+    assert!(text.starts_with("ClientHttp"), "{text}");
+    assert!(!text.contains(TOKEN), "{text}");
 }
 
 #[tokio::test]

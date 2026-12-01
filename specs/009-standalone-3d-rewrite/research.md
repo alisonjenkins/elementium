@@ -904,17 +904,21 @@ miss a signal the log has.
   left out. Timeouts are reported apart.
 - Target: at least 80% caught per core and boundary crate.
 
-**Wasm-only code** (decided overnight, review): cargo-mutants builds and tests on the host,
-so code under `cfg(target_arch = "wasm32")` is never mutated. There is no elementium-web
-crate; the browser build is elementium-app and elementium-client compiled for
+**Wasm-only code** (decided overnight, review): cargo-mutants builds and tests on the host.
+The browser build is elementium-app, elementium-client and elementium-web compiled for
 wasm32-unknown-unknown. The rule is:
 
 - Logic lives in code that builds on both targets and is mutation-tested on the host.
 - Wasm-only branches stay thin glue (store choice, `js` executor, browser APIs) with no
   decisions of their own.
-- That glue is covered by `cargo check --target wasm32-unknown-unknown` and, once the
-  browser story lands, by its browser end-to-end tests, not by cargo-mutants.
-- No `exclude_re` entry is needed for it: host builds never contain it.
+- That glue is covered by `cargo check --target wasm32-unknown-unknown` and by the browser
+  end-to-end tests (T153), not by cargo-mutants.
+- It does need excluding (corrected 2026-11-29). cargo-mutants does not evaluate `cfg`, so
+  it mutates wasm32-only code that the host build never contains, and every such mutant
+  shows as missed. elementium-web's first run had 425 of them out of 811 mutants.
+  .cargo/mutants.toml excludes whole wasm32 modules by file (`exclude_globs`) and inline
+  ones by module path or function name (`exclude_re`). Only a wasm32 twin that shares its
+  name with a native body is anchored to its line, so the native mutants stay live.
 
 Running cargo-mutants against wasm-bindgen-test in a headless browser was rejected: it
 multiplies run time by the browser start-up per mutant, and the glue has little to mutate.
@@ -979,6 +983,27 @@ two commits. Two survivors are left, decided overnight, review:
 - verification.rs `Driver::step`: `==` to `!=` in the duplicate-state check hangs (timeout).
   A test needs a fake SDK state stream.
 
+**T154** (2026-12-01, `just mutants-diff` against fcb24a0, `--iterate`, `--features fake`
+for elementium-client):
+
+| Crate | Mutants in diff | Missed | Caught % |
+|---|---:|---:|---:|
+| elementium-web (host) | 317 viable after wasm32 exclusions | 0 | 100 |
+| elementium-client | 232 (caught, timeout or unviable) | 0 | 100 |
+
+Timeouts count as caught: the test run hangs and is stopped, so the mutant is detected.
+elementium-client's three are in to_device.rs (`send` to `Ok(())`, and `call_key` to `None`
+or `!=` to `==`): each starves the key feed a test waits on. Survivors were killed with tests
+in tests/fake.rs, tests/timeline.rs, tests/call_to_device.rs and tests/verification.rs; one
+web equivalent (`backup_codec_policy`) and the log-only `delivered` flag in
+`Shared::receive` are excluded with reasons. Each run takes 40 to 60 minutes on this host
+because the matrix-sdk tests are slow; allow a two-hour timeout.
+
+`.cargo/mutants-clean` is not written yet. It is one base for the whole workspace, so
+marking T154's commit would hide every change to elementium-app, -matrixrtc, -webrtc,
+-e2ee and -screen that T090, T118 and T128 have still to mutate. Those passes run
+`just mutants-diff fcb24a0`; `just mutants-mark-clean` follows the last of them.
+
 ## R15. Protocol versions targeted (constitution VII)
 
 **Decision**: target the latest stable Matrix spec and the latest revisions of the
@@ -993,6 +1018,11 @@ sources, plus the element-web, synapse and matrix-spec-proposals pull request pa
 GitHub releases pages show day and month only, so the year 2026 is taken from the date of
 the check. Fixture citations such as `A[48]` are explained in
 contracts/matrixrtc-wire.md, Capture provenance.
+
+Re-checked 2026-11-29 for T154 against the same sources: unchanged. Element Call is still
+v0.29.0, lk-jwt-service v0.10.0, the spec v1.19, Synapse v1.166.0 and Element Web v1.12.36,
+and every MSC below is at the head pinned here. MSC4195 is still not confirmed against pin
+01df19653 (see its row). No fixture needs capturing again.
 
 | Item | Target | State on 2026-11-25 | Used for |
 |---|---|---|---|

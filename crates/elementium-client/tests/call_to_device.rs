@@ -252,3 +252,53 @@ async fn a_key_for_another_room_does_not_reach_the_call() {
         "kept for its own room"
     );
 }
+
+#[tokio::test]
+async fn debug_names_the_port_and_the_inbox_without_the_client() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+
+    let port = format!("{:?}", ClientToDevice::new(client.clone()));
+    let inbox = format!("{:?}", CallKeyInbox::start(&client));
+
+    let feed = CallKeyInbox::start(&client).feed(ROOM);
+    let shown_feed = format!("{feed:?}");
+    let (_events, guard) = feed.into_parts();
+
+    assert_eq!(port, "ClientToDevice { .. }");
+    assert_eq!(inbox, "CallKeyInbox { .. }");
+    assert_eq!(shown_feed, "CallKeyFeed { .. }");
+    assert_eq!(format!("{guard:?}"), "FeedGuard { .. }");
+}
+
+#[tokio::test]
+async fn dropping_one_feeds_guard_stops_only_that_feed() {
+    let server = MatrixMockServer::new().await;
+    server.mock_crypto_endpoints_preset().await;
+    let (alice, bob) = server.set_up_alice_and_bob_for_encryption().await;
+    let queue: Arc<Mutex<PendingToDeviceMessages>> = Arc::default();
+    let _guard = server
+        .capture_put_to_device_traffic(alice.user_id().unwrap(), queue.clone())
+        .await;
+    let inbox = CallKeyInbox::start(&bob);
+    let (mut dropped, dropped_guard) = inbox.feed(ROOM).into_parts();
+    let mut kept = inbox.feed(ROOM);
+    let port = ClientToDevice::new(alice);
+
+    drop(dropped_guard);
+    port.send(message("@bob:example.org", "B0B0B0B0B", EVENT_TYPE))
+        .await
+        .expect("sent");
+    server
+        .sync_back_pending_to_device_messages(queue, &bob)
+        .await;
+
+    assert!(
+        kept.events.next().await.is_some(),
+        "the held feed still gets it"
+    );
+    assert!(
+        dropped.try_recv().is_err(),
+        "nothing reaches a feed whose guard is dropped"
+    );
+}

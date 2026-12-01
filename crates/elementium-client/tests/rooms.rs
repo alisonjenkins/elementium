@@ -250,6 +250,89 @@ async fn a_space_lists_its_children_and_skips_removed_ones() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_invited_space_lists_the_children_in_its_invite() {
+    use matrix_sdk::ruma::events::AnyStrippedStateEvent;
+    use matrix_sdk::ruma::serde::Raw;
+    use matrix_sdk_test::InvitedRoomBuilder;
+    use serde_json::{Value, json};
+
+    let stripped = |event: Value| -> Raw<AnyStrippedStateEvent> {
+        Raw::from_json(serde_json::value::to_raw_value(&event).expect("json"))
+    };
+    let child = |id: &str, via: Value| {
+        stripped(json!({
+            "type": "m.space.child",
+            "state_key": id,
+            "sender": "@owner:example.org",
+            "content": { "via": via },
+        }))
+    };
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let space = room_id!("!invited-space:example.org");
+    let room = server
+        .sync_room(
+            &client,
+            InvitedRoomBuilder::new(space)
+                .add_state_event(stripped(json!({
+                    "type": "m.room.create",
+                    "state_key": "",
+                    "sender": "@owner:example.org",
+                    "content": { "type": "m.space", "room_version": "11" },
+                })))
+                .add_state_event(child("!kept:example.org", json!(["example.org"])))
+                .add_state_event(child("!removed:example.org", json!([]))),
+        )
+        .await;
+
+    let summary = RoomSummary::from_room(&room).await;
+    assert_eq!(
+        summary.kind,
+        RoomKind::Space {
+            children: vec!["!kept:example.org".to_owned()]
+        }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_space_in_m_direct_does_not_borrow_a_members_picture() {
+    use matrix_sdk::ruma::{RoomVersionId, mxc_uri, user_id};
+    use matrix_sdk_test::JoinedRoomBuilder;
+    use matrix_sdk_test::event_factory::EventFactory;
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let space = room_id!("!direct-space:example.org");
+    let friend = user_id!("@friend:example.org");
+    let factory = EventFactory::new().room(space).sender(friend);
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(space)
+                .add_state_event(factory.create(friend, RoomVersionId::V11).with_space_type())
+                .add_state_event(
+                    factory
+                        .member(friend)
+                        .avatar_url(mxc_uri!("mxc://example.org/friend")),
+                ),
+        )
+        .await;
+    server
+        .mock_sync()
+        .ok_and_run(&client, |builder| {
+            builder.add_global_account_data(EventFactory::new().direct().add_user(friend, space));
+        })
+        .await;
+
+    let summary = RoomSummary::from_room(&room).await;
+    assert!(
+        matches!(summary.kind, RoomKind::Space { .. }),
+        "{summary:?}"
+    );
+    assert_eq!(summary.avatar, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_room_in_m_direct_is_a_direct_message() {
     use matrix_sdk::ruma::user_id;
     use matrix_sdk_test::event_factory::EventFactory;
