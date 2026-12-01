@@ -295,10 +295,14 @@ pub fn view_model(call: &CallStatus, controls: &ControlsStatus) -> Option<CallBa
 }
 
 /// The room a join would go to: the open room, while no call is held.
+///
+/// A room whose messages are still loading counts: a call needs the room and its call state,
+/// not its timeline, so the button does not wait for the messages.
 #[must_use]
 pub const fn joinable_room<'a>(call: &CallStatus, room: &'a RoomOpenState) -> Option<&'a str> {
     match (&call.state, room) {
         (CallState::Idle, RoomOpenState::Open(opened)) => Some(opened.room_id.as_str()),
+        (CallState::Idle, RoomOpenState::Opening { room_id }) => Some(room_id.as_str()),
         _ => None,
     }
 }

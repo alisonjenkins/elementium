@@ -156,8 +156,11 @@ fn follow_room(
     mut presence: ResMut<CallPresence>,
     bridge: Option<Res<AsyncBridge>>,
 ) {
+    // A room still loading its messages counts: the call button shows by then, and needs to
+    // say whether a call is going. Its watch carries on once the room has opened.
     let wanted = match &*room {
         RoomOpenState::Open(opened) => Some(opened.room_id.as_str()),
+        RoomOpenState::Opening { room_id } => Some(room_id.as_str()),
         _ => None,
     };
     if watching.active.as_ref().map(|w| w.room_id.as_str()) == wanted {

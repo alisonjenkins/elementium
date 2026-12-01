@@ -4,7 +4,7 @@
 
 use bevy::prelude::*;
 
-use super::{AuthState, BridgeSet, ClientHandle, OpenRoomRequested, TimelineState};
+use super::{AuthState, BridgeSet, ClientHandle, OpenRoomRequested, RoomOpenState};
 use crate::client_port::ClientPortError;
 use crate::runtime::AsyncBridge;
 
@@ -48,13 +48,20 @@ impl Plugin for HistoryBridgePlugin {
 fn follow_open_room(
     mut opened: MessageReader<OpenRoomRequested>,
     auth: Res<AuthState>,
-    timeline: Res<TimelineState>,
+    open: Res<RoomOpenState>,
     mut history: ResMut<HistoryState>,
 ) {
     // Opening the same room again builds a fresh timeline, with its history unloaded.
     let reopened = opened.read().count() > 0;
     let signed_in = matches!(*auth, AuthState::SignedIn(_));
-    let room_id = timeline.room_id.as_ref().filter(|_| signed_in);
+    // Only once the room is open: while it is still opening the client has no timeline to
+    // page back in, so a request (the empty view is "near the top") fails as an unknown room
+    // and is not asked again until the reader scrolls. At startup that left the room showing
+    // only what the next sync brought, many seconds later.
+    let room_id = match &*open {
+        RoomOpenState::Open(opened) if signed_in => Some(&opened.room_id),
+        _ => None,
+    };
     if reopened || history.room_id.as_ref() != room_id {
         *history = HistoryState {
             room_id: room_id.cloned(),

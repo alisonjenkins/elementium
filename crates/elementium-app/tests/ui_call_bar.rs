@@ -412,10 +412,26 @@ fn the_join_shortcut_asks_to_join_the_open_room() {
 fn the_join_shortcut_sends_nothing_without_an_open_room() {
     let mut app = joins_in(CallState::Idle);
     assert_eq!(join_keys(&mut app), vec![]);
+}
+
+/// A call needs the room, not its messages: at startup the messages can take seconds, and the
+/// button must not wait for them.
+#[test]
+fn a_call_can_be_started_or_joined_while_the_room_is_still_loading_its_messages() {
+    let mut app = joins_in(CallState::Idle);
     *app.world_mut().resource_mut::<RoomOpenState>() = RoomOpenState::Opening {
         room_id: "!opening:example.test".to_owned(),
     };
-    assert_eq!(join_keys(&mut app), vec![]);
+    app.update();
+    assert_eq!(label(&app), Some("Start call"));
+    set_presence(&mut app, "!opening:example.test", 2);
+    assert_eq!(label(&app), Some("Join call"));
+    assert_eq!(
+        join_keys(&mut app),
+        vec![CallJoinRequested {
+            room_id: "!opening:example.test".to_owned()
+        }]
+    );
 }
 
 #[test]

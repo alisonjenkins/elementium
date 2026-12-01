@@ -310,3 +310,32 @@ fn an_open_room_with_no_membership_change_is_not_read_again() {
         "the feed read again with nothing changed"
     );
 }
+
+/// The call button shows while the room's messages are still loading, so who is in the call
+/// must be known by then too, and the watch must carry on once the room has opened.
+#[test]
+fn a_room_still_loading_its_messages_is_watched_and_kept_once_it_opens() {
+    let feed = ScriptedState::default();
+    feed.set(
+        ROOM,
+        vec![
+            member("@amy:example.test", "A1", LIFETIME_MS),
+            member("@bob:example.test", "B1", LIFETIME_MS),
+        ],
+    );
+    let mut app = app(&feed);
+    *app.world_mut().resource_mut::<RoomOpenState>() = RoomOpenState::Opening {
+        room_id: ROOM.to_owned(),
+    };
+    assert!(run_until(&mut app, |p| p.people == 2));
+
+    std::thread::sleep(Duration::from_millis(50));
+    let settled = feed.reads();
+    open(&mut app, ROOM);
+    for _ in 0..20 {
+        app.update();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(people(&app), 2);
+    assert_eq!(feed.reads(), settled, "the watch started again on open");
+}
