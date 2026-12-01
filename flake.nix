@@ -262,7 +262,17 @@
           ''}";
           LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
         };
-        ciDeps = craneLib.buildDepsOnly ciArgs;
+        # crane's dummy source replaces every crate's code with an empty stub, the vendored
+        # crates under vendor/ too, but those are dependencies that other dependencies call
+        # into (bevy_internal needs bevy_winit's `WinitPlugin`). Put their real source back.
+        dummySrcWithVendor = lib: lib.mkDummySrc {
+          src = ./.;
+          extraDummyScript = ''
+            rm -rf $out/vendor
+            cp -r --no-preserve=mode ${./vendor} $out/vendor
+          '';
+        };
+        ciDeps = craneLib.buildDepsOnly (ciArgs // { dummySrc = dummySrcWithVendor craneLib; });
         ciClippy = craneLib.cargoClippy (ciArgs // {
           cargoArtifacts = ciDeps;
           cargoClippyExtraArgs = "--workspace --all-targets -- -D warnings";
@@ -416,7 +426,9 @@
             };
           in
           packageCraneLib.buildPackage (packageArgs // {
-            cargoArtifacts = packageCraneLib.buildDepsOnly packageArgs;
+            cargoArtifacts = packageCraneLib.buildDepsOnly (packageArgs // {
+              dummySrc = dummySrcWithVendor packageCraneLib;
+            });
 
             desktopItems = [
               (pkgs.makeDesktopItem {

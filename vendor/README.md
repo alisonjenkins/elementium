@@ -22,3 +22,19 @@ The rejoined participant stayed silent and frozen.
 
 Drop it when a str0m release resets the buffers for an `a=ssrc` swap too:
 delete `vendor/str0m` and the patch entry, then run `cargo update -p str0m`.
+
+## bevy_winit 0.20.1
+
+Change: a due update waits for the window's next frame only for 250 ms after
+the last update, then runs without one (`src/missed_frames.rs`, and the
+`Photon change` comments in `src/state.rs`).
+
+Why: the runner runs one update per `RedrawRequested`. A Wayland compositor
+sends no frames to a window it is not showing (another workspace, a locked or
+blanked screen), so no update ran at all, not even for a wake or the reactive
+timeout. Photon stopped half way through signing in until the window was
+shown again: 90 minutes on 2026-12-01 while the screen was locked.
+
+Drop it when a Bevy release keeps updating a window that gets no frames:
+delete `vendor/bevy_winit` and the patch entry, then run
+`cargo update -p bevy_winit`.
