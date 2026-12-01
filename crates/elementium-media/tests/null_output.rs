@@ -6,7 +6,8 @@
 use std::time::{Duration, Instant};
 
 use elementium_media::audio_playback::{
-    install_null_shared_sink, null_output_frames, shared_sink, shared_sink_is_null,
+    SharedSink, install_null_shared_sink, null_output_frames, shared_sink, shared_sink_is_null,
+    shared_sink_without_waiting,
 };
 use elementium_types::AudioFrame;
 
@@ -18,6 +19,10 @@ fn the_null_sink_swallows_frames_and_opens_no_device() {
     assert!(shared_sink_is_null(), "the null sink is the output now");
 
     let sink = shared_sink().expect("the null sink answers shared_sink");
+    assert!(
+        matches!(shared_sink_without_waiting(), SharedSink::Ready(_)),
+        "an open sink is handed out without waiting"
+    );
     sink.play(
         "track",
         AudioFrame {

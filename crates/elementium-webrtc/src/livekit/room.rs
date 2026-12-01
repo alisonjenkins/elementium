@@ -16,6 +16,7 @@ use livekit_protocol::{
     SignalTarget, TrackSource, TrackType, encryption,
 };
 
+use elementium_media::audio_playback::{SharedSink, shared_sink_without_waiting};
 use elementium_types::{
     CorrelationId, MediaTrackKey, PeerConnectionState, SdpType, SessionDescription, TrackKind,
 };
@@ -1769,11 +1770,11 @@ fn process_transport_events(
     // is exactly the kind of second concurrent audio source (alongside the native WebRTC
     // path's PeerConnections) that caused a real, confirmed audio-glitching bug when each
     // source opened its own independent cpal output stream.
-    let player = elementium_media::audio_playback::shared_sink();
-    tracing::info!(
-        player_started = player.is_some(),
-        "Subscriber audio playback pipeline initialized"
-    );
+    //
+    // Asked for without waiting: opening it can hang on a stuck audio graph, and this loop
+    // is the only thing draining the subscriber's events, so waiting here took remote
+    // video and the whole call down with the speaker. Audio plays once it is open.
+    let mut player = Speaker::new();
     let mut decoded_audio_count: u64 = 0;
     // Inbound video had no counter at all, while inbound audio has had one for months. Twice
     // in one evening a remote participant was invisible, and both times the log could say
@@ -1819,7 +1820,7 @@ fn process_transport_events(
                     &mid,
                     &opus_data,
                     &mut opus_decoders,
-                    player.as_ref(),
+                    player.sink(),
                     video_router.audio_gain(&mid),
                     decoded_audio_count,
                 );
@@ -1885,6 +1886,57 @@ fn process_transport_events(
             None => {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
+        }
+    }
+}
+
+/// The shared speaker as the subscriber loop sees it: asked for without waiting, and
+/// asked again until it is open or known to be unavailable.
+struct Speaker {
+    state: SharedSink,
+    since: std::time::Instant,
+    warned: bool,
+}
+
+impl Speaker {
+    /// How long an open may take before the log says remote audio is silent because of it.
+    const SLOW_OPEN: std::time::Duration = std::time::Duration::from_secs(5);
+
+    fn new() -> Self {
+        Self {
+            state: shared_sink_without_waiting(),
+            since: std::time::Instant::now(),
+            warned: false,
+        }
+    }
+
+    /// The sink to play into, or `None` while it is opening or if it never will.
+    fn sink(&mut self) -> Option<&elementium_media::audio_playback::AudioSink> {
+        if matches!(self.state, SharedSink::Opening) {
+            self.state = shared_sink_without_waiting();
+            match &self.state {
+                SharedSink::Ready(_) => tracing::info!(
+                    waited_ms = u64::try_from(self.since.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    "Subscriber audio playback pipeline initialized"
+                ),
+                SharedSink::Unavailable => tracing::warn!(
+                    "the audio output could not be opened; remote audio is silent this run"
+                ),
+                SharedSink::Opening => {
+                    if !self.warned && self.since.elapsed() >= Self::SLOW_OPEN {
+                        self.warned = true;
+                        tracing::warn!(
+                            waited_s = Self::SLOW_OPEN.as_secs(),
+                            "the audio output has not opened yet; remote audio is silent \
+                             until it does, video and the call carry on"
+                        );
+                    }
+                }
+            }
+        }
+        match &self.state {
+            SharedSink::Ready(sink) => Some(sink),
+            SharedSink::Opening | SharedSink::Unavailable => None,
         }
     }
 }
