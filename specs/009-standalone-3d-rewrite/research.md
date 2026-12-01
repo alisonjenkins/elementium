@@ -983,6 +983,22 @@ two commits. Two survivors are left, decided overnight, review:
 - verification.rs `Driver::step`: `==` to `!=` in the duplicate-state check hangs (timeout).
   A test needs a fake SDK state stream.
 
+**T154** (2026-12-01, `just mutants-diff` against fcb24a0, `--iterate`, `--features fake`
+for elementium-client):
+
+| Crate | Mutants in diff | Missed | Caught % |
+|---|---:|---:|---:|
+| elementium-web (host) | 317 viable after wasm32 exclusions | 0 | 100 |
+| elementium-client | 232 (caught, timeout or unviable) | 0 | 100 |
+
+Timeouts count as caught: the test run hangs and is stopped, so the mutant is detected.
+elementium-client's three are in to_device.rs (`send` to `Ok(())`, and `call_key` to `None`
+or `!=` to `==`): each starves the key feed a test waits on. Survivors were killed with tests
+in tests/fake.rs, tests/timeline.rs, tests/call_to_device.rs and tests/verification.rs; one
+web equivalent (`backup_codec_policy`) and the log-only `delivered` flag in
+`Shared::receive` are excluded with reasons. Each run takes 40 to 60 minutes on this host
+because the matrix-sdk tests are slow; allow a two-hour timeout.
+
 ## R15. Protocol versions targeted (constitution VII)
 
 **Decision**: target the latest stable Matrix spec and the latest revisions of the
@@ -997,6 +1013,11 @@ sources, plus the element-web, synapse and matrix-spec-proposals pull request pa
 GitHub releases pages show day and month only, so the year 2026 is taken from the date of
 the check. Fixture citations such as `A[48]` are explained in
 contracts/matrixrtc-wire.md, Capture provenance.
+
+Re-checked 2026-11-29 for T154 against the same sources: unchanged. Element Call is still
+v0.29.0, lk-jwt-service v0.10.0, the spec v1.19, Synapse v1.166.0 and Element Web v1.12.36,
+and every MSC below is at the head pinned here. MSC4195 is still not confirmed against pin
+01df19653 (see its row). No fixture needs capturing again.
 
 | Item | Target | State on 2026-11-25 | Used for |
 |---|---|---|---|
