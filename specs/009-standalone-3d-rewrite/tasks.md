@@ -351,7 +351,7 @@ US2 checks; share says "audio unavailable" where the browser supplies none.
 - [ ] T153 [US4] Add frontend/tests/web/web-client.spec.ts, which runs the US1 and US2 checks against the web build in Chromium and Firefox with Element Call as the far end
   - Chromium: US1 and US2 pass (2026-11-29T05:00Z). The E2EE worker fix in `main` came out of it.
   - Firefox: waits. Headless Firefox on Linux reports "WebGPU is disabled by blocklist" even with `dom.webgpu.enabled` and `gfx.webgpu.ignore-blocklist`, and R1 decided no WebGL2 fallback. Re-try when Firefox ships WebGPU on Linux, or revisit R1.
-- [ ] T154 [US4] Run `just mutants-diff` over the changes to elementium-web (as R14 decided) and elementium-client (a full `just mutants` for any never run before); kill every surviving mutant with a test or justify it in .cargo/mutants.toml; record each crate's caught percentage in research R14, then `just mutants-mark-clean` (constitution III). Then re-check research R15 against upstream; if a pinned revision or release moved, re-capture the fixtures and re-run the conformance tests (constitution VII)
+- [X] T154 [US4] Run `just mutants-diff` over the changes to elementium-web (as R14 decided) and elementium-client (a full `just mutants` for any never run before); kill every surviving mutant with a test or justify it in .cargo/mutants.toml; record each crate's caught percentage in research R14, then `just mutants-mark-clean` (constitution III). Then re-check research R15 against upstream; if a pinned revision or release moved, re-capture the fixtures and re-run the conformance tests (constitution VII)
 
 **Checkpoint**: US4 acceptance scenarios 1–4 pass in Chromium and Firefox.
 
