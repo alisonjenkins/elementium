@@ -130,10 +130,22 @@ pub fn accept(
         media_socket(IpAddr::V4(Ipv4Addr::LOCALHOST))
             .map_err(|e| failed("binding the media socket", &e))?,
     ];
-    for ip in own_candidate_addresses(offer) {
+    let offered: Vec<String> = offer
+        .lines()
+        .filter(|l| l.starts_with("a=candidate:"))
+        .map(candidate_summary)
+        .collect();
+    tracing::info!(candidates = %offered.join(", "), "WHIP offer");
+    let mut own = own_candidate_addresses(offer);
+    if own.is_empty() {
+        // An offer without usable candidates (trickled later, or names): meet OBS on the
+        // address this machine sends from, which its per-interface sockets include.
+        own.extend(primary_address());
+    }
+    for ip in own {
         match media_socket(ip) {
             Ok(socket) => sockets.push(socket),
-            Err(error) => tracing::debug!(%ip, %error, "no media socket on this address"),
+            Err(error) => tracing::info!(%ip, %error, "no media socket on this address"),
         }
     }
 
@@ -203,6 +215,25 @@ fn own_candidate_addresses(offer: &str) -> Vec<IpAddr> {
         }
     }
     own
+}
+
+/// An `a=candidate` line reduced to transport, address, port and type, for the log.
+fn candidate_summary(line: &str) -> String {
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    let pick = |i: usize| fields.get(i).copied().unwrap_or("?");
+    format!("{} {}:{} {}", pick(2), pick(4), pick(5), pick(7))
+}
+
+/// The address this machine sends from by default, if it has one other than loopback.
+/// Connecting a UDP socket only picks a route; nothing is sent.
+fn primary_address() -> Option<IpAddr> {
+    let probe =
+        std::net::UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)).ok()?;
+    probe
+        .connect(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 9))
+        .ok()?;
+    let ip = probe.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
 }
 
 /// The address of an `a=candidate` line for UDP, if the line is one.
@@ -281,6 +312,9 @@ struct StreamState {
     last_pli: Option<Instant>,
     /// After a gap or a drop: forward no video until a keyframe.
     awaiting_keyframe: bool,
+    /// Datagrams from this machine handed to str0m, and the first one's source, for the log.
+    received: u64,
+    first_source: Option<SocketAddr>,
 }
 
 impl StreamState {
@@ -290,6 +324,8 @@ impl StreamState {
             last_media: now,
             last_pli: None,
             awaiting_keyframe: true,
+            received: 0,
+            first_source: None,
         }
     }
 }
@@ -357,7 +393,11 @@ async fn drive(mut l: Loop) {
             break EncodedShareEnd::Stopped;
         }
     };
-    tracing::info!(%reason, "WHIP session ended");
+    let first = l
+        .state
+        .first_source
+        .map_or_else(|| "none".to_owned(), |s| s.to_string());
+    tracing::info!(%reason, received = l.state.received, first_source = %first, "WHIP session ended");
     for reader in readers {
         reader.abort();
     }
@@ -370,6 +410,8 @@ fn receive(l: &mut Loop, datagram: &Datagram) {
     if !l.sources.is_own(datagram.source.ip()) {
         return;
     }
+    l.state.received = l.state.received.saturating_add(1);
+    l.state.first_source.get_or_insert(datagram.source);
     let Ok(contents) = datagram.data.as_slice().try_into() else {
         return;
     };
@@ -383,7 +425,11 @@ fn receive(l: &mut Loop, datagram: &Datagram) {
         },
     );
     if let Err(error) = l.rtc.handle_input(input) {
-        tracing::debug!(%error, "WHIP datagram refused by str0m");
+        if l.state.received <= 3 {
+            tracing::info!(%error, source = %datagram.source, "WHIP datagram refused by str0m");
+        } else {
+            tracing::debug!(%error, "WHIP datagram refused by str0m");
+        }
     }
 }
 
@@ -426,6 +472,10 @@ fn on_event(l: &mut Loop, event: Event) -> Result<(), EncodedShareEnd> {
     match event {
         Event::IceConnectionStateChange(IceConnectionState::Disconnected) => {
             Err(EncodedShareEnd::ConnectionLost)
+        }
+        Event::IceConnectionStateChange(state) => {
+            tracing::info!(?state, "WHIP ICE state");
+            Ok(())
         }
         Event::Connected => {
             tracing::info!("WHIP media connected");
