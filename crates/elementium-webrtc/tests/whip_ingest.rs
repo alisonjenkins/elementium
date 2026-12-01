@@ -287,6 +287,14 @@ async fn obs_sending_from_its_lan_address_connects() -> TestResult {
     let (mut obs, offer, pending) = Obs::on(lan).await?;
     let (status, answer) = post_offer(port, TOKEN, &offer).await;
     check_eq(&status, &201, &answer)?;
+    // OBS's agent may never pair its LAN socket with loopback, so the answer meets it on its
+    // own address too.
+    check(
+        answer
+            .lines()
+            .any(|l| l.starts_with("a=candidate") && l.contains(&format!(" {lan} "))),
+        format!("a candidate on {lan} in the answer"),
+    )?;
     obs.rtc
         .sdp_api()
         .accept_answer(pending, SdpAnswer::from_sdp_string(&answer)?)?;

@@ -123,6 +123,10 @@ pub fn rows(prefs: ObsWhipPrefs, key: &ObsKey) -> Vec<Row> {
             "The call hears OBS's own mix. Leave Photon out of OBS's audio sources, or people \
              hear themselves.",
         ),
+        Row::note("keyframes", "Keyframes").hint(
+            "In OBS's Output settings, a Keyframe Interval of 1 or 2 s starts the share quickly; \
+             on auto, the first picture can take 8 s.",
+        ),
         Row::note("bitrate", "Bitrate")
             .hint("Everyone receives what OBS sends. Around 6 Mbps or less suits most calls."),
     ]

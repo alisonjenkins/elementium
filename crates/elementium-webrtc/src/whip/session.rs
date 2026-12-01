@@ -1,15 +1,20 @@
-//! One WHIP session: a receive-only str0m `Rtc` on a loopback UDP socket.
+//! One WHIP session: a receive-only str0m `Rtc` on this machine's UDP sockets.
 //!
-//! OBS offers, this answers as ICE-lite with one host candidate on `127.0.0.1`, and str0m
+//! OBS offers, this answers as ICE-lite with a host candidate on `127.0.0.1`, and str0m
 //! does DTLS-SRTP and depacketises. What comes out of `Event::MediaData` is already a whole
 //! Annex B access unit (video) or Opus packet (audio); it passes the stream gate and goes
 //! on as [`EncodedMedia`] without being decoded.
 //!
 //! Datagrams from anywhere but this machine are dropped before str0m sees them: the SDP lists
-//! OBS's LAN candidates, and the endpoint must stay local regardless (research R1). OBS's ICE
-//! agent sends from a socket bound to its LAN candidate, so its datagrams reach the loopback
-//! socket with the machine's own LAN address as their source; an address counts as this
-//! machine's when a socket can bind to it.
+//! OBS's LAN candidates, and the endpoint must stay local regardless (research R1). An address
+//! counts as this machine's when a socket can bind to it.
+//!
+//! OBS's ICE agent gathers no loopback candidate and binds one socket per interface, so its
+//! checks to `127.0.0.1` may never be paired or delivered. So the answer also carries a host
+//! candidate on each of OBS's candidate addresses that is this machine's: OBS then checks
+//! from its LAN socket to the same address, which never leaves the machine. Those sockets
+//! still drop anything not from this machine; Linux refuses a packet arriving from the
+//! network with one of its own addresses as the source, so that check holds there too.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -26,6 +31,7 @@ use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig};
 use tokio::net::UdpSocket;
 use tokio::sync::{Notify, mpsc};
+use tokio::task::JoinHandle;
 
 use super::gate::{self, GateRefusal};
 use super::http::OfferRefusal;
@@ -120,16 +126,16 @@ pub fn accept(
     let failed = |what: &str, error: &dyn std::fmt::Display| OfferRefusal::Failed {
         reason: format!("{what}: {error}"),
     };
-    let socket = std::net::UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
-        .map_err(|e| failed("binding the media socket", &e))?;
-    socket
-        .set_nonblocking(true)
-        .map_err(|e| failed("configuring the media socket", &e))?;
-    let local = socket
-        .local_addr()
-        .map_err(|e| failed("reading the media socket", &e))?;
-    let socket =
-        UdpSocket::from_std(socket).map_err(|e| failed("registering the media socket", &e))?;
+    let mut sockets = vec![
+        media_socket(IpAddr::V4(Ipv4Addr::LOCALHOST))
+            .map_err(|e| failed("binding the media socket", &e))?,
+    ];
+    for ip in own_candidate_addresses(offer) {
+        match media_socket(ip) {
+            Ok(socket) => sockets.push(socket),
+            Err(error) => tracing::debug!(%ip, %error, "no media socket on this address"),
+        }
+    }
 
     let now = Instant::now();
     let mut rtc = RtcConfig::new()
@@ -141,8 +147,11 @@ pub fn accept(
     // str0m's DTLS layer needs a timeout before any output is polled.
     rtc.handle_input(Input::Timeout(now))
         .map_err(|e| failed("starting the session", &e))?;
-    let candidate = Candidate::host(local, "udp").map_err(|e| failed("the local candidate", &e))?;
-    rtc.add_local_candidate(candidate);
+    for (local, _) in &sockets {
+        let candidate =
+            Candidate::host(*local, "udp").map_err(|e| failed("the local candidate", &e))?;
+        rtc.add_local_candidate(candidate);
+    }
     let offer = SdpOffer::from_sdp_string(offer).map_err(|e| OfferRefusal::NotAcceptable {
         reason: format!("the offer is not valid SDP: {e}"),
     })?;
@@ -150,11 +159,11 @@ pub fn accept(
         .sdp_api()
         .accept_offer(offer)
         .map_err(|e| failed("answering the offer", &e))?;
-    tracing::info!(%local, "WHIP session answered");
+    let locals: Vec<String> = sockets.iter().map(|(a, _)| a.to_string()).collect();
+    tracing::info!(local = %locals.join(" "), "WHIP session answered");
     tokio::spawn(drive(Loop {
         rtc,
-        socket,
-        local,
+        sockets,
         frames,
         shared,
         config,
@@ -164,17 +173,74 @@ pub fn accept(
     Ok(answer.to_sdp_string())
 }
 
+/// Most extra media sockets a session opens, one per address of this machine OBS offered.
+const MAX_OWN_ADDRESSES: usize = 8;
+
+/// A non-blocking media socket on `ip`, with its address.
+fn media_socket(ip: IpAddr) -> std::io::Result<(SocketAddr, Arc<UdpSocket>)> {
+    let socket = std::net::UdpSocket::bind(SocketAddr::new(ip, 0))?;
+    socket.set_nonblocking(true)?;
+    let local = socket.local_addr()?;
+    Ok((local, Arc::new(UdpSocket::from_std(socket)?)))
+}
+
+/// The addresses of OBS's UDP candidates that are this machine's, other than loopback and
+/// link-local (whose scope a candidate cannot carry): each one, once, up to
+/// [`MAX_OWN_ADDRESSES`].
+fn own_candidate_addresses(offer: &str) -> Vec<IpAddr> {
+    let mut own: Vec<IpAddr> = Vec::new();
+    for ip in offer.lines().filter_map(candidate_address) {
+        if own.len() >= MAX_OWN_ADDRESSES {
+            break;
+        }
+        let usable = !ip.is_loopback()
+            && !ip.is_unspecified()
+            && !is_link_local(ip)
+            && !own.contains(&ip)
+            && std::net::UdpSocket::bind(SocketAddr::new(ip, 0)).is_ok();
+        if usable {
+            own.push(ip);
+        }
+    }
+    own
+}
+
+/// The address of an `a=candidate` line for UDP, if the line is one.
+fn candidate_address(line: &str) -> Option<IpAddr> {
+    // a=candidate:<foundation> <component> <transport> <priority> <address> <port> typ <type>
+    let fields: Vec<&str> = line
+        .trim()
+        .strip_prefix("a=candidate:")?
+        .split_whitespace()
+        .collect();
+    let transport = fields.get(2)?;
+    if !transport.eq_ignore_ascii_case("udp") {
+        return None;
+    }
+    fields.get(4)?.parse().ok()
+}
+
+const fn is_link_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_unicast_link_local(),
+    }
+}
+
 /// Everything the session loop owns.
 struct Loop {
     rtc: Rtc,
-    socket: UdpSocket,
-    local: SocketAddr,
+    /// Each media socket with its address; the first is loopback.
+    sockets: Vec<(SocketAddr, Arc<UdpSocket>)>,
     frames: mpsc::Sender<EncodedMedia>,
     shared: Arc<SessionShared>,
     config: SessionConfig,
     state: StreamState,
     sources: Sources,
 }
+
+/// Most foreign sources remembered (and logged).
+const MAX_FOREIGN: usize = 64;
 
 /// Which datagram sources are this machine, learnt as they arrive.
 #[derive(Default)]
@@ -191,6 +257,10 @@ impl Sources {
             return true;
         }
         if self.foreign.contains(&ip) {
+            return false;
+        }
+        if self.foreign.len() >= MAX_FOREIGN {
+            // The sockets on LAN addresses can hear the LAN: stop learning, keep refusing.
             return false;
         }
         if std::net::UdpSocket::bind(SocketAddr::new(ip, 0)).is_ok() {
@@ -224,8 +294,45 @@ impl StreamState {
     }
 }
 
+/// A datagram one of the media sockets received.
+struct Datagram {
+    data: Vec<u8>,
+    source: SocketAddr,
+    destination: SocketAddr,
+}
+
+/// Datagrams queued between the socket readers and the loop before more are dropped.
+const DATAGRAM_QUEUE: usize = 512;
+
+/// Read `socket` (bound to `local`) into `to` until the session ends.
+fn read_socket(
+    local: SocketAddr,
+    socket: Arc<UdpSocket>,
+    to: mpsc::Sender<Datagram>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut buf = vec![0_u8; 2000];
+        while let Ok((len, source)) = socket.recv_from(&mut buf).await {
+            let datagram = Datagram {
+                data: buf.get(..len).unwrap_or_default().to_vec(),
+                source,
+                destination: local,
+            };
+            if let Err(mpsc::error::TrySendError::Closed(_)) = to.try_send(datagram) {
+                break;
+            }
+        }
+    })
+}
+
 async fn drive(mut l: Loop) {
-    let mut buf = vec![0_u8; 2000];
+    let (to_loop, mut datagrams) = mpsc::channel(DATAGRAM_QUEUE);
+    let readers: Vec<JoinHandle<()>> = l
+        .sockets
+        .iter()
+        .map(|(local, socket)| read_socket(*local, Arc::clone(socket), to_loop.clone()))
+        .collect();
+    drop(to_loop);
     let reason = loop {
         let deadline = match pump_outputs(&mut l).await {
             Ok(deadline) => deadline,
@@ -238,9 +345,9 @@ async fn drive(mut l: Loop) {
             .saturating_duration_since(Instant::now())
             .min(l.config.tick);
         tokio::select! {
-            received = l.socket.recv_from(&mut buf) => {
-                if let Ok((len, source)) = received {
-                    receive(&mut l, buf.get(..len).unwrap_or_default(), source);
+            received = datagrams.recv() => {
+                if let Some(datagram) = received {
+                    receive(&mut l, &datagram);
                 }
             }
             () = tokio::time::sleep(wait) => {}
@@ -251,24 +358,27 @@ async fn drive(mut l: Loop) {
         }
     };
     tracing::info!(%reason, "WHIP session ended");
+    for reader in readers {
+        reader.abort();
+    }
     l.shared.end(reason);
     l.rtc.disconnect();
 }
 
 /// Feed a datagram to str0m, if it came from this machine.
-fn receive(l: &mut Loop, datagram: &[u8], source: SocketAddr) {
-    if !l.sources.is_own(source.ip()) {
+fn receive(l: &mut Loop, datagram: &Datagram) {
+    if !l.sources.is_own(datagram.source.ip()) {
         return;
     }
-    let Ok(contents) = datagram.try_into() else {
+    let Ok(contents) = datagram.data.as_slice().try_into() else {
         return;
     };
     let input = Input::Receive(
         Instant::now(),
         Receive {
             proto: Protocol::Udp,
-            source,
-            destination: l.local,
+            source: datagram.source,
+            destination: datagram.destination,
             contents,
         },
     );
@@ -285,8 +395,17 @@ async fn pump_outputs(l: &mut Loop) -> Result<Instant, EncodedShareEnd> {
             .map_err(|_| EncodedShareEnd::ConnectionLost)?;
         match l.rtc.poll_output() {
             Ok(Output::Transmit(transmit)) => {
-                if let Err(error) = l
-                    .socket
+                // From the socket str0m chose: the candidate the check or media belongs to.
+                let socket = l
+                    .sockets
+                    .iter()
+                    .find(|(local, _)| *local == transmit.source)
+                    .or_else(|| l.sockets.first())
+                    .map(|(_, socket)| Arc::clone(socket));
+                let Some(socket) = socket else {
+                    continue;
+                };
+                if let Err(error) = socket
                     .send_to(&transmit.contents, transmit.destination)
                     .await
                 {
@@ -409,4 +528,42 @@ fn housekeeping(l: &mut Loop, now: Instant) -> Option<EncodedShareEnd> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr};
+
+    use super::{candidate_address, own_candidate_addresses};
+
+    #[test]
+    fn a_udp_candidate_line_gives_its_address() {
+        let line = "a=candidate:1 1 UDP 2130706431 192.0.2.7 50000 typ host";
+        assert_eq!(
+            candidate_address(line),
+            Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)))
+        );
+    }
+
+    #[test]
+    fn tcp_and_other_lines_give_nothing() {
+        assert_eq!(
+            candidate_address("a=candidate:1 1 TCP 2130706431 192.0.2.7 9 typ host tcptype active"),
+            None
+        );
+        assert_eq!(candidate_address("a=mid:0"), None);
+        assert_eq!(
+            candidate_address("a=candidate:1 1 udp 1 obs.local 5 typ host"),
+            None
+        );
+    }
+
+    /// Addresses that are not this machine's, loopback and link-local get no socket.
+    #[test]
+    fn only_this_machines_routable_addresses_are_kept() {
+        let offer = "a=candidate:1 1 udp 1 192.0.2.7 5 typ host\r\n\
+                     a=candidate:2 1 udp 1 127.0.0.1 6 typ host\r\n\
+                     a=candidate:3 1 udp 1 169.254.3.4 7 typ host\r\n";
+        assert!(own_candidate_addresses(offer).is_empty());
+    }
 }
