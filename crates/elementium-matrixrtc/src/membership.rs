@@ -20,8 +20,12 @@ const RTC_STABLE_TYPE: &str = "m.rtc.member";
 const SLOT_TYPE: &str = "org.matrix.msc4143.rtc.slot";
 
 /// Every event type a membership can arrive as, so a reader can fetch just these from a store.
-pub const MEMBERSHIP_EVENT_TYPES: [&str; 4] =
-    [LEGACY_TYPE, LEGACY_UNPREFIXED_TYPE, RTC_TYPE, RTC_STABLE_TYPE];
+pub const MEMBERSHIP_EVENT_TYPES: [&str; 4] = [
+    LEGACY_TYPE,
+    LEGACY_UNPREFIXED_TYPE,
+    RTC_TYPE,
+    RTC_STABLE_TYPE,
+];
 const LIVEKIT: &str = "livekit";
 
 /// Which event type a membership arrived as.
@@ -118,7 +122,9 @@ impl Membership {
 
     /// The `LiveKit` identities this device may join under, by the matrix-js-sdk rule
     /// (`CallMembership.ts`): a `livekit` transport with a `url` means the hashed
-    /// [`rtc_identity`], one with a `livekit_service_url` means `user:device`.
+    /// [`rtc_identity`], one with a `livekit_service_url` means `user:device`. Newer
+    /// `lk-jwt-service` gives that second kind a hashed [`legacy_rtc_identity`] instead, so
+    /// it is offered too.
     #[must_use]
     pub fn backend_identities(&self) -> Vec<String> {
         let plain = format!("{}:{}", self.user_id, self.device_id);
@@ -136,10 +142,28 @@ impl Membership {
             identities.push(rtc_identity(&self.user_id, member_id));
         }
         if livekit().any(|t| t.service_url.is_some()) {
+            identities.push(legacy_rtc_identity(&self.user_id, &self.device_id, &plain));
+            if let Some(member_id) = self.member_id.as_deref().filter(|id| *id != plain) {
+                identities.push(legacy_rtc_identity(
+                    &self.user_id,
+                    &self.device_id,
+                    member_id,
+                ));
+            }
             identities.push(plain);
         }
         identities
     }
+}
+
+/// The `LiveKit` identity `lk-jwt-service` gives a client on its legacy endpoint.
+///
+/// Unpadded base64 of the SHA-256 of `[user_id, device_id, member_id]`. The member id the client sent is not in its membership event, so callers try both
+/// `membershipID` and the `user:device` default.
+#[must_use]
+pub fn legacy_rtc_identity(user_id: &str, device_id: &str, member_id: &str) -> String {
+    let json = Value::from(vec![user_id, device_id, member_id]).to_string();
+    base64::engine::general_purpose::STANDARD_NO_PAD.encode(Sha256::digest(json.as_bytes()))
 }
 
 /// The pseudonymous `LiveKit` identity of MSC4195: unpadded base64 of the SHA-256 of the
