@@ -10,6 +10,12 @@
 //! frames are dropped and it picks up again at the next keyframe, so the preview can stutter
 //! but the share cannot.
 //!
+//! Alison chose (2026-12-02) that the preview costs nothing while nobody can see it: while the
+//! slot is not watched ([`FrameSlot::is_watched`]: the window is hidden or the tile is not
+//! shown), only keyframes are decoded. That is about one picture a second, enough to keep the
+//! tile current and to wake the UI to notice when it is shown again; full rate resumes from
+//! the next keyframe after that.
+//!
 //! [`VideoDecoderFactory`]: elementium_platform::VideoDecoderFactory
 
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -67,10 +73,17 @@ impl SelfPreview {
 }
 
 fn decode(mut decoder: Box<dyn VideoDecoder>, queue: &Receiver<EncodedFrame>, slot: &FrameSlot) {
-    let (mut pictures, mut failures): (u64, u64) = (0, 0);
+    let (mut pictures, mut failures, mut rested): (u64, u64, u64) = (0, 0, 0);
     let mut awaiting_keyframe = true;
     while let Ok(frame) = queue.recv() {
         awaiting_keyframe &= !frame.keyframe;
+        if !frame.keyframe && !slot.is_watched() {
+            // Nobody can see it. A skipped frame breaks the ones after it, so pick up again
+            // at the next keyframe.
+            awaiting_keyframe = true;
+            rested = rested.saturating_add(1);
+            continue;
+        }
         if awaiting_keyframe {
             continue;
         }
@@ -86,7 +99,7 @@ fn decode(mut decoder: Box<dyn VideoDecoder>, queue: &Receiver<EncodedFrame>, sl
             }
         }
     }
-    tracing::info!(pictures, failures, "passthrough self-view ended");
+    tracing::info!(pictures, failures, rested, "passthrough self-view ended");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -145,6 +158,36 @@ mod tests {
         let mut preview = preview(&slot);
         preview.offer(&[0, 0, 0, 1, 0x65, 0x88], true);
         assert!(wait_for_picture(&slot), "the self-view got a picture");
+    }
+
+    /// While nobody can see the tile, delta frames are not decoded; keyframes still are, and
+    /// once the tile is seen again, full rate resumes from the next keyframe.
+    #[test]
+    fn an_unwatched_self_view_decodes_keyframes_only() {
+        let slot = FrameSlot::default();
+        let mut preview = preview(&slot);
+        slot.set_watched(false);
+
+        preview.offer(&[0, 0, 0, 1, 0x65, 0x88], true);
+        assert!(wait_for_picture(&slot), "a keyframe is still shown");
+        preview.offer(&[0, 0, 0, 1, 0x41, 0x9a], false);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            slot.take().is_none(),
+            "a delta frame nobody can see is not decoded"
+        );
+
+        slot.set_watched(true);
+        preview.offer(&[0, 0, 0, 1, 0x41, 0x9a], false);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            slot.take().is_none(),
+            "a delta frame after a skipped one cannot decode until a keyframe"
+        );
+        preview.offer(&[0, 0, 0, 1, 0x65, 0x88], true);
+        assert!(wait_for_picture(&slot), "full rate resumes at the keyframe");
+        preview.offer(&[0, 0, 0, 1, 0x41, 0x9a], false);
+        assert!(wait_for_picture(&slot), "and delta frames decode again");
     }
 
     /// Frames before the first keyframe are not decodable and are not offered to the decoder.

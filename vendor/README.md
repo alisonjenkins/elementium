@@ -35,6 +35,12 @@ blanked screen), so no update ran at all, not even for a wake or the reactive
 timeout. Photon stopped half way through signing in until the window was
 shown again: 90 minutes on 2026-12-01 while the screen was locked.
 
+Second change (2026-12-02): `bevy_winit::any_window_shown()` reports whether
+the compositor answered the last redraw request within the same 250 ms. Photon
+uses it to stop decoding video previews nobody can see; winit reports no
+occlusion on Wayland, so unanswered frames are the only signal there.
+
 Drop it when a Bevy release keeps updating a window that gets no frames:
 delete `vendor/bevy_winit` and the patch entry, then run
-`cargo update -p bevy_winit`.
+`cargo update -p bevy_winit`, and give `call::tiles::report_watched` another source
+for whether the window is shown.

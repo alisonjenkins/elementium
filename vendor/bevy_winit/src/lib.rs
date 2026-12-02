@@ -35,6 +35,8 @@ pub use winit::{
 pub use winit_config::*;
 pub use winit_monitors::*;
 pub use winit_windows::*;
+// Photon change: see `missed_frames`.
+pub use missed_frames::any_window_shown;
 
 use crate::{
     accessibility::{AccessKitPlugin, WinitActionRequestHandlers},

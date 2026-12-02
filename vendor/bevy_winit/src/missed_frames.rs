@@ -8,8 +8,13 @@
 //!
 //! Now a due update waits for a frame only for [`FRAME_GRACE`] after the last update; after
 //! that it runs without one, and the loop is woken at the end of the grace to run it.
+//!
+//! The same frames tell whether the window is being shown at all: a redraw asked for and not
+//! answered within the grace means the compositor is not showing it. [`any_window_shown`]
+//! reports that, so work that only feeds the screen (decoding a video preview) can rest.
 
 use bevy_platform::time::Instant;
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use winit::event_loop::ControlFlow;
 
@@ -21,6 +26,48 @@ pub(crate) const FRAME_GRACE: Duration = Duration::from_millis(250);
 /// `last_update`.
 pub(crate) fn may_update_without_frame(last_update: Option<Instant>, now: Instant) -> bool {
     last_update.is_none_or(|at| now.saturating_duration_since(at) >= FRAME_GRACE)
+}
+
+/// Whether the compositor answered this app's last request for a frame within the grace, or
+/// nothing has been asked yet. On platforms that answer every request at once it is always
+/// `true`. Any thread may read it. (Photon change.)
+#[must_use]
+pub fn any_window_shown() -> bool {
+    SHOWN.load(Ordering::Relaxed)
+}
+
+static SHOWN: AtomicBool = AtomicBool::new(true);
+
+/// Requests for a frame and their answers, which decide [`any_window_shown`].
+#[derive(Debug, Default)]
+pub(crate) struct FrameWatch {
+    /// The oldest request for a frame not yet answered.
+    asked_at: Option<Instant>,
+}
+
+impl FrameWatch {
+    /// A redraw was requested at `now`.
+    pub(crate) fn asked(&mut self, now: Instant) {
+        self.asked_at.get_or_insert(now);
+    }
+
+    /// A frame came: the window is shown.
+    pub(crate) fn answered(&mut self) {
+        self.asked_at = None;
+        SHOWN.store(true, Ordering::Relaxed);
+    }
+
+    /// Judge, at `now`, whether an unanswered request means the window is not shown.
+    pub(crate) fn check(&self, now: Instant) {
+        if unanswered_past_grace(self.asked_at, now) {
+            SHOWN.store(false, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Whether a request for a frame made at `asked_at` has gone unanswered for the grace.
+fn unanswered_past_grace(asked_at: Option<Instant>, now: Instant) -> bool {
+    asked_at.is_some_and(|at| now.saturating_duration_since(at) >= FRAME_GRACE)
 }
 
 /// `flow`, waking the loop by `deadline` at the latest.
@@ -52,6 +99,28 @@ mod tests {
             Some(updated),
             updated + Duration::from_secs(90 * 60)
         ));
+    }
+
+    #[test]
+    fn a_window_is_hidden_only_once_a_request_goes_unanswered_for_the_grace() {
+        let asked = Instant::now();
+        assert!(!unanswered_past_grace(None, asked + Duration::from_secs(60)));
+        assert!(!unanswered_past_grace(
+            Some(asked),
+            asked + FRAME_GRACE - Duration::from_millis(1)
+        ));
+        assert!(unanswered_past_grace(Some(asked), asked + FRAME_GRACE));
+    }
+
+    #[test]
+    fn the_oldest_unanswered_request_counts() {
+        let mut watch = FrameWatch::default();
+        let first = Instant::now();
+        watch.asked(first);
+        watch.asked(first + Duration::from_millis(200));
+        assert_eq!(watch.asked_at, Some(first));
+        watch.answered();
+        assert_eq!(watch.asked_at, None);
     }
 
     #[test]
