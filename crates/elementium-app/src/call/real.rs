@@ -290,7 +290,8 @@ fn assemble(
         controls = controls.with_stream_shares(
             StreamShares::new(provider)
                 .with_spawner(spawn)
-                .with_transcoder(decoders),
+                .with_transcoder(decoders)
+                .with_self_view(screen_preview.clone()),
         );
     }
     Some(CallParts {

@@ -15,20 +15,24 @@
 //! When the call will not take the stream's codec, and a decoder factory was given
 //! ([`StreamShares::with_transcoder`]), the share falls back to decoding the stream into the
 //! call's screen encoder ([`crate::share::transcode`]); the pump then runs on its own thread.
+//!
+//! With [`StreamShares::with_self_view`], a passthrough share is also decoded for the sharer's
+//! own tile ([`crate::share::preview`]), which a transcoded share gets from its encoder anyway.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use elementium_platform::BoxFuture;
 use elementium_platform::VideoDecoderFactory;
-use elementium_platform::call_media::{MediaWriter, SessionError};
+use elementium_platform::call_media::{FrameSlot, MediaWriter, SessionError};
 use elementium_platform::capture::VideoFrameSink;
-use elementium_platform::codec::{DecoderConfig, DecoderError};
+use elementium_platform::codec::{DecoderConfig, DecoderError, VideoCodec};
 use elementium_platform::encoded_share::{
     EncodedShareEnd, EncodedShareOpenError, EncodedShareProvider, EncodedShareSource,
 };
 
 use crate::call::session::CallSessionError;
+use crate::share::preview::SelfPreview;
 use crate::share::publish::{ScreenShare, ShareStartError, ShareTransport};
 use crate::share::transcode::TranscodeOutputs;
 
@@ -84,6 +88,8 @@ pub struct StreamShares {
     /// Why standby could not open last time, so it is logged once, not every tick.
     standby_error: Option<String>,
     transcoder: Option<Transcoder>,
+    /// The sharer's own screen tile, which a passthrough share decodes into.
+    self_view: Option<FrameSlot>,
 }
 
 impl std::fmt::Debug for StreamShares {
@@ -111,6 +117,7 @@ impl StreamShares {
             epoch: Arc::new(AtomicU64::new(0)),
             standby_error: None,
             transcoder: None,
+            self_view: None,
         }
     }
 
@@ -120,6 +127,33 @@ impl StreamShares {
     pub fn with_transcoder(mut self, decoders: Arc<dyn VideoDecoderFactory>) -> Self {
         self.transcoder = Some(Transcoder { decoders });
         self
+    }
+
+    /// Show a passthrough share in `slot`, the sharer's own screen tile, by decoding it with
+    /// the transcoder's decoders. Needs [`Self::with_transcoder`]; without a decoder the tile
+    /// stays empty and the share is unaffected.
+    #[must_use]
+    pub fn with_self_view(mut self, slot: FrameSlot) -> Self {
+        self.self_view = Some(slot);
+        self
+    }
+
+    /// The decoder for the sharer's own tile, if there is somewhere to show it and a decoder
+    /// will start. A preview that cannot start is logged and skipped: it never stops a share.
+    fn self_preview(&self, codec: VideoCodec) -> Option<SelfPreview> {
+        let slot = self.self_view.clone()?;
+        let decoders = &self.transcoder.as_ref()?.decoders;
+        let started = decoders
+            .create_decoder(DecoderConfig { codec })
+            .map_err(|error| error.to_string())
+            .and_then(|decoder| {
+                SelfPreview::start(decoder, slot).map_err(|error| error.to_string())
+            });
+        started
+            .inspect_err(|error| {
+                tracing::warn!(%error, "no self-view for this share; it is sent all the same");
+            })
+            .ok()
     }
 
     /// Spawn pumps with `spawn` instead.
@@ -254,11 +288,13 @@ impl StreamShares {
         let source = Arc::clone(source);
         self.pending = None;
         self.asked = false;
+        let preview = self.self_preview(source.video_codec());
         let refused = match ScreenShare::start_encoded(
             transport,
             Arc::clone(&source),
             size,
             Arc::clone(&writer),
+            preview,
         )
         .await
         {

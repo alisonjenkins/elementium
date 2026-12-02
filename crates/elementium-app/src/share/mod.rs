@@ -8,6 +8,7 @@ pub mod follow;
 pub mod indicator;
 pub mod passthrough;
 pub mod picker;
+pub mod preview;
 pub mod publish;
 pub mod transcode;
 

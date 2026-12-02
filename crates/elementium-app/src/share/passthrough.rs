@@ -4,6 +4,9 @@
 //! [`MediaWriter`]: no decode, no encode, no copy beyond moving the buffer. A receiver's
 //! keyframe ask on the screen track is passed back to the source (OBS gets a PLI). The pump is
 //! a plain future the caller spawns on whatever executor it has; stopping the feed aborts it.
+//!
+//! With a [`SelfPreview`], each video frame is also offered to it for the sharer's own tile;
+//! it decodes on its own thread and drops what it cannot keep up with.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -13,6 +16,7 @@ use elementium_platform::encoded_share::{EncodedShareEnd, EncodedShareSource};
 use futures_util::future::{AbortHandle, Abortable};
 
 use super::feed::ShareFeed;
+use super::preview::SelfPreview;
 use super::publish::{ShareEnd, ShareStopError};
 
 /// Feeds a published screen track from an [`EncodedShareSource`].
@@ -36,11 +40,12 @@ impl PassthroughFeed {
     pub fn start(
         source: Arc<dyn EncodedShareSource>,
         writer: Arc<dyn MediaWriter>,
+        preview: Option<SelfPreview>,
     ) -> (Self, BoxFuture<'static, ()>) {
         let ended = Arc::new(Mutex::new(None));
         let (abort, registration) = AbortHandle::new_pair();
         let pump = Abortable::new(
-            pump(Arc::clone(&source), writer, Arc::clone(&ended)),
+            pump(Arc::clone(&source), writer, preview, Arc::clone(&ended)),
             registration,
         );
         let feed = Self {
@@ -70,6 +75,7 @@ impl PassthroughFeed {
 async fn pump(
     source: Arc<dyn EncodedShareSource>,
     writer: Arc<dyn MediaWriter>,
+    mut preview: Option<SelfPreview>,
     ended: Arc<Mutex<Option<EncodedShareEnd>>>,
 ) {
     let mut written: u64 = 0;
@@ -86,6 +92,9 @@ async fn pump(
             awaiting_keyframe &= !media.keyframe;
             if awaiting_keyframe {
                 continue;
+            }
+            if let Some(preview) = preview.as_mut() {
+                preview.offer(media.data.as_bytes(), media.keyframe);
             }
         }
         match writer.write(media.track, media.data) {
@@ -180,7 +189,7 @@ mod tests {
             ],
             EncodedShareEnd::SourceStopped,
         ));
-        let (feed, pump) = PassthroughFeed::start(source, writer);
+        let (feed, pump) = PassthroughFeed::start(source, writer, None);
         bevy::tasks::block_on(pump);
         assert_eq!(
             media.written(),
@@ -210,7 +219,7 @@ mod tests {
             ],
             EncodedShareEnd::SourceStopped,
         ));
-        let (_feed, pump) = PassthroughFeed::start(source, writer);
+        let (_feed, pump) = PassthroughFeed::start(source, writer, None);
         bevy::tasks::block_on(pump);
         assert_eq!(
             media.written(),
@@ -239,7 +248,7 @@ mod tests {
         ));
         media.request_keyframe(TrackKind::Screen);
         let (_feed, pump) =
-            PassthroughFeed::start(Arc::<FakeEncodedShareSource>::clone(&source), writer);
+            PassthroughFeed::start(Arc::<FakeEncodedShareSource>::clone(&source), writer, None);
         bevy::tasks::block_on(pump);
         assert_eq!(
             source.keyframe_requests(),
@@ -258,7 +267,7 @@ mod tests {
         let Some(writer) = writer else { return };
         let source = Arc::new(FakeEncodedShareSource::open());
         let (feed, pump) =
-            PassthroughFeed::start(Arc::<FakeEncodedShareSource>::clone(&source), writer);
+            PassthroughFeed::start(Arc::<FakeEncodedShareSource>::clone(&source), writer, None);
         let feed: Box<dyn crate::share::feed::ShareFeed> = Box::new(feed);
         assert!(bevy::tasks::block_on(feed.stop()).is_ok());
         bevy::tasks::block_on(pump);
