@@ -148,6 +148,71 @@ fn read_sps(nal: &[u8]) -> Result<SpsInfo, GateRefusal> {
     })
 }
 
+const NAL_PPS: u8 = 8;
+const START_CODE: [u8; 4] = [0, 0, 0, 1];
+
+/// The stream's latest SPS and PPS, kept so a keyframe that arrives without them can be sent
+/// with them.
+///
+/// OBS's x264 writes its parameter sets once, ahead of the first picture, and never again:
+/// the keyframes after it carry only the IDR slice. A receiver that starts on one of those --
+/// every receiver of a share, since Photon publishes the share after that first picture --
+/// has nothing to decode it with, asks for a keyframe, gets another one without them, and
+/// shows a blank tile for as long as the share runs.
+#[derive(Debug, Default)]
+pub struct ParameterSets {
+    sps: Option<Vec<u8>>,
+    pps: Option<Vec<u8>>,
+}
+
+impl ParameterSets {
+    /// None seen yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            sps: None,
+            pps: None,
+        }
+    }
+
+    /// Remember any SPS and PPS in `access_unit`. For a keyframe missing either, return the
+    /// access unit with the remembered ones in front; `None` means send it as it is.
+    pub fn complete(&mut self, access_unit: &[u8], keyframe: bool) -> Option<Vec<u8>> {
+        let (mut sequence_set, mut picture_set) = (false, false);
+        for nal in annex_b_units(access_unit) {
+            match nal.first().map(|header| header & NAL_TYPE_MASK) {
+                Some(NAL_SPS) => {
+                    sequence_set = true;
+                    self.sps = Some(nal.to_vec());
+                }
+                Some(NAL_PPS) => {
+                    picture_set = true;
+                    self.pps = Some(nal.to_vec());
+                }
+                _ => {}
+            }
+        }
+        if !keyframe || (sequence_set && picture_set) {
+            return None;
+        }
+        // SPS before PPS, as a decoder reads them.
+        let missing = [
+            self.sps.as_deref().filter(|_| !sequence_set),
+            self.pps.as_deref().filter(|_| !picture_set),
+        ];
+        if missing.iter().all(Option::is_none) {
+            return None;
+        }
+        let mut out = Vec::with_capacity(access_unit.len().saturating_add(64));
+        for nal in missing.into_iter().flatten() {
+            out.extend_from_slice(&START_CODE);
+            out.extend_from_slice(nal);
+        }
+        out.extend_from_slice(access_unit);
+        Some(out)
+    }
+}
+
 /// `slice_type` from a slice NAL: the second Exp-Golomb value after the header byte.
 fn slice_type(nal: &[u8]) -> Option<u32> {
     let rbsp = decode_nal(nal).ok()?;
@@ -191,7 +256,7 @@ fn trim_trailing_zeros(unit: &[u8]) -> &[u8] {
 
 #[cfg(test)]
 mod tests {
-    use super::{GateRefusal, annex_b_units, check_offer, inspect};
+    use super::{GateRefusal, ParameterSets, annex_b_units, check_offer, inspect};
 
     const OBS_OFFER: &str = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n\
         m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 H264/90000\r\n\
@@ -309,5 +374,50 @@ mod tests {
         ] {
             let _ = inspect(bytes);
         }
+    }
+
+    /// OBS sends SPS and PPS once; every later keyframe goes out with them in front, so a
+    /// receiver starting there can decode it. Delta frames and complete keyframes are left
+    /// alone.
+    #[test]
+    fn later_keyframes_get_the_parameter_sets_they_lack() {
+        let sps = [0x67, 0x42, 0xc0, 0x1f, 0xda];
+        let pps = [0x68, 0xce, 0x3c, 0x80];
+        let idr = [0x65, 0x88, 0x84, 0x00];
+        let delta = [0x41, 0x9a, 0x02];
+        let unit = |nals: &[&[u8]]| -> Vec<u8> {
+            nals.iter()
+                .flat_map(|nal| [&[0, 0, 0, 1][..], nal].concat())
+                .collect()
+        };
+        let mut sets = ParameterSets::default();
+
+        assert_eq!(
+            sets.complete(&unit(&[&sps, &pps, &idr]), true),
+            None,
+            "already complete"
+        );
+        assert_eq!(
+            sets.complete(&unit(&[&delta]), false),
+            None,
+            "a delta frame needs none"
+        );
+        assert_eq!(
+            sets.complete(&unit(&[&idr]), true),
+            Some(unit(&[&sps, &pps, &idr])),
+            "a bare keyframe gets both"
+        );
+        assert_eq!(
+            sets.complete(&unit(&[&pps, &idr]), true),
+            Some(unit(&[&sps, &pps, &idr])),
+            "one with only its PPS gets the SPS"
+        );
+    }
+
+    /// Before any parameter set has been seen there is nothing to add.
+    #[test]
+    fn nothing_is_added_before_the_stream_has_sent_any() {
+        let mut sets = ParameterSets::default();
+        assert_eq!(sets.complete(&[0, 0, 0, 1, 0x65, 0x88], true), None);
     }
 }
