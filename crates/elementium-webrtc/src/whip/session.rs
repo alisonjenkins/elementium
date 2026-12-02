@@ -313,6 +313,10 @@ struct StreamState {
     last_pli: Option<Instant>,
     /// After a gap or a drop: forward no video until a keyframe.
     awaiting_keyframe: bool,
+    /// The stream's SPS and PPS, for keyframes OBS sends without them.
+    parameter_sets: gate::ParameterSets,
+    /// Whether a keyframe has been completed with them yet, so the log says so once.
+    completed_logged: bool,
     /// From the latest SPS: what keyframes need to have their PPS id moved into the clear.
     frame_num_bits: Option<u8>,
     /// Datagrams from this machine handed to str0m, and the first one's source, for the log.
@@ -327,6 +331,8 @@ impl StreamState {
             last_media: now,
             last_pli: None,
             awaiting_keyframe: true,
+            parameter_sets: gate::ParameterSets::new(),
+            completed_logged: false,
             frame_num_bits: None,
             received: 0,
             first_source: None,
@@ -522,6 +528,12 @@ fn on_video(l: &mut Loop, data: &MediaData) -> Result<(), EncodedShareEnd> {
         l.shared.set_size((sps.width, sps.height));
         l.state.frame_num_bits = sps.frame_num_bits;
     }
+    // Every access unit, forwarded or not, so the parameter sets are known before they are
+    // needed.
+    let completed = l.state.parameter_sets.complete(&data.data, unit.keyframe);
+    if completed.is_some() && !std::mem::replace(&mut l.state.completed_logged, true) {
+        tracing::info!("WHIP keyframes arrive without SPS/PPS; sending them with the stream's");
+    }
     if !data.contiguous && !unit.keyframe {
         // A gap: frames after it reference what was lost. Wait for a keyframe and ask for one.
         l.state.awaiting_keyframe = true;
@@ -534,12 +546,13 @@ fn on_video(l: &mut Loop, data: &MediaData) -> Result<(), EncodedShareEnd> {
         l.shared.request_keyframe();
         return Ok(());
     }
+    let frame = completed.as_deref().unwrap_or(&data.data);
     if !forward(
         l,
         EncodedMedia {
             track: TrackKind::Screen,
             keyframe: unit.keyframe,
-            data: PlaintextMedia::from_encoder(clear_pps_id(l, unit.keyframe, &data.data)),
+            data: PlaintextMedia::from_encoder(clear_pps_id(l, unit.keyframe, frame)),
         },
     ) {
         // A dropped video frame breaks the frames after it the same way a lost one does.
