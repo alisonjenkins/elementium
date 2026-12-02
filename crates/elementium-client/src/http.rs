@@ -125,9 +125,12 @@ const fn could_not_connect(_error: &reqwest::Error) -> bool {
     false
 }
 
-impl HttpPort for ClientHttp {
-    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
-        let url = Url::parse(&request.url).map_err(|_| error("invalid", "the URL is not valid"))?;
+/// The status a homeserver answers with when the access token has lapsed.
+const UNAUTHORIZED: u16 = 401;
+
+impl ClientHttp {
+    /// Sends `request` once, with the token the client holds now when it is authenticated.
+    async fn send_once(&self, request: &HttpRequest, url: Url) -> Result<HttpResponse, HttpError> {
         let host = url.host_str().unwrap_or("none").to_owned();
         let token = if request.authenticated {
             if url.origin() != self.client.homeserver().origin() {
@@ -177,5 +180,25 @@ impl HttpPort for ClientHttp {
             .map_err(|source| error(&host, reason(&source)))?
             .to_vec();
         Ok(HttpResponse { status, body })
+    }
+}
+
+impl HttpPort for ClientHttp {
+    /// An authenticated request the homeserver rejects with 401 is retried once after the SDK
+    /// refreshes the access token: these requests bypass the SDK, which only refreshes for its
+    /// own, and short-lived tokens lapse between a call's leave and rejoin.
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, HttpError> {
+        let url = Url::parse(&request.url).map_err(|_| error("invalid", "the URL is not valid"))?;
+        let response = self.send_once(&request, url.clone()).await?;
+        if !request.authenticated || response.status != UNAUTHORIZED {
+            return Ok(response);
+        }
+        let host = url.host_str().unwrap_or("none").to_owned();
+        if let Err(refresh) = self.client.refresh_access_token().await {
+            tracing::warn!(%host, error = %refresh, "the access token was rejected and could not be refreshed");
+            return Ok(response);
+        }
+        tracing::info!(%host, "refreshed the rejected access token, retrying once");
+        self.send_once(&request, url).await
     }
 }

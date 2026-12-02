@@ -5,11 +5,13 @@
 
 use elementium_client::{CallAccount, CallAccountError, CallKeyInbox, ClientHttp};
 use elementium_matrixrtc::http::{HttpPort, HttpRequest, Method};
-use matrix_sdk::Client;
+use matrix_sdk::authentication::matrix::MatrixSession;
 use matrix_sdk::ruma::{device_id, user_id};
+use matrix_sdk::store::RoomLoadSettings;
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
+use matrix_sdk::{Client, SessionMeta, SessionTokens};
 use serde_json::json;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const TOKEN: &str = "syt_secret_token";
@@ -267,4 +269,122 @@ async fn call_account_needs_a_signed_in_client() {
         CallAccount::from_client(&client, CallKeyInbox::start(&client)).expect_err("not signed in");
 
     assert_eq!(error, CallAccountError::NotSignedIn);
+}
+
+const REFRESH: &str = "syr_refresh_token";
+const FRESH: &str = "syt_fresh_token";
+
+async fn signed_in_refreshable(server: &MatrixMockServer) -> Client {
+    let client = server.client_builder().unlogged().build().await;
+    client
+        .matrix_auth()
+        .restore_session(
+            MatrixSession {
+                meta: SessionMeta {
+                    user_id: user_id!("@alice:example.org").to_owned(),
+                    device_id: device_id!("DEVICE").to_owned(),
+                },
+                tokens: SessionTokens {
+                    access_token: TOKEN.to_owned(),
+                    refresh_token: Some(REFRESH.to_owned()),
+                },
+            },
+            RoomLoadSettings::default(),
+        )
+        .await
+        .expect("restore");
+    client
+}
+
+/// The homeserver rejects [`TOKEN`] on `route`, swaps [`REFRESH`] for [`FRESH`], and accepts
+/// [`FRESH`].
+async fn mount_lapsed_token(server: &MockServer, route: &str) {
+    Mock::given(path(route))
+        .and(header("authorization", format!("Bearer {TOKEN}")))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "errcode": "M_UNKNOWN_TOKEN", "error": "Token is not active", "soft_logout": true,
+        })))
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/refresh"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": FRESH, "refresh_token": "syr_next", "expires_in_ms": 300_000,
+        })))
+        .expect(1)
+        .mount(server)
+        .await;
+    Mock::given(path(route))
+        .and(header("authorization", format!("Bearer {FRESH}")))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn a_lapsed_token_is_refreshed_and_the_request_sent_once_more() {
+    let server = MatrixMockServer::new().await;
+    let client = signed_in_refreshable(&server).await;
+    mount_lapsed_token(server.server(), "/_matrix/client/v3/rooms/r/state").await;
+
+    let response = ClientHttp::new(client)
+        .send(request(
+            format!("{}/_matrix/client/v3/rooms/r/state", server.uri()),
+            true,
+        ))
+        .await
+        .expect("sent");
+
+    assert_eq!(response.status, 200);
+    assert_eq!(
+        auth_headers(server.server(), "/_matrix/client/v3/rooms/r/state").await,
+        vec![
+            Some(format!("Bearer {TOKEN}")),
+            Some(format!("Bearer {FRESH}"))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_401_with_no_refresh_token_is_handed_back_unretried() {
+    let server = MatrixMockServer::new().await;
+    let client = signed_in(&server).await;
+    Mock::given(path("/_matrix/client/v3/rooms/r/state"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(server.server())
+        .await;
+
+    let response = ClientHttp::new(client)
+        .send(request(
+            format!("{}/_matrix/client/v3/rooms/r/state", server.uri()),
+            true,
+        ))
+        .await
+        .expect("sent");
+
+    assert_eq!(response.status, 401);
+    assert_eq!(
+        auth_headers(server.server(), "/_matrix/client/v3/rooms/r/state")
+            .await
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn an_unauthenticated_401_is_not_retried() {
+    let server = MatrixMockServer::new().await;
+    let client = signed_in_refreshable(&server).await;
+    Mock::given(path("/x"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(server.server())
+        .await;
+
+    let response = ClientHttp::new(client)
+        .send(request(format!("{}/x", server.uri()), false))
+        .await
+        .expect("sent");
+
+    assert_eq!(response.status, 401);
+    assert_eq!(auth_headers(server.server(), "/x").await, vec![None]);
 }
