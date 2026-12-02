@@ -229,6 +229,7 @@ impl ScreenShare {
         source: Arc<dyn EncodedShareSource>,
         size: (u32, u32),
         writer: Arc<dyn MediaWriter>,
+        preview: Option<super::preview::SelfPreview>,
     ) -> Result<(Self, BoxFuture<'static, ()>), ShareStartError> {
         let call_id = transport.call_id().to_string();
         let span = tracing::info_span!(
@@ -259,7 +260,7 @@ impl ScreenShare {
             }
         };
         span.in_scope(|| tracing::info!(width = size.0, height = size.1, "stream share published"));
-        let (feed, pump) = super::passthrough::PassthroughFeed::start(source, writer);
+        let (feed, pump) = super::passthrough::PassthroughFeed::start(source, writer, preview);
         let share = Self {
             source: None,
             own_audio,

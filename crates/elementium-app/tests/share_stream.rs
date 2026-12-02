@@ -20,7 +20,8 @@ use elementium_matrixrtc::sfu_grant::{
 };
 use elementium_platform::BoxFuture;
 use elementium_platform::call_media::{
-    CallMediaBackend, CallMediaCaps, ConnectError, MediaSession, PublishSpec, SfuGrant, TrackKind,
+    CallMediaBackend, CallMediaCaps, ConnectError, FrameSlot, MediaSession, PublishSpec, SfuGrant,
+    TrackKind,
 };
 use elementium_platform::capture::{AudioFrameSink, VideoFrameSink};
 use elementium_platform::codec::VideoCodec;
@@ -108,7 +109,7 @@ async fn joined_with(
     provider: Arc<FakeEncodedShareProvider>,
     source: Arc<FakeEncodedShareSource>,
 ) -> Harness {
-    joined_full(provider, source, None).await
+    joined_full(provider, source, None, None).await
 }
 
 /// Pictures the screen encoder was handed.
@@ -118,6 +119,7 @@ async fn joined_full(
     provider: Arc<FakeEncodedShareProvider>,
     source: Arc<FakeEncodedShareSource>,
     transcode: Option<Pictures>,
+    self_view: Option<FrameSlot>,
 ) -> Harness {
     let fake = Arc::new(FakeCallMedia::default());
     let mut session = CallSession::new(
@@ -151,6 +153,11 @@ async fn joined_full(
             *seen = seen.saturating_add(1);
         });
         controls = controls.with_screen_sinks(screen, audio_sink);
+    }
+    if let Some(slot) = self_view {
+        streams = streams
+            .with_transcoder(Arc::new(FakeVideoDecoderFactory::default()))
+            .with_self_view(slot);
     }
     let controls = controls.with_stream_shares(streams);
     session.join(Duration::ZERO).await.unwrap();
@@ -493,7 +500,7 @@ async fn a_call_that_refuses_h264_gets_the_stream_transcoded() {
     let source = Arc::new(FakeEncodedShareSource::open().with_size(None));
     let provider = Arc::new(FakeEncodedShareProvider::new(Arc::clone(&source)));
     let pictures: Pictures = Arc::default();
-    let mut h = joined_full(provider, source, Some(Arc::clone(&pictures))).await;
+    let mut h = joined_full(provider, source, Some(Arc::clone(&pictures)), None).await;
     h.fake.allow_codecs(vec![VideoCodec::Vp8]);
     h.ask(CallControlRequest::StartStreamShare).await.unwrap();
     h.source.set_size((1280, 720));
@@ -540,4 +547,36 @@ async fn a_call_that_refuses_h264_gets_the_stream_transcoded() {
     h.ask(CallControlRequest::StopScreenShare).await.unwrap();
     assert!(!h.controls.status().stream_transcoded);
     assert_eq!(h.source.end_reason(), Some(EncodedShareEnd::Stopped));
+}
+
+/// A passthrough share is decoded for the sharer's own tile (Alison chose a full live preview,
+/// 2026-12-01), while the call still gets OBS's frames as they are.
+#[tokio::test]
+async fn a_passthrough_share_shows_in_the_sharers_own_tile() {
+    let source = Arc::new(FakeEncodedShareSource::open().with_size(None));
+    let provider = Arc::new(FakeEncodedShareProvider::new(Arc::clone(&source)));
+    let slot = FrameSlot::default();
+    let mut h = joined_full(provider, source, None, Some(slot.clone())).await;
+    h.live().await;
+
+    h.source.push(frame(TrackKind::Screen, true, 900));
+    h.source.push(frame(TrackKind::Screen, false, 300));
+    h.source.finish(EncodedShareEnd::SourceStopped);
+    h.pumps.run();
+    assert_eq!(
+        h.fake.written(),
+        vec![(TrackKind::Screen, 900), (TrackKind::Screen, 300)],
+        "the call gets the frames untouched"
+    );
+
+    // Up to five seconds for the decoder thread.
+    let mut shown = false;
+    for _ in 0..1000 {
+        shown = slot.take().is_some();
+        if shown {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(shown, "the sharer's own tile got a decoded picture");
 }
