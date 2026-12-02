@@ -106,6 +106,9 @@ pub(crate) struct WinitAppRunnerState {
     frame_overdue_at: Option<Instant>,
     /// The loop's wake was set for `frame_overdue_at`. (Photon change.)
     wake_armed: bool,
+    /// Whether the compositor answers requests for frames. (Photon change, see
+    /// `missed_frames::any_window_shown`.)
+    frame_watch: missed_frames::FrameWatch,
 }
 
 impl WinitAppRunnerState {
@@ -136,6 +139,7 @@ impl WinitAppRunnerState {
             last_update: None,
             frame_overdue_at: None,
             wake_armed: false,
+            frame_watch: missed_frames::FrameWatch::default(),
         }
     }
 
@@ -444,6 +448,7 @@ impl ApplicationHandler<WinitUserEvent> for WinitAppRunnerState {
                     WindowEvent::RedrawRequested => {
                         self.ran_update_since_last_redraw = false;
                         self.frame_overdue_at = None;
+                        self.frame_watch.answered();
 
                         // https://github.com/bevyengine/bevy/issues/17488
                         #[cfg(target_os = "windows")]
@@ -636,6 +641,8 @@ impl WinitAppRunnerState {
         // This is recorded before running app.update(), to run the next cycle after a correct timeout.
         // If the cycle takes more than the wait timeout, it will be re-executed immediately.
         let begin_frame_time = Instant::now();
+        // Photon change: see `missed_frames::any_window_shown`.
+        self.frame_watch.check(begin_frame_time);
 
         if should_update {
             let (_, windows) = focused_windows_state.get(self.world()).unwrap();
@@ -796,6 +803,8 @@ impl WinitAppRunnerState {
                 }
             });
             self.redraw_requested = false;
+            // Photon change: see `missed_frames::any_window_shown`.
+            self.frame_watch.asked(Instant::now());
         }
 
         if let Some(app_exit) = self.app.should_exit() {

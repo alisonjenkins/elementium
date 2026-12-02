@@ -229,13 +229,36 @@ pub struct TransportStats {
 /// The decoder overwrites the slot, so a reader that falls behind loses the stale frames
 /// instead of queueing them, and neither side waits on the other for longer than a swap.
 /// Clones share the slot.
+///
+/// The reader also says whether anyone is looking at the pictures ([`FrameSlot::set_watched`]),
+/// so a decoder whose only job is this slot can rest while nobody is. A new slot is watched.
 #[derive(Debug, Clone, Default)]
-pub struct FrameSlot(Arc<Mutex<Option<VideoPicture>>>);
+pub struct FrameSlot(Arc<SlotInner>);
+
+#[derive(Debug)]
+struct SlotInner {
+    picture: Mutex<Option<VideoPicture>>,
+    /// Cleared while the pictures cannot be seen: no tile shows them, or the window is hidden.
+    watched: AtomicBool,
+}
+
+impl Default for SlotInner {
+    fn default() -> Self {
+        Self {
+            picture: Mutex::new(None),
+            watched: AtomicBool::new(true),
+        }
+    }
+}
 
 impl FrameSlot {
     /// Replace whatever frame is waiting.
     pub fn put(&self, frame: impl Into<VideoPicture>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame.into());
+        *self
+            .0
+            .picture
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(frame.into());
         // The UI draws only when something changed; a new picture is a change.
         crate::ui_wake::request();
     }
@@ -249,7 +272,22 @@ impl FrameSlot {
     /// Take the waiting frame, if a new one arrived since the last take.
     #[must_use]
     pub fn take(&self) -> Option<VideoPicture> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+        self.0
+            .picture
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    /// Say whether the pictures can be seen now.
+    pub fn set_watched(&self, watched: bool) {
+        self.0.watched.store(watched, Ordering::Relaxed);
+    }
+
+    /// Whether the pictures can be seen now, as the reader last said.
+    #[must_use]
+    pub fn is_watched(&self) -> bool {
+        self.0.watched.load(Ordering::Relaxed)
     }
 }
 

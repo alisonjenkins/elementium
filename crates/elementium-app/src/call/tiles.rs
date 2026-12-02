@@ -222,6 +222,24 @@ pub fn upload_frames(mut tiles: Query<&mut VideoTile>, mut images: ResMut<Assets
     }
 }
 
+/// Tell each tile's decoder whether its pictures can be seen.
+///
+/// A decoder that only feeds a tile (the sharer's own OBS preview) can then rest while the
+/// window is hidden or the tile is not shown. Runs every update; a hidden window still updates now and then, and each picture a
+/// resting decoder still puts wakes one.
+pub fn report_watched(tiles: Query<(&VideoTile, Option<&InheritedVisibility>)>) {
+    let window_shown = bevy::winit::any_window_shown();
+    for (tile, visibility) in &tiles {
+        tile.slot.set_watched(watched(window_shown, visibility));
+    }
+}
+
+/// A tile's pictures can be seen when the window is shown and the tile is not hidden. A tile
+/// not yet placed in the scene has no visibility of its own and counts as seen.
+fn watched(window_shown: bool, visibility: Option<&InheritedVisibility>) -> bool {
+    window_shown && visibility.is_none_or(|visibility| visibility.get())
+}
+
 /// Keeps tiles in step with [`TileRoster`] and feeds them frames. Needs `Assets<Image>`, so
 /// the app adds the asset plugins first.
 pub struct TilesPlugin;
@@ -229,6 +247,25 @@ pub struct TilesPlugin;
 impl Plugin for TilesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<TileRoster>()
-            .add_systems(Update, (sync_tiles, upload_frames).chain());
+            .add_systems(Update, (sync_tiles, upload_frames, report_watched).chain());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::prelude::InheritedVisibility;
+
+    use super::watched;
+
+    #[test]
+    fn a_tile_is_watched_only_while_the_window_is_shown_and_the_tile_is_visible() {
+        assert!(
+            watched(true, None),
+            "a tile not yet in the scene counts as seen"
+        );
+        assert!(watched(true, Some(&InheritedVisibility::VISIBLE)));
+        assert!(!watched(true, Some(&InheritedVisibility::HIDDEN)));
+        assert!(!watched(false, None), "a hidden window shows nothing");
+        assert!(!watched(false, Some(&InheritedVisibility::VISIBLE)));
     }
 }
