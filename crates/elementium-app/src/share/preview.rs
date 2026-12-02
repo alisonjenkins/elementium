@@ -97,8 +97,10 @@ fn spawn(work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
         .map(drop)
 }
 
+/// The browser has no threads to decode on; a stream share never gets this far there. No
+/// `Send` bound: the browser's decoders are not `Send`, and nothing here crosses a thread.
 #[cfg(target_arch = "wasm32")]
-fn spawn(work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+fn spawn(work: impl FnOnce() + 'static) -> std::io::Result<()> {
     drop(work);
     Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
 }
