@@ -13,7 +13,7 @@ importers:
         version: 1.65.2
       livekit-client:
         specifier: ^2.21.0
-        version: 2.26.1(@types/dom-mediacapture-record@1.0.22)
+        version: 2.26.2(@types/dom-mediacapture-record@1.0.22)
       vitest:
         specifier: ^5.0.0
         version: 5.1.2(vite@6.4.1)
@@ -414,8 +414,8 @@ packages:
   jose@6.2.8:
     resolution: {integrity: sha512-Bsdjwm3Qsd/P0jR+BHDe3LytDfY7WBq2HmCCLIwuVRHMuEC9ae7/R474GIUdF1NgCyZjzVo/A9DOiOBtXq8ZoQ==}
 
-  livekit-client@2.26.1:
-    resolution: {integrity: sha512-iDzavtEH6pEsrsgHh2tnyxU+wMQe3eg9nr21hOTYlsbdD5iyiYcsMxk3xWOEm2ETIxv9KK6PqEDUmw+jXDGJRg==}
+  livekit-client@2.26.2:
+    resolution: {integrity: sha512-SfY8Z/chzonpng1fyRxrzBOwJXeOMf2eDdlaTvKa8Bm8E35c8hPEzDCRT2YiUqQr1lWXPFiW3nWTlhrWWB2TjQ==}
     peerDependencies:
       '@types/dom-mediacapture-record': ^1
 
@@ -844,7 +844,7 @@ snapshots:
 
   jose@6.2.8: {}
 
-  livekit-client@2.26.1(@types/dom-mediacapture-record@1.0.22):
+  livekit-client@2.26.2(@types/dom-mediacapture-record@1.0.22):
     dependencies:
       '@livekit/mutex': 1.1.1
       '@livekit/protocol': 1.54.2
