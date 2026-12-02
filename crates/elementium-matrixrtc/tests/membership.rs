@@ -459,19 +459,48 @@ fn a_legacy_member_without_a_membership_id_hashes_user_and_device() {
         m.backend_identities(),
         vec![
             elementium_matrixrtc::membership::rtc_identity("@t:x.test", "@t:x.test:DEV"),
+            elementium_matrixrtc::membership::legacy_rtc_identity(
+                "@t:x.test",
+                "DEV",
+                "@t:x.test:DEV"
+            ),
             "@t:x.test:DEV".to_owned(),
         ]
     );
 }
 
 #[test]
-fn a_legacy_service_url_transport_keeps_the_plain_identity() {
+fn a_legacy_service_url_transport_offers_the_hashed_legacy_and_plain_identities() {
     let content = json!({
-        "application": "m.call", "device_id": "DEV", "membershipID": "ignored-for-legacy",
+        "application": "m.call", "device_id": "DEV", "membershipID": "abc-123",
         "foci_preferred": [{"type": "livekit", "livekit_service_url": "https://jwt.example"}],
     });
     let m = joined("org.matrix.msc3401.call.member", "@t:x.test", &content);
-    assert_eq!(m.backend_identities(), vec!["@t:x.test:DEV".to_owned()]);
+    assert_eq!(
+        m.backend_identities(),
+        vec![
+            elementium_matrixrtc::membership::legacy_rtc_identity(
+                "@t:x.test",
+                "DEV",
+                "@t:x.test:DEV"
+            ),
+            elementium_matrixrtc::membership::legacy_rtc_identity("@t:x.test", "DEV", "abc-123"),
+            "@t:x.test:DEV".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn the_legacy_rtc_identity_hashes_user_device_and_member_id() {
+    // sha256 of `["@alice:example.com","DEV","@alice:example.com:DEV"]`, by `sha256sum`.
+    assert_eq!(
+        elementium_matrixrtc::membership::legacy_rtc_identity(
+            "@alice:example.com",
+            "DEV",
+            "@alice:example.com:DEV"
+        ),
+        "gXBFPn1cpWurusBUHcyV6AbOfHrSLH4rqtpzdifG9WI"
+    );
 }
 
 #[test]
