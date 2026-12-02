@@ -21,6 +21,7 @@ use elementium_types::{MediaTrackKey, SessionDescription, TrackSource};
 use crate::e2ee_io::EncryptionPolicy;
 
 use crate::engine::IceServerConfig;
+use crate::livekit::write_wake::{WakeReceipt, WriteWake};
 use crate::peer_connection::{
     self, PcEvent, PeerConnectionHandle, WirePcEvent, discover_and_add_srflx, lock_pc,
 };
@@ -97,6 +98,17 @@ impl Transport {
         if let Some(servers) = ice_servers {
             discover_and_add_srflx(&pub_socket, &mut pub_inner, pub_addr, servers);
         }
+        // Without a wake the loop still takes queued frames, up to 20 ms late.
+        let (wake, wake_receipt) = match WriteWake::for_socket(&pub_socket) {
+            Ok((wake, receipt)) => {
+                pub_inner.wake_source = Some(receipt.source);
+                (Some(wake), Some(receipt))
+            }
+            Err(error) => {
+                tracing::warn!(%error, "publisher wake unavailable; frames may leave up to 20 ms late");
+                (None, None)
+            }
+        };
         let pub_handle: PeerConnectionHandle = Arc::new(Mutex::new(pub_inner));
         let pub_socket = Arc::new(pub_socket);
 
@@ -147,6 +159,7 @@ impl Transport {
                 pub_event_tx,
                 pub_e2ee,
                 Some(pub_keyframes),
+                wake_receipt,
             );
         });
 
@@ -156,13 +169,28 @@ impl Transport {
         let sub_e2ee = e2ee.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = io_loop_span.enter();
-            pc_io_loop(sub_h, sub_s, Some(sub_cmd_rx), sub_event_tx, sub_e2ee, None);
+            pc_io_loop(
+                sub_h,
+                sub_s,
+                Some(sub_cmd_rx),
+                sub_event_tx,
+                sub_e2ee,
+                None,
+                None,
+            );
         });
 
         // Spawn dispatcher: routes TransportCommands to Publisher and merges events
         tokio::spawn(
-            transport_dispatch(cmd_rx, pub_cmd_tx, pub_event_rx, sub_event_rx, event_tx)
-                .instrument(Span::current()),
+            transport_dispatch(
+                cmd_rx,
+                pub_cmd_tx,
+                wake,
+                pub_event_rx,
+                sub_event_rx,
+                event_tx,
+            )
+            .instrument(Span::current()),
         );
 
         Ok(Self {
@@ -346,6 +374,7 @@ fn pc_io_loop(
     event_tx: mpsc::Sender<PcEvent>,
     e2ee: EncryptionPolicy,
     keyframes: Option<Arc<KeyframeRequests>>,
+    wake: Option<WakeReceipt>,
 ) {
     let mut recv_buf = vec![0u8; 2000];
     let mut cmd_rx = cmd_rx;
@@ -371,6 +400,9 @@ fn pc_io_loop(
     loop {
         // Process commands (only Publisher has commands)
         if let Some(ref mut rx) = cmd_rx {
+            if let Some(wake) = &wake {
+                wake.taking_frames();
+            }
             loop {
                 match rx.try_recv() {
                     Ok(PcCommand::WriteAudio(key, data)) => {
@@ -640,6 +672,7 @@ fn log_and_decrypt_event(
 async fn transport_dispatch(
     mut cmd_rx: mpsc::Receiver<TransportCommand>,
     pub_cmd_tx: mpsc::Sender<PcCommand>,
+    wake: Option<WriteWake>,
     mut pub_event_rx: mpsc::Receiver<PcEvent>,
     mut sub_event_rx: mpsc::Receiver<PcEvent>,
     event_tx: mpsc::Sender<TransportEvent>,
@@ -656,11 +689,9 @@ async fn transport_dispatch(
                         // is a permanent condition being reported once rather than a
                         // per-frame log, because if it happens it happens fifty times a
                         // second and the first one has already said everything.
-                        if pub_cmd_tx
-                            .send(PcCommand::WriteAudio(key, data))
-                            .await
-                            .is_err()
-                            && !publisher_gone_reported
+                        let sent = pub_cmd_tx.send(PcCommand::WriteAudio(key, data)).await;
+                        ring(wake.as_ref());
+                        if sent.is_err() && !publisher_gone_reported
                         {
                             publisher_gone_reported = true;
                             tracing::error!(
@@ -670,11 +701,9 @@ async fn transport_dispatch(
                         }
                     }
                     Some(TransportCommand::WriteVideo(key, data, codec)) => {
-                        if pub_cmd_tx
-                            .send(PcCommand::WriteVideo(key, data, codec))
-                            .await
-                            .is_err()
-                            && !publisher_gone_reported
+                        let sent = pub_cmd_tx.send(PcCommand::WriteVideo(key, data, codec)).await;
+                        ring(wake.as_ref());
+                        if sent.is_err() && !publisher_gone_reported
                         {
                             publisher_gone_reported = true;
                             tracing::error!(
@@ -717,6 +746,13 @@ async fn transport_dispatch(
         }
     }
     tracing::info!("Transport dispatch ended");
+}
+
+/// Wake the publisher loop for a frame just queued (see [`WriteWake`]).
+fn ring(wake: Option<&WriteWake>) {
+    if let Some(wake) = wake {
+        wake.ring();
+    }
 }
 
 #[cfg(test)]
@@ -861,6 +897,7 @@ mod publish_loop_tests {
             event_tx,
             EncryptionPolicy::default(),
             None,
+            None,
         );
 
         assert_eq!(video_write_failures(&handle), 1);
@@ -886,6 +923,7 @@ mod publish_loop_tests {
                     event_tx,
                     EncryptionPolicy::default(),
                     None,
+                    None,
                 );
             })
         };
@@ -906,6 +944,41 @@ mod publish_loop_tests {
         assert!(
             worst < std::time::Duration::from_millis(200),
             "the connection was unavailable for {worst:?} while the io loop sat idle"
+        );
+    }
+
+    /// A frame queued while the loop waits on its socket is taken at once, not when the wait
+    /// times out: the wake ends the wait, and is discarded rather than handed over as media.
+    #[test]
+    fn a_wake_ends_the_loops_wait_without_reaching_the_connection() {
+        use super::receive_phase;
+        use crate::livekit::write_wake::WriteWake;
+        use std::time::{Duration, Instant};
+
+        let socket = UdpSocket::bind("0.0.0.0:0").expect("bind");
+        let (wake, receipt) = WriteWake::for_socket(&socket).expect("wake");
+        let handle = handle();
+        handle.lock().expect("pc lock").wake_source = Some(receipt.source);
+        let mut recv_buf = vec![0u8; 2000];
+
+        wake.ring();
+        let started = Instant::now();
+        assert!(receive_phase(
+            &handle,
+            &socket,
+            &mut recv_buf,
+            Duration::from_secs(10)
+        ));
+
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the wake ended the wait, which took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            handle.lock().expect("pc lock").recv_log_count,
+            0,
+            "the wake was not fed to the connection"
         );
     }
 

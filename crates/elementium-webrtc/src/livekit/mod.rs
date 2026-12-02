@@ -22,6 +22,7 @@ pub mod room;
 pub mod signaling;
 pub mod transport;
 pub mod video_router;
+mod write_wake;
 
 pub use room::{LiveKitRoom, RoomEvent, SpeakerChange};
 pub use signaling::{SignalClient, SignalError};

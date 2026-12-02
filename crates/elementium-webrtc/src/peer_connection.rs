@@ -265,6 +265,10 @@ pub struct PeerConnectionInner {
     /// continuously while ICE is probing, and needs its own throttle window rather than
     /// borrowing (and skewing) the one for successfully received packets.
     pub recv_refused_log_count: u64,
+    /// Where this connection's I/O loop is woken from when a frame is queued for it (see
+    /// `livekit::write_wake`). A datagram from here is a wake, not media, and is discarded
+    /// unread.
+    pub wake_source: Option<SocketAddr>,
     /// Cached remote ICE candidate SDP strings, re-added after SDP renegotiation.
     /// str0m's `accept_offer` may clear remote candidates, so we re-add them.
     pub remote_candidates: Vec<String>,
@@ -376,6 +380,7 @@ pub fn create_peer_connection(id: String) -> PeerConnectionInner {
         transmit_log_count: 0,
         recv_log_count: 0,
         recv_refused_log_count: 0,
+        wake_source: None,
         remote_candidates: Vec::new(),
         egress_stats: HashMap::new(),
         ingress_stats: HashMap::new(),
@@ -1632,6 +1637,9 @@ fn feed_received_as(
     use crate::error::{IoLoopError as Error, IoLoopErrorKind as Kind};
 
     match received {
+        // A wake: something is queued for the loop, which should go and take it rather than
+        // keep draining the socket.
+        Ok((_, source)) if pc.wake_source == Some(source) => return Ok(false),
         Ok((len, source)) => {
             // Saturating: this counter only decides when to throttle the log line below,
             // so overflowing it costs a resumed throttle window, not a lost packet -- an
