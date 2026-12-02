@@ -16,6 +16,7 @@
 //! still drop anything not from this machine; Linux refuses a packet arriving from the
 //! network with one of its own addresses as the source, so that check holds there too.
 
+use std::borrow::Cow;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -563,7 +564,9 @@ fn on_video(l: &mut Loop, data: &MediaData) -> Result<(), EncodedShareEnd> {
              slices only"
         );
     }
-    let frame = trimmed.as_ref().map_or(frame, |(kept, _)| kept.as_slice());
+    // The trimmed copy is handed on as it is; only an untrimmed frame still needs copying out
+    // of str0m's buffer.
+    let frame = trimmed.map_or(Cow::Borrowed(frame), |(kept, _)| Cow::Owned(kept));
     if !forward(
         l,
         EncodedMedia {
@@ -582,15 +585,15 @@ fn on_video(l: &mut Loop, data: &MediaData) -> Result<(), EncodedShareEnd> {
 /// x264 marks IDR slices `slice_type` 7, which puts the PPS id past the bytes `LiveKit`'s
 /// encryption leaves in the clear, and Chromium then drops every keyframe ("No PPS with
 /// id"), so Element shows a grey tile. Rewrite them the way the VAAPI encoder does.
-fn clear_pps_id(l: &Loop, keyframe: bool, frame: &[u8]) -> Vec<u8> {
+fn clear_pps_id(l: &Loop, keyframe: bool, frame: Cow<'_, [u8]>) -> Vec<u8> {
     let rewritten = keyframe
         .then_some(l.state.frame_num_bits)
         .flatten()
-        .and_then(|bits| move_pps_id_into_the_clear(frame, bits));
+        .and_then(|bits| move_pps_id_into_the_clear(&frame, bits));
     if rewritten.is_some() {
         tracing::debug!("WHIP keyframe slice_type rewritten so its PPS id is in the clear");
     }
-    rewritten.unwrap_or_else(|| frame.to_vec())
+    rewritten.unwrap_or_else(|| frame.into_owned())
 }
 
 /// Hand a frame on without waiting; `false` when the reader is behind and it was dropped.
