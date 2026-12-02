@@ -317,6 +317,8 @@ struct StreamState {
     parameter_sets: gate::ParameterSets,
     /// Whether a keyframe has been completed with them yet, so the log says so once.
     completed_logged: bool,
+    /// Whether removing unneeded NAL units has been logged yet.
+    trimmed_logged: bool,
     /// From the latest SPS: what keyframes need to have their PPS id moved into the clear.
     frame_num_bits: Option<u8>,
     /// Datagrams from this machine handed to str0m, and the first one's source, for the log.
@@ -333,6 +335,7 @@ impl StreamState {
             awaiting_keyframe: true,
             parameter_sets: gate::ParameterSets::new(),
             completed_logged: false,
+            trimmed_logged: false,
             frame_num_bits: None,
             received: 0,
             first_source: None,
@@ -547,6 +550,20 @@ fn on_video(l: &mut Loop, data: &MediaData) -> Result<(), EncodedShareEnd> {
         return Ok(());
     }
     let frame = completed.as_deref().unwrap_or(&data.data);
+    let trimmed = gate::essential_units(frame);
+    if let Some((kept, removed)) = &trimmed
+        && !std::mem::replace(&mut l.state.trimmed_logged, true)
+    {
+        tracing::info!(
+            ?removed,
+            before = frame.len(),
+            after = kept.len(),
+            keyframe = unit.keyframe,
+            "WHIP frames carry NAL units receivers do not need; sending parameter sets and \
+             slices only"
+        );
+    }
+    let frame = trimmed.as_ref().map_or(frame, |(kept, _)| kept.as_slice());
     if !forward(
         l,
         EncodedMedia {

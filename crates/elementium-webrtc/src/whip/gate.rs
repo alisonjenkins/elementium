@@ -213,6 +213,42 @@ impl ParameterSets {
     }
 }
 
+/// The NAL types a receiver needs from a share: SPS, PPS and the slices themselves.
+const NAL_KEPT: [u8; 4] = [NAL_SLICE, NAL_IDR, NAL_SPS, NAL_PPS];
+
+/// `access_unit` with only the NAL units a receiver needs, and the types removed.
+///
+/// SEI, access unit delimiters, end-of-sequence markers and, above all, filler go; the types
+/// removed are returned for the log. `None` when there was nothing to remove.
+///
+/// Two reasons, both found on OBS's x264 output and absent from Photon's own encoder:
+/// - CBR filler. OBS runs x264 with `filler`, so a quiet scene is a few bytes of picture and
+///   tens of kilobytes of type-12 padding per frame, every byte of it encrypted and sent as a
+///   burst of packets a receiver must reassemble before it can decode anything.
+/// - The clear header. End-to-end encryption authenticates everything ahead of the first
+///   slice. The send-side packetizer drops access unit delimiters and regroups parameter sets,
+///   so a frame carrying anything but SPS, PPS and slices can arrive with a different header
+///   from the one that was signed, and fail to decrypt on every receiver.
+///
+/// None of the removed types change the decoded picture.
+#[must_use]
+pub fn essential_units(access_unit: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let mut removed = Vec::new();
+    let mut kept = Vec::with_capacity(access_unit.len());
+    for nal in annex_b_units(access_unit) {
+        let Some(kind) = nal.first().map(|header| header & NAL_TYPE_MASK) else {
+            continue;
+        };
+        if NAL_KEPT.contains(&kind) {
+            kept.extend_from_slice(&START_CODE);
+            kept.extend_from_slice(nal);
+        } else if !removed.contains(&kind) {
+            removed.push(kind);
+        }
+    }
+    (!removed.is_empty()).then_some((kept, removed))
+}
+
 /// `slice_type` from a slice NAL: the second Exp-Golomb value after the header byte.
 fn slice_type(nal: &[u8]) -> Option<u32> {
     let rbsp = decode_nal(nal).ok()?;
@@ -256,7 +292,7 @@ fn trim_trailing_zeros(unit: &[u8]) -> &[u8] {
 
 #[cfg(test)]
 mod tests {
-    use super::{GateRefusal, ParameterSets, annex_b_units, check_offer, inspect};
+    use super::{GateRefusal, ParameterSets, annex_b_units, check_offer, essential_units, inspect};
 
     const OBS_OFFER: &str = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n\
         m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 H264/90000\r\n\
@@ -419,5 +455,31 @@ mod tests {
     fn nothing_is_added_before_the_stream_has_sent_any() {
         let mut sets = ParameterSets::default();
         assert_eq!(sets.complete(&[0, 0, 0, 1, 0x65, 0x88], true), None);
+    }
+
+    /// SEI, delimiters and filler go; parameter sets and slices stay, in order.
+    #[test]
+    fn only_parameter_sets_and_slices_are_sent_on() {
+        let unit = |nals: &[&[u8]]| -> Vec<u8> {
+            nals.iter()
+                .flat_map(|nal| [&[0, 0, 0, 1][..], nal].concat())
+                .collect()
+        };
+        let aud: &[u8] = &[0x09, 0xf0];
+        let sps: &[u8] = &[0x67, 0x42, 0xc0, 0x1f];
+        let pps: &[u8] = &[0x68, 0xce, 0x3c, 0x80];
+        let sei: &[u8] = &[0x06, 0x05, 0x01, 0x80];
+        let idr: &[u8] = &[0x65, 0x88, 0x84];
+        let filler: &[u8] = &[0x0c, 0xff, 0xff, 0xff, 0x80];
+
+        let (kept, removed) =
+            essential_units(&unit(&[aud, sps, pps, sei, idr, filler])).unwrap_or_default();
+        assert_eq!(kept, unit(&[sps, pps, idr]));
+        assert_eq!(removed, vec![9, 6, 12]);
+        assert_eq!(
+            essential_units(&unit(&[sps, pps, idr])),
+            None,
+            "nothing to remove"
+        );
     }
 }
