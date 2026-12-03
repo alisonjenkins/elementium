@@ -878,6 +878,14 @@ fn restreamed_mids(
     changed
 }
 
+/// Forget the last audio sequence number seen on `mid`, which now carries another sender.
+///
+/// A sender starts its sequence numbers where it likes, usually far below where the
+/// previous sender on the mid stopped, and that is not audio arriving out of order.
+fn forget_audio_order(last_audio_seq: &mut HashMap<Mid, u64>, mid: &str) {
+    last_audio_seq.remove(&Mid::from(mid));
+}
+
 /// Set the remote description (offer or answer).
 ///
 /// # Errors
@@ -909,6 +917,7 @@ pub fn set_remote_description(
             %stream_id,
             "an announced mid has a new stream id; announcing it again"
         );
+        forget_audio_order(&mut pc.last_audio_seq, &mid);
         pc.pending_events.push(PcEvent::RemoteTrackAdded {
             mid,
             kind: match kind {
@@ -4273,6 +4282,18 @@ a=recvonly\r\n";
 
     /// An unchanged id needs nothing, and a mid whose media has not arrived yet is announced
     /// with its id when it does.
+    #[test]
+    fn a_reused_mid_forgets_where_the_previous_senders_audio_stopped() {
+        use super::forget_audio_order;
+        use str0m::media::Mid;
+
+        let mut last = HashMap::from([(Mid::from("3"), 40_004_u64), (Mid::from("4"), 7)]);
+
+        forget_audio_order(&mut last, "3");
+
+        assert_eq!(last, HashMap::from([(Mid::from("4"), 7)]));
+    }
+
     #[test]
     fn unchanged_or_unannounced_mids_are_left_alone() {
         let announced = HashMap::from([(Mid::from("1"), MediaKind::Audio)]);

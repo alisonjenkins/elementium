@@ -1759,13 +1759,9 @@ fn decode_and_show_subscriber_video(
     (tally.0 > before, refused)
 }
 
-fn process_transport_events(
-    event_rx: &Arc<Mutex<mpsc::Receiver<TransportEvent>>>,
-    video_router: &RemoteVideoRouter,
-    room_id: &str,
-    event_tx: &mpsc::UnboundedSender<RoomEvent>,
-    keyframe_needs: &crate::keyframe_needs::KeyframeNeeds,
-) {
+/// What the decode loop holds for each remote track, keyed by `mid`.
+#[derive(Default)]
+struct MidDecoders {
     // One decoder per remote track (`mid`), not one shared decoder for the whole
     // subscriber PC -- LiveKit multiplexes every subscribed remote participant's track
     // onto this single subscriber PeerConnection, so a room with more than one other
@@ -1774,14 +1770,45 @@ fn process_transport_events(
     // shared decoder corrupts both (this was a real "digital screeching" bug on the
     // native WebRTC path -- see `audio_pipeline.rs` -- and the same risk existed here
     // under an earlier, incorrect "only ever one subscriber stream" assumption).
-    let mut opus_decoders: HashMap<String, elementium_codec::OpusDecoder> = HashMap::new();
+    opus: HashMap<String, elementium_codec::OpusDecoder>,
     // Keyed by mid *and* codec: two remote participants on one subscriber connection can
     // publish different codecs, and a decoder built for the wrong one silently decodes
     // nothing.
-    let mut video_decoders: HashMap<
-        (String, elementium_codec::VideoCodec),
-        elementium_codec::NegotiatedDecoder,
-    > = HashMap::new();
+    video: HashMap<(String, elementium_codec::VideoCodec), elementium_codec::NegotiatedDecoder>,
+    // Inbound video had no counter at all, while inbound audio has had one for months. Twice
+    // in one evening a remote participant was invisible, and both times the log could say
+    // only that a track had been subscribed -- there was no line anywhere between "packets
+    // arriving" and "a picture on screen", so "we decode nothing" and "we decode fine and
+    // draw nowhere" read identically. Counted per track and reported throttled, like the
+    // audio path, and failures counted separately: a decoder handed the wrong codec fails
+    // every frame and would otherwise look exactly like a track that never arrived.
+    video_tally: HashMap<String, (u64, u64)>,
+    watch: crate::keyframe_needs::DecodeWatch,
+}
+
+impl MidDecoders {
+    /// Drop what is held for `mid`, which has just been announced.
+    ///
+    /// The SFU reuses a mid for another sender: someone who rejoined, or somebody else
+    /// altogether. Decoders are stateful, so the new sender's frames would be decoded
+    /// against the previous sender's last picture and audio history, and the tally would
+    /// go on counting two senders as one. A first announcement finds nothing to drop.
+    fn forget(&mut self, mid: &str) {
+        self.opus.remove(mid);
+        self.video.retain(|(of, _), _| of != mid);
+        self.video_tally.remove(mid);
+        self.watch.forget(mid);
+    }
+}
+
+fn process_transport_events(
+    event_rx: &Arc<Mutex<mpsc::Receiver<TransportEvent>>>,
+    video_router: &RemoteVideoRouter,
+    room_id: &str,
+    event_tx: &mpsc::UnboundedSender<RoomEvent>,
+    keyframe_needs: &crate::keyframe_needs::KeyframeNeeds,
+) {
+    let mut decoders = MidDecoders::default();
     // Process-wide shared output stream, not a stream of its own -- see
     // `elementium_media::audio_playback::shared_sink` for why: this room's subscriber PC
     // is exactly the kind of second concurrent audio source (alongside the native WebRTC
@@ -1793,15 +1820,6 @@ fn process_transport_events(
     // video and the whole call down with the speaker. Audio plays once it is open.
     let mut player = Speaker::new();
     let mut decoded_audio_count: u64 = 0;
-    // Inbound video had no counter at all, while inbound audio has had one for months. Twice
-    // in one evening a remote participant was invisible, and both times the log could say
-    // only that a track had been subscribed -- there was no line anywhere between "packets
-    // arriving" and "a picture on screen", so "we decode nothing" and "we decode fine and
-    // draw nowhere" read identically. Counted per track and reported throttled, like the
-    // audio path, and failures counted separately: a decoder handed the wrong codec fails
-    // every frame and would otherwise look exactly like a track that never arrived.
-    let mut decoded_video: HashMap<String, (u64, u64)> = HashMap::new();
-    let mut decode_watch = crate::keyframe_needs::DecodeWatch::default();
 
     loop {
         let event = {
@@ -1837,7 +1855,7 @@ fn process_transport_events(
                 decoded_audio_count = decode_and_play_subscriber_audio(
                     &mid,
                     &opus_data,
-                    &mut opus_decoders,
+                    &mut decoders.opus,
                     player.sink(),
                     video_router.audio_gain(&mid),
                     decoded_audio_count,
@@ -1850,17 +1868,17 @@ fn process_transport_events(
                 codec,
                 contiguous: _,
             })) => {
-                let tally = decoded_video.entry(mid.clone()).or_insert((0, 0));
+                let tally = decoders.video_tally.entry(mid.clone()).or_insert((0, 0));
                 let (decoded, refused) = decode_and_show_subscriber_video(
                     &mid,
                     &video_data,
                     codec,
-                    &mut video_decoders,
+                    &mut decoders.video,
                     video_router,
                     tally,
                 );
                 video_router.count_inbound(&mid, true, decoded);
-                decode_watch.outcome(keyframe_needs, &mid, decoded, refused, || {
+                decoders.watch.outcome(keyframe_needs, &mid, decoded, refused, || {
                     crate::video_pipeline::is_keyframe(codec, video_data.as_bytes())
                 });
             }
@@ -1869,6 +1887,7 @@ fn process_transport_events(
                 kind,
                 stream_id,
             })) => {
+                decoders.forget(&mid);
                 video_router.note_mid(&mid, stream_id.as_deref());
                 // Both identifiers here are honest about being unresolved, which they were
                 // not before: `participant_sid` was the literal string "unknown" and
@@ -2343,6 +2362,44 @@ mod video_size_tests {
         assert_eq!((update.width, update.height), (2560, 1440));
         announcer.announce(key, 2560, 1440).expect("send");
         assert!(next_update(&mut rx).is_none());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod reused_mid_tests {
+    use super::MidDecoders;
+    use elementium_codec::{NegotiatedDecoder, OpusDecoder, VideoCodec};
+
+    /// A mid announced again carries another sender. What was held for the previous one
+    /// goes; the other mids keep theirs.
+    #[test]
+    fn an_announced_mid_starts_with_fresh_decoders_and_counts() {
+        let mut decoders = MidDecoders::default();
+        for mid in ["3", "4"] {
+            let opus = OpusDecoder::new(48000, 2).expect("opus decoder");
+            decoders.opus.insert(mid.to_owned(), opus);
+            for codec in [VideoCodec::Vp8, VideoCodec::H264] {
+                let decoder = NegotiatedDecoder::new(codec).expect("video decoder");
+                decoders.video.insert((mid.to_owned(), codec), decoder);
+            }
+            decoders.video_tally.insert(mid.to_owned(), (30, 2));
+            decoders.watch.decoded(mid);
+        }
+
+        decoders.forget("3");
+
+        let mut left: Vec<_> = decoders.video.keys().cloned().collect();
+        left.sort_by(|a, b| a.1.sdp_name().cmp(b.1.sdp_name()));
+        assert_eq!(
+            left,
+            [("4".to_owned(), VideoCodec::H264), ("4".to_owned(), VideoCodec::Vp8)],
+            "both of the reused mid's video decoders are gone, whatever the codec"
+        );
+        assert_eq!(decoders.opus.keys().collect::<Vec<_>>(), ["4"]);
+        assert_eq!(decoders.video_tally.keys().collect::<Vec<_>>(), ["4"]);
+        assert!(!decoders.watch.refused("3", || false), "the new decoder never decoded");
+        assert!(decoders.watch.refused("4", || false), "the other mid is untouched");
     }
 }
 
