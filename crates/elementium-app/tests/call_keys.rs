@@ -411,3 +411,62 @@ fn a_failed_key_send_sets_the_retry_timer_and_a_leave_clears_it() {
     );
     assert!(port.delivered.0.lock().unwrap().is_empty());
 }
+
+/// A homeserver that takes the request and never answers.
+struct Hung;
+
+impl ToDevicePort for Hung {
+    async fn send(&self, _message: ToDeviceMessage) -> Result<(), ToDeviceError> {
+        std::future::pending().await
+    }
+}
+
+#[test]
+fn a_key_send_that_never_returns_does_not_hold_up_the_subscribe() {
+    let existing = peer("peer", "PEERDEVICE");
+    let harness = FakeCallHarness::new(vec![existing.clone()]);
+    harness.hang_sends();
+    let mut app = app(&harness);
+    join(&mut app);
+
+    assert!(
+        run_until(&mut app, || !harness.subscribed().is_empty()),
+        "the peer's tracks were never subscribed while the key send hung"
+    );
+
+    assert!(
+        harness
+            .subscribed()
+            .iter()
+            .all(|(participant, _)| *participant == existing)
+    );
+    assert!(harness.sent().is_empty(), "the send is still out");
+}
+
+#[test]
+fn a_key_send_that_never_returns_is_given_up_and_kept_for_a_retry() {
+    let joiner = peer("peer", "PEERDEVICE");
+    // This clock's sleeps return at once, so the send's time limit has always just passed.
+    let clock = Arc::new(ManualClock::default());
+    let mut keys = exchange(Hung, &clock);
+
+    let finished = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("a runtime")
+        .block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                keys.participants_changed(&[], std::slice::from_ref(&joiner)),
+            )
+            .await
+            .is_ok()
+        });
+
+    assert!(finished, "a hung send stalled the key exchange");
+    assert_eq!(
+        keys.timer_wait(),
+        Some(Duration::from_secs(1)),
+        "the send that was given up is retried like a failed one"
+    );
+}
