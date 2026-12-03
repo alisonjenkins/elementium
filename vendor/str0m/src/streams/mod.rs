@@ -327,6 +327,30 @@ impl Streams {
         existed
     }
 
+    /// Photon change: remove the receive streams of `midrid` whose main SSRC is not `ssrc`.
+    ///
+    /// A remote that reuses an m-line for another sender announces the new SSRC with
+    /// `a=ssrc`. Without this the old stream stays beside the new one, and everything that
+    /// looks a stream up by mid (a keyframe request, above all) gets whichever of the two
+    /// the map yields first. RTX is part of its main stream and simulcast m-lines are not
+    /// handled through `a=ssrc`, so neither is touched.
+    pub(crate) fn remove_superseded_streams_rx(&mut self, midrid: MidRid, ssrc: Ssrc) {
+        let superseded: Vec<Ssrc> = self
+            .streams_rx
+            .values()
+            .filter(|s| s.is_midrid(midrid) && s.ssrc() != ssrc)
+            .map(|s| s.ssrc())
+            .collect();
+
+        for old in superseded {
+            debug!(
+                "Remove StreamRx superseded by a=ssrc: {} -> {} {:?}",
+                old, ssrc, midrid
+            );
+            self.remove_stream_rx(old);
+        }
+    }
+
     pub fn declare_stream_tx(
         &mut self,
         ssrc: Ssrc,

@@ -1358,6 +1358,13 @@ fn update_media(
     let infos = m.ssrc_info();
     let main = infos.iter().filter(|i| i.repairs.is_none());
 
+    // Photon change: one announced main SSRC is the only sender of this m-line, so a
+    // receive stream the m-line has for another SSRC belongs to a sender that is gone.
+    let mut announced = infos.iter().filter(|i| i.repairs.is_none());
+    if let (Some(only), None) = (announced.next(), announced.next()) {
+        streams.remove_superseded_streams_rx(MidRid(media.mid(), None), only.ssrc);
+    }
+
     for i in main {
         // TODO: If the remote is communicating _BOTH_ rid and a=ssrc this will fail.
         debug!("Adding pre-communicated SSRC: {:?}", i);
