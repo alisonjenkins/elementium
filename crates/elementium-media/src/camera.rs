@@ -71,8 +71,9 @@ fn start_camera_thread(
     let pump = std::thread::Builder::new()
         .name("camera-platform-capture".to_owned())
         .spawn(move || {
-            // MJPEG is handed over undecoded: the sink wants RGBA, and decoding straight to
-            // it skips the I420 -> RGBA conversion a decode to I420 would need.
+            // MJPEG is handed over undecoded: a GPU that decodes JPEG can take it from
+            // there to the encoder without it ever being pixels in ordinary memory, and the
+            // call decodes it on the CPU only when it cannot (see `CapturedFrame::into_picture`).
             let capturer = match PipewireCapturer::start_with(
                 node_id,
                 CaptureRequest {
@@ -98,13 +99,7 @@ fn start_camera_thread(
                 &thread_stop,
                 || capturer.try_recv(),
                 || capturer.failed(),
-                |frame| {
-                    // I420, not RGBA: MJPEG decodes straight to planes, raw formats are
-                    // converted once, and the encoder and the self-view both take I420.
-                    if let Some(planar) = frame.into_planar() {
-                        (*sink)(planar.into());
-                    }
-                },
+                |frame| (*sink)(frame.into_picture()),
             );
             if end == PumpEnd::Failed {
                 tracing::warn!(node_id, "camera stream failed; capture is stopping");
