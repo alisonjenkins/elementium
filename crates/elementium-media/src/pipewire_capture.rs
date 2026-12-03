@@ -26,6 +26,10 @@ use crate::pipewire_nodes::PipewireError;
 /// 60 or more, which is why this is a default rather than a limit.
 pub const DEFAULT_CAPTURE_FPS: u32 = 30;
 
+/// The fastest camera rate negotiation accepts: past any webcam or loopback in use, and a
+/// bound that still rules out a nonsense format.
+const CAMERA_MAX_FPS: u32 = 240;
+
 /// What kind of source a stream is negotiating with.
 ///
 /// Cameras and screens advertise genuinely different things, and a parameter set tuned for
@@ -71,6 +75,21 @@ impl SourceProfile {
             Self::Camera => libspa::utils::Fraction { num: 1, denom: 1 },
             Self::Screencast => libspa::utils::Fraction { num: 0, denom: 1 },
         }
+    }
+
+    /// The highest frame rate this profile should agree to, given the rate asked for.
+    ///
+    /// A camera can offer nothing at or below the rate asked for: a loopback fixed at 60/1
+    /// is one. A range capped at the target matches nothing there, the source falls back
+    /// to a format of its own choosing and the device rejects it, so the camera does not
+    /// start at all. A faster source is harmless here: the capture loop's rate limit drops
+    /// the extra frames before they are decoded.
+    const fn max_framerate(self, target_fps: u32) -> libspa::utils::Fraction {
+        let num = match self {
+            Self::Camera if target_fps < CAMERA_MAX_FPS => CAMERA_MAX_FPS,
+            Self::Camera | Self::Screencast => target_fps,
+        };
+        libspa::utils::Fraction { num, denom: 1 }
     }
 }
 
@@ -1109,8 +1128,9 @@ fn attach_and_connect(
                     height = size.height,
                     fps_num = rate.num,
                     fps_denom = rate.denom,
-                    "the camera runs larger or faster than asked, probably because another \
-                     program holds it at that format; the extra is decoded and discarded"
+                    "the camera runs larger or faster than asked, because it offers nothing \
+                     smaller or slower or another program holds it at that format; the \
+                     extra is discarded"
                 );
             }
             // Rounded down to even, and this is load-bearing rather than tidy.
@@ -2018,7 +2038,7 @@ fn raw_format_param(
             Fraction,
             libspa::utils::Fraction { num: target_fps, denom: 1 },
             min_framerate,
-            libspa::utils::Fraction { num: target_fps, denom: 1 }
+            request.profile.max_framerate(target_fps)
         ),
     };
     // Screencast-only: see `video_modifier_property` for why a camera must never get this
@@ -2066,7 +2086,7 @@ fn mjpeg_format_param(request: CaptureRequest, size: SizePolicy) -> Vec<u8> {
             Fraction,
             libspa::utils::Fraction { num: target_fps, denom: 1 },
             min_framerate,
-            libspa::utils::Fraction { num: target_fps, denom: 1 }
+            request.profile.max_framerate(target_fps)
         ),
     };
     serialize(obj)
@@ -2123,6 +2143,17 @@ mod tests {
                 assert_eq!(out, src, "start {start}, len {len}");
             }
         }
+    }
+
+    /// A camera fixed above the asked rate must still negotiate; a screen must not be
+    /// offered more than it was asked for.
+    #[test]
+    fn a_camera_accepts_rates_above_the_one_asked_for() {
+        use super::SourceProfile;
+        let camera = SourceProfile::Camera.max_framerate(30);
+        assert!(camera.num >= 60 && camera.denom == 1);
+        assert_eq!(SourceProfile::Camera.max_framerate(500).num, 500);
+        assert_eq!(SourceProfile::Screencast.max_framerate(30).num, 30);
     }
 
     #[test]
