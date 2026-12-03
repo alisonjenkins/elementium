@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use elementium_app::call::owner::ParticipantsPort;
+use elementium_app::call::owner::{Joined, ParticipantsPort};
 use elementium_app::call::participants::{CallMemberSource, SyncParticipants, participants_from};
 use elementium_matrixrtc::membership_send::{JoinParams, join_content};
 use elementium_platform::BoxFuture;
@@ -48,6 +48,44 @@ fn member(user: &str, device: &str, expires_ms: u64) -> Value {
         "origin_server_ts": now_ms(),
         "content": content,
     })
+}
+
+/// A legacy membership sent at `sent_ms`. `created_ts` is in the content only on a renewal,
+/// as matrix-js-sdk sends it.
+fn member_sent_at(
+    user: &str,
+    device: &str,
+    sent_ms: u64,
+    member_id: &str,
+    created_ts: Option<u64>,
+    expires_ms: u64,
+) -> Value {
+    let mut content = join_content(&JoinParams {
+        user_id: user,
+        device_id: device,
+        livekit_service_url: "https://sfu.example.test",
+        livekit_alias: "!room:example.test",
+        intent: "video",
+        expires_ms,
+    });
+    let fields = content
+        .as_object_mut()
+        .expect("the join content is an object");
+    fields.insert("membershipID".to_owned(), json!(member_id));
+    if let Some(created_ts) = created_ts {
+        fields.insert("created_ts".to_owned(), json!(created_ts));
+    }
+    json!({
+        "type": TYPE,
+        "state_key": format!("_{user}_{device}_m.call"),
+        "sender": user,
+        "origin_server_ts": sent_ms,
+        "content": content,
+    })
+}
+
+fn ids(joined: &[Joined]) -> Vec<ParticipantId> {
+    joined.iter().map(|j| j.participant.clone()).collect()
 }
 
 fn left(user: &str, device: &str) -> Value {
@@ -165,7 +203,7 @@ async fn a_membership_event_wakes_the_feed_and_nothing_else_reads() {
     .await
     .expect("the feed reports the joiner");
 
-    assert_eq!(found, [id("@amy:example.test", "A1")]);
+    assert_eq!(ids(&found), [id("@amy:example.test", "A1")]);
     assert_eq!(
         source.reads.load(Ordering::SeqCst),
         2,
@@ -176,15 +214,15 @@ async fn a_membership_event_wakes_the_feed_and_nothing_else_reads() {
 #[tokio::test]
 async fn a_membership_that_lapses_drops_out_with_no_event() {
     let source = ScriptedSource::default();
-    *source.events.lock().expect("lock") = vec![member("@amy:example.test", "A1", 200)];
+    let events = vec![member("@amy:example.test", "A1", 200)];
+    let known = participants_from(&events, now_ms(), &id("@me:example.test", "MINE")).joined;
+    assert_eq!(ids(&known), [id("@amy:example.test", "A1")]);
+    *source.events.lock().expect("lock") = events;
     let feed = sync_feed(&source);
 
-    let found = tokio::time::timeout(
-        Duration::from_secs(5),
-        feed.changed(&[id("@amy:example.test", "A1")]),
-    )
-    .await
-    .expect("the expiry is a deadline");
+    let found = tokio::time::timeout(Duration::from_secs(5), feed.changed(&known))
+        .await
+        .expect("the expiry is a deadline");
 
     assert!(found.is_empty());
     assert_eq!(source.reads.load(Ordering::SeqCst), 2);
@@ -215,9 +253,10 @@ async fn the_first_read_answers_without_a_known_set() {
 #[tokio::test]
 async fn a_leave_event_wakes_the_feed_and_reports_the_leaver_gone() {
     let source = ScriptedSource::default();
-    *source.events.lock().expect("lock") = vec![member("@amy:example.test", "A1", 14_400_000)];
+    let events = vec![member("@amy:example.test", "A1", 14_400_000)];
+    let known = participants_from(&events, now_ms(), &id("@me:example.test", "MINE")).joined;
+    *source.events.lock().expect("lock") = events;
     let feed = sync_feed(&source);
-    let known = [id("@amy:example.test", "A1")];
 
     let (found, ()) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(feed.changed(&known), async {
@@ -313,4 +352,135 @@ fn a_hashed_sfu_identity_is_listed_for_its_member_and_not_for_this_device() {
         identity, "@terra:example.test:T1",
         "a `url` transport names the hashed identity"
     );
+}
+
+/// A peer who reloads leaves and joins again; both events can land in one sync, so the list
+/// of devices never changes. The join is still a different one.
+#[test]
+fn the_same_device_joining_anew_is_a_different_join() {
+    let own = id("@me:example.test", "MINE");
+    let now = now_ms();
+    let amy = "@amy:example.test";
+    let first = [member_sent_at(
+        amy,
+        "A1",
+        now - 60_000,
+        "m1",
+        None,
+        14_400_000,
+    )];
+    let again = [member_sent_at(
+        amy,
+        "A1",
+        now - 1_000,
+        "m1",
+        None,
+        14_400_000,
+    )];
+    let new_id = [member_sent_at(
+        amy,
+        "A1",
+        now - 60_000,
+        "m2",
+        None,
+        14_400_000,
+    )];
+
+    let first = participants_from(&first, now, &own);
+    let again = participants_from(&again, now, &own);
+    let new_id = participants_from(&new_id, now, &own);
+
+    assert_eq!(first.others, again.others);
+    assert_eq!(first.others, new_id.others);
+    assert_ne!(first.joined, again.joined, "a later join is a new join");
+    assert_ne!(first.joined, new_id.joined, "a new member id is a new join");
+    assert_eq!(ids(&again.joined), again.others);
+}
+
+/// A renewal keeps `created_ts` and only moves the expiry: nobody joined anew.
+#[test]
+fn a_renewed_membership_is_the_same_join() {
+    let own = id("@me:example.test", "MINE");
+    let now = now_ms();
+    let amy = "@amy:example.test";
+    let created = now - 60_000;
+    let first = [member_sent_at(amy, "A1", created, "m1", None, 14_400_000)];
+    let renewed = [member_sent_at(
+        amy,
+        "A1",
+        now - 1_000,
+        "m1",
+        Some(created),
+        28_800_000,
+    )];
+
+    assert_eq!(
+        participants_from(&first, now, &own).joined,
+        participants_from(&renewed, now, &own).joined
+    );
+}
+
+/// A sticky membership is sent again just to stay alive, with a new timestamp and the same
+/// member id. Only a new member id is a new join.
+#[test]
+fn a_sticky_membership_sent_again_is_the_same_join_until_its_member_id_changes() {
+    let own = id("@me:example.test", "MINE");
+    let now = now_ms();
+    let sticky = |sent_ms: u64, member_id: &str| {
+        [json!({
+            "type": "m.rtc.member",
+            "state_key": "_@amy:example.test_A1_m.call",
+            "sender": "@amy:example.test",
+            "origin_server_ts": sent_ms,
+            "content": {
+                "member": {"claimed_device_id": "A1", "id": member_id},
+                "rtc_transports": [{
+                    "type": "livekit",
+                    "livekit_service_url": "https://sfu.example.test",
+                    "livekit_alias": "!room:example.test",
+                }],
+            },
+        })]
+    };
+    let joined = |events: &[Value]| participants_from(events, now, &own).joined;
+
+    assert_eq!(
+        joined(&sticky(now - 60_000, "u1")),
+        joined(&sticky(now, "u1"))
+    );
+    assert_ne!(
+        joined(&sticky(now - 60_000, "u1")),
+        joined(&sticky(now, "u2"))
+    );
+}
+
+#[tokio::test]
+async fn a_membership_replaced_by_a_new_join_of_the_same_device_wakes_the_feed() {
+    let own = id("@me:example.test", "MINE");
+    let now = now_ms();
+    let amy = "@amy:example.test";
+    let before = vec![member_sent_at(
+        amy,
+        "A1",
+        now - 60_000,
+        "m1",
+        None,
+        14_400_000,
+    )];
+    let known = participants_from(&before, now, &own).joined;
+    let source = ScriptedSource::default();
+    *source.events.lock().expect("lock") = before;
+    let feed = sync_feed(&source);
+
+    let (found, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(feed.changed(&known), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            source.set(vec![member_sent_at(amy, "A1", now, "m1", None, 14_400_000)]);
+        })
+    })
+    .await
+    .expect("the feed reports the new join");
+
+    assert_eq!(ids(&found), [id(amy, "A1")]);
+    assert_ne!(found, known);
 }

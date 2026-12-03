@@ -128,6 +128,58 @@ fn a_joiner_gets_the_current_key_and_nobody_else_gets_it_again() {
     );
 }
 
+/// A peer who reloads comes back with an empty key ring. Their leave and join can land in one
+/// sync, so they never show as gone; they must still get our key again and be subscribed to
+/// again, or they cannot hear us and their tiles never return.
+#[test]
+fn a_device_that_joins_anew_gets_the_current_key_again_and_is_subscribed_to_again() {
+    let reloads = peer("peer", "PEERDEVICE");
+    let stays = peer("stays", "STAYSDEVICE");
+    let harness = FakeCallHarness::new(vec![reloads.clone(), stays.clone()]);
+    let mut app = app(&harness);
+    join(&mut app);
+    assert!(run_until(&mut app, || harness.sent().len() == 2));
+    let subscribes = |who: &ParticipantId| {
+        harness
+            .subscribed()
+            .iter()
+            .filter(|(participant, _)| participant == who)
+            .count()
+    };
+    assert!(run_until(&mut app, || subscribes(&reloads) == 2));
+
+    harness.rejoin(&reloads);
+    assert!(
+        run_until(&mut app, || harness.sent().len() == 3),
+        "no second key message to the device that joined anew; sent: {}",
+        harness.sent().len()
+    );
+
+    let sent = harness.sent();
+    assert_eq!(sent[2].user_id, reloads.user_id);
+    assert_eq!(sent[2].device_id, reloads.device_id);
+    assert_eq!(key_in(&sent[2].content), harness.frame_keys()[0].bytes);
+    assert_eq!(
+        index_in(&sent[2].content),
+        0,
+        "a rejoin is not a leave: no rotation"
+    );
+    assert!(
+        run_until(&mut app, || subscribes(&reloads) == 4),
+        "their tracks were not subscribed to again"
+    );
+    assert_eq!(
+        sent.iter().filter(|m| m.user_id == stays.user_id).count(),
+        1,
+        "the peer who stayed already had the key"
+    );
+    assert_eq!(
+        subscribes(&stays),
+        2,
+        "the peer who stayed keeps their tracks"
+    );
+}
+
 #[test]
 fn a_leave_rotates_the_key_to_those_who_remain_and_switches_after_the_delay() {
     let stays = peer("peer", "PEERDEVICE");

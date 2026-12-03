@@ -8,13 +8,13 @@
 use std::time::Duration;
 
 use elementium_client::CallMemberWatch;
-use elementium_matrixrtc::membership::{Membership, StateEvent, active_members};
+use elementium_matrixrtc::membership::{Form, Membership, StateEvent, active_members};
 use elementium_platform::call_media::ParticipantId;
 use elementium_platform::{BoxFuture, MaybeSend, MaybeSync};
 use futures_util::future::{Either, select};
 use serde_json::Value;
 
-use super::owner::ParticipantsPort;
+use super::owner::{JoinEpoch, Joined, ParticipantsPort};
 
 /// One event as the membership reader wants it. An event missing a field is skipped: the
 /// homeserver always sends them, so only a broken one lacks them.
@@ -76,6 +76,42 @@ pub struct InCall {
     pub next_expiry_ms: Option<u64>,
     /// Each SFU identity the others may join under, with whose it is. Sorted.
     pub identities: Vec<(String, ParticipantId)>,
+    /// `others` again, each with which of its joins this is and its SFU identities. Same order.
+    pub joined: Vec<Joined>,
+}
+
+/// Which join a membership is. A legacy membership keeps its `created_ts` when it is renewed,
+/// so a different one is a new join. A sticky membership is sent again with a new timestamp
+/// just to stay alive, so only its member id tells a new join.
+fn join_epoch(member: &Membership) -> JoinEpoch {
+    let created_ts_ms = match member.form {
+        Form::Msc3401CallMember | Form::CallMember => member.created_ts_ms,
+        Form::Msc4143RtcMember | Form::RtcMember => 0,
+    };
+    JoinEpoch {
+        created_ts_ms,
+        member_id: member.member_id.clone(),
+    }
+}
+
+/// Adds one membership of `participant` to `joined`. A device announced in two forms is one
+/// entry, with the later join and every identity.
+fn add_joined(
+    joined: &mut Vec<Joined>,
+    participant: &ParticipantId,
+    epoch: JoinEpoch,
+    identities: &[String],
+) {
+    if let Some(held) = joined.iter_mut().find(|j| j.participant == *participant) {
+        held.epoch = std::mem::take(&mut held.epoch).max(epoch);
+        held.identities.extend(identities.iter().cloned());
+        return;
+    }
+    joined.push(Joined {
+        participant: participant.clone(),
+        epoch,
+        identities: identities.to_vec(),
+    });
 }
 
 /// The other devices in the call at `now_ms`, from the room's membership state events. `own` is
@@ -86,9 +122,11 @@ pub fn participants_from(events: &[Value], now_ms: u64, own: &ParticipantId) -> 
     let mut next_expiry_ms = None;
     let mut others = Vec::new();
     let mut identities = Vec::new();
+    let mut joined = Vec::new();
     for member in active_members(&state, now_ms).members {
         let expiry = member.expires_at_ms();
         let backend_identities = member.backend_identities();
+        let epoch = join_epoch(&member);
         let Membership {
             user_id, device_id, ..
         } = member;
@@ -96,6 +134,7 @@ pub fn participants_from(events: &[Value], now_ms: u64, own: &ParticipantId) -> 
         if participant == *own {
             continue;
         }
+        add_joined(&mut joined, &participant, epoch, &backend_identities);
         identities.extend(
             backend_identities
                 .into_iter()
@@ -111,10 +150,19 @@ pub fn participants_from(events: &[Value], now_ms: u64, own: &ParticipantId) -> 
     others.dedup();
     identities.sort_by(|a, b| a.0.cmp(&b.0));
     identities.dedup();
+    joined.sort_by(|a, b| {
+        (&a.participant.user_id, &a.participant.device_id)
+            .cmp(&(&b.participant.user_id, &b.participant.device_id))
+    });
+    for member in &mut joined {
+        member.identities.sort();
+        member.identities.dedup();
+    }
     InCall {
         others,
         next_expiry_ms,
         identities,
+        joined,
     }
 }
 
@@ -150,14 +198,34 @@ impl<S: CallMemberSource> SyncParticipants<S> {
     ///
     /// A read that fails waits for the next membership event, or the last deadline it had.
     pub async fn next(&self, known: Option<&[ParticipantId]>) -> Vec<ParticipantId> {
+        self.next_of(known, |in_call| in_call.others).await
+    }
+
+    /// As [`Self::next`], and also once a device in `known` has joined anew or its SFU
+    /// identities differ: a device that left and came back between two reads is the same
+    /// device, but it is a new join.
+    pub async fn next_joined(&self, known: Option<&[Joined]>) -> Vec<Joined> {
+        self.next_of(known, |in_call| in_call.joined).await
+    }
+
+    /// What `pick` takes from a read, once it differs from `known`.
+    async fn next_of<T: PartialEq + Sync>(
+        &self,
+        known: Option<&[T]>,
+        pick: fn(InCall) -> Vec<T>,
+    ) -> Vec<T> {
         let mut warned = false;
         let mut deadline_ms = None;
         loop {
             match self.read().await {
-                Ok(in_call) if known != Some(in_call.others.as_slice()) => return in_call.others,
                 Ok(in_call) => {
+                    let expiry_ms = in_call.next_expiry_ms;
+                    let now = pick(in_call);
+                    if known != Some(now.as_slice()) {
+                        return now;
+                    }
                     warned = false;
-                    deadline_ms = in_call.next_expiry_ms;
+                    deadline_ms = expiry_ms;
                 }
                 // Every membership event would otherwise log the same failure.
                 Err(error) if !warned => {
@@ -189,8 +257,8 @@ impl<S: CallMemberSource> SyncParticipants<S> {
 }
 
 impl<S: CallMemberSource> ParticipantsPort for SyncParticipants<S> {
-    fn changed<'a>(&'a self, known: &'a [ParticipantId]) -> BoxFuture<'a, Vec<ParticipantId>> {
-        Box::pin(self.next(Some(known)))
+    fn changed<'a>(&'a self, known: &'a [Joined]) -> BoxFuture<'a, Vec<Joined>> {
+        Box::pin(self.next_joined(Some(known)))
     }
 
     fn identities(&self) -> BoxFuture<'_, Vec<(String, ParticipantId)>> {
