@@ -226,6 +226,93 @@ fn rejoin(kind: MediaKind, codec: Codec, ts_step: u32, payload: &[u8]) -> Vec<u6
     pair.receiver.received.clone()
 }
 
+/// The SSRCs an SDP announces for its one media section: the main one, then its RTX.
+fn announced_ssrcs(sdp: &str) -> (u32, Option<u32>) {
+    let numbers = |line: &str| -> Vec<u32> {
+        line.split([':', ' '])
+            .filter_map(|word| word.parse().ok())
+            .collect()
+    };
+    if let Some(group) = sdp.lines().find(|l| l.starts_with("a=ssrc-group:FID")) {
+        let pair = numbers(group);
+        return (*pair.first().expect("FID main"), pair.get(1).copied());
+    }
+    let line = sdp
+        .lines()
+        .find(|l| l.starts_with("a=ssrc:"))
+        .expect("the offer announces an SSRC");
+    (*numbers(line).first().expect("ssrc"), None)
+}
+
+/// A keyframe ask goes to "the receive stream of the mid". When the SFU reuses a mid for a
+/// rejoined participant and announces the new SSRC with `a=ssrc`, str0m 0.26.0 added a
+/// second receive stream for the mid and kept the old one, and which of the two an ask was
+/// addressed to depended on hash order: the PLI for the rejoined participant could go to
+/// the SSRC nobody sends on any more, and be ignored. The mid must be left with the new
+/// sender's stream alone. Fails without the `vendor/str0m` change.
+#[test]
+fn a_reused_mid_keeps_only_its_new_senders_receive_stream() {
+    let now = Instant::now();
+    let mut sfu = Rtc::new(now);
+    let mut change = sfu.sdp_api();
+    let mid = change.add_media(
+        MediaKind::Video,
+        str0m::media::Direction::SendOnly,
+        None,
+        None,
+        None,
+    );
+    let (offer, _pending) = change.apply().expect("an offer with one video section");
+    let first = offer.to_sdp_string();
+    let (old_main, old_rtx) = announced_ssrcs(&first);
+
+    let mut receiver = Rtc::new(now);
+    receiver
+        .sdp_api()
+        .accept_offer(offer)
+        .expect("the first offer is accepted");
+    assert_eq!(
+        receiver
+            .direct_api()
+            .stream_rx_by_mid(mid, None)
+            .map(|s| s.ssrc()),
+        Some(Ssrc::from(old_main)),
+        "the announced SSRC is expected up front (the harness works)"
+    );
+
+    // The rejoin: the same section, announcing other SSRCs.
+    let (new_main, new_rtx) = (old_main ^ 0x5555, old_rtx.map(|rtx| rtx ^ 0x5555));
+    let second: String = first
+        .lines()
+        .map(|line| {
+            let mut line = line.to_owned();
+            if line.starts_with("a=ssrc") {
+                line = line.replace(&old_main.to_string(), &new_main.to_string());
+                if let (Some(old), Some(new)) = (old_rtx, new_rtx) {
+                    line = line.replace(&old.to_string(), &new.to_string());
+                }
+            }
+            line + "\r\n"
+        })
+        .collect();
+    let offer = str0m::change::SdpOffer::from_sdp_string(&second).expect("the offer parses");
+    receiver
+        .sdp_api()
+        .accept_offer(offer)
+        .expect("the renegotiated offer is accepted");
+
+    let mut api = receiver.direct_api();
+    assert!(
+        api.stream_rx(&Ssrc::from(old_main)).is_none(),
+        "the previous sender's receive stream is still there to take the keyframe ask"
+    );
+    assert_eq!(
+        api.stream_rx_by_mid(mid, None).map(|s| s.ssrc()),
+        Some(Ssrc::from(new_main)),
+        "the mid's receive stream is the new sender's"
+    );
+}
+
 #[test]
 fn a_rejoined_participants_audio_on_a_reused_mid_is_heard() {
     // A minimal Opus TOC + two bytes: one 20 ms frame, never decoded here.

@@ -20,8 +20,19 @@ for an SSRC it learns from the RTP mid header, so the new sender's packets,
 whose sequence numbers start below the old sender's, were dropped as stale.
 The rejoined participant stayed silent and frozen.
 
-Drop it when a str0m release resets the buffers for an `a=ssrc` swap too:
-delete `vendor/str0m` and the patch entry, then run `cargo update -p str0m`.
+Second change (2026-12-03): when an m-line without simulcast announces a
+different main SSRC with `a=ssrc`, the receive stream of the SSRC it replaces
+is removed (`Streams::remove_superseded_streams_rx`, called from `update_media`
+in `src/change/sdp.rs`; both marked `Photon change`).
+
+Why: str0m added a second receive stream for the reused mid and kept the old
+one. A keyframe request is addressed to "the receive stream of the mid", which
+was whichever of the two a `HashMap` yielded first, so the PLI for a rejoined
+participant could go to the SSRC nobody sends on any more and be ignored.
+
+Drop it when a str0m release resets the buffers for an `a=ssrc` swap too, and
+leaves one receive stream on the mid: delete `vendor/str0m` and the patch
+entry, then run `cargo update -p str0m`.
 
 ## bevy_winit 0.20.1
 
