@@ -4,14 +4,15 @@
 //! packetization mode 1 or no Opus, with a reason a user can act on. The stream gate reads
 //! each access unit as it passes: the SPS gives the coded size to announce, and the first
 //! B-slice ends the share, because WebRTC receivers (browsers, Element Call) do not reorder
-//! frames and would show stutter or garbage. B-slices are found from the slice header rather
-//! than trusted from the SPS's `max_num_reorder_frames`, which is optional VUI and often
-//! missing (research R4).
+//! frames and would show stutter or garbage. An SPS that is not 8-bit 4:2:0 progressive ends
+//! it too: browsers decode nothing else, and show a grey tile. B-slices are found from the
+//! slice header rather than trusted from the SPS's `max_num_reorder_frames`, which is
+//! optional VUI and often missing (research R4).
 //!
 //! Parsing bitstream syntax is `h264-reader`'s (`forbid(unsafe_code)`); this module only
 //! splits Annex B and reads two Exp-Golomb values per slice.
 
-use h264_reader::nal::sps::{FrameMbsFlags, SeqParameterSet};
+use h264_reader::nal::sps::{ChromaFormat, FrameMbsFlags, SeqParameterSet};
 use h264_reader::rbsp::{BitRead as _, BitReader, decode_nal};
 
 /// Why an offer or a stream cannot be forwarded as is.
@@ -27,6 +28,13 @@ pub enum GateRefusal {
     BFrames,
     #[error("the stream's sequence parameter set could not be read")]
     BadSps,
+    #[error(
+        "OBS sends a colour format browsers cannot show; set Color Format to NV12 in OBS's \
+         advanced video settings"
+    )]
+    ColourFormat,
+    #[error("OBS sends interlaced video; turn interlacing off in its encoder settings")]
+    Interlaced,
 }
 
 /// Check an SDP offer carries what the endpoint accepts.
@@ -83,10 +91,10 @@ pub struct SpsInfo {
     pub height: u32,
     /// `profile_idc`: 66 Baseline, 77 Main, 100 High.
     pub profile_idc: u8,
-    /// `log2_max_frame_num`, when the slice header runs straight from `frame_num` to
-    /// `idr_pic_id` (progressive, no separate colour planes), which is what
-    /// [`elementium_codec::h264_slice_header::move_pps_id_into_the_clear`] needs to rewrite
-    /// a keyframe so it survives end-to-end encryption. `None` for anything else.
+    /// `log2_max_frame_num`. The slice header of every stream that passes the gate runs
+    /// straight from `frame_num` to `idr_pic_id` (progressive, no separate colour planes),
+    /// which is what [`elementium_codec::h264_slice_header::move_pps_id_into_the_clear`]
+    /// needs to rewrite a keyframe so it survives end-to-end encryption.
     pub frame_num_bits: Option<u8>,
 }
 
@@ -111,7 +119,8 @@ const SLICE_TYPES: u32 = 5;
 ///
 /// # Errors
 /// [`GateRefusal::BFrames`] on a B-slice, [`GateRefusal::BadSps`] on an SPS that will not
-/// parse. A slice header too short to read is passed over: str0m has already checked the
+/// parse, [`GateRefusal::ColourFormat`] and [`GateRefusal::Interlaced`] on one no browser
+/// decodes. A slice header too short to read is passed over: str0m has already checked the
 /// framing, and a damaged slice is the decoder's problem, not a reason to end the share.
 pub fn inspect(access_unit: &[u8]) -> Result<AccessUnit, GateRefusal> {
     let mut found = AccessUnit::default();
@@ -138,13 +147,26 @@ fn read_sps(nal: &[u8]) -> Result<SpsInfo, GateRefusal> {
     let sps =
         SeqParameterSet::from_bits(BitReader::new(&*rbsp)).map_err(|_| GateRefusal::BadSps)?;
     let (width, height) = sps.pixel_dimensions().map_err(|_| GateRefusal::BadSps)?;
-    let plain = matches!(sps.frame_mbs_flags, FrameMbsFlags::Frames)
-        && !sps.chroma_info.separate_colour_plane_flag;
+    // Browsers decode 8-bit 4:2:0 and nothing else: High 10, High 4:2:2 and High 4:4:4 (OBS
+    // set to P010, I422 or I444) arrive, fail in every receiver's decoder and show grey.
+    let chroma = &sps.chroma_info;
+    let eight_bit_420 = matches!(chroma.chroma_format, ChromaFormat::YUV420)
+        && chroma.bit_depth_luma_minus8 == 0
+        && chroma.bit_depth_chroma_minus8 == 0
+        && !chroma.separate_colour_plane_flag;
+    if !eight_bit_420 {
+        return Err(GateRefusal::ColourFormat);
+    }
+    // Field and MBAFF coding: receivers' hardware decoders are not required to take it, and
+    // the slice header gains a field the keyframe rewrite does not read past.
+    if !matches!(sps.frame_mbs_flags, FrameMbsFlags::Frames) {
+        return Err(GateRefusal::Interlaced);
+    }
     Ok(SpsInfo {
         width,
         height,
         profile_idc: u8::from(sps.profile_idc),
-        frame_num_bits: plain.then(|| sps.log2_max_frame_num_minus4.saturating_add(4)),
+        frame_num_bits: Some(sps.log2_max_frame_num_minus4.saturating_add(4)),
     })
 }
 
@@ -386,6 +408,51 @@ mod tests {
         let first_b = results.iter().position(|r| *r == Err(GateRefusal::BFrames));
         assert!(first_b.is_some_and(|i| i > 0), "{results:?}");
         assert!(results.first().is_some_and(Result::is_ok));
+    }
+
+    /// The first access unit of a fixture, inspected.
+    fn first_unit(name: &str) -> Option<Result<super::AccessUnit, GateRefusal>> {
+        access_units(&fixture(name)).first().map(|au| inspect(au))
+    }
+
+    /// OBS set to I444 sends High 4:4:4 and set to P010 sends High 10. No browser decodes
+    /// either, so the share is refused with a reason instead of showing every viewer grey.
+    #[test]
+    fn a_stream_that_is_not_8_bit_420_is_refused() {
+        assert_eq!(
+            first_unit("high444-64x48.h264"),
+            Some(Err(GateRefusal::ColourFormat))
+        );
+        assert_eq!(
+            first_unit("high10-64x48.h264"),
+            Some(Err(GateRefusal::ColourFormat))
+        );
+    }
+
+    /// An interlaced stream is refused: its slice header is not the one the keyframe rewrite
+    /// reads, so its keyframes would go out with the PPS id still encrypted.
+    #[test]
+    fn an_interlaced_stream_is_refused() {
+        assert_eq!(
+            first_unit("main-interlaced-64x48.h264"),
+            Some(Err(GateRefusal::Interlaced))
+        );
+    }
+
+    /// What OBS sends by default passes: 8-bit 4:2:0 progressive in Baseline, Main or High.
+    #[test]
+    fn eight_bit_420_progressive_passes_in_every_profile() {
+        for name in [
+            "baseline-1080p.h264",
+            "main-cropped-854x478.h264",
+            "high-bframes-720p.h264",
+        ] {
+            let first = first_unit(name);
+            assert!(
+                matches!(first, Some(Ok(unit)) if unit.sps.is_some_and(|s| s.frame_num_bits.is_some())),
+                "{name}: {first:?}"
+            );
+        }
     }
 
     #[test]
