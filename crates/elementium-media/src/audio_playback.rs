@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
+use std::time::{Duration, Instant};
 
 use cpal::Stream;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -71,14 +72,37 @@ pub struct AudioPlayer {
 /// Exists because `AudioPlayer` itself can't be shared across threads (see its doc
 /// comment) -- this holds only the plain channel sender and playback metadata needed to
 /// resample/submit a frame, which are all `Send + Sync`.
+///
+/// A sink from [`shared_sink`] follows the shared output: when that output's stream is
+/// rebuilt after an error, the same handle plays into the new stream, so nobody holding
+/// one has to ask again.
 #[derive(Clone)]
 pub struct AudioSink {
+    route: Route,
+}
+
+/// Where an [`AudioSink`] sends its frames.
+#[derive(Clone)]
+enum Route {
+    /// One particular stream, for as long as that stream lives.
+    Stream(StreamSink),
+    /// Whatever stream the shared output has open at the moment a frame is played.
+    Shared(Arc<SharedState>),
+}
+
+/// The sending end of one output stream.
+#[derive(Clone)]
+struct StreamSink {
     sender: mpsc::SyncSender<PlayoutMessage>,
     sample_rate: u32,
     channels: u16,
     player_id: u64,
     dropped_frames: Arc<AtomicU64>,
 }
+
+/// What a shared sink reports as its format while the output is not open: Opus's own.
+const UNOPENED_RATE: u32 = 48_000;
+const UNOPENED_CHANNELS: u16 = 2;
 
 impl AudioSink {
     /// Submit an audio frame for playback. Non-blocking; drops if the buffer is full.
@@ -109,6 +133,59 @@ impl AudioSink {
         self.submit(track_id, frame, Some(underruns.clone()));
     }
 
+    fn submit(&self, track_id: &str, frame: AudioFrame, underruns: Option<EventCounter>) {
+        match &self.route {
+            Route::Stream(stream) => stream.submit(track_id, frame, underruns),
+            // Cloned out so that resampling does not happen under the lock. While the
+            // output is closed there is nowhere to play the frame, and it is dropped.
+            Route::Shared(shared) => {
+                if let Some(stream) = shared.open_stream() {
+                    stream.submit(track_id, frame, underruns);
+                }
+            }
+        }
+    }
+
+    /// Whether this handle and `other` refer to the same underlying output stream.
+    ///
+    /// Two handles to the shared output always do, whichever stream it has open. Two
+    /// handles from one [`AudioPlayer`] share its `dropped_frames` counter, so pointer
+    /// equality on it is exactly "same stream" -- used to test the [`shared_sink`]
+    /// singleton invariant without exposing the private `player_id`.
+    #[must_use]
+    pub fn same_stream_as(&self, other: &Self) -> bool {
+        match (&self.route, &other.route) {
+            (Route::Stream(a), Route::Stream(b)) => {
+                Arc::ptr_eq(&a.dropped_frames, &b.dropped_frames)
+            }
+            (Route::Shared(a), Route::Shared(b)) => Arc::ptr_eq(a, b),
+            (Route::Stream(_), Route::Shared(_)) | (Route::Shared(_), Route::Stream(_)) => false,
+        }
+    }
+
+    /// The rate frames are resampled to: the open stream's.
+    #[must_use]
+    pub fn sample_rate(&self) -> u32 {
+        match &self.route {
+            Route::Stream(stream) => stream.sample_rate,
+            Route::Shared(shared) => shared
+                .open_stream()
+                .map_or(UNOPENED_RATE, |stream| stream.sample_rate),
+        }
+    }
+
+    #[must_use]
+    pub fn channels(&self) -> u16 {
+        match &self.route {
+            Route::Stream(stream) => stream.channels,
+            Route::Shared(shared) => shared
+                .open_stream()
+                .map_or(UNOPENED_CHANNELS, |stream| stream.channels),
+        }
+    }
+}
+
+impl StreamSink {
     fn submit(&self, track_id: &str, frame: AudioFrame, underruns: Option<EventCounter>) {
         let frame = if frame.sample_rate == self.sample_rate && frame.channels == self.channels {
             frame
@@ -148,27 +225,6 @@ impl AudioSink {
             }
         }
     }
-
-    /// Whether this handle and `other` refer to the same underlying output stream.
-    ///
-    /// Compares the shared `dropped_frames` counter's pointer identity: two [`AudioSink`]
-    /// clones from the same [`AudioPlayer`] always share that one `Arc`, so pointer
-    /// equality on it is exactly "same stream" -- used to test the [`shared_sink`]
-    /// singleton invariant without exposing the private `player_id`.
-    #[must_use]
-    pub fn same_stream_as(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.dropped_frames, &other.dropped_frames)
-    }
-
-    #[must_use]
-    pub const fn sample_rate(&self) -> u32 {
-        self.sample_rate
-    }
-
-    #[must_use]
-    pub const fn channels(&self) -> u16 {
-        self.channels
-    }
 }
 
 /// Get the single, process-wide shared audio output stream, starting it on first call.
@@ -183,30 +239,16 @@ impl AudioSink {
 /// physical device concurrently caused audio glitching independent of decode
 /// correctness.
 ///
-/// Returns `None` (logged once) if no output device was available on the first call --
-/// cached, not retried, matching the pre-existing per-call-site behavior.
+/// Returns `None` (logged) if the output could not be opened. That is not remembered
+/// against it: the next call tries again, so an output device that appears later -- or a
+/// `PipeWire` that was not up yet -- is picked up when playback is next asked for, at the
+/// next call or the next track. Nothing polls for it in between.
 ///
-/// The underlying [`AudioPlayer`] (and its `!Send` `cpal::Stream`) is intentionally
-/// leaked on first success: once `stream.play()` has been called, nothing needs to touch
-/// the `AudioPlayer` again (cpal drives playback from its own internal callback thread
-/// from then on) -- this is meant to be a process-lifetime singleton, so leaking it is
-/// the correct lifecycle, not a bug.
+/// The stream lives on a thread of its own (a `cpal::Stream` is `!Send`), which also
+/// rebuilds it when the stream reports that it can no longer play -- see `SharedOutput`.
 #[must_use]
 pub fn shared_sink() -> Option<AudioSink> {
-    shared_cell()
-        .get_or_init(|| match AudioPlayer::start() {
-            Ok(player) => {
-                let sink = player.sink();
-                // Deliberate: see doc comment above.
-                Box::leak(Box::new(player));
-                Some(sink)
-            }
-            Err(e) => {
-                tracing::error!(error = %e, "Failed to start shared audio playback stream");
-                None
-            }
-        })
-        .clone()
+    shared_output().sink()
 }
 
 /// Where the shared output stream is, for a caller that must not wait for it.
@@ -216,42 +258,293 @@ pub enum SharedSink {
     Ready(AudioSink),
     /// Still being opened, on a thread of its own.
     Opening,
-    /// Opening failed (logged once by [`shared_sink`]); it will not be retried.
+    /// Opening failed (logged). It is tried again the next time the sink is asked for.
     Unavailable,
 }
 
-/// [`shared_sink`] without the wait: the first call starts opening the output on a thread
-/// of its own and every call returns at once.
+/// [`shared_sink`] without the wait: the output is opened on a thread of its own and every
+/// call returns at once.
 ///
 /// Opening a cpal output can hang: on 2026-12-01 a stuck `PipeWire` graph left the open
 /// blocked for minutes. The subscriber media loop opened it inline before taking its first
 /// event, so a hung speaker meant no remote audio, no remote video and a full event queue,
 /// and the call looked like it had failed to join. Callers that handle media ask this
 /// instead and play nothing until it is [`SharedSink::Ready`].
+///
+/// This is a request for playback, to be made when a call or a track starts: if the
+/// output is unavailable it starts another attempt to open it and answers
+/// [`SharedSink::Opening`]. To find out how that attempt went, ask
+/// [`shared_sink_progress`], which starts nothing -- asking this in a loop would reopen a
+/// missing device as fast as it fails.
 #[must_use]
 pub fn shared_sink_without_waiting() -> SharedSink {
-    static OPENING: std::sync::Once = std::sync::Once::new();
-    if let Some(opened) = shared_cell().get() {
-        return opened
-            .clone()
-            .map_or(SharedSink::Unavailable, SharedSink::Ready);
-    }
-    OPENING.call_once(|| {
-        let spawned = std::thread::Builder::new()
-            .name("audio-output-open".to_owned())
-            .spawn(|| {
-                let _opened = shared_sink();
-            });
-        if let Err(error) = spawned {
-            tracing::error!(%error, "could not start opening the audio output");
-        }
-    });
-    SharedSink::Opening
+    shared_output().sink_without_waiting()
 }
 
-fn shared_cell() -> &'static std::sync::OnceLock<Option<AudioSink>> {
-    static SHARED: std::sync::OnceLock<Option<AudioSink>> = std::sync::OnceLock::new();
-    &SHARED
+/// Where the shared output is now, without asking for it to be opened.
+///
+/// For a caller that got [`SharedSink::Opening`] from [`shared_sink_without_waiting`] and
+/// is waiting to hear how it ended.
+#[must_use]
+pub fn shared_sink_progress() -> SharedSink {
+    shared_output().progress()
+}
+
+fn shared_output() -> &'static SharedOutput {
+    static SHARED: std::sync::OnceLock<SharedOutput> = std::sync::OnceLock::new();
+    SHARED.get_or_init(|| SharedOutput::new(DefaultDeviceOpener, MIN_UPTIME_TO_REBUILD))
+}
+
+/// Opens an output stream. A trait so that a test can stand in for the device.
+trait OutputOpener: Send + 'static {
+    /// Open the output and start it playing.
+    ///
+    /// `on_lost` is to be called once the stream can no longer play (its device went away,
+    /// the audio server restarted). Any thread may call it, any number of times.
+    fn open(&mut self, on_lost: LostCallback) -> Result<Box<dyn OpenOutput>, PlaybackError>;
+}
+
+type LostCallback = Box<dyn Fn() + Send + Sync + 'static>;
+
+/// An output that is open. Dropping it closes it.
+trait OpenOutput {
+    fn stream_sink(&self) -> StreamSink;
+}
+
+/// The real opener: the default output device, through cpal.
+struct DefaultDeviceOpener;
+
+impl OutputOpener for DefaultDeviceOpener {
+    fn open(&mut self, on_lost: LostCallback) -> Result<Box<dyn OpenOutput>, PlaybackError> {
+        let player = AudioPlayer::start_reporting_loss(on_lost)?;
+        Ok(Box::new(player))
+    }
+}
+
+impl OpenOutput for AudioPlayer {
+    fn stream_sink(&self) -> StreamSink {
+        self.stream_sink()
+    }
+}
+
+/// A stream lost sooner than this after it opened is not rebuilt on the spot: an output
+/// that opens and fails at once would otherwise be reopened in a tight loop. It is opened
+/// again when playback is next asked for.
+const MIN_UPTIME_TO_REBUILD: Duration = Duration::from_secs(5);
+
+/// One output stream that can be opened again: after a failed open, when the sink is next
+/// asked for; after the stream is lost, at once.
+///
+/// The stream belongs to one thread, which sleeps on a channel until it is told to open
+/// (by a request for the sink) or that the stream was lost (by the stream's own error
+/// callback). Nothing here runs on a timer.
+struct SharedOutput {
+    state: Arc<SharedState>,
+    commands: mpsc::Sender<Command>,
+}
+
+/// What every handle to the shared output looks at.
+struct SharedState {
+    phase: Mutex<Phase>,
+    changed: Condvar,
+}
+
+#[derive(Clone)]
+enum Phase {
+    /// Nobody asked for the output yet.
+    Unopened,
+    Opening,
+    Open(StreamSink),
+    /// The last attempt failed, or the stream was lost and not rebuilt.
+    Unavailable,
+}
+
+enum Command {
+    Open,
+    /// The stream of this generation reported that it cannot play any more.
+    Lost(u64),
+}
+
+impl SharedState {
+    fn phase(&self) -> MutexGuard<'_, Phase> {
+        // A panic while holding this lock leaves a `Phase` that is still a whole value.
+        self.phase.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set(&self, phase: Phase) {
+        *self.phase() = phase;
+        self.changed.notify_all();
+    }
+
+    fn open_stream(&self) -> Option<StreamSink> {
+        match &*self.phase() {
+            Phase::Open(stream) => Some(stream.clone()),
+            Phase::Unopened | Phase::Opening | Phase::Unavailable => None,
+        }
+    }
+}
+
+impl SharedOutput {
+    fn new(opener: impl OutputOpener, min_uptime_to_rebuild: Duration) -> Self {
+        let state = Arc::new(SharedState {
+            phase: Mutex::new(Phase::Unopened),
+            changed: Condvar::new(),
+        });
+        let (commands, inbox) = mpsc::channel();
+        let owner_state = Arc::clone(&state);
+        let lost = commands.clone();
+        // If the thread cannot be started `inbox` is dropped with the closure, the first
+        // request finds the channel closed, and the output reads as unavailable.
+        let spawned = std::thread::Builder::new()
+            .name("audio-output".to_owned())
+            .spawn(move || {
+                // Made here, on the thread that keeps it: an open stream is not `Send`.
+                let owner = OutputOwner {
+                    state: owner_state,
+                    opener,
+                    lost,
+                    min_uptime_to_rebuild,
+                    generation: 0,
+                    open: None,
+                };
+                owner.run(&inbox);
+            });
+        if let Err(error) = spawned {
+            tracing::error!(%error, "could not start the audio output thread");
+        }
+        Self { state, commands }
+    }
+
+    /// Ask for the output to be opened unless it is open or opening, and say where it is.
+    fn request(&self) -> MutexGuard<'_, Phase> {
+        let mut phase = self.state.phase();
+        if matches!(*phase, Phase::Unopened | Phase::Unavailable) {
+            *phase = if self.commands.send(Command::Open).is_ok() {
+                Phase::Opening
+            } else {
+                Phase::Unavailable
+            };
+        }
+        phase
+    }
+
+    fn handle(&self) -> AudioSink {
+        AudioSink {
+            route: Route::Shared(Arc::clone(&self.state)),
+        }
+    }
+
+    fn answer(&self, phase: &Phase) -> SharedSink {
+        match phase {
+            Phase::Open(_) => SharedSink::Ready(self.handle()),
+            Phase::Opening | Phase::Unopened => SharedSink::Opening,
+            Phase::Unavailable => SharedSink::Unavailable,
+        }
+    }
+
+    fn sink_without_waiting(&self) -> SharedSink {
+        self.answer(&self.request())
+    }
+
+    fn progress(&self) -> SharedSink {
+        self.answer(&self.state.phase())
+    }
+
+    fn sink(&self) -> Option<AudioSink> {
+        let phase = self
+            .state
+            .changed
+            .wait_while(self.request(), |phase| matches!(*phase, Phase::Opening))
+            .unwrap_or_else(PoisonError::into_inner);
+        matches!(*phase, Phase::Open(_)).then(|| self.handle())
+    }
+
+    /// Make `stream` the output for good, if nobody asked for the output yet.
+    fn install(&self, stream: StreamSink) -> bool {
+        let mut phase = self.state.phase();
+        let untouched = matches!(*phase, Phase::Unopened);
+        if untouched {
+            *phase = Phase::Open(stream);
+        }
+        untouched
+    }
+}
+
+/// The thread that owns the stream. See [`SharedOutput`].
+struct OutputOwner<O> {
+    state: Arc<SharedState>,
+    opener: O,
+    /// Handed to each stream so that it can report its own loss. Holding it keeps the
+    /// inbox open, so this thread lives as long as the process, like the output it owns.
+    lost: mpsc::Sender<Command>,
+    min_uptime_to_rebuild: Duration,
+    generation: u64,
+    open: Option<(Instant, Box<dyn OpenOutput>)>,
+}
+
+impl<O: OutputOpener> OutputOwner<O> {
+    fn run(mut self, inbox: &mpsc::Receiver<Command>) {
+        while let Ok(command) = inbox.recv() {
+            match command {
+                Command::Open => self.open(),
+                Command::Lost(generation) => self.stream_lost(generation),
+            }
+        }
+    }
+
+    fn open(&mut self) {
+        // Close what is open first: two streams on one device glitch each other.
+        self.open = None;
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        let lost = self.lost.clone();
+        let on_lost = Box::new(move || {
+            // The receiver is this thread's inbox; if it is gone, so is the output.
+            let _gone = lost.send(Command::Lost(generation));
+        });
+        match self.opener.open(on_lost) {
+            Ok(output) => {
+                self.state.set(Phase::Open(output.stream_sink()));
+                self.open = Some((Instant::now(), output));
+            }
+            Err(error) => {
+                tracing::error!(
+                    %error,
+                    "could not open the audio output; it is tried again when playback is \
+                     next asked for"
+                );
+                self.state.set(Phase::Unavailable);
+            }
+        }
+    }
+
+    fn stream_lost(&mut self, generation: u64) {
+        // A stream that was already replaced may go on reporting; that is not news.
+        if generation != self.generation {
+            return;
+        }
+        let Some((opened_at, _)) = &self.open else {
+            return;
+        };
+        let uptime = opened_at.elapsed();
+        if uptime < self.min_uptime_to_rebuild {
+            tracing::warn!(
+                uptime_ms = u64::try_from(uptime.as_millis()).unwrap_or(u64::MAX),
+                "the audio output stream was lost straight after it opened; it is opened \
+                 again when playback is next asked for"
+            );
+            self.state.set(Phase::Unavailable);
+            self.open = None;
+            return;
+        }
+        tracing::warn!(
+            uptime_s = uptime.as_secs(),
+            "the audio output stream was lost; rebuilding it"
+        );
+        // Until the new stream is open there is nowhere to play a frame.
+        self.state.set(Phase::Opening);
+        self.open();
+    }
 }
 
 /// Frames the null output has swallowed, process-wide. Lets a test see that audio arrived
@@ -299,14 +592,14 @@ pub fn install_null_shared_sink() -> bool {
         tracing::error!(%error, "could not start the null audio output");
         return false;
     }
-    let sink = AudioSink {
+    let sink = StreamSink {
         sender: tx,
         sample_rate: NULL_RATE,
         channels: NULL_CHANNELS,
         player_id: 0,
         dropped_frames: Arc::new(AtomicU64::new(0)),
     };
-    let installed = shared_cell().set(Some(sink)).is_ok();
+    let installed = shared_output().install(sink);
     if installed {
         NULL_OUTPUT_INSTALLED.store(true, Ordering::Release);
         tracing::warn!("audio output is a null sink: nothing will be played");
@@ -322,6 +615,12 @@ impl AudioPlayer {
     /// Returns [`PlaybackError`] if no output device is available, the device
     /// config cannot be read, or the audio stream cannot be built/started.
     pub fn start() -> Result<Self, PlaybackError> {
+        Self::start_reporting_loss(Box::new(|| {}))
+    }
+
+    /// [`Self::start`], calling `on_lost` once if the stream reports an error it cannot
+    /// play through. See [`stream_is_lost`].
+    fn start_reporting_loss(on_lost: LostCallback) -> Result<Self, PlaybackError> {
         let host = cpal::default_host();
         let device = host
             .default_output_device()
@@ -361,7 +660,7 @@ impl AudioPlayer {
         // Bounded channel to avoid unbounded buffering
         let (tx, rx) = mpsc::sync_channel::<PlayoutMessage>(32);
 
-        let stream = build_output_stream(&device, &config.into(), rx)?;
+        let stream = build_output_stream(&device, &config.into(), rx, on_lost)?;
         stream
             .play()
             .map_err(|e| PlaybackError::Stream(e.to_string()))?;
@@ -404,6 +703,12 @@ impl AudioPlayer {
     #[must_use]
     pub fn sink(&self) -> AudioSink {
         AudioSink {
+            route: Route::Stream(self.stream_sink()),
+        }
+    }
+
+    fn stream_sink(&self) -> StreamSink {
+        StreamSink {
             sender: self.sender.clone(),
             sample_rate: self.sample_rate,
             channels: self.channels,
@@ -724,12 +1029,36 @@ pub fn mix_tracks_into(output: &mut [f32], tracks: &mut TrackQueues, config: &Ji
     tracks.retain(|_, track| !track.samples.is_empty());
 }
 
+/// Whether a stream that reported `kind` has stopped for good and must be rebuilt.
+///
+/// cpal reports everything through one callback, including things a stream plays through:
+/// an underrun, a refused real-time promotion, a default-device change it followed by
+/// itself. Rebuilding on those would tear down a stream that works. An error cpal could
+/// not classify is left alone too: it is logged, and the next call asks again anyway.
+const fn stream_is_lost(kind: cpal::ErrorKind) -> bool {
+    matches!(
+        kind,
+        cpal::ErrorKind::DeviceNotAvailable
+            | cpal::ErrorKind::StreamInvalidated
+            | cpal::ErrorKind::HostUnavailable
+    )
+}
+
 fn build_output_stream(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     rx: mpsc::Receiver<PlayoutMessage>,
+    on_lost: LostCallback,
 ) -> Result<Stream, PlaybackError> {
-    let err_fn = |err| tracing::error!("Audio playback error: {err}");
+    // A lost stream is reported once, however many errors it goes on to raise.
+    let reported = AtomicBool::new(false);
+    let err_fn = move |err: cpal::Error| {
+        let lost = stream_is_lost(err.kind());
+        tracing::error!(kind = ?err.kind(), lost, "Audio playback error: {err}");
+        if lost && !reported.swap(true, Ordering::Relaxed) {
+            on_lost();
+        }
+    };
 
     // Buffered samples per remote track. Keyed by track so the mixer can tell a track's
     // own consecutive frames (which must play one after another) apart from different
@@ -1168,6 +1497,264 @@ mod mix_tracks_tests {
             max_diff < 0.05,
             "mixed output diverged from sum by {max_diff}"
         );
+    }
+}
+
+/// The shared output's lifecycle, against an opener that opens no device.
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+mod shared_output_tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    const SOON: Duration = Duration::from_secs(5);
+
+    /// What a test holds of an output the fake opened: where its frames arrive, and the
+    /// callback its stream would report its loss through.
+    struct Opened {
+        frames: mpsc::Receiver<PlayoutMessage>,
+        lose: LostCallback,
+    }
+
+    struct FakeOutput(StreamSink);
+
+    impl OpenOutput for FakeOutput {
+        fn stream_sink(&self) -> StreamSink {
+            self.0.clone()
+        }
+    }
+
+    /// Opens "streams" that are channels, or fails, as scripted: `true` opens.
+    struct FakeOpener {
+        script: VecDeque<bool>,
+        attempts: Arc<AtomicUsize>,
+        opened: mpsc::Sender<Opened>,
+    }
+
+    impl OutputOpener for FakeOpener {
+        fn open(&mut self, on_lost: LostCallback) -> Result<Box<dyn OpenOutput>, PlaybackError> {
+            let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
+            if !self.script.pop_front().unwrap_or(false) {
+                return Err(PlaybackError::NoDevice);
+            }
+            let (sender, frames) = mpsc::sync_channel(8);
+            self.opened
+                .send(Opened {
+                    frames,
+                    lose: on_lost,
+                })
+                .map_err(|_| PlaybackError::NoDevice)?;
+            Ok(Box::new(FakeOutput(StreamSink {
+                sender,
+                sample_rate: 48_000,
+                channels: 2,
+                player_id: u64::try_from(attempt).unwrap_or(u64::MAX),
+                dropped_frames: Arc::new(AtomicU64::new(0)),
+            })))
+        }
+    }
+
+    struct Rig {
+        output: SharedOutput,
+        attempts: Arc<AtomicUsize>,
+        opened: mpsc::Receiver<Opened>,
+    }
+
+    fn rig(script: &[bool], min_uptime_to_rebuild: Duration) -> Rig {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let (opened_tx, opened) = mpsc::channel();
+        let fake = FakeOpener {
+            script: script.iter().copied().collect(),
+            attempts: Arc::clone(&attempts),
+            opened: opened_tx,
+        };
+        Rig {
+            output: SharedOutput::new(fake, min_uptime_to_rebuild),
+            attempts,
+            opened,
+        }
+    }
+
+    impl Rig {
+        /// Block until the output's phase satisfies `done`.
+        fn wait_until(&self, what: &str, done: impl Fn(&Phase) -> bool) {
+            let (_phase, timeout) = self
+                .output
+                .state
+                .changed
+                .wait_timeout_while(self.output.state.phase(), SOON, |phase| !done(phase))
+                .unwrap();
+            assert!(!timeout.timed_out(), "the output never became {what}");
+        }
+
+        fn next_opened(&self) -> Opened {
+            self.opened
+                .recv_timeout(SOON)
+                .expect("the opener was asked to open a stream")
+        }
+    }
+
+    fn frame() -> AudioFrame {
+        AudioFrame {
+            sample_rate: 48_000,
+            channels: 2,
+            data: vec![0.5; 1920],
+            timestamp_us: 0,
+        }
+    }
+
+    fn track_of(opened: &Opened) -> String {
+        let (track, _frame, _underruns) = opened
+            .frames
+            .recv_timeout(SOON)
+            .expect("a frame reaches the open stream");
+        track
+    }
+
+    /// No output device when the first call starts (or `PipeWire` not up yet) used to mean
+    /// no call audio until the app was restarted: the failure was cached.
+    #[test]
+    fn an_output_that_failed_to_open_is_opened_again_when_next_asked_for() {
+        let rig = rig(&[false, true], SOON);
+
+        assert!(rig.output.sink().is_none(), "the first open fails");
+        let sink = rig
+            .output
+            .sink()
+            .expect("asking again opens the output that is there now");
+        sink.play("alice", frame());
+
+        assert_eq!(track_of(&rig.next_opened()), "alice");
+        assert_eq!(rig.attempts.load(Ordering::SeqCst), 2);
+    }
+
+    /// The media loop's way of asking: it must not wait, and it must not reopen a missing
+    /// device every time it looks to see whether the open has finished.
+    #[test]
+    fn asking_without_waiting_retries_but_watching_the_attempt_does_not() {
+        let rig = rig(&[false, true], SOON);
+
+        assert!(matches!(
+            rig.output.sink_without_waiting(),
+            SharedSink::Opening
+        ));
+        rig.wait_until("unavailable", |phase| matches!(phase, Phase::Unavailable));
+        for _ in 0..3 {
+            assert!(matches!(rig.output.progress(), SharedSink::Unavailable));
+        }
+        assert_eq!(
+            rig.attempts.load(Ordering::SeqCst),
+            1,
+            "watching an attempt must not start another"
+        );
+
+        assert!(
+            matches!(rig.output.sink_without_waiting(), SharedSink::Opening),
+            "the next request for playback tries again"
+        );
+        rig.wait_until("open", |phase| matches!(phase, Phase::Open(_)));
+        let SharedSink::Ready(sink) = rig.output.progress() else {
+            panic!("an open output is ready");
+        };
+        sink.play("alice", frame());
+        assert_eq!(track_of(&rig.next_opened()), "alice");
+    }
+
+    /// A stream that reports it can no longer play (device unplugged, audio server
+    /// restarted) is replaced, and a sink handed out before that plays into the new one.
+    #[test]
+    fn a_lost_stream_is_rebuilt_and_existing_sinks_follow_it() {
+        let rig = rig(&[true, true], Duration::ZERO);
+        let sink = rig.output.sink().expect("opens");
+        let first = rig.next_opened();
+
+        (first.lose)();
+        let second = rig.next_opened();
+        rig.wait_until("open", |phase| matches!(phase, Phase::Open(_)));
+        sink.play("alice", frame());
+
+        assert_eq!(track_of(&second), "alice");
+        assert!(
+            first.frames.try_recv().is_err(),
+            "nothing is played into the stream that was lost"
+        );
+    }
+
+    /// An output that opens and fails at once must not be reopened in a loop. It is left
+    /// closed, and opened again when playback is next asked for.
+    #[test]
+    fn a_stream_lost_as_soon_as_it_opened_waits_for_the_next_request() {
+        let rig = rig(&[true, true], Duration::from_hours(1));
+        let _sink = rig.output.sink().expect("opens");
+        let first = rig.next_opened();
+
+        (first.lose)();
+        rig.wait_until("unavailable", |phase| matches!(phase, Phase::Unavailable));
+        assert_eq!(rig.attempts.load(Ordering::SeqCst), 1, "not rebuilt on the spot");
+
+        let sink = rig.output.sink().expect("the next request opens it again");
+        sink.play("alice", frame());
+        assert_eq!(track_of(&rig.next_opened()), "alice");
+    }
+
+    /// A stream that goes on reporting errors after it was replaced does not take its
+    /// replacement down with it.
+    #[test]
+    fn a_replaced_stream_reporting_again_does_not_close_its_replacement() {
+        let rig = rig(&[true, true, true], Duration::ZERO);
+        let sink = rig.output.sink().expect("opens");
+        let first = rig.next_opened();
+        (first.lose)();
+        let second = rig.next_opened();
+        rig.wait_until("open", |phase| matches!(phase, Phase::Open(_)));
+
+        (first.lose)();
+
+        assert!(
+            rig.opened.recv_timeout(Duration::from_millis(200)).is_err(),
+            "a stale report must not open a third stream"
+        );
+        sink.play("alice", frame());
+        assert_eq!(track_of(&second), "alice");
+    }
+
+    /// Only errors that end the stream are a loss. cpal reports an underrun, a refused
+    /// real-time promotion and a followed default-device change through the same
+    /// callback, and each of those leaves the stream playing.
+    #[test]
+    fn only_errors_that_end_the_stream_count_as_losing_it() {
+        use cpal::ErrorKind;
+        for kind in [
+            ErrorKind::DeviceNotAvailable,
+            ErrorKind::StreamInvalidated,
+            ErrorKind::HostUnavailable,
+        ] {
+            assert!(stream_is_lost(kind), "{kind:?} ends the stream");
+        }
+        for kind in [
+            ErrorKind::Xrun,
+            ErrorKind::DeviceChanged,
+            ErrorKind::RealtimeDenied,
+            ErrorKind::BackendError,
+        ] {
+            assert!(!stream_is_lost(kind), "{kind:?} leaves the stream playing");
+        }
+    }
+
+    /// The null output is chosen once, before anything asks for the real one.
+    #[test]
+    fn an_output_already_asked_for_cannot_be_replaced() {
+        let rig = rig(&[true], SOON);
+        let _sink = rig.output.sink().expect("opens");
+        let (sender, _frames) = mpsc::sync_channel(1);
+
+        assert!(!rig.output.install(StreamSink {
+            sender,
+            sample_rate: 48_000,
+            channels: 2,
+            player_id: 0,
+            dropped_frames: Arc::new(AtomicU64::new(0)),
+        }));
     }
 }
 
