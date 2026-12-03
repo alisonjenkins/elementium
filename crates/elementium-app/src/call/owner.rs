@@ -236,6 +236,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
             _ => None,
         };
         let connected = matches!(session.state(), CallState::Connected);
+        retry_resubscribes(&mut session, &known, &mut waiting);
         let request = if let Some(retry_at) = waiting_until {
             if let Some(request) = wait_back_off(&mut requests, &keys, retry_at).await {
                 request
@@ -754,6 +755,26 @@ where
     !gone.is_empty()
 }
 
+/// Puts the tracks a reconnect could not subscribe to again into `waiting`, for those still in
+/// `known`. Without it a peer who is not back on the SFU when Photon is stays heard but has no
+/// tile: `subscribe_new` skips them as known, and [`drop_left_sfu`] only sees what is
+/// subscribed.
+fn retry_resubscribes<M, G, S>(
+    session: &mut CallSession<M, G, S>,
+    known: &[ParticipantId],
+    waiting: &mut Vec<(ParticipantId, TrackKind)>,
+) where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+{
+    for entry in session.take_resubscribe_failed() {
+        if known.contains(&entry.0) && !waiting.contains(&entry) {
+            waiting.push(entry);
+        }
+    }
+}
+
 /// Tries every track in `waiting` again. Returns whether any subscription went through, so
 /// the caller knows a new tile may be up.
 async fn retry_waiting<M, G, S>(
@@ -1115,6 +1136,8 @@ pub mod fake {
         refuse_sends: u32,
         /// To-device sends never return.
         hang_sends: bool,
+        /// Who the next media session's SFU does not have yet, set as it connects.
+        off_sfu_after_connect: Option<Vec<ParticipantId>>,
         /// Who the media sessions report as speaking.
         speakers: Vec<ParticipantId>,
         /// Who the media sessions report as sharing a screen.
@@ -1224,6 +1247,9 @@ pub mod fake {
                         });
                     }
                     held.connects = held.connects.saturating_add(1);
+                    if let Some(off_sfu) = held.off_sfu_after_connect.take() {
+                        held.off_sfu = off_sfu;
+                    }
                     held.epoch
                 };
                 let inner = connecting.await?;
@@ -1520,6 +1546,15 @@ pub mod fake {
         /// the request and does not answer does.
         pub fn hang_sends(&self) {
             lock(&self.state).hang_sends = true;
+        }
+
+        /// Drops the transport, as [`Self::drop_transport`], and makes the SFU the call
+        /// reconnects to lack `participants` until [`Self::set_off_sfu`] says otherwise: an SFU
+        /// that restarted, which Photon reaches before those peers do.
+        pub fn restart_sfu_without(&self, participants: Vec<ParticipantId>) {
+            let mut state = lock(&self.state);
+            state.off_sfu_after_connect = Some(participants);
+            state.epoch = state.epoch.wrapping_add(1);
         }
 
         /// Hands the running call a key event as if a peer had sent it. `false` when no call is

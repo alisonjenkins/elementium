@@ -207,6 +207,8 @@ pub struct CallSession<M, G, S> {
     to_resubscribe: Vec<(ParticipantId, TrackKind)>,
     /// Tracks the last successful reconnect could not publish again, until taken.
     republish_failed: Vec<TrackKind>,
+    /// Remote tracks the last successful reconnect could not subscribe to again, until taken.
+    resubscribe_failed: Vec<(ParticipantId, TrackKind)>,
     /// Latest key per participant and index, kept so a later media session can be given them.
     frame_keys: Mutex<Vec<StoredKey>>,
     leave_failures: Vec<LeaveFailure>,
@@ -244,6 +246,7 @@ where
             to_republish: Vec::new(),
             to_resubscribe: Vec::new(),
             republish_failed: Vec::new(),
+            resubscribe_failed: Vec::new(),
             frame_keys: Mutex::new(Vec::new()),
             leave_failures: Vec::new(),
             local_previews: Vec::new(),
@@ -281,6 +284,13 @@ where
     /// what depended on it. Empty once taken.
     pub fn take_republish_failed(&mut self) -> Vec<TrackKind> {
         std::mem::take(&mut self.republish_failed)
+    }
+
+    /// The remote tracks the last reconnect could not subscribe to again: a peer the SFU does
+    /// not have back yet is refused. The owner tries them again, as it does a peer whose
+    /// membership arrives before they reach the SFU. Empty once taken.
+    pub fn take_resubscribe_failed(&mut self) -> Vec<(ParticipantId, TrackKind)> {
+        std::mem::take(&mut self.resubscribe_failed)
     }
 
     /// Remote tracks subscribed to right now.
@@ -935,9 +945,11 @@ where
                 self.republish_failed.push(kind);
             }
         }
+        self.resubscribe_failed.clear();
         for (participant, kind) in std::mem::take(&mut self.to_resubscribe) {
-            if let Err(error) = self.subscribe(participant, kind).await {
-                tracing::warn!(call_id = %self.call_id, %error, "reconnect: resubscribing failed; call continues without it");
+            if let Err(error) = self.subscribe(participant.clone(), kind).await {
+                tracing::warn!(call_id = %self.call_id, %error, "reconnect: resubscribing failed; the owner tries again");
+                self.resubscribe_failed.push((participant, kind));
             }
         }
         CallEvent::Restored
