@@ -19,6 +19,12 @@ pub trait ShareFeed: elementium_platform::MaybeSend + std::fmt::Debug {
     /// stops the feed.
     fn ended(&self) -> Option<ShareEnd>;
 
+    /// What to tell the user when the source ended for a reason they can act on (OBS began
+    /// sending something a call cannot carry). `None` when it simply stopped or went away.
+    fn end_notice(&self) -> Option<String> {
+        None
+    }
+
     /// Stop feeding and release the source.
     ///
     /// # Errors

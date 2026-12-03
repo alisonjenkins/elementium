@@ -387,6 +387,13 @@ impl ScreenShare {
         self.feed.ended()
     }
 
+    /// What to tell the user about an end [`Self::poll_end`] reported, when the source ended
+    /// for a reason they can act on.
+    #[must_use]
+    pub fn end_notice(&self) -> Option<String> {
+        self.feed.end_notice()
+    }
+
     /// End the share: stop capturing and unpublish the screen track. Both are attempted; the
     /// first failure is returned.
     ///

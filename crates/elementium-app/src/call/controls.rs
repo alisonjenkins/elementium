@@ -362,7 +362,9 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
 
     /// Ends the share if its source has gone (the window closed, the portal session or the
     /// `PipeWire` stream ended): stops the capture and unpublishes the screen tracks, and the
-    /// call stays up. Returns whether a share ended, so the caller can report.
+    /// call stays up. A source that says why it ended (OBS began sending B-frames) has its
+    /// reason put in [`ControlsStatus::screen_error`]. Returns whether a share ended, so the
+    /// caller can report.
     pub async fn end_share_if_gone<M, G, S>(&mut self, session: &mut CallSession<M, G, S>) -> bool
     where
         M: CallMediaBackend,
@@ -372,7 +374,11 @@ impl<A: AudioDevices, C: CameraBackend> CallControls<A, C> {
         let Some(reason) = self.share.as_ref().and_then(ScreenShare::poll_end) else {
             return false;
         };
+        let notice = self.share.as_ref().and_then(ScreenShare::end_notice);
         self.stop_share(session, reason).await;
+        if let Some(notice) = notice {
+            self.screen_error = Some(format!("the share ended: {notice}"));
+        }
         true
     }
 

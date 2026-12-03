@@ -164,6 +164,10 @@ impl ShareFeed for TranscodeFeed {
         })
     }
 
+    fn end_notice(&self) -> Option<String> {
+        super::passthrough::encoded_end_notice(&self.end_reason()?)
+    }
+
     fn stop(self: Box<Self>) -> BoxFuture<'static, Result<(), ShareStopError>> {
         Box::pin(async move {
             self.abort.abort();
