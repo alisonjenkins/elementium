@@ -31,7 +31,12 @@
 //! - Those header bytes are additionally passed to AES-GCM as **associated data**, so they
 //!   are authenticated even though they are not encrypted. Omitting the AAD fails
 //!   authentication just as surely as using the wrong key.
-//! - IV: 12-byte nonce, transmitted in the clear alongside the frame.
+//! - IV: 12-byte nonce, transmitted in the clear alongside the frame. A receiver uses
+//!   whatever 12 bytes the sender put there, so how a sender builds them is its own
+//!   business (livekit-client derives its from the SSRC and RTP timestamp). Ours is four
+//!   random bytes chosen per [`E2eeContext`] followed by a 64-bit frame counter: the
+//!   prefix keeps two contexts that hold the same key -- as after a reconnect, which
+//!   builds a new context and reinstalls the key -- from repeating a nonce.
 //! - Encryption: AES-128-GCM with 16-byte auth tag appended to ciphertext
 //! - Key derivation: HKDF-SHA256, salt `"LKFrameEncryptionKey"`, info 128 zero bytes
 
@@ -509,8 +514,17 @@ const NO_IDENTITY_REPORT_EVERY: u64 = 500;
 struct E2eeContextInner {
     key_manager: KeyManager,
     options: E2eeOptions,
-    /// Per-participant frame counters for IV generation (outbound).
+    /// Outbound frame counter: the last 8 bytes of each IV.
     frame_counter: u64,
+    /// The first 4 bytes of every IV this context writes, random per context.
+    ///
+    /// The counter alone starts at zero in every context. A reconnect makes a new context
+    /// and reinstalls the same key, so without this the frames after a reconnect would
+    /// reuse the (key, nonce) pairs of the frames before it.
+    ///
+    /// `None` when the system had no randomness to give; nothing is encrypted until a
+    /// later draw succeeds. See [`E2eeContext::encrypt_frame`].
+    iv_prefix: Option<[u8; IV_PREFIX_SIZE]>,
     /// The SFU's "server injected frame" marker, if it sent one.
     ///
     /// An SFU may insert its own frames into a stream -- silence or a black picture while a
@@ -523,6 +537,22 @@ struct E2eeContextInner {
     /// is dropped -- indistinguishable in the log from a missing key, and arriving exactly
     /// when a participant mutes, which is the least convenient moment to be debugging.
     sif_trailer: Option<Vec<u8>>,
+}
+
+impl E2eeContextInner {
+    /// This context's IV prefix, drawing it now if it could not be drawn before.
+    ///
+    /// `None` means nothing may be encrypted: without a prefix of its own this context's
+    /// IVs would be the bare counter, the same ones every other context holding the key
+    /// writes. The draw is only repeated while it keeps failing, which was reported when
+    /// the context was made.
+    fn iv_prefix(&mut self) -> Option<[u8; IV_PREFIX_SIZE]> {
+        if self.iv_prefix.is_none() {
+            self.iv_prefix = Some(random_iv_prefix()?);
+            tracing::info!("E2EE IV prefix chosen; outbound frames are encrypted again");
+        }
+        self.iv_prefix
+    }
 }
 
 impl Clone for E2eeContext {
@@ -548,6 +578,14 @@ impl E2eeContext {
                 key_manager: KeyManager::new(),
                 options,
                 frame_counter: 0,
+                iv_prefix: random_iv_prefix().or_else(|| {
+                    tracing::error!(
+                        reason = "no_randomness",
+                        "E2EE cannot choose an IV prefix; outbound frames are dropped \
+                         until it can"
+                    );
+                    None
+                }),
                 sif_trailer: None,
             })),
             undecryptable_frames: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -782,6 +820,8 @@ impl E2eeContext {
             return None;
         };
 
+        let iv_prefix = inner.iv_prefix()?;
+
         // Generate IV from frame counter (mutate before borrowing participants).
         // Use checked_add so we fail closed instead of wrapping the counter and
         // reusing an IV/nonce pair, which would be a catastrophic AES-GCM break.
@@ -831,7 +871,7 @@ impl E2eeContext {
             return None;
         };
 
-        let iv = build_iv(counter);
+        let iv = build_iv(iv_prefix, counter);
         let nonce = Nonce::from(iv);
         // The unencrypted header travels in the clear but is authenticated as associated
         // data, exactly as livekit does (`additionalData: frameHeader`). A receiver that
@@ -1339,11 +1379,25 @@ fn ratchet_key(material: KeyMaterial<'_>, salt: HkdfSalt<'_>) -> Vec<u8> {
     okm
 }
 
-/// Build a 12-byte IV from a frame counter.
-fn build_iv(counter: u64) -> [u8; IV_SIZE] {
+/// Size of the per-context random part of an IV. The rest is the frame counter.
+const IV_PREFIX_SIZE: usize = 4;
+
+/// Draw a context's IV prefix from the operating system (the browser, on wasm32).
+///
+/// `None` if no randomness is to be had. Not logged here: the caller may ask per frame.
+fn random_iv_prefix() -> Option<[u8; IV_PREFIX_SIZE]> {
+    let mut prefix = [0u8; IV_PREFIX_SIZE];
+    getrandom::fill(&mut prefix).ok().map(|()| prefix)
+}
+
+/// Build a 12-byte IV: the context's random prefix, then the frame counter (big-endian).
+///
+/// Unique for a key as long as no two contexts holding it draw the same prefix and no
+/// context wraps its counter (which [`E2eeContext::encrypt_frame`] refuses to do).
+fn build_iv(prefix: [u8; IV_PREFIX_SIZE], counter: u64) -> [u8; IV_SIZE] {
     let mut iv = [0u8; IV_SIZE];
-    // Put the counter in the last 8 bytes (big-endian), matching livekit-client
-    iv[4..12].copy_from_slice(&counter.to_be_bytes());
+    iv[..IV_PREFIX_SIZE].copy_from_slice(&prefix);
+    iv[IV_PREFIX_SIZE..].copy_from_slice(&counter.to_be_bytes());
     iv
 }
 
@@ -1438,6 +1492,80 @@ mod tests {
             .expect("decryption should produce output");
 
         assert_eq!(decrypted.as_bytes(), original);
+    }
+
+    /// The IV a frame carries in its trailer: the 12 bytes before `[IV_LENGTH][key_index]`.
+    #[allow(clippy::expect_used)]
+    fn trailer_iv(frame: &WireMedia) -> [u8; IV_SIZE] {
+        let bytes = frame.as_bytes();
+        let end = bytes.len().saturating_sub(TRAILER_SIZE);
+        bytes
+            .get(end.saturating_sub(IV_SIZE)..end)
+            .and_then(|iv| iv.try_into().ok())
+            .expect("an encrypted frame ends with a 12-byte IV and a 2-byte trailer")
+    }
+
+    /// A reconnect builds a new context and reinstalls the same key. Both contexts count
+    /// frames from zero, so unless each context contributes something of its own to the IV,
+    /// the first frames after a reconnect reuse the (key, nonce) pairs of the first frames
+    /// before it -- which for AES-GCM reveals the XOR of the plaintexts and the
+    /// authentication key.
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn two_contexts_with_the_same_key_never_share_a_nonce() {
+        let first_frame_iv = || {
+            let ctx = E2eeContext::new(E2eeOptions::default());
+            ctx.set_local_identity("alice");
+            ctx.set_key("alice", 0, b"test-key-material-1234567890abc");
+            let encrypted = ctx
+                .encrypt_frame(
+                    &PlaintextMedia::from_encoder(b"opus-frame-data-here".to_vec()),
+                    MediaKind::Audio,
+                )
+                .expect("encryption should succeed");
+            trailer_iv(&encrypted)
+        };
+
+        let before_reconnect = first_frame_iv();
+        let after_reconnect = first_frame_iv();
+
+        assert_ne!(
+            before_reconnect, after_reconnect,
+            "the same key was used with the same nonce by two contexts"
+        );
+    }
+
+    /// Within one context the IV still changes on every frame, and a peer -- which takes
+    /// whatever IV the trailer carries -- still decrypts each of them.
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn frames_with_a_per_context_iv_prefix_are_distinct_and_decrypt() {
+        let sender = E2eeContext::new(E2eeOptions::default());
+        sender.set_local_identity("alice");
+        sender.set_key("alice", 0, b"test-key-material-1234567890abc");
+        let receiver = E2eeContext::new(E2eeOptions::default());
+        receiver.set_local_identity("bob");
+        receiver.set_key("alice", 0, b"test-key-material-1234567890abc");
+
+        let original = b"opus-frame-data-here";
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..3 {
+            let encrypted = sender
+                .encrypt_frame(
+                    &PlaintextMedia::from_encoder(original.to_vec()),
+                    MediaKind::Audio,
+                )
+                .expect("encryption should succeed");
+            assert!(
+                seen.insert(trailer_iv(&encrypted)),
+                "an IV was repeated within one context"
+            );
+            let decrypted = receiver
+                .decrypt_frame(&encrypted, "alice", MediaKind::Audio)
+                .expect("decryption should not error")
+                .expect("decryption should produce output");
+            assert_eq!(decrypted.as_bytes(), original);
+        }
     }
 
     /// A key is timed from installation until it first works, and then stopped.

@@ -8,7 +8,7 @@ description = "LiveKit-compatible E2EE frame encryption for MatrixRTC calls"
 [dependencies]
 elementium-types = { workspace = true }
 # No default features: the `getrandom` one pulls a getrandom with no wasm32-unknown-unknown
-# backend, and nothing here draws randomness (IVs are counters).
+# backend. The only randomness drawn here is each context's IV prefix, from `getrandom` below.
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
 hkdf = "0.13"
 sha2 = "0.11"
@@ -17,6 +17,13 @@ web-time = "1"
 serde = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom = "0.4"
+
+# The browser's randomness source, as elementium-web and elementium-client ask for it.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
 
 [dev-dependencies]
 
