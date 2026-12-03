@@ -14,12 +14,14 @@ use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::io;
 use std::sync::Once;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::{FakeToDevice, entry};
 use elementium_matrixrtc::keys::{
-    CallKey, CallKeyRing, DEFAULT_KEY_SWITCH_DELAY_MS, EVENT_TYPE, KeyError, KeySource, Recipient,
+    CallKey, CallKeyRing, DEFAULT_KEY_SWITCH_DELAY_MS, EVENT_TYPE, KeyError, KeySource,
+    RETRY_BASE_DELAY_MS, RETRY_MAX_DELAY_MS, Recipient, retry_delay_ms,
 };
-use elementium_matrixrtc::to_device::ToDeviceMessage;
+use elementium_matrixrtc::to_device::{ToDeviceError, ToDeviceMessage, ToDevicePort};
 use serde_json::{Value, json};
 use tracing::Level;
 
@@ -82,10 +84,10 @@ fn key_of(message: &ToDeviceMessage) -> String {
 
 #[tokio::test]
 async fn joiner_gets_the_current_key_and_nobody_else_does() {
-    let ring = ring_for_a();
+    let mut ring = ring_for_a();
     let port = FakeToDevice::new(&[]);
 
-    let report = ring.send_current_to_joiner(&port, &b()).await;
+    let report = ring.send_current_to_joiner(&port, &b(), 0).await;
 
     let sent = port.recorded();
     assert_eq!(sent.len(), 1, "one message, to the joiner only");
@@ -113,7 +115,7 @@ async fn sent_content_matches_the_captured_shape_field_for_field() {
     assert_eq!(ring.poll_switch(DELAY), Some(1));
     let port = FakeToDevice::new(&[]);
 
-    ring.send_current_to_joiner(&port, &b()).await;
+    ring.send_current_to_joiner(&port, &b(), 0).await;
 
     let mut captured =
         entry("a", 87)["data"]["messages"]["@tester2:localhost"]["EUMKNKETTM"].clone();
@@ -211,8 +213,8 @@ async fn a_joiner_during_a_pending_rotation_gets_the_pending_key_too() {
     ring.rotate_and_send(&port, &[b()], 0).await;
 
     // `carol` joins before the switch. She needs key 0 for now and key 1 for after it.
-    ring.send_current_to_joiner(&port, &carol()).await;
-    let report = ring.send_pending_to_joiner(&port, &carol()).await;
+    ring.send_current_to_joiner(&port, &carol(), 0).await;
+    let report = ring.send_pending_to_joiner(&port, &carol(), 0).await;
 
     assert_eq!(
         report.map(|r| (r.index, r.sent, r.failed)),
@@ -236,10 +238,10 @@ async fn a_joiner_during_a_pending_rotation_gets_the_pending_key_too() {
 
 #[tokio::test]
 async fn a_joiner_with_no_rotation_pending_gets_no_second_key() {
-    let ring = ring_for_a();
+    let mut ring = ring_for_a();
     let port = FakeToDevice::new(&[]);
 
-    assert_eq!(ring.send_pending_to_joiner(&port, &b()).await, None);
+    assert_eq!(ring.send_pending_to_joiner(&port, &b(), 0).await, None);
 
     assert!(port.recorded().is_empty());
 }
@@ -267,6 +269,183 @@ async fn a_failed_send_is_counted_and_does_not_stop_the_rest() {
 
     assert_eq!((report.sent, report.failed), (2, 1));
     assert_eq!(port.recorded().len(), 2);
+}
+
+/// Refuses its first `failures` sends, as a homeserver hiccup or a device the SDK has not
+/// learned yet does, then delivers.
+struct FlakyToDevice {
+    failures: AtomicUsize,
+    delivered: FakeToDevice,
+}
+
+impl FlakyToDevice {
+    fn failing_first(failures: usize) -> Self {
+        Self {
+            failures: AtomicUsize::new(failures),
+            delivered: FakeToDevice::new(&[]),
+        }
+    }
+
+    /// The device and key index of every delivered message, in order.
+    fn delivered(&self) -> Vec<(String, u64)> {
+        self.delivered
+            .recorded()
+            .iter()
+            .map(|m| {
+                (
+                    m.device_id.clone(),
+                    m.content["media_key"]["index"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    }
+}
+
+impl ToDevicePort for FlakyToDevice {
+    async fn send(&self, message: ToDeviceMessage) -> Result<(), ToDeviceError> {
+        let refuse = self
+            .failures
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        if refuse {
+            return Err(ToDeviceError {
+                reason: "device unknown".into(),
+            });
+        }
+        self.delivered.send(message).await
+    }
+}
+
+#[test]
+fn retry_delay_doubles_from_the_base_and_stops_at_the_cap() {
+    assert_eq!(retry_delay_ms(0), RETRY_BASE_DELAY_MS);
+    assert_eq!(retry_delay_ms(1), RETRY_BASE_DELAY_MS);
+    assert_eq!(retry_delay_ms(2), 2_000);
+    assert_eq!(retry_delay_ms(5), 16_000);
+    assert_eq!(retry_delay_ms(6), RETRY_MAX_DELAY_MS);
+    assert_eq!(retry_delay_ms(65), RETRY_MAX_DELAY_MS);
+    assert_eq!(retry_delay_ms(u32::MAX), RETRY_MAX_DELAY_MS);
+}
+
+#[tokio::test]
+async fn a_failed_joiner_send_is_sent_again_once_its_back_off_has_passed() {
+    let mut ring = ring_for_a();
+    let port = FlakyToDevice::failing_first(1);
+
+    let report = ring.send_current_to_joiner(&port, &b(), 10_000).await;
+
+    assert_eq!((report.sent, report.failed), (0, 1));
+    assert_eq!(ring.unsent_count(), 1);
+    assert_eq!(ring.retry_at_ms(), Some(10_000 + RETRY_BASE_DELAY_MS));
+
+    // One millisecond early: nothing goes out and the send stays kept.
+    let early = 10_000 + RETRY_BASE_DELAY_MS - 1;
+    assert_eq!(ring.retry_unsent(&port, early).await, 0);
+    assert!(port.delivered().is_empty());
+    assert_eq!(ring.unsent_count(), 1);
+
+    assert_eq!(
+        ring.retry_unsent(&port, 10_000 + RETRY_BASE_DELAY_MS).await,
+        1
+    );
+    assert_eq!(port.delivered(), [("EUMKNKETTM".to_owned(), 0)]);
+    assert_eq!(key_of(&port.delivered.recorded()[0]), b64(&key_bytes(0)));
+    assert_eq!(ring.unsent_count(), 0);
+    assert_eq!(ring.retry_at_ms(), None);
+    // Delivered once: a later tick has nothing left to send.
+    assert_eq!(ring.retry_unsent(&port, 99_000).await, 0);
+    assert_eq!(port.delivered().len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_rotation_send_is_retried_for_that_recipient_only() {
+    let mut ring = ring_for_a();
+    // The first send of the rotation, to `b`, fails; `carol` gets hers.
+    let port = FlakyToDevice::failing_first(1);
+
+    let report = ring.rotate_and_send(&port, &[b(), carol()], 0).await;
+
+    assert_eq!((report.index, report.sent, report.failed), (1, 1, 1));
+    assert_eq!(port.delivered(), [("CAROLDEV".to_owned(), 1)]);
+
+    assert_eq!(ring.retry_unsent(&port, RETRY_BASE_DELAY_MS).await, 1);
+
+    assert_eq!(
+        port.delivered(),
+        [("CAROLDEV".to_owned(), 1), ("EUMKNKETTM".to_owned(), 1)],
+        "the rotated key reaches the one who missed it, and nobody twice"
+    );
+    assert_eq!(ring.unsent_count(), 0);
+}
+
+#[tokio::test]
+async fn a_send_that_keeps_failing_backs_off_up_to_the_cap() {
+    let mut ring = ring_for_a();
+    let port = FakeToDevice::new(&["EUMKNKETTM"]);
+    let mut now = 0_u64;
+    ring.send_current_to_joiner(&port, &b(), now).await;
+
+    let mut waits = Vec::new();
+    for _ in 0..7 {
+        let due = ring.retry_at_ms().expect("still kept");
+        waits.push(due - now);
+        now = due;
+        assert_eq!(ring.retry_unsent(&port, now).await, 0);
+    }
+
+    assert_eq!(
+        waits,
+        [1_000, 2_000, 4_000, 8_000, 16_000, RETRY_MAX_DELAY_MS, RETRY_MAX_DELAY_MS]
+    );
+    assert_eq!(ring.unsent_count(), 1, "never given up while they are in the call");
+}
+
+#[tokio::test]
+async fn a_recipient_who_left_is_not_retried() {
+    let mut ring = ring_for_a();
+    let port = FlakyToDevice::failing_first(2);
+    ring.send_current_to_joiner(&port, &b(), 0).await;
+    ring.send_current_to_joiner(&port, &carol(), 0).await;
+    assert_eq!(ring.unsent_count(), 2);
+
+    ring.forget(&b());
+
+    assert_eq!(ring.unsent_count(), 1);
+    assert_eq!(ring.retry_unsent(&port, RETRY_BASE_DELAY_MS).await, 1);
+    assert_eq!(port.delivered(), [("CAROLDEV".to_owned(), 0)]);
+}
+
+#[tokio::test]
+async fn a_retry_for_a_key_a_rotation_replaced_is_dropped() {
+    let mut ring = ring_for_a();
+    let port = FlakyToDevice::failing_first(1);
+    ring.send_current_to_joiner(&port, &b(), 0).await;
+    // Someone else leaves; `b` gets key 1, and after the switch key 0 is no use to anyone.
+    ring.rotate_and_send(&port, &[b()], 0).await;
+    assert_eq!(ring.poll_switch(DELAY), Some(1));
+
+    assert_eq!(ring.retry_unsent(&port, DELAY).await, 0);
+
+    assert_eq!(port.delivered(), [("EUMKNKETTM".to_owned(), 1)]);
+    assert_eq!(ring.unsent_count(), 0);
+}
+
+#[tokio::test]
+async fn a_failed_send_of_the_current_key_is_still_retried_while_a_switch_is_pending() {
+    let mut ring = ring_for_a();
+    let port = FlakyToDevice::failing_first(1);
+    ring.send_current_to_joiner(&port, &b(), 0).await;
+    ring.rotate_and_send(&port, &[b()], 0).await;
+
+    // Before the switch key 0 is what our media uses, so `b` still needs it.
+    assert_eq!(ring.retry_unsent(&port, RETRY_BASE_DELAY_MS).await, 1);
+
+    assert_eq!(
+        port.delivered(),
+        [("EUMKNKETTM".to_owned(), 1), ("EUMKNKETTM".to_owned(), 0)]
+    );
 }
 
 fn incoming(sender: &Recipient, index: u8, key: &[u8]) -> Value {
@@ -450,7 +629,7 @@ async fn logs_carry_indices_and_counts_but_never_key_material() {
 
     let mut ring = ring_for_a();
     let port = FakeToDevice::new(&["CAROLDEV"]);
-    ring.send_current_to_joiner(&port, &b()).await;
+    ring.send_current_to_joiner(&port, &b(), 0).await;
     ring.rotate_and_send(&port, &[b(), carol()], 0).await;
     ring.poll_switch(DELAY);
     ring.receive(EVENT_TYPE, &b(), &incoming(&b(), 7, &key_bytes(60)))

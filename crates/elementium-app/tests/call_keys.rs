@@ -339,3 +339,75 @@ fn a_leave_and_a_join_seen_together_send_the_joiner_each_key_once() {
     to_joiner.sort_unstable();
     assert_eq!(to_joiner, [0, 1]);
 }
+
+/// Refuses every send to one device and records the rest.
+#[derive(Clone)]
+struct Unreachable {
+    device: String,
+    delivered: Recorder,
+}
+
+impl ToDevicePort for Unreachable {
+    async fn send(&self, message: ToDeviceMessage) -> Result<(), ToDeviceError> {
+        if message.device_id == self.device {
+            return Err(ToDeviceError {
+                reason: "device unknown".to_owned(),
+            });
+        }
+        self.delivered.send(message).await
+    }
+}
+
+#[test]
+fn a_key_send_that_fails_is_sent_again_on_a_later_tick() {
+    let existing = peer("peer", "PEERDEVICE");
+    let harness = FakeCallHarness::new(vec![existing.clone()]);
+    harness.refuse_sends(1);
+    let mut app = app(&harness);
+    join(&mut app);
+
+    // The first send fails. Nothing but the owner's own tick can send it again.
+    assert!(
+        run_until(&mut app, || !harness.sent().is_empty()),
+        "the key never reached the peer after its first send failed"
+    );
+
+    let sent = harness.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].user_id, existing.user_id);
+    assert_eq!(sent[0].device_id, existing.device_id);
+    assert_eq!(index_in(&sent[0].content), 0);
+    assert_eq!(key_in(&sent[0].content), harness.frame_keys()[0].bytes);
+}
+
+#[test]
+fn a_failed_key_send_sets_the_retry_timer_and_a_leave_clears_it() {
+    let unreachable = peer("fresh", "FRESHDEVICE");
+    let clock = Arc::new(ManualClock::default());
+    let port = Unreachable {
+        device: unreachable.device_id.clone(),
+        delivered: Recorder::default(),
+    };
+    let mut keys = exchange(port.clone(), &clock);
+    assert_eq!(keys.timer_wait(), None, "an idle call sets no key timer");
+
+    block_on(keys.participants_changed(&[], std::slice::from_ref(&unreachable)));
+
+    assert_eq!(
+        keys.timer_wait(),
+        Some(Duration::from_secs(1)),
+        "the failed send is due again after its back-off"
+    );
+
+    // They leave with nobody else in the call. The rotation that follows has no one to go to,
+    // so only its switch is left on the timer: the retry went with the leaver.
+    block_on(keys.participants_changed(std::slice::from_ref(&unreachable), &[]));
+    clock.0.store(2_000, Ordering::SeqCst);
+    block_on(keys.retry_unsent());
+
+    assert_eq!(
+        keys.timer_wait(),
+        Some(Duration::from_millis(SWITCH_DELAY_MS - 2_000))
+    );
+    assert!(port.delivered.0.lock().unwrap().is_empty());
+}

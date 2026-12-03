@@ -76,10 +76,10 @@ fn assert_clean(spans: &[CapturedSpan]) {
 #[tokio::test]
 async fn sending_a_key_opens_a_span_with_the_call_id_and_index() {
     let id = CorrelationId::new();
-    let ring = ring(&id);
+    let mut ring = ring(&id);
     let port = FakeToDevice::new(&[]);
 
-    ring.send_current_to_joiner(&port, &peer()).await;
+    ring.send_current_to_joiner(&port, &peer(), 0).await;
 
     let spans = spans_of("call_key.send", &id);
     assert_eq!(spans.len(), 1, "expected one call_key.send span");
