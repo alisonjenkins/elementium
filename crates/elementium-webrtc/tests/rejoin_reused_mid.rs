@@ -18,6 +18,12 @@
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
+use elementium_codec::VideoCodec;
+use elementium_types::{PlaintextMedia, WireMedia};
+use elementium_webrtc::keyframe_needs::{KeyframeNeeds, decrypt_inbound};
+use elementium_webrtc::peer_connection::{PcEvent, PeerConnectionInner, create_peer_connection};
+use elementium_webrtc::{E2eeContext, E2eeOptions};
+use std::sync::Arc;
 use str0m::format::{Codec, PayloadParams};
 use str0m::media::{MediaKind, Mid};
 use str0m::net::Receive;
@@ -30,6 +36,10 @@ const STEP: Duration = Duration::from_millis(5);
 struct Peer {
     rtc: Rtc,
     received: Vec<u64>,
+    /// Video frames depacketized here: (payload, contiguous with the frame before).
+    frames: Vec<(Vec<u8>, bool)>,
+    /// Keyframe asks that arrived from the other peer.
+    keyframe_requests: usize,
 }
 
 struct Pair {
@@ -72,10 +82,14 @@ impl Pair {
             sender: Peer {
                 rtc: sender,
                 received: Vec::new(),
+                frames: Vec::new(),
+                keyframe_requests: 0,
             },
             receiver: Peer {
                 rtc: receiver,
                 received: Vec::new(),
+                frames: Vec::new(),
+                keyframe_requests: 0,
             },
             now,
         };
@@ -165,6 +179,10 @@ fn drain(peer: &mut Peer) -> Vec<str0m::net::Transmit> {
             Output::Event(Event::MediaData(data)) => {
                 // Single-packet frames: the range is one sequence number.
                 peer.received.push(**data.seq_range.end());
+                peer.frames.push((data.data.to_vec(), data.contiguous));
+            }
+            Output::Event(Event::KeyframeRequest(_)) => {
+                peer.keyframe_requests += 1;
             }
             Output::Event(_) => {}
         }
@@ -227,4 +245,100 @@ fn a_rejoined_participants_video_on_a_reused_mid_is_shown() {
         ],
     );
     assert!(got.contains(&104), "replacement video dropped: got {got:?}");
+}
+
+/// The receiving half of Photon's subscriber loop, on the in-memory pair: every frame the
+/// receiver depacketized goes through decryption and the keyframe bookkeeping, with the
+/// receiver's `Rtc` standing in the connection for the time of the call so that an ask is
+/// sent by it. Returns how many frames came out readable.
+fn receive_as_photon(
+    pair: &mut Pair,
+    pc: &mut PeerConnectionInner,
+    e2ee: &E2eeContext,
+    mid: Mid,
+) -> usize {
+    let mut readable = 0;
+    std::mem::swap(&mut pc.rtc, &mut pair.receiver.rtc);
+    for (data, contiguous) in std::mem::take(&mut pair.receiver.frames) {
+        let event = PcEvent::VideoData {
+            mid: mid.to_string(),
+            data: WireMedia::from_network(data),
+            codec: VideoCodec::Vp8,
+            contiguous,
+        };
+        if decrypt_inbound(pc, event, Some(e2ee), pair.now).is_some() {
+            readable += 1;
+        }
+    }
+    std::mem::swap(&mut pc.rtc, &mut pair.receiver.rtc);
+    // Let the ask, if one was made, reach the sender.
+    for _ in 0..20 {
+        pair.pump();
+    }
+    readable
+}
+
+/// A VP8 frame as the sender's packetizer would send it: the one-byte payload descriptor
+/// (start of partition 0), then the encrypted frame.
+fn encrypted_vp8(e2ee: &E2eeContext, keyframe: bool) -> Vec<u8> {
+    // Bit 0 of the frame tag is 0 for a keyframe (RFC 6386 section 9.1). Never decoded.
+    let tag = if keyframe { 0x10 } else { 0x11 };
+    let frame = PlaintextMedia::from_encoder([&[tag; 10][..], b"picture-bytes"].concat());
+    let wire = e2ee
+        .encrypt_frame(&frame, elementium_e2ee::MediaKind::VideoVp8)
+        .expect("the sender has its own key");
+    [&[0x10_u8][..], wire.as_bytes()].concat()
+}
+
+/// Someone joins and the SFU forwards their first keyframe before their key has reached
+/// us: the keyframe is dropped, and the frames after it decrypt but build on a picture we
+/// never had. Their tile stayed black, with working audio, until their encoder happened to
+/// send another keyframe. The receiver has to ask for one as soon as it can read the stream.
+#[test]
+fn a_keyframe_that_arrived_before_its_key_is_asked_for_again() {
+    const KEY: &[u8] = b"test-key-material-1234567890abc";
+    let mut pair = Pair::connect();
+    let mid: Mid = "v0".into();
+    pair.declare(mid, MediaKind::Video, 1111.into());
+
+    let alice = E2eeContext::new(E2eeOptions::default());
+    alice.set_local_identity("alice");
+    alice.set_key("alice", 0, KEY);
+    let ours = E2eeContext::new(E2eeOptions::default());
+    let mut pc = create_peer_connection("sub".to_owned());
+    pc.keyframe_needs = Some(Arc::new(KeyframeNeeds::default()));
+
+    // The keyframe, then a frame built on it, both before alice's key is known here.
+    pair.send(mid, Codec::Vp8, 100, 0, &encrypted_vp8(&alice, true));
+    pair.send(mid, Codec::Vp8, 101, 3000, &encrypted_vp8(&alice, false));
+    assert_eq!(
+        receive_as_photon(&mut pair, &mut pc, &ours, mid),
+        0,
+        "nothing is readable without the key (the harness works)"
+    );
+    assert_eq!(
+        pair.sender.keyframe_requests, 0,
+        "a keyframe we could not read either is not worth asking for"
+    );
+
+    // The key arrives. The next frame is readable, and useless without the keyframe.
+    ours.set_key("alice", 0, KEY);
+    pair.send(mid, Codec::Vp8, 102, 6000, &encrypted_vp8(&alice, false));
+    assert_eq!(receive_as_photon(&mut pair, &mut pc, &ours, mid), 1);
+    assert_eq!(
+        pair.sender.keyframe_requests, 1,
+        "the sender was asked for a new keyframe"
+    );
+
+    // The sender answers with a keyframe, and that is the end of it.
+    pair.send(mid, Codec::Vp8, 103, 9000, &encrypted_vp8(&alice, true));
+    for i in 0..300_u32 {
+        let (seq, timestamp) = (104 + u64::from(i), 12_000 + 3000 * i);
+        pair.send(mid, Codec::Vp8, seq, timestamp, &encrypted_vp8(&alice, false));
+    }
+    assert_eq!(receive_as_photon(&mut pair, &mut pc, &ours, mid), 301);
+    assert_eq!(
+        pair.sender.keyframe_requests, 1,
+        "nothing more is asked once the keyframe has arrived"
+    );
 }

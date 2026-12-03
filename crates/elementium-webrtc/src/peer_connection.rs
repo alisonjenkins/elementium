@@ -84,10 +84,15 @@ pub enum PcEvent<P = PlaintextMedia> {
     /// track's codec is whatever that peer chose to publish, so two tracks on one
     /// connection can differ, and a decoder built for the wrong one produces nothing while
     /// reporting nothing. It used to be assumed VP8 everywhere.
+    ///
+    /// `contiguous` is str0m's gap flag, as on `AudioData`. A video frame after a gap that
+    /// is not a keyframe refers to a picture the decoder never got, so the receiver has to
+    /// ask the sender for a new keyframe.
     VideoData {
         mid: String,
         data: P,
         codec: elementium_codec::VideoCodec,
+        contiguous: bool,
     },
     /// Aggregated outbound stats for one of our sending tracks, from RTCP receiver
     /// reports sent back by the peers.
@@ -220,6 +225,9 @@ pub struct PeerConnectionInner {
     /// Video timestamps are measured from this rather than counted, because the capture
     /// rate is neither fixed nor known in advance -- see [`write_video`].
     pub video_epoch: Option<Instant>,
+    /// Which received video tracks are waiting for a keyframe, on a connection whose
+    /// receive loop asks for them. `None` leaves the asking to nobody.
+    pub keyframe_needs: Option<Arc<crate::keyframe_needs::KeyframeNeeds>>,
     /// Last RTP sequence number emitted per audio `mid`, for out-of-order detection.
     ///
     /// Opus frames must reach the decoder in the order they were encoded. If str0m emits
@@ -369,6 +377,7 @@ pub fn create_peer_connection(id: String) -> PeerConnectionInner {
         remote_stream_ids: HashMap::new(),
         audio_clocks: HashMap::new(),
         video_epoch: None,
+        keyframe_needs: None,
         video_frame_count: 0,
         last_audio_seq: HashMap::new(),
         alive: true,
@@ -1369,6 +1378,24 @@ pub fn request_remote_keyframe(
         .filter(|(_, mid)| !mid.is_empty())
         .ok_or_else(|| Error::UnparseableTrackKey { key: track_key.to_owned() })?;
 
+    request_keyframe_on_mid(pc, mid_text)
+}
+
+/// Ask the far end for a keyframe on the remote video track received on `mid` (RTCP PLI).
+///
+/// The receive path knows a track by its mid alone, so this is what it calls when a frame
+/// it could not use means nothing more will decode until the sender starts a new picture.
+///
+/// # Errors
+///
+/// [`RequestKeyframeError::NotReceiving`] when str0m has no receiving stream for the mid,
+/// which is an ordinary race: an m-line can be announced before it carries anything.
+pub fn request_keyframe_on_mid(
+    pc: &mut PeerConnectionInner,
+    mid_text: &str,
+) -> Result<(), crate::error::RequestKeyframeError> {
+    use crate::error::RequestKeyframeError as Error;
+
     let mid = Mid::from(mid_text);
     pc.rtc
         .writer(mid)
@@ -2217,6 +2244,7 @@ fn media_data_event(
             mid,
             data: WireMedia::from_network(data.data.to_vec()),
             codec: video,
+            contiguous,
         })
     } else if codec == Codec::Unknown && pc.remote_mids.get(&data.mid) == Some(&MediaKind::Audio) {
         // Almost certainly RFC 2198 RED (str0m has no "red" Codec variant, so RED
@@ -2895,6 +2923,7 @@ mod tests {
                 mid: "0".to_string(),
                 data: PlaintextMedia::from_encoder(Vec::new()),
                 codec: elementium_codec::VideoCodec::Vp8,
+                contiguous: true,
             },
         ];
         for event in media_events {

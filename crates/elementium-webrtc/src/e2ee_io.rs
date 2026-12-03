@@ -323,7 +323,7 @@ pub(crate) fn maybe_decrypt_event(
                     contiguous,
                 })
             }
-            PcEvent::VideoData { mid, data, codec } => {
+            PcEvent::VideoData { mid, data, codec, contiguous } => {
                 let track = diagnostics.inbound(&mid);
                 track.record_received();
                 track.record_decrypted();
@@ -331,6 +331,7 @@ pub(crate) fn maybe_decrypt_event(
                     mid,
                     data: PlaintextMedia::assume_peer_sends_unencrypted(data),
                     codec,
+                    contiguous,
                 })
             }
             other => passthrough(other),
@@ -366,7 +367,7 @@ pub(crate) fn maybe_decrypt_event(
                 }
             }
         }
-        PcEvent::VideoData { mid, data, codec } => {
+        PcEvent::VideoData { mid, data, codec, contiguous } => {
             let track = diagnostics.inbound(&mid);
             track.record_received();
             // The framing has to match the codec that was sent, not the one we usually
@@ -387,11 +388,7 @@ pub(crate) fn maybe_decrypt_event(
             match ctx.decrypt_frame_from_stream(&data, kind, &mid) {
                 Ok(Some(decrypted)) => {
                     track.record_decrypted();
-                    Some(PcEvent::VideoData {
-                        mid,
-                        data: decrypted,
-                        codec,
-                    })
+                    Some(PcEvent::VideoData { mid, data: decrypted, codec, contiguous })
                 }
                 Ok(None) => {
                     track.record_decrypt_failure(DecryptFailure::NoKey);
@@ -673,6 +670,7 @@ mod tests {
             mid: mid.to_string(),
             data,
             codec: elementium_codec::VideoCodec::Vp8,
+            contiguous: true,
         }
     }
 

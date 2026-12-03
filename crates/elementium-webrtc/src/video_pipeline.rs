@@ -103,6 +103,7 @@ impl VideoPipeline {
                     mid,
                     data: packet,
                     codec,
+                    contiguous: _,
                 } = event
                 else {
                     continue;
@@ -693,6 +694,7 @@ mod tests {
                     mid: "7".to_owned(),
                     data: PlaintextMedia::from_encoder(packet.data.as_bytes().to_vec()),
                     codec: VideoCodec::Vp8,
+                    contiguous: true,
                 })
                 .expect("the decode thread is listening");
             }
