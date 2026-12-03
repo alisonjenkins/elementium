@@ -17,7 +17,7 @@
 //! make that acceptable: the preview is rate-limited well below capture, so at 60fps most
 //! frames are never decoded at all, and it is decoded once and halved.
 
-use elementium_types::{I420Frame, VideoFrame};
+use elementium_types::{I420Frame, MjpegFrame, VideoFrame, VideoPicture};
 
 /// A frame from a capture source.
 #[derive(Debug, Clone)]
@@ -89,6 +89,22 @@ impl CapturedFrame {
         }
     }
 
+    /// The frame as a picture for a call, without decoding anything.
+    ///
+    /// A JPEG stays a JPEG ([`VideoPicture::Mjpeg`]) and its bytes are moved, not copied:
+    /// the encoder decides whether the GPU decodes it or the CPU has to.
+    #[must_use]
+    pub fn into_picture(self) -> VideoPicture {
+        match self {
+            Self::Planar(frame) => VideoPicture::I420(frame),
+            Self::Mjpeg {
+                data,
+                width,
+                height,
+            } => VideoPicture::Mjpeg(MjpegFrame::new(width, height, data, 0)),
+        }
+    }
+
     /// The frame as RGBA, decoding a JPEG straight to it.
     ///
     /// For a consumer that wants RGBA: one decode, with no I420 in between to convert.
@@ -132,7 +148,12 @@ impl From<I420Frame> for CapturedFrame {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+    #![allow(
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::panic
+    )]
 
     use super::CapturedFrame;
     use jpeg_encoder::{ColorType, Encoder};
@@ -189,5 +210,36 @@ mod tests {
             height: 48,
         };
         assert!(frame.to_rgba().is_none());
+    }
+
+    /// A camera's JPEG reaches the call still compressed, in the buffer the capture filled:
+    /// nothing is decoded and nothing is copied on the way.
+    #[test]
+    fn into_picture_keeps_a_jpeg_compressed_in_its_own_buffer() {
+        let jpeg = red_jpeg(64, 48);
+        let address = jpeg.as_ptr();
+        let frame = CapturedFrame::Mjpeg {
+            data: jpeg,
+            width: 64,
+            height: 48,
+        };
+        let elementium_types::VideoPicture::Mjpeg(picture) = frame.into_picture() else {
+            panic!("a JPEG became pixels");
+        };
+        assert_eq!((picture.width(), picture.height()), (64, 48));
+        assert_eq!(picture.bytes().as_ptr(), address);
+    }
+
+    /// Decoded pixels go on as they are.
+    #[test]
+    fn into_picture_hands_over_planar_pixels() {
+        let pixels =
+            elementium_types::I420Frame::from_planes(2, 2, &[1; 4], &[2], &[3], 0).expect("frame");
+        let before = pixels.y().as_ptr();
+        let elementium_types::VideoPicture::I420(out) = CapturedFrame::Planar(pixels).into_picture()
+        else {
+            panic!("planar pixels changed layout");
+        };
+        assert_eq!(out.y().as_ptr(), before);
     }
 }

@@ -71,7 +71,7 @@ use elementium_platform::call_media::{
     TransportStats, VideoTrackSource,
 };
 use elementium_platform::capture::{AudioFrameSink, VideoFrameSink};
-use elementium_types::{AudioFrame, I420Frame, PlaintextMedia, VideoPicture};
+use elementium_types::{AudioFrame, I420Frame, MjpegFrame, PlaintextMedia, VideoPicture};
 
 use super::controls::MediaTap;
 
@@ -108,6 +108,13 @@ const STILL_AFTER: u32 = 2;
 /// Enough to refine the picture and keep a receiver's stream alive; a keyframe request does
 /// not wait for it.
 const STILL_EVERY: u32 = 6;
+/// The least time between two self-view pictures decoded from a camera's JPEG while the
+/// GPU encodes that JPEG itself: 15 a second.
+///
+/// On that path the CPU decodes nothing for the encoder, so the self-view is the only
+/// reason left to decode at all. Every decode it skips is a whole JPEG decode saved, and a
+/// self-view at 15 fps looks the same in a small tile.
+const PREVIEW_JPEG_GAP: Duration = Duration::from_micros(66_667);
 
 /// How one video track is encoded.
 #[derive(Clone, Copy)]
@@ -559,13 +566,69 @@ struct VideoStage {
     codec: VideoCodec,
     encoder: Option<NegotiatedEncoder>,
     size: (u32, u32),
-    /// The last picture, converted and scaled, kept so a repeat skips the conversion.
-    picture: Option<I420Frame>,
+    /// The last picture, ready for the encoder, kept so a repeat skips the conversion.
+    picture: Option<Staged>,
+    /// When the self-view last got a picture decoded from a JPEG (see [`PREVIEW_JPEG_GAP`]).
+    jpeg_preview_at: Option<Instant>,
+    /// GPU JPEG encodes that failed, for logging the first and every [`LOG_EVERY`]th.
+    jpeg_failures: u64,
     last_keyframe: Option<Instant>,
     /// A receiver asked for a keyframe and none has gone out since.
     keyframe_pending: bool,
     keyframe_asks: u64,
     keyframe_answers: u64,
+}
+
+/// A picture as the encoder takes it.
+enum Staged {
+    /// Pixels, at the size the track sends.
+    Planar(I420Frame),
+    /// A camera's JPEG, which the encoder decodes, converts and scales on the GPU. Only
+    /// kept while it does; the first JPEG it cannot take is decoded here and kept as
+    /// [`Staged::Planar`].
+    Jpeg(MjpegFrame),
+}
+
+/// A camera JPEG as pixels at `size`: decoded on the CPU, then scaled if the JPEG is larger.
+/// `None` when the JPEG is corrupt.
+fn decode_to_fit(jpeg: &MjpegFrame, size: (u32, u32)) -> Option<I420Frame> {
+    let decoded = elementium_media::pipewire_capture::decode_mjpeg_to_i420(jpeg.bytes())?;
+    if (decoded.width(), decoded.height()) == size {
+        Some(decoded)
+    } else {
+        scale_i420(&decoded, size.0, size.1)
+    }
+}
+
+/// Whether the self-view should get a picture decoded from a JPEG now. Never while nobody can
+/// see it, and at most once per [`PREVIEW_JPEG_GAP`]. Records the answer.
+fn jpeg_preview_due(last: &mut Option<Instant>, now: Instant, watched: bool) -> bool {
+    if !watched {
+        return false;
+    }
+    if last.is_some_and(|at| now.saturating_duration_since(at) < PREVIEW_JPEG_GAP) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
+/// Puts a picture in the self-view slot. A JPEG is decoded first, paced by
+/// [`jpeg_preview_due`]: the tile draws pixels, never compressed bytes.
+fn show(preview: &FrameSlot, picture: VideoPicture, last_jpeg: &mut Option<Instant>, now: Instant) {
+    match picture {
+        VideoPicture::Mjpeg(jpeg) => {
+            if !jpeg_preview_due(last_jpeg, now, preview.is_watched()) {
+                return;
+            }
+            if let Some(pixels) =
+                elementium_media::pipewire_capture::decode_mjpeg_to_i420(jpeg.bytes())
+            {
+                preview.put(pixels);
+            }
+        }
+        other => preview.put(other),
+    }
 }
 
 /// The size `width`x`height` is sent at: itself, or shrunk to fit `max`, keeping the aspect
@@ -602,6 +665,8 @@ impl VideoStage {
             encoder: None,
             size: (0, 0),
             picture: None,
+            jpeg_preview_at: None,
+            jpeg_failures: 0,
             last_keyframe: None,
             keyframe_pending: false,
             keyframe_asks: 0,
@@ -689,6 +754,7 @@ impl VideoStage {
         let size = fit(self.profile.max_size, captured.0, captured.1);
         self.picture = None;
         let picture = match frame {
+            VideoPicture::Mjpeg(jpeg) => return self.push_jpeg(jpeg, size, now, preview, out),
             VideoPicture::Rgba(frame) => {
                 let wanted = usize::try_from(frame.width)
                     .unwrap_or(usize::MAX)
@@ -721,42 +787,93 @@ impl VideoStage {
             out.failed = 1;
             return out;
         };
-        if self.encoder.is_none() || self.size != size {
-            let config = EncoderConfig {
-                width: size.0,
-                height: size.1,
-                bitrate_kbps: self.profile.bitrate_kbps,
-                max_framerate: self.profile.max_framerate,
-            };
-            match NegotiatedEncoder::new(self.codec, config) {
-                Ok(encoder) => {
-                    tracing::info!(
-                        track = self.profile.label,
-                        width = size.0,
-                        height = size.1,
-                        codec = self.codec.sdp_name(),
-                        encoder = %encoder.kind(),
-                        "video encoder started"
-                    );
-                    self.encoder = Some(encoder);
-                    self.size = size;
-                    self.last_keyframe = None;
-                }
-                Err(error) => {
-                    tracing::error!(
-                        %error,
-                        track = self.profile.label,
-                        codec = self.codec.sdp_name(),
-                        "cannot create the video encoder"
-                    );
-                    self.encoder = None;
-                    out.failed = 1;
-                    return out;
-                }
+        if !self.ensure_encoder(size) {
+            out.failed = 1;
+            return out;
+        }
+        self.picture = Some(Staged::Planar(picture));
+        self.encode_last(now, out)
+    }
+
+    /// A camera's JPEG: handed to the encoder compressed, so a GPU with a JPEG decoder
+    /// decodes, converts, scales and encodes it without the picture ever being pixels in
+    /// ordinary memory. Where the encoder cannot (VP8, software H.264, no JPEG block), it is
+    /// decoded here once, scaled, and the self-view gets those pixels.
+    ///
+    /// On the GPU path the self-view is the only thing that needs pixels, so it is decoded
+    /// for that alone, only while someone can see it, and at most 15 times a second.
+    fn push_jpeg(
+        &mut self,
+        jpeg: MjpegFrame,
+        size: (u32, u32),
+        now: Instant,
+        preview: Option<&FrameSlot>,
+        mut out: Encoded<(PlaintextMedia, bool)>,
+    ) -> Encoded<(PlaintextMedia, bool)> {
+        if !self.ensure_encoder(size) {
+            out.failed = 1;
+            if let Some(preview) = preview {
+                show(preview, VideoPicture::Mjpeg(jpeg), &mut self.jpeg_preview_at, now);
+            }
+            return out;
+        }
+        self.picture = Some(Staged::Jpeg(jpeg));
+        let out = self.encode_last(now, out);
+        if let Some(preview) = preview {
+            match &self.picture {
+                // Decoded here because the encoder could not take it: show those pixels
+                // rather than decode the JPEG a second time.
+                Some(Staged::Planar(pixels)) => preview.put(pixels.clone()),
+                Some(Staged::Jpeg(jpeg)) => show(
+                    preview,
+                    VideoPicture::Mjpeg(jpeg.clone()),
+                    &mut self.jpeg_preview_at,
+                    now,
+                ),
+                None => {}
             }
         }
-        self.picture = Some(picture);
-        self.encode_last(now, out)
+        out
+    }
+
+    /// Starts an encoder for `size` unless one already runs at that size. `false` when one
+    /// cannot be made.
+    fn ensure_encoder(&mut self, size: (u32, u32)) -> bool {
+        if self.encoder.is_some() && self.size == size {
+            return true;
+        }
+        let config = EncoderConfig {
+            width: size.0,
+            height: size.1,
+            bitrate_kbps: self.profile.bitrate_kbps,
+            max_framerate: self.profile.max_framerate,
+        };
+        match NegotiatedEncoder::new(self.codec, config) {
+            Ok(encoder) => {
+                tracing::info!(
+                    track = self.profile.label,
+                    width = size.0,
+                    height = size.1,
+                    codec = self.codec.sdp_name(),
+                    encoder = %encoder.kind(),
+                    "video encoder started"
+                );
+                self.encoder = Some(encoder);
+                self.size = size;
+                self.last_keyframe = None;
+                true
+            }
+            Err(error) => {
+                tracing::error!(
+                    %error,
+                    track = self.profile.label,
+                    codec = self.codec.sdp_name(),
+                    "cannot create the video encoder"
+                );
+                self.encoder = None;
+                false
+            }
+        }
     }
 
     /// Encodes the last picture again, as the next frame. Nothing when there is none.
@@ -801,13 +918,40 @@ impl VideoStage {
         mut out: Encoded<(PlaintextMedia, bool)>,
     ) -> Encoded<(PlaintextMedia, bool)> {
         let keyframe = self.keyframe_wanted(now);
-        let (Some(encoder), Some(picture)) = (self.encoder.as_mut(), self.picture.as_ref()) else {
+        let (Some(encoder), Some(picture)) = (self.encoder.as_mut(), self.picture.take()) else {
             return out;
         };
         if keyframe {
             encoder.request_keyframe();
         }
-        match VideoEncoder::encode(encoder, picture) {
+        let (result, kept) = match picture {
+            Staged::Planar(pixels) => (VideoEncoder::encode(encoder, &pixels), Staged::Planar(pixels)),
+            Staged::Jpeg(jpeg) => match encoder.encode_mjpeg(jpeg.bytes()) {
+                Some(Ok(frames)) => (Ok(frames), Staged::Jpeg(jpeg)),
+                fallback => {
+                    if let Some(Err(error)) = fallback {
+                        // The GPU path exists and failed on this frame (a corrupt JPEG, a
+                        // driver hiccup). This frame goes through the CPU; the next is tried
+                        // on the GPU again.
+                        if self.jpeg_failures.is_multiple_of(LOG_EVERY) {
+                            tracing::warn!(
+                                %error,
+                                failures = self.jpeg_failures.saturating_add(1),
+                                "a camera JPEG failed on the GPU; decoding it on the CPU"
+                            );
+                        }
+                        self.jpeg_failures = self.jpeg_failures.saturating_add(1);
+                    }
+                    let Some(pixels) = decode_to_fit(&jpeg, self.size) else {
+                        out.failed = 1;
+                        return out;
+                    };
+                    (VideoEncoder::encode(encoder, &pixels), Staged::Planar(pixels))
+                }
+            },
+        };
+        self.picture = Some(kept);
+        match result {
             Ok(frames) => {
                 out.packets
                     .extend(frames.into_iter().map(|f| (f.data, f.is_keyframe)));
@@ -904,7 +1048,7 @@ fn run_video(
                 // Kept to send once a transport is bound, so the self-view gets a copy. Only
                 // until then: once bound, the picture itself goes to the preview.
                 if arrived && let Some(preview) = preview {
-                    preview.put(frame.clone());
+                    show(preview, frame.clone(), &mut stage.jpeg_preview_at, started);
                 }
             }
             // Wake on the next picture, or on the next interval to look for a transport.
@@ -1565,11 +1709,126 @@ mod tests {
             .take()
             .and_then(|shown| match shown {
                 VideoPicture::Rgba(frame) => Some(frame),
-                VideoPicture::I420(_) => None,
+                VideoPicture::I420(_) | VideoPicture::Mjpeg(_) => None,
             })
             .unwrap();
         assert_eq!((shown.width, shown.height), (320, 240));
         assert_eq!(shown.data.as_ptr(), sent, "the captured buffer, not a copy");
+    }
+
+    /// A camera's JPEG of a flat grey picture, 4:2:2 as most webcams send.
+    fn jpeg(width: u32, height: u32) -> MjpegFrame {
+        let rgb = vec![0x80_u8; usize::try_from(width.saturating_mul(height).saturating_mul(3)).unwrap()];
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 85)
+            .encode(&rgb, width, height, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        MjpegFrame::new(width, height, bytes, 0)
+    }
+
+    /// Waits up to 5 s for the self-view's next picture.
+    fn next_shown(preview: &FrameSlot) -> Option<VideoPicture> {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(5) {
+            if let Some(shown) = preview.take() {
+                return Some(shown);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        None
+    }
+
+    /// A camera's JPEG with an encoder that needs pixels (VP8 here) is decoded once, sent at
+    /// its own size, and the self-view gets those decoded pixels, never compressed bytes.
+    #[test]
+    fn a_camera_jpeg_is_decoded_once_when_the_encoder_needs_pixels() {
+        let preview = FrameSlot::default();
+        let pipeline = MediaPipeline::start_with_previews(Some(preview.clone()), None).unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let writer: Arc<dyn MediaWriter> = Arc::<Recorder>::clone(&recorder);
+        pipeline.bind(Some(writer));
+        pipeline.video_sink()(jpeg(640, 480).into());
+        assert!(wait_for_packets(&recorder, 1), "no first packet");
+        let first = lock(&recorder.written).first().map(|(_, p)| p.clone()).unwrap();
+        assert_eq!(keyframe_size(&first), Some((640, 480)));
+        let shown = next_shown(&preview);
+        assert!(
+            matches!(shown, Some(VideoPicture::I420(ref f)) if (f.width(), f.height()) == (640, 480)),
+            "the self-view shows decoded pixels: {shown:?}"
+        );
+    }
+
+    /// A 1080p camera JPEG in a track capped at 720p is decoded and shrunk once; the
+    /// receiver and the self-view both get 720p.
+    #[test]
+    fn a_big_camera_jpeg_is_sent_and_shown_at_the_track_size() {
+        let preview = FrameSlot::default();
+        let pipeline = MediaPipeline::start_with_previews(Some(preview.clone()), None).unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let writer: Arc<dyn MediaWriter> = Arc::<Recorder>::clone(&recorder);
+        pipeline.bind(Some(writer));
+        pipeline.video_sink()(jpeg(1920, 1080).into());
+        assert!(wait_for_packets(&recorder, 1), "no first packet");
+        assert_eq!(
+            lock(&recorder.announced).first().map(|(_, size)| *size),
+            Some((1280, 720))
+        );
+        let shown = next_shown(&preview);
+        assert!(
+            matches!(shown, Some(VideoPicture::I420(ref f)) if (f.width(), f.height()) == (1280, 720)),
+            "{shown:?}"
+        );
+    }
+
+    /// With no transport bound the self-view still shows the camera, decoded.
+    #[test]
+    fn a_camera_jpeg_is_shown_decoded_while_no_transport_is_bound() {
+        let preview = FrameSlot::default();
+        let pipeline = MediaPipeline::start_with_previews(Some(preview.clone()), None).unwrap();
+        pipeline.video_sink()(jpeg(64, 48).into());
+        let shown = next_shown(&preview);
+        assert!(
+            matches!(shown, Some(VideoPicture::I420(ref f)) if (f.width(), f.height()) == (64, 48)),
+            "{shown:?}"
+        );
+    }
+
+    /// A corrupt JPEG is a failed frame, not a crash, and the next good one is sent.
+    #[test]
+    fn a_corrupt_camera_jpeg_is_skipped() {
+        let pipeline = MediaPipeline::start().unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let writer: Arc<dyn MediaWriter> = Arc::<Recorder>::clone(&recorder);
+        pipeline.bind(Some(writer));
+        pipeline.video_sink()(MjpegFrame::new(320, 240, vec![0xFF, 0xD8, 0xFF, 0x00, 1, 2], 0).into());
+        pipeline.video_sink()(jpeg(320, 240).into());
+        assert!(wait_for_packets(&recorder, 1), "the good JPEG after it was not sent");
+    }
+
+    /// The self-view decodes a JPEG only while it can be seen, and at most once per
+    /// [`PREVIEW_JPEG_GAP`].
+    #[test]
+    fn jpeg_previews_are_paced_and_skipped_while_unwatched() {
+        let start = Instant::now();
+        let mut last = None;
+        assert!(!jpeg_preview_due(&mut last, start, false), "nobody is looking");
+        assert_eq!(last, None, "a skipped preview does not start the gap");
+        assert!(jpeg_preview_due(&mut last, start, true));
+        let after = |gap: Duration| start.checked_add(gap).unwrap();
+        assert!(!jpeg_preview_due(&mut last, after(Duration::from_millis(30)), true));
+        assert!(jpeg_preview_due(&mut last, after(PREVIEW_JPEG_GAP), true));
+        assert!(!jpeg_preview_due(&mut last, after(PREVIEW_JPEG_GAP.saturating_mul(2)), false));
+    }
+
+    /// Decoding for an encoder that needs pixels fits the picture to the track's size, and a
+    /// corrupt JPEG gives nothing rather than half a picture.
+    #[test]
+    fn a_jpeg_decodes_to_the_size_it_is_sent_at() {
+        let pixels = decode_to_fit(&jpeg(640, 480), (320, 240)).unwrap();
+        assert_eq!((pixels.width(), pixels.height()), (320, 240));
+        let same = decode_to_fit(&jpeg(640, 480), (640, 480)).unwrap();
+        assert_eq!((same.width(), same.height()), (640, 480));
+        assert!(decode_to_fit(&MjpegFrame::new(8, 8, vec![0xFF, 0xD8], 0), (8, 8)).is_none());
     }
 
     fn planes(width: u32, height: u32) -> I420Frame {
@@ -1601,7 +1860,7 @@ mod tests {
             .take()
             .and_then(|shown| match shown {
                 VideoPicture::I420(frame) => Some(frame),
-                VideoPicture::Rgba(_) => None,
+                VideoPicture::Rgba(_) | VideoPicture::Mjpeg(_) => None,
             })
             .unwrap();
         assert_eq!((shown.width(), shown.height()), (3840, 2160));

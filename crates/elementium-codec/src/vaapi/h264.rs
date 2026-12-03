@@ -276,11 +276,49 @@ impl H264Encoder {
 /// Decoding JPEG on the GPU and getting the result into a surface the encoder reads.
 struct MjpegPath {
     decoder: JpegDecoder,
-    /// Only present when the JPEG's subsampling is not already what the encoder reads.
+    /// Only present when the decoded picture is not already what the encoder reads.
     ///
-    /// A 4:2:0 JPEG decodes straight into NV12 and needs nothing further; 4:2:2, which is
-    /// what most UVC webcams emit, needs a pass through the post-processor.
+    /// A 4:2:0 JPEG at the encoder's size decodes straight into NV12 and needs nothing
+    /// further; 4:2:2, which is what most UVC webcams emit, or a camera capturing larger
+    /// than the call sends, needs a pass through the post-processor.
     converter: Option<Converter>,
+    /// The size of the JPEGs this path decodes. A camera that changes size gets a new path.
+    source: (u32, u32),
+}
+
+/// How a camera's JPEG gets to the encoder's surface without leaving the GPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MjpegRoute {
+    /// A 4:2:0 JPEG at the encoder's size decodes straight into what the encoder reads.
+    Direct,
+    /// Same size, other subsampling: the post-processor converts to NV12.
+    Convert,
+    /// Larger than the encoder: the post-processor converts and shrinks in one pass.
+    Scale,
+}
+
+/// The route for a JPEG of `source` size into an encoder of `encoder` size.
+///
+/// A JPEG smaller than the encoder is refused rather than enlarged: the call sizes its
+/// encoder from the camera and never above it, so a smaller JPEG means the camera changed
+/// under an encoder built for the old size, and the caller decodes on the CPU instead.
+fn mjpeg_route(
+    source: (u32, u32),
+    encoder: (u32, u32),
+    subsampling: Subsampling,
+) -> Result<MjpegRoute, &'static str> {
+    if source == encoder {
+        return Ok(match subsampling {
+            Subsampling::Yuv420 => MjpegRoute::Direct,
+            Subsampling::Yuv422 | Subsampling::Yuv444 => MjpegRoute::Convert,
+        });
+    }
+    match super::vpp::check_scale(source, encoder) {
+        Ok(()) => Ok(MjpegRoute::Scale),
+        Err(super::vpp::ScaleRefusal::Enlarging) => Err("JPEG is smaller than the encoder"),
+        Err(super::vpp::ScaleRefusal::Empty) => Err("JPEG or encoder has an empty side"),
+        Err(super::vpp::ScaleRefusal::TooLarge) => Err("JPEG is too large to scale"),
+    }
 }
 
 impl VideoEncoder for H264Encoder {
@@ -316,8 +354,24 @@ impl VideoEncoder for H264Encoder {
         if self.mjpeg_unavailable {
             return None;
         }
+        // Read before anything is built: the JPEG's own size picks the route, and a
+        // corrupt frame is this frame's failure, not a verdict on the hardware.
+        let headers = match super::jpeg_headers::parse(jpeg) {
+            Ok(headers) => headers,
+            Err(e) => {
+                return Some(Err(CodecError::new(
+                    Codec::H264Vaapi,
+                    CodecErrorKind::Vaapi(Status::caused_by("not a baseline JPEG", e)),
+                )));
+            }
+        };
+        let source = (u32::from(headers.width), u32::from(headers.height));
+        if self.mjpeg.as_ref().is_some_and(|path| path.source != source) {
+            // The camera changed size. The old decoder would refuse every frame from here.
+            self.mjpeg = None;
+        }
         if self.mjpeg.is_none() {
-            match self.build_mjpeg_path(jpeg) {
+            match self.build_mjpeg_path(&headers) {
                 Ok(path) => self.mjpeg = Some(path),
                 Err(reason) => {
                     // Once, not per frame: the answer will not change, and the caller
@@ -359,32 +413,39 @@ impl H264Encoder {
     /// The display is shared with the encoder's, which is not an optimisation but a
     /// requirement: surfaces belong to a display, and a decoder that opened its own would
     /// force every frame back through system memory -- the entire cost being avoided.
-    fn build_mjpeg_path(&self, jpeg: &[u8]) -> Result<MjpegPath, Status> {
-        // As in `jpeg::JpegDecoder::decode`: keep the real `ParseError` rather than
-        // discarding it into an unexplained `code: -1`.
-        let headers = super::jpeg_headers::parse(jpeg).map_err(|e| Status::caused_by("not a baseline JPEG", e))?;
-        if u32::from(headers.width) != self.width || u32::from(headers.height) != self.height {
-            return Err(Status::detected("JPEG is not the negotiated size"));
-        }
+    fn build_mjpeg_path(
+        &self,
+        headers: &super::jpeg_headers::JpegHeaders,
+    ) -> Result<MjpegPath, Status> {
+        let source = (u32::from(headers.width), u32::from(headers.height));
         let subsampling = headers.subsampling().ok_or(Status::detected("unrecognised chroma subsampling"))?;
+        let route = mjpeg_route(source, (self.width, self.height), subsampling).map_err(Status::detected)?;
 
         let display = self.context.display();
-        let decoder = JpegDecoder::with_display(display, self.width, self.height, subsampling)?;
-        // 4:2:0 decodes straight into NV12, which is what the encoder reads.
-        let converter = match subsampling {
-            Subsampling::Yuv420 => None,
-            Subsampling::Yuv422 | Subsampling::Yuv444 => {
-                Some(Converter::new_to_nv12(display, self.width, self.height)?)
-            }
+        let decoder = JpegDecoder::with_display(display, source.0, source.1, subsampling)?;
+        let converter = match route {
+            MjpegRoute::Direct => None,
+            MjpegRoute::Convert => Some(Converter::new_to_nv12(display, self.width, self.height)?),
+            MjpegRoute::Scale => Some(Converter::new_scaling_to_nv12(
+                display,
+                source,
+                (self.width, self.height),
+            )?),
         };
         tracing::info!(
+            jpeg_width = source.0,
+            jpeg_height = source.1,
             width = self.width,
             height = self.height,
             ?subsampling,
-            converting = converter.is_some(),
-            "MJPEG will be decoded on the GPU"
+            ?route,
+            "MJPEG will be decoded, converted and scaled on the GPU"
         );
-        Ok(MjpegPath { decoder, converter })
+        Ok(MjpegPath {
+            decoder,
+            converter,
+            source,
+        })
     }
 
     /// Decode a JPEG on the GPU and encode the result, without it leaving the GPU.
@@ -934,7 +995,8 @@ struct RateControlBuffer {
     clippy::panic
 )]
 mod tests {
-    use super::{H264Encoder, coded_buffer_size};
+    use super::{H264Encoder, MjpegRoute, coded_buffer_size, mjpeg_route};
+    use crate::vaapi::jpeg_headers::Subsampling;
     use crate::video::{VideoCodec, VideoEncoder};
     use elementium_types::I420Frame;
 
@@ -1318,5 +1380,120 @@ mod tests {
             coded_buffer_size(16, 16) >= 64 * 1024,
             "a floor for tiny frames"
         );
+    }
+
+    /// A camera at the call's size: 4:2:0 goes straight in, anything else is converted.
+    #[test]
+    fn a_jpeg_at_the_encoder_size_is_decoded_or_converted() {
+        assert_eq!(
+            mjpeg_route((1280, 720), (1280, 720), Subsampling::Yuv420),
+            Ok(MjpegRoute::Direct)
+        );
+        assert_eq!(
+            mjpeg_route((1280, 720), (1280, 720), Subsampling::Yuv422),
+            Ok(MjpegRoute::Convert)
+        );
+        assert_eq!(
+            mjpeg_route((1280, 720), (1280, 720), Subsampling::Yuv444),
+            Ok(MjpegRoute::Convert)
+        );
+    }
+
+    /// A 1080p camera in a 720p call is shrunk on the GPU, whatever its subsampling, so the
+    /// picture never comes back to the CPU to be scaled.
+    #[test]
+    fn a_larger_jpeg_is_scaled_on_the_gpu() {
+        for subsampling in [Subsampling::Yuv420, Subsampling::Yuv422, Subsampling::Yuv444] {
+            assert_eq!(
+                mjpeg_route((1920, 1080), (1280, 720), subsampling),
+                Ok(MjpegRoute::Scale)
+            );
+        }
+    }
+
+    /// A JPEG smaller than the encoder means the camera changed under it; that frame goes
+    /// to the CPU rather than being enlarged.
+    #[test]
+    fn a_smaller_jpeg_is_refused() {
+        assert!(mjpeg_route((640, 480), (1280, 720), Subsampling::Yuv420).is_err());
+    }
+
+    /// The accelerated path at a camera larger than the call: a 4:2:2 JPEG at twice the
+    /// encoder's size goes in, and the picture that comes out of the H.264 stream is the
+    /// same picture, halved.
+    #[test]
+    fn a_larger_jpeg_encodes_scaled_without_being_decoded_on_the_cpu() {
+        const FRAMES: usize = 4;
+        let Some(dir) = scratch_dir() else {
+            return; // No ffmpeg to check against.
+        };
+        let Some(mut encoder) = encoder() else {
+            return;
+        };
+        let mut stream = Vec::new();
+        for n in 0..FRAMES {
+            // Bars drawn in the big picture at rows 2*n*BAR..; they land at n*BAR.. once halved.
+            let jpeg = big_jpeg_of_bar(2 * n * 40);
+            match encoder.encode_mjpeg(&jpeg) {
+                Some(Ok(packets)) => {
+                    for packet in &packets {
+                        stream.extend_from_slice(packet.data.as_bytes());
+                    }
+                }
+                Some(Err(e)) => panic!("the accelerated scaling path failed: {e}"),
+                None => return, // No JPEG decoding or post-processor here.
+            }
+        }
+        let path = dir.join("mjpeg-scaled.h264");
+        let decoded = dir.join("mjpeg-scaled.yuv");
+        std::fs::write(&path, &stream).expect("write");
+        let run = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(&path)
+            .args(["-pix_fmt", "yuv420p", "-f", "rawvideo", "-y"])
+            .arg(&decoded)
+            .output()
+            .expect("run ffmpeg");
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        let raw = std::fs::read(&decoded).expect("read");
+        let frame_bytes = WIDTH * HEIGHT * 3 / 2;
+        assert_eq!(raw.len() / frame_bytes, FRAMES, "wrong frame count");
+        for n in 0..FRAMES {
+            let luma = &raw[n * frame_bytes..n * frame_bytes + WIDTH * HEIGHT];
+            // Scaling filters soften the edges by a row or two; the middle of the bar and
+            // the background well away from it must be exact enough.
+            let middle = n * 40 + 20;
+            assert!(
+                luma[middle * WIDTH + WIDTH / 2] > 150,
+                "frame {n}: the bar's middle is not bright, so the picture was not halved"
+            );
+            let away = (n * 40 + 120) % HEIGHT;
+            assert!(
+                luma[away * WIDTH + WIDTH / 2] < 110,
+                "frame {n}: row {away} should be background"
+            );
+        }
+    }
+
+    /// A 4:2:2 JPEG at twice the test size, a bright 80-row bar from `row`.
+    fn big_jpeg_of_bar(row: usize) -> Vec<u8> {
+        let (width, height) = (WIDTH * 2, HEIGHT * 2);
+        let mut rgb = vec![0_u8; width * height * 3];
+        for r in 0..height {
+            let value = if (row..row + 80).contains(&r) { 230 } else { 60 };
+            rgb[r * width * 3..(r + 1) * width * 3].fill(value);
+        }
+        let mut jpeg = Vec::new();
+        let mut encoder = jpeg_encoder::Encoder::new(&mut jpeg, 92);
+        encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_1);
+        encoder
+            .encode(
+                &rgb,
+                u16::try_from(width).expect("width"),
+                u16::try_from(height).expect("height"),
+                jpeg_encoder::ColorType::Rgb,
+            )
+            .expect("encode");
+        jpeg
     }
 }

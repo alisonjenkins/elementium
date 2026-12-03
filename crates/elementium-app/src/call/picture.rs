@@ -139,6 +139,9 @@ pub enum Rejected {
     TooLarge,
     #[error("the picture's buffer does not match its size")]
     Malformed,
+    /// A camera's JPEG, which the call pipeline decodes before anything is shown.
+    #[error("the picture is still compressed")]
+    Compressed,
 }
 
 /// Turn a picture into the bytes and layout its tile uploads, without copying the pixels.
@@ -151,6 +154,7 @@ pub fn upload(picture: VideoPicture) -> Result<Upload, Rejected> {
     match picture {
         VideoPicture::Rgba(frame) => rgba(frame),
         VideoPicture::I420(frame) => i420(frame),
+        VideoPicture::Mjpeg(_) => Err(Rejected::Compressed),
     }
 }
 
@@ -421,5 +425,15 @@ mod tests {
         let bigger = upload(VideoPicture::I420(i420_frame(128, 96, 128, 64))).unwrap();
         replace(&mut shown, bigger);
         assert_eq!(shown.width(), 128);
+    }
+
+    /// Compressed bytes are never uploaded as though they were pixels.
+    #[test]
+    fn a_compressed_picture_is_refused() {
+        let jpeg = elementium_types::MjpegFrame::new(64, 48, vec![0xFF, 0xD8, 0xFF, 0xD9], 0);
+        assert_eq!(
+            upload(VideoPicture::Mjpeg(jpeg)).unwrap_err(),
+            Rejected::Compressed
+        );
     }
 }

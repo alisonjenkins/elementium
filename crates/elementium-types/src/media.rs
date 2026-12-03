@@ -333,15 +333,79 @@ impl I420Frame {
     }
 }
 
+/// One baseline JPEG from a camera, still compressed.
+///
+/// Most webcams send MJPEG. Decoding it on the CPU is the largest single cost of sending a
+/// camera, and a GPU with a JPEG decoder makes it unnecessary: the encoder can take the
+/// compressed bytes and decode, scale and encode without the picture ever existing in
+/// ordinary memory. So a camera hands its JPEG on as it came, and whoever needs pixels
+/// decodes at that point.
+///
+/// The bytes are shared, not owned: a clone is a reference count, so the encoder and
+/// anything else holding the picture read the same buffer.
+///
+/// The size is what the stream negotiated. The JPEG carries its own, which is the one any
+/// decoder must believe; this is for sizing an encoder before the first decode.
+#[derive(Debug, Clone)]
+pub struct MjpegFrame {
+    width: u32,
+    height: u32,
+    data: std::sync::Arc<Vec<u8>>,
+    timestamp_us: u64,
+}
+
+impl MjpegFrame {
+    /// Adopt `data` as a JPEG of `width` x `height`. The buffer is taken, not copied.
+    #[must_use]
+    pub fn new(width: u32, height: u32, data: Vec<u8>, timestamp_us: u64) -> Self {
+        Self {
+            width,
+            height,
+            data: std::sync::Arc::new(data),
+            timestamp_us,
+        }
+    }
+
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    #[must_use]
+    pub const fn timestamp_us(&self) -> u64 {
+        self.timestamp_us
+    }
+
+    /// The compressed bytes.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        self.data.as_slice()
+    }
+
+    /// Whether both pictures read the same buffer, so a test can show a clone copied nothing.
+    #[must_use]
+    pub fn shares_bytes_with(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.data, &other.data)
+    }
+}
+
 /// One picture of a video track, in whichever layout its source produced.
 ///
 /// Decoders and most capture paths produce I420, and the renderer converts it to RGB on
 /// the GPU, so an I420 picture never needs a CPU colour conversion on its way to the
 /// screen. RGBA is for sources that only have RGBA, such as the browser's video element.
+/// MJPEG is a camera's own compressed picture, kept so a GPU can decode it (see
+/// [`MjpegFrame`]); nothing draws one directly.
 #[derive(Debug, Clone)]
 pub enum VideoPicture {
     Rgba(VideoFrame),
     I420(I420Frame),
+    Mjpeg(MjpegFrame),
 }
 
 impl VideoPicture {
@@ -350,6 +414,7 @@ impl VideoPicture {
         match self {
             Self::Rgba(frame) => frame.width,
             Self::I420(frame) => frame.width(),
+            Self::Mjpeg(frame) => frame.width(),
         }
     }
 
@@ -358,6 +423,7 @@ impl VideoPicture {
         match self {
             Self::Rgba(frame) => frame.height,
             Self::I420(frame) => frame.height(),
+            Self::Mjpeg(frame) => frame.height(),
         }
     }
 
@@ -366,6 +432,7 @@ impl VideoPicture {
         match self {
             Self::Rgba(frame) => frame.timestamp_us,
             Self::I420(frame) => frame.timestamp_us(),
+            Self::Mjpeg(frame) => frame.timestamp_us(),
         }
     }
 }
@@ -379,6 +446,12 @@ impl From<VideoFrame> for VideoPicture {
 impl From<I420Frame> for VideoPicture {
     fn from(frame: I420Frame) -> Self {
         Self::I420(frame)
+    }
+}
+
+impl From<MjpegFrame> for VideoPicture {
+    fn from(frame: MjpegFrame) -> Self {
+        Self::Mjpeg(frame)
     }
 }
 
@@ -929,5 +1002,39 @@ mod ipc_constraint_tests {
 
         assert_eq!(parsed.sdp_mid.as_deref(), Some("pOM"));
         assert_eq!(parsed.sdp_m_line_index, Some(0));
+    }
+}
+
+#[cfg(test)]
+mod mjpeg_frame_tests {
+    use super::{MjpegFrame, VideoPicture};
+
+    /// A clone of a camera's JPEG is a reference count: the encoder and whoever else holds
+    /// the picture read one buffer, and the bytes the camera handed over are the ones kept.
+    #[test]
+    fn a_clone_shares_the_bytes_instead_of_copying_them() {
+        let jpeg = vec![0xFF, 0xD8, 1, 2, 3, 0xFF, 0xD9];
+        let address = jpeg.as_ptr();
+        let frame = MjpegFrame::new(64, 48, jpeg, 7);
+        let copy = frame.clone();
+        assert!(frame.shares_bytes_with(&copy));
+        assert_eq!(frame.bytes().as_ptr(), address, "the buffer was adopted, not copied");
+        assert_eq!(copy.bytes(), &[0xFF, 0xD8, 1, 2, 3, 0xFF, 0xD9]);
+    }
+
+    /// Two JPEGs with equal bytes are still two buffers, so the sharing check means sharing.
+    #[test]
+    fn equal_bytes_in_two_buffers_are_not_shared() {
+        let a = MjpegFrame::new(2, 2, vec![1, 2], 0);
+        let b = MjpegFrame::new(2, 2, vec![1, 2], 0);
+        assert!(!a.shares_bytes_with(&b));
+    }
+
+    /// A picture reports the negotiated geometry and time whatever its layout.
+    #[test]
+    fn a_compressed_picture_reports_its_geometry() {
+        let picture = VideoPicture::from(MjpegFrame::new(1920, 1080, vec![0xFF, 0xD8], 42));
+        assert_eq!((picture.width(), picture.height()), (1920, 1080));
+        assert_eq!(picture.timestamp_us(), 42);
     }
 }
