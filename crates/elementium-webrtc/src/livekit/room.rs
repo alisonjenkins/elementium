@@ -1666,14 +1666,17 @@ fn decode_and_play_subscriber_audio(
                 p.play(mid, frame);
             }
         }
-        Err(e) => {
+        // Throttled: a packet that fails is usually one of a stream of them.
+        Err(e) if decoder.last_failure_is_reportable() => {
             tracing::warn!(
                 mid,
                 opus_len = opus_data.len(),
+                decode_failures = decoder.decode_failures(),
                 error = %e,
                 "Failed to decode inbound Opus frame, dropping"
             );
         }
+        Err(_) => {}
     }
 
     decoded_audio_count
