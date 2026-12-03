@@ -257,6 +257,8 @@ pub struct SyncHandle {
     status: watch::Receiver<SyncStatus>,
     session_id: CorrelationId,
     _status_task: TaskGuard,
+    /// Sends that failed while the homeserver was away go out again once sync is back.
+    _send_queue: crate::SendQueueWatch,
 }
 
 impl std::fmt::Debug for SyncHandle {
@@ -276,7 +278,7 @@ impl SyncHandle {
     /// Returns [`SyncError::Build`] when the SDK cannot build the service.
     #[tracing::instrument(name = "sync.build", skip_all, fields(session_id = %session_id))]
     pub async fn new(client: Client, session_id: &CorrelationId) -> Result<Self, SyncError> {
-        let service = SyncService::builder(client)
+        let service = SyncService::builder(client.clone())
             .with_offline_mode()
             .build()
             .await
@@ -294,11 +296,13 @@ impl SyncHandle {
         let subscriber = service.state();
         let (tx, status) = watch::channel(map_sync_state(&subscriber.get()));
         let task = spawn_guarded(forward_sync_state(subscriber, tx));
+        let send_queue = crate::SendQueueWatch::start(&client, status.clone(), session_id);
         Ok(Self {
             service,
             status,
             session_id: session_id.clone(),
             _status_task: task,
+            _send_queue: send_queue,
         })
     }
 

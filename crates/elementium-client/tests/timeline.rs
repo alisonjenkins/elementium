@@ -11,9 +11,9 @@ use common::{event, next_batch, text_item};
 use elementium_client::{
     AccountSession, AuthKind, CallIntent, CorrelationId, Decryption, EventRef, HistoryVisibility,
     ItemBody, ItemContent, JoinRule, ListDiff, ListDiffError, ListMirror, MemberChange, NameChange,
-    RoomChange, SendState, SessionMeta, SessionSecrets, SignedIn, TimelineError, TimelineHandle,
-    TimelineItem, Trust, apply_diffs, map_content, map_membership_change, map_profile_change,
-    map_room_change, map_send_state, map_trust,
+    RoomChange, SendQueueWatch, SendState, SessionMeta, SessionSecrets, SignedIn, SyncStatus,
+    TimelineError, TimelineHandle, TimelineItem, Trust, apply_diffs, map_content,
+    map_membership_change, map_profile_change, map_room_change, map_send_state, map_trust,
 };
 use matrix_sdk::ThreadingSupport;
 use matrix_sdk::ruma::{event_id, room_id, user_id};
@@ -863,6 +863,100 @@ async fn refused_send_ends_failed_on_the_same_item() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     panic!("the refused message never showed Failed");
+}
+
+/// The send state of the message `body`, once the timeline shows it.
+fn send_state_of(mirror: &ListMirror<TimelineItem>, body: &str) -> Option<SendState> {
+    mirror.items().iter().find_map(|item| match &item.body {
+        ItemBody::Event(e) if e.content == (ItemContent::Text { body: body.into() }) => {
+            e.send_state.clone()
+        }
+        _ => None,
+    })
+}
+
+/// Queue `first` while the homeserver answers every send with a 500, and wait until the SDK
+/// has given up on it: after its own retries it disables the room's send queue.
+async fn send_during_an_outage(
+    server: &MatrixMockServer,
+    client: &matrix_sdk::Client,
+    handle: &TimelineHandle,
+    first: &str,
+) {
+    let mut errors = client.send_queue().subscribe_errors();
+    let outage = server.mock_room_send().error500().mount_as_scoped().await;
+    handle.send_text(first).await.expect("queued");
+    let error = tokio::time::timeout(std::time::Duration::from_mins(1), errors.recv())
+        .await
+        .expect("the send queue reports the failed send")
+        .expect("the error channel is open");
+    assert!(error.is_recoverable, "a 500 is a passing failure: {error:?}");
+    drop(outage);
+}
+
+/// Wait until every message in `bodies` shows as sent.
+async fn all_sent(handle: &mut TimelineHandle, bodies: &[&str]) {
+    let mut mirror = ListMirror::default();
+    let mut states = Vec::new();
+    for _ in 0..1500 {
+        mirror.sync(&mut handle.updates).expect("fits");
+        states = bodies
+            .iter()
+            .map(|body| send_state_of(&mirror, body))
+            .collect();
+        if states.iter().all(|state| *state == Some(SendState::Sent)) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("{bodies:?} never all reached Sent; last states {states:?}");
+}
+
+#[tokio::test]
+async fn messages_stuck_by_an_outage_are_sent_once_sync_is_back() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!room:example.org");
+    let room = server.sync_joined_room(&client, room_id).await;
+    server.mock_room_state_encryption().plain().mount().await;
+    let (status, sync_status) = tokio::sync::watch::channel(SyncStatus::Offline);
+    let _watch = SendQueueWatch::start(&client, sync_status, &CorrelationId::new());
+    let mut handle = TimelineHandle::open(&room, &CorrelationId::new())
+        .await
+        .expect("opens");
+
+    send_during_an_outage(&server, &client, &handle, "during the outage").await;
+    server
+        .mock_room_send()
+        .ok(event_id!("$first"))
+        .up_to_n_times(1)
+        .mount()
+        .await;
+    server.mock_room_send().ok(event_id!("$second")).mount().await;
+    handle.send_text("after it").await.expect("queued");
+    status.send(SyncStatus::Running).expect("the watch listens");
+
+    all_sent(&mut handle, &["during the outage", "after it"]).await;
+}
+
+#[tokio::test]
+async fn a_send_that_failed_while_sync_kept_running_is_tried_again_after_a_wait() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!room:example.org");
+    let room = server.sync_joined_room(&client, room_id).await;
+    server.mock_room_state_encryption().plain().mount().await;
+    // Sync never notices: only sending hit the bad moment.
+    let (_status, sync_status) = tokio::sync::watch::channel(SyncStatus::Running);
+    let _watch = SendQueueWatch::start(&client, sync_status, &CorrelationId::new());
+    let mut handle = TimelineHandle::open(&room, &CorrelationId::new())
+        .await
+        .expect("opens");
+
+    send_during_an_outage(&server, &client, &handle, "hiccup").await;
+    server.mock_room_send().ok(event_id!("$sent")).mount().await;
+
+    all_sent(&mut handle, &["hiccup"]).await;
 }
 
 fn signed_in(client: matrix_sdk::Client) -> SignedIn {

@@ -31,6 +31,7 @@ mod mentions;
 mod permalink;
 pub mod recovery;
 mod rooms;
+mod send_queue;
 mod session;
 mod session_watch;
 mod timeline;
@@ -65,6 +66,7 @@ pub use rooms::{
     CallMember, Membership, RoomKind, RoomListUpdates, RoomSummary, SyncHandle, SyncStatus,
     SyncStatusReceiver, UnreadCounts, map_membership, map_sync_state,
 };
+pub use send_queue::SendQueueWatch;
 pub use session::{AccountSession, AuthKind, SessionMeta, SessionSecrets, SignedIn};
 pub use session_watch::{SessionEnded, SessionWatch};
 pub use timeline::{
