@@ -384,6 +384,22 @@ impl<S: KeySource> CallKeyRing<S> {
             .await
     }
 
+    /// A participant joined while a rotated key waits for its switch: send them that key too,
+    /// and nobody else. Without it they hold only the key the switch is about to retire, and
+    /// cannot decrypt our media from the switch until the next rotation. `None` with no switch
+    /// pending, when the current key is all there is to send.
+    pub async fn send_pending_to_joiner<P: ToDevicePort>(
+        &self,
+        port: &P,
+        joiner: &Recipient,
+    ) -> Option<DeliveryReport> {
+        let index = self.pending_index()?;
+        Some(
+            self.send_index(port, index, std::slice::from_ref(joiner))
+                .await,
+        )
+    }
+
     /// A participant left: make a new key, send it to everyone who remains, and schedule the
     /// switch. The leaver is not in `remaining`.
     pub async fn rotate_and_send<P: ToDevicePort>(

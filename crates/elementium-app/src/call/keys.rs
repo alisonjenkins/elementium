@@ -165,7 +165,8 @@ impl<T: ToDevicePort> KeyState<T> {
     }
 
     /// The call's participants changed from `known` to `now_in_call`. Someone who left means a
-    /// new key for everyone who remains; someone who joined gets the key we use now.
+    /// new key for everyone who remains; someone who joined gets the key we use now, and the
+    /// rotated key too when a switch to it is still pending.
     pub async fn participants_changed(
         &mut self,
         known: &[ParticipantId],
@@ -183,7 +184,8 @@ impl<T: ToDevicePort> KeyState<T> {
         for participant in &left {
             self.ring.forget(&recipient(participant));
         }
-        if !left.is_empty() {
+        let rotated = !left.is_empty();
+        if rotated {
             let remaining: Vec<Recipient> = now_in_call.iter().map(recipient).collect();
             let now_ms = self.clock.now_ms();
             // Leavers first: the new key reaches a joiner too, then the joiner gets the current one.
@@ -193,6 +195,11 @@ impl<T: ToDevicePort> KeyState<T> {
         }
         for joiner in &joined {
             self.ring.send_current_to_joiner(&self.port, joiner).await;
+            // A joiner inside the switch delay of an earlier leave was not among those the
+            // rotated key went to. Without it they lose our media at the switch.
+            if !rotated {
+                self.ring.send_pending_to_joiner(&self.port, joiner).await;
+            }
         }
     }
 
