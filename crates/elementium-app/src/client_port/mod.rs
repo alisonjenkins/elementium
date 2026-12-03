@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 
 #[cfg(feature = "fake")]
 mod fake;
+mod latest;
 mod real;
 
 #[cfg(feature = "fake")]
@@ -184,6 +185,10 @@ pub enum ClientPortError {
     OwnUserId,
     #[error("There is no room {room_id}.")]
     UnknownRoom { room_id: String },
+    /// A newer request of the same kind replaced this one before it finished, so its result
+    /// was dropped. Not shown to the user: the newer request's result follows.
+    #[error("A newer request replaced this one.")]
+    Superseded,
     #[error("Only a direct message with one other person can verify them.")]
     NotDirect { room_id: String },
     #[error("{filename} is larger than {limit_mib} MiB, too large to attach.")]

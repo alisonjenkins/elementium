@@ -631,6 +631,10 @@ fn handle_open_room(
             if !current {
                 return;
             }
+            // The same room asked for twice: the port keeps the later open, which reports next.
+            if matches!(result, Err(ClientPortError::Superseded)) {
+                return;
+            }
             *world.resource_mut::<RoomOpenState>() = match result {
                 Ok(opened) => {
                     // A startup milestone: how long the room took to give its timeline.
@@ -713,6 +717,10 @@ fn handle_open_thread(
             let mut thread = world.resource_mut::<ThreadState>();
             // The user may have closed it, or opened another, while it ran.
             if thread.open.as_ref() != Some(&wanted) {
+                return;
+            }
+            // The same thread asked for twice: the port keeps the later open.
+            if matches!(result, Err(ClientPortError::Superseded)) {
                 return;
             }
             if let Err(error) = result {
