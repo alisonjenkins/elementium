@@ -15,7 +15,8 @@ use std::error::Error as _;
 
 use elementium_media::camera::PipewireCameraBackend;
 use elementium_media::camera::{
-    camera_devices_from_sources, camera_error_from_pipewire, resolve_camera_node,
+    camera_candidates, camera_devices_from_sources, camera_error_from_pipewire,
+    resolve_camera_node,
 };
 use elementium_media::device_enumeration::{CpalAudioDevices, audio_devices_from_names};
 use elementium_media::device_holders::DeviceHolder;
@@ -139,6 +140,13 @@ fn a_v4l2_only_camera_id_does_not_resolve_to_a_pipewire_node() {
 fn no_camera_id_resolves_to_the_first_listed_camera() {
     let sources = [camera(247, "A"), camera(301, "B")];
     assert_eq!(resolve_camera_node(&sources, None).ok(), Some(247));
+}
+
+#[test]
+fn the_chosen_camera_is_tried_first_then_every_other_once() {
+    let sources = [camera(122, "A"), camera(124, "B"), camera(130, "C")];
+    assert_eq!(camera_candidates(&sources, 124), vec![124, 122, 130]);
+    assert_eq!(camera_candidates(&sources, 122), vec![122, 124, 130]);
 }
 
 #[test]
