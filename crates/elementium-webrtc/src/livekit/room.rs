@@ -1019,6 +1019,12 @@ impl LiveKitRoom {
         }
     }
 
+    /// The connection our tracks are sent on, for asking whether a track can be written yet.
+    #[must_use]
+    pub fn publisher_connection(&self) -> crate::peer_connection::PeerConnectionHandle {
+        Arc::clone(&self.transport.publisher)
+    }
+
     /// Where the SFU's keyframe asks (PLI/FIR) for our published video land.
     #[must_use]
     pub fn keyframe_requests(&self) -> Arc<elementium_platform::call_media::KeyframeRequests> {

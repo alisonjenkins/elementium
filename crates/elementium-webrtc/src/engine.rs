@@ -1238,6 +1238,9 @@ struct LiveKitWriter {
     sizes: crate::livekit::room::VideoSizeAnnouncer,
     /// The codec each video track was published with; a track not in it writes VP8.
     codecs: Mutex<HashMap<MediaTrackKey, elementium_codec::VideoCodec>>,
+    /// The connection the tracks are sent on, asked whether a track's section is answered.
+    /// `None` only for a writer with no connection behind it, which says every track is ready.
+    publisher: Option<crate::peer_connection::PeerConnectionHandle>,
 }
 
 impl LiveKitWriter {
@@ -1277,6 +1280,19 @@ impl platform::MediaWriter for LiveKitWriter {
 
     fn take_keyframe_request(&self, track: platform::TrackKind) -> bool {
         self.keyframes.take(track)
+    }
+
+    fn video_ready(&self, track: platform::TrackKind) -> bool {
+        let key = track_key(track);
+        let codec = self.codec_of(key);
+        // A poisoned lock ends the call elsewhere; holding frames for it would only hide that.
+        let Some(publisher) = &self.publisher else {
+            return true;
+        };
+        let Ok(mut pc) = publisher.lock() else {
+            return true;
+        };
+        crate::peer_connection::can_write_video(&mut pc, key, codec)
     }
 
     fn announce_video_size(&self, track: platform::TrackKind, width: u32, height: u32) {
@@ -1397,6 +1413,7 @@ impl LiveKitMediaSession {
             keyframes: room.keyframe_requests(),
             sizes: room.video_size_announcer(),
             codecs: Mutex::default(),
+            publisher: Some(room.publisher_connection()),
         });
         let mut speakers = Speakers::default();
         speakers.joined(room.local_sid.clone(), room.local_identity.clone());
@@ -1728,6 +1745,7 @@ mod media_writer_tests {
             keyframes: Arc::default(),
             sizes: crate::livekit::room::VideoSizeAnnouncer::for_test().0,
             codecs: std::sync::Mutex::default(),
+            publisher: None,
         };
         writer.write(TrackKind::Microphone, media()).expect("room");
         writer.write(TrackKind::Camera, media()).expect("room");
@@ -1752,6 +1770,7 @@ mod media_writer_tests {
             keyframes: Arc::default(),
             sizes: crate::livekit::room::VideoSizeAnnouncer::for_test().0,
             codecs: std::sync::Mutex::default(),
+            publisher: None,
         };
         writer.published_as(MediaTrackKey::screen_share(), VideoCodec::H264);
         assert_eq!(
@@ -1833,6 +1852,7 @@ mod media_writer_tests {
             keyframes: Arc::default(),
             sizes,
             codecs: std::sync::Mutex::default(),
+            publisher: None,
         };
         writer.announce_video_size(TrackKind::Microphone, 640, 360);
         assert!(requests.try_recv().is_err());
@@ -1853,11 +1873,62 @@ mod media_writer_tests {
             keyframes: Arc::clone(&keyframes),
             sizes: crate::livekit::room::VideoSizeAnnouncer::for_test().0,
             codecs: std::sync::Mutex::default(),
+            publisher: None,
         };
         assert!(!writer.take_keyframe_request(TrackKind::Camera));
         keyframes.request(TrackKind::Camera);
         assert!(writer.take_keyframe_request(TrackKind::Camera));
         assert!(!writer.take_keyframe_request(TrackKind::Camera));
+    }
+
+    /// Publishing returns when the track is offered, and a frame written before the answer
+    /// is lost. The writer says so, so a source that cannot remake its keyframe holds it.
+    #[test]
+    fn a_video_track_is_ready_only_once_its_section_is_answered() {
+        use crate::peer_connection::{
+            TransceiverInfo, create_answer, create_offer, create_peer_connection,
+            set_remote_description,
+        };
+        let publisher = Arc::new(std::sync::Mutex::new(create_peer_connection(
+            "ready-offerer".to_owned(),
+        )));
+        let writer = LiveKitWriter {
+            media: mpsc::channel(1).0,
+            keyframes: Arc::default(),
+            sizes: crate::livekit::room::VideoSizeAnnouncer::for_test().0,
+            codecs: std::sync::Mutex::default(),
+            publisher: Some(Arc::clone(&publisher)),
+        };
+        writer.published_as(MediaTrackKey::screen_share(), VideoCodec::H264);
+        assert!(!writer.video_ready(TrackKind::Screen), "not offered yet");
+
+        let sections = [TransceiverInfo::from_js(
+            "video",
+            Some("sendonly"),
+            None,
+            Some("screen_share"),
+        )];
+        let offer = {
+            let mut pc = publisher.lock().expect("pc");
+            create_offer(&mut pc, &[], &sections).expect("offer")
+        };
+        assert!(
+            !writer.video_ready(TrackKind::Screen),
+            "offered, and the far end has not answered"
+        );
+
+        let mut far_end = create_peer_connection("ready-answerer".to_owned());
+        set_remote_description(&mut far_end, &offer).expect("the far end takes the offer");
+        let answer = create_answer(&mut far_end).expect("answer");
+        {
+            let mut pc = publisher.lock().expect("pc");
+            set_remote_description(&mut pc, &answer).expect("answered");
+        }
+        assert!(writer.video_ready(TrackKind::Screen));
+        assert!(
+            !writer.video_ready(TrackKind::Camera),
+            "the camera was never offered"
+        );
     }
 
     #[test]
@@ -1868,6 +1939,7 @@ mod media_writer_tests {
             keyframes: Arc::default(),
             sizes: crate::livekit::room::VideoSizeAnnouncer::for_test().0,
             codecs: std::sync::Mutex::default(),
+            publisher: None,
         };
         writer.write(TrackKind::Microphone, media()).expect("room");
         assert_eq!(
@@ -2268,6 +2340,7 @@ mod livekit_session_tests {
                 keyframes: Arc::default(),
                 sizes: crate::livekit::room::VideoSizeAnnouncer::for_test().0,
                 codecs: std::sync::Mutex::default(),
+                publisher: None,
             }),
         };
         (tx, session)

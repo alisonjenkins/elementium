@@ -228,6 +228,8 @@ pub struct PeerConnectionInner {
     /// Which received video tracks are waiting for a keyframe, on a connection whose
     /// receive loop asks for them. `None` leaves the asking to nobody.
     pub keyframe_needs: Option<Arc<crate::keyframe_needs::KeyframeNeeds>>,
+    /// The RTP timestamp of the last video frame written, so the next is always later.
+    pub video_last_rtp: Option<u64>,
     /// Last RTP sequence number emitted per audio `mid`, for out-of-order detection.
     ///
     /// Opus frames must reach the decoder in the order they were encoded. If str0m emits
@@ -378,6 +380,7 @@ pub fn create_peer_connection(id: String) -> PeerConnectionInner {
         audio_clocks: HashMap::new(),
         video_epoch: None,
         keyframe_needs: None,
+        video_last_rtp: None,
         video_frame_count: 0,
         last_audio_seq: HashMap::new(),
         alive: true,
@@ -1222,6 +1225,34 @@ fn dump_frame_head(direction: &str, codec: &str, len: usize, bytes: &[u8]) {
 }
 
 
+/// Whether [`write_video`] would find somewhere to send a `codec` frame of `key`.
+///
+/// That is: the track has a section, the far end has answered it, and the answer kept a
+/// payload type for the codec. Until then a write fails, and the frame is lost.
+#[must_use]
+pub fn can_write_video(
+    pc: &mut PeerConnectionInner,
+    key: MediaTrackKey,
+    codec: elementium_codec::VideoCodec,
+) -> bool {
+    let Some(mid) = pc.send_mids.get(&key).copied() else {
+        return false;
+    };
+    let wanted = str0m_codec(codec);
+    pc.rtc
+        .writer(mid)
+        .is_some_and(|writer| writer.payload_params().any(|p| p.spec().codec == wanted))
+}
+
+/// The RTP timestamp for a frame the clock puts at `now`, after one written at `last`.
+///
+/// A receiver takes every packet with one timestamp for one frame. Frames written in a burst
+/// (a share's held frames, sent together once its track is ready) can fall inside one tick
+/// of the 90 kHz clock, so a frame that would repeat the last timestamp gets the next tick.
+fn later_rtp_time(last: Option<u64>, now: u64) -> u64 {
+    last.map_or(now, |last| now.max(last.saturating_add(1)))
+}
+
 /// Write an encoded video frame to the peer connection.
 ///
 /// # Errors
@@ -1308,6 +1339,8 @@ pub fn write_video(
         .checked_div(1_000_000_000)
         .unwrap_or(0)
         .saturating_add(elapsed.as_secs().saturating_mul(90_000));
+    let rtp_offset = later_rtp_time(pc.video_last_rtp, rtp_offset);
+    pc.video_last_rtp = Some(rtp_offset);
     // 90_000 is a non-zero literal, so this NonZeroU32 construction is infallible.
     #[allow(clippy::unwrap_used)]
     let rtp_time = MediaTime::new(rtp_offset, NonZeroU32::new(90_000).unwrap().into());
@@ -4062,6 +4095,17 @@ mod error_variant_tests {
             ),
             "{result:?}"
         );
+    }
+
+    /// Frames written faster than the 90 kHz clock ticks still get a timestamp each: a
+    /// receiver would take two frames sharing one for a single frame.
+    #[test]
+    fn video_frames_written_in_one_clock_tick_get_a_timestamp_each() {
+        use super::later_rtp_time;
+        assert_eq!(later_rtp_time(None, 0), 0, "the first frame is where the clock is");
+        assert_eq!(later_rtp_time(Some(3000), 6000), 6000, "the clock moved on");
+        assert_eq!(later_rtp_time(Some(3000), 3000), 3001, "same tick");
+        assert_eq!(later_rtp_time(Some(3001), 3000), 3002, "still catching up");
     }
 
     /// Same fault (`TrackNotPublished`) as the audio test above, but through `write_video` --
