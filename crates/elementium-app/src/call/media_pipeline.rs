@@ -30,10 +30,17 @@
 //!
 //! Decided overnight, review: a screen capture delivers a frame only when the screen changes,
 //! so a still window gives one picture and a receiver that missed it, or asks for a keyframe,
-//! would see nothing and a receiver's frame rate would fall to the rate the screen changes.
-//! Whenever a frame interval (1/30 s) passes with no new frame, the screen worker encodes its
-//! last picture again, kept already converted, which also answers any pending keyframe request
-//! within one interval.
+//! would see nothing. Once the screen has delivered nothing for [`STILL_AFTER`] frame
+//! intervals after its last picture, the screen worker encodes that picture again, kept
+//! already converted, and then again every [`STILL_EVERY`] intervals (5 a second) while
+//! nothing new comes.
+//!
+//! Decided 2026-12-03: the repeat used to fire one frame interval after the last picture,
+//! the same period a moving screen delivers at. Capture arrival jitters by a few ms, so the
+//! repeat often fired just before the fresh picture: a duplicate was encoded at full cost
+//! and the fresh picture waited behind it. A repeat now needs a silence clearly longer than
+//! one interval. A keyframe request on a still screen does not wait for a repeat: the worker
+//! still wakes every frame interval and answers one, as a stalled camera does.
 //!
 //! Decided 2026-11-28 (T173): a camera that stops delivering (a stalled feed) still answers
 //! keyframe requests. Its worker wakes once per frame interval while it has a picture and,
@@ -92,6 +99,15 @@ const KEYFRAME_INTERVAL: Duration = Duration::from_secs(3);
 const MIN_KEYFRAME_GAP: Duration = Duration::from_millis(500);
 /// A drop or failure is logged the first time and then once per this many.
 const LOG_EVERY: u64 = 100;
+/// How many frame intervals a repeating track must deliver nothing for, once its last picture
+/// is encoded, before that picture is sent again. More than one, with room for arrival
+/// jitter: a moving screen delivers every interval, give or take a few ms, and must never be
+/// raced by a repeat.
+const STILL_AFTER: u32 = 2;
+/// How many frame intervals pass between repeats once a track is still: 5 a second at 30 fps.
+/// Enough to refine the picture and keep a receiver's stream alive; a keyframe request does
+/// not wait for it.
+const STILL_EVERY: u32 = 6;
 
 /// How one video track is encoded.
 #[derive(Clone, Copy)]
@@ -103,8 +119,8 @@ struct VideoProfile {
     max_size: (u32, u32),
     bitrate_kbps: u32,
     max_framerate: u32,
-    /// Encode the last picture again whenever a frame interval passes with no new one, so a
-    /// still source keeps its frame rate.
+    /// Encode the last picture again, at a low rate, while the source delivers nothing: see
+    /// [`STILL_AFTER`] and [`STILL_EVERY`].
     repeat_when_still: bool,
 }
 
@@ -116,13 +132,22 @@ impl VideoProfile {
             .unwrap_or(Duration::from_secs(1))
     }
 
-    /// When a picture sent at `sent` is repeated if no new one comes; `None` for a track that
-    /// waits for its source.
-    fn next_repeat(&self, sent: Instant) -> Option<Instant> {
+    /// When a worker with no transport, looking at `looked`, looks again for one with no new
+    /// picture; `None` for a track that waits for its source.
+    fn next_look(&self, looked: Instant) -> Option<Instant> {
         if !self.repeat_when_still {
             return None;
         }
-        sent.checked_add(self.frame_interval())
+        looked.checked_add(self.frame_interval())
+    }
+
+    /// When the last picture is sent again if no new one comes, `intervals` frame intervals
+    /// after `from`; `None` for a track that does not repeat.
+    fn repeat_after(&self, from: Instant, intervals: u32) -> Option<Instant> {
+        if !self.repeat_when_still {
+            return None;
+        }
+        from.checked_add(self.frame_interval().saturating_mul(intervals))
     }
 
     /// When the worker next looks for a keyframe request with no new picture, so a source
@@ -153,8 +178,8 @@ const SCREEN_VIDEO: VideoProfile = VideoProfile {
     // The capture's own rate. Every picture it delivers is encoded; only a full queue drops.
     max_framerate: 30,
     // A screencast sends a frame only when something on screen changes, so a still window
-    // gives one picture. Repeating it keeps the receiver's frame rate steady, and a receiver
-    // that missed it, or asked for a keyframe, gets a picture within one frame interval.
+    // gives one picture. Repeating it at a low rate gives a receiver that missed it a picture;
+    // one that asks for a keyframe gets it within one frame interval.
     repeat_when_still: true,
 };
 
@@ -846,10 +871,13 @@ fn run_video(
     // The newest picture not yet given to the encoder: one that came while no transport was
     // bound is sent once one is, rather than lost until the screen next changes.
     let mut unsent: Option<VideoPicture> = None;
-    // When the last picture is repeated if no new one has come. `None`: wait for a picture.
+    // When the worker next wakes with no new picture, to look for a keyframe request, a due
+    // repeat or a transport. `None`: wait for a picture.
+    let mut wake_at: Option<Instant> = None;
+    // When the last picture is sent again if no new one has come. `None`: never.
     let mut repeat_at: Option<Instant> = None;
     loop {
-        let fresh = repeat_at.map_or_else(
+        let fresh = wake_at.map_or_else(
             || queue.pop().map_or(Popped::Closed, Popped::Item),
             |at| queue.pop_within(at.saturating_duration_since(Instant::now())),
         );
@@ -863,6 +891,7 @@ fn run_video(
             Popped::Flushed => {
                 unsent = None;
                 stage.forget();
+                wake_at = None;
                 repeat_at = None;
                 continue;
             }
@@ -879,19 +908,30 @@ fn run_video(
                 }
             }
             // Wake on the next picture, or on the next interval to look for a transport.
-            repeat_at = profile.next_repeat(started);
+            wake_at = profile.next_look(started);
             continue;
         };
         stage.use_codec(encodable(writer.video_codec(stage.profile.track)));
         let asked = writer.take_keyframe_request(stage.profile.track);
         let out = match unsent.take() {
-            Some(frame) => stage.push(frame, started, asked, preview),
-            None if profile.repeat_when_still => stage.repeat(started, asked),
+            Some(frame) => {
+                let out = stage.push(frame, started, asked, preview);
+                // Counted from when the picture was done with, not from when it came: a
+                // repeat follows a silence, never a slow encode.
+                repeat_at = profile.repeat_after(Instant::now(), STILL_AFTER);
+                out
+            }
+            // Only after a silence clearly longer than a frame interval, so a repeat never
+            // races a source that is still delivering.
+            None if repeat_at.is_some_and(|due| started >= due) => {
+                repeat_at = profile.repeat_after(started, STILL_EVERY);
+                stage.repeat(started, asked)
+            }
             None => stage.answer(started, asked),
         };
         // From when this picture started, so encode time does not slow the rate; never in the
-        // past, so a slow encode cannot queue a burst of catch-up repeats.
-        repeat_at = profile
+        // past, so a slow encode cannot queue a burst of catch-up wakes.
+        wake_at = profile
             .next_wake(started, stage.has_picture())
             .map(|at| at.max(Instant::now()));
         counters
@@ -1661,13 +1701,41 @@ mod tests {
     }
 
     #[test]
-    fn a_still_screen_keeps_sending_at_its_frame_rate() {
+    fn a_still_screen_keeps_sending_at_a_low_rate() {
         let (_pipeline, recorder) = one_picture(TrackKind::Screen);
         let before = lock(&recorder.written).len();
         std::thread::sleep(Duration::from_secs(1));
         let sent = lock(&recorder.written).len().saturating_sub(before);
-        // 30 a second, with room for a loaded test machine.
-        assert!(sent >= 20, "only {sent} pictures in a still second");
+        // One after two frame intervals, then 5 a second, with room for a loaded test machine.
+        assert!(
+            (3..=7).contains(&sent),
+            "{sent} pictures in a still second, not about 5"
+        );
+    }
+
+    /// A moving screen arrives at the frame rate with a few ms of jitter. Each picture is
+    /// encoded once: the still-screen repeat must not fire in the gap before a late one.
+    #[test]
+    fn a_moving_screen_with_jittered_arrival_is_sent_once_per_picture() {
+        let (pipeline, recorder) = one_picture(TrackKind::Screen);
+        let sink = pipeline.screen_sink();
+        let start = Instant::now();
+        let mut pushed = 1_usize;
+        for frame in 1..=30_u64 {
+            // 33 ms apart, alternately 3 ms early and 3 ms late, on an absolute schedule so
+            // a slow sleep does not add up.
+            let jitter = if frame.is_multiple_of(2) { 3 } else { 0 };
+            let due = start + Duration::from_millis(frame * 33 - 3 + jitter * 2);
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            sink(picture(320, 240).into());
+            pushed += 1;
+        }
+        assert!(wait_for_packets(&recorder, pushed), "not every picture was sent");
+        assert_eq!(
+            lock(&recorder.written).len(),
+            pushed,
+            "pictures were sent twice: the repeat raced the capture"
+        );
     }
 
     #[test]
@@ -1769,12 +1837,16 @@ mod tests {
     }
 
     #[test]
-    fn a_still_screen_reports_few_captures_but_a_steady_send_rate() {
+    fn a_still_screen_reports_few_captures_but_a_low_steady_send_rate() {
         let (pipeline, _recorder) = one_picture(TrackKind::Screen);
         std::thread::sleep(Duration::from_millis(1300));
         let line = screen_stats(&pipeline);
         assert!(line.fps_captured < 2.0, "captured {}", line.fps_captured);
-        assert!(line.fps_sent >= 20.0, "sent {}", line.fps_sent);
+        assert!(
+            (3.0..=7.0).contains(&line.fps_sent),
+            "sent {}",
+            line.fps_sent
+        );
     }
 
     #[test]
