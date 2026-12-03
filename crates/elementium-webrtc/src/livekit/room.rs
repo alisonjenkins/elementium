@@ -683,6 +683,7 @@ impl LiveKitRoom {
         let evt_tx = room_event_tx;
         let loop_publish_state = Arc::clone(&publish_state);
         let room_is_encrypted = track_encryption != encryption::Type::None;
+        let keyframe_needs = Arc::clone(&room.transport.keyframe_needs);
         let loop_span = tracing::Span::current();
 
         tokio::spawn(
@@ -698,6 +699,7 @@ impl LiveKitRoom {
                     evt_tx,
                     loop_publish_state,
                     room_is_encrypted,
+                    keyframe_needs,
                 )
                 .await;
             }
@@ -1270,6 +1272,7 @@ async fn signal_processing_loop(
     event_tx: mpsc::UnboundedSender<RoomEvent>,
     publish_state: Arc<Mutex<PublishState>>,
     encrypted: bool,
+    keyframe_needs: Arc<crate::keyframe_needs::KeyframeNeeds>,
 ) {
     // Spawn a blocking task to process transport events (audio/video from subscriber PC).
     // Must be blocking because AudioPlayer (cpal) is not Send. spawn_blocking doesn't
@@ -1281,7 +1284,7 @@ async fn signal_processing_loop(
     let transport_events_span = tracing::Span::current();
     tokio::task::spawn_blocking(move || {
         let _guard = transport_events_span.enter();
-        process_transport_events(&transport_event_rx, &router, &rid, &evt);
+        process_transport_events(&transport_event_rx, &router, &rid, &evt, &keyframe_needs);
     });
 
     // Process signaling messages
@@ -1691,6 +1694,9 @@ fn decode_and_play_subscriber_audio(
 /// `tally` is (frames decoded, packets that produced nothing) for this track. Failures are
 /// counted separately rather than ignored because a decoder handed the wrong codec fails on
 /// every packet, and that must not look like a track nobody is publishing on.
+///
+/// Returns whether the packet produced a picture, and whether the decoder refused it: the
+/// second is what a new keyframe from the sender can put right.
 // The decoder state, both frame destinations and the per-track tally are separate
 // borrows of the one caller's locals; bundling them would only add a struct to unpack.
 #[allow(clippy::too_many_arguments)]
@@ -1704,7 +1710,8 @@ fn decode_and_show_subscriber_video(
     >,
     video_router: &RemoteVideoRouter,
     tally: &mut (u64, u64),
-) {
+) -> (bool, bool) {
+    let before = tally.0;
     let decoder = match video_decoders.entry((mid.to_string(), codec)) {
         std::collections::hash_map::Entry::Occupied(e) => Some(e.into_mut()),
         std::collections::hash_map::Entry::Vacant(v) => {
@@ -1714,7 +1721,7 @@ fn decode_and_show_subscriber_video(
         }
     };
 
-    match decoder.map(|d| elementium_codec::VideoDecoder::decode(d, video_data)) {
+    let refused = match decoder.map(|d| elementium_codec::VideoDecoder::decode(d, video_data)) {
         Some(Ok(frames)) => {
             for i420_frame in frames {
                 tally.0 = tally.0.saturating_add(1);
@@ -1722,11 +1729,16 @@ fn decode_and_show_subscriber_video(
                 // conversion and no copy sits between the decoder and the screen.
                 video_router.route(mid, i420_frame);
             }
+            false
         }
         // No decoder for this codec, or a packet this decoder could not use. Both are
         // "nothing to show", and both are counted so the log can tell them from silence.
-        _ => tally.1 = tally.1.saturating_add(1),
-    }
+        // Only the second is something a new keyframe from the sender can put right.
+        refused => {
+            tally.1 = tally.1.saturating_add(1);
+            refused.is_some()
+        }
+    };
 
     // Every 30th frame is about once a second on a 30fps track: often enough to measure a
     // rate from, rare enough not to bury the rest of the log.
@@ -1741,6 +1753,7 @@ fn decode_and_show_subscriber_video(
             "Inbound video frame decoded"
         );
     }
+    (tally.0 > before, refused)
 }
 
 fn process_transport_events(
@@ -1748,6 +1761,7 @@ fn process_transport_events(
     video_router: &RemoteVideoRouter,
     room_id: &str,
     event_tx: &mpsc::UnboundedSender<RoomEvent>,
+    keyframe_needs: &crate::keyframe_needs::KeyframeNeeds,
 ) {
     // One decoder per remote track (`mid`), not one shared decoder for the whole
     // subscriber PC -- LiveKit multiplexes every subscribed remote participant's track
@@ -1784,6 +1798,7 @@ fn process_transport_events(
     // audio path, and failures counted separately: a decoder handed the wrong codec fails
     // every frame and would otherwise look exactly like a track that never arrived.
     let mut decoded_video: HashMap<String, (u64, u64)> = HashMap::new();
+    let mut decode_watch = crate::keyframe_needs::DecodeWatch::default();
 
     loop {
         let event = {
@@ -1830,10 +1845,10 @@ fn process_transport_events(
                 mid,
                 data: video_data,
                 codec,
+                contiguous: _,
             })) => {
                 let tally = decoded_video.entry(mid.clone()).or_insert((0, 0));
-                let before = tally.0;
-                decode_and_show_subscriber_video(
+                let (decoded, refused) = decode_and_show_subscriber_video(
                     &mid,
                     &video_data,
                     codec,
@@ -1841,7 +1856,10 @@ fn process_transport_events(
                     video_router,
                     tally,
                 );
-                video_router.count_inbound(&mid, true, tally.0 > before);
+                video_router.count_inbound(&mid, true, decoded);
+                decode_watch.outcome(keyframe_needs, &mid, decoded, refused, || {
+                    crate::video_pipeline::is_keyframe(codec, video_data.as_bytes())
+                });
             }
             Some(TransportEvent::SubscriberEvent(PcEvent::RemoteTrackAdded {
                 mid,

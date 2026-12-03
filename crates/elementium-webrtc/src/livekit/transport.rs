@@ -73,6 +73,9 @@ pub struct Transport {
     sub_cmd_tx: mpsc::Sender<PcCommand>,
     /// Keyframe asks the SFU made of our published video tracks, for the encoders to read.
     pub keyframes: Arc<KeyframeRequests>,
+    /// Which received video tracks wait for a keyframe. The subscriber loop sends the
+    /// asks; the decode thread reports here the frames its decoders refuse.
+    pub keyframe_needs: Arc<crate::keyframe_needs::KeyframeNeeds>,
 }
 
 impl Transport {
@@ -123,6 +126,10 @@ impl Transport {
         if let Some(servers) = ice_servers {
             discover_and_add_srflx(&sub_socket, &mut sub_inner, sub_addr, servers);
         }
+        // The subscriber receives every remote video track, so it is the one that asks
+        // their senders for keyframes.
+        let keyframe_needs = Arc::new(crate::keyframe_needs::KeyframeNeeds::default());
+        sub_inner.keyframe_needs = Some(Arc::clone(&keyframe_needs));
         let sub_handle: PeerConnectionHandle = Arc::new(Mutex::new(sub_inner));
         let sub_socket = Arc::new(sub_socket);
 
@@ -203,6 +210,7 @@ impl Transport {
             e2ee,
             sub_cmd_tx,
             keyframes,
+            keyframe_needs,
         })
     }
 
@@ -366,7 +374,9 @@ fn note_keyframe_request(
 // `handle`/`socket`/`event_tx`/`e2ee` must be owned: this function runs for the
 // lifetime of a dedicated `spawn_blocking` thread (see call sites in `new_with_e2ee`),
 // which requires `'static` captures, so references are not viable here.
-#[allow(clippy::needless_pass_by_value)]
+// `significant_drop_tightening` proposes dropping the connection's lock inside the loop
+// over the polled events, each of which is handled under it.
+#[allow(clippy::needless_pass_by_value, clippy::significant_drop_tightening)]
 fn pc_io_loop(
     handle: PeerConnectionHandle,
     socket: Arc<UdpSocket>,
@@ -443,9 +453,9 @@ fn pc_io_loop(
                     for event in events {
                         note_keyframe_event(keyframes.as_deref(), &event, &pc.send_mids);
                         if let Some(event) = log_and_decrypt_event(
+                            &mut pc,
                             event,
                             e2ee.as_context(),
-                            &pc.diagnostics,
                             &mut inbound_audio_count,
                         ) && event_tx.try_send(event).is_err()
                         {
@@ -636,12 +646,13 @@ fn write_encrypted_or_drop(
 }
 
 /// Log throttled diagnostics for inbound audio events (every 100th frame), then delegate to
-/// [`maybe_decrypt_event`]. Split out from `pc_io_loop` to keep that function under clippy's
-/// line-count limit.
+/// [`crate::keyframe_needs::decrypt_inbound`], which decrypts and asks the sender for a
+/// keyframe when a video frame calls for one. Split out from `pc_io_loop` to keep that
+/// function under clippy's line-count limit.
 fn log_and_decrypt_event(
+    pc: &mut peer_connection::PeerConnectionInner,
     event: crate::peer_connection::WirePcEvent,
     e2ee: Option<&E2eeContext>,
-    diagnostics: &crate::video_pipeline::PcDiagnostics,
     inbound_audio_count: &mut u64,
 ) -> Option<PcEvent> {
     if let PcEvent::AudioData { ref data, .. } = event {
@@ -655,7 +666,7 @@ fn log_and_decrypt_event(
             );
         }
     }
-    let decrypted = crate::e2ee_io::maybe_decrypt_event(event, e2ee, diagnostics);
+    let decrypted = crate::keyframe_needs::decrypt_inbound(pc, event, e2ee, Instant::now());
     if let Some(PcEvent::AudioData { ref data, .. }) = decrypted
         && inbound_audio_count.is_multiple_of(100)
     {
@@ -853,7 +864,7 @@ mod publish_loop_tests {
     #[test]
     fn inbound_audio_is_counted_and_passed_through_without_e2ee() {
         let handle = handle();
-        let diagnostics = Arc::clone(&handle.lock().expect("pc lock").diagnostics);
+        let mut pc = handle.lock().expect("pc lock");
         let mut count = 0_u64;
         let event = PcEvent::AudioData {
             mid: "aud".to_owned(),
@@ -861,8 +872,9 @@ mod publish_loop_tests {
             contiguous: true,
         };
 
-        let out = log_and_decrypt_event(event, None, &diagnostics, &mut count)
+        let out = log_and_decrypt_event(&mut pc, event, None, &mut count)
             .expect("unencrypted audio passes through");
+        drop(pc);
 
         assert_eq!(count, 1);
         assert!(
