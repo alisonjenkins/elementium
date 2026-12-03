@@ -16,7 +16,9 @@ use livekit_protocol::{
     SignalTarget, TrackSource, TrackType, encryption,
 };
 
-use elementium_media::audio_playback::{SharedSink, shared_sink_without_waiting};
+use elementium_media::audio_playback::{
+    SharedSink, shared_sink_progress, shared_sink_without_waiting,
+};
 use elementium_types::{
     CorrelationId, MediaTrackKey, PeerConnectionState, SdpType, SessionDescription, TrackKind,
 };
@@ -1913,14 +1915,17 @@ impl Speaker {
     /// The sink to play into, or `None` while it is opening or if it never will.
     fn sink(&mut self) -> Option<&elementium_media::audio_playback::AudioSink> {
         if matches!(self.state, SharedSink::Opening) {
-            self.state = shared_sink_without_waiting();
+            // Looks, and asks for nothing: a request here would reopen a missing device
+            // on every packet. The request was made when this room started.
+            self.state = shared_sink_progress();
             match &self.state {
                 SharedSink::Ready(_) => tracing::info!(
                     waited_ms = u64::try_from(self.since.elapsed().as_millis()).unwrap_or(u64::MAX),
                     "Subscriber audio playback pipeline initialized"
                 ),
                 SharedSink::Unavailable => tracing::warn!(
-                    "the audio output could not be opened; remote audio is silent this run"
+                    "the audio output could not be opened; remote audio is silent until \
+                     the next call asks for it again"
                 ),
                 SharedSink::Opening => {
                     if !self.warned && self.since.elapsed() >= Self::SLOW_OPEN {
