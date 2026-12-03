@@ -9,15 +9,23 @@
     clippy::unwrap_used
 )]
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use elementium_app::call::CallJoinRequested;
+use elementium_app::call::keys::{KeyClock, KeyExchange, KeyState};
 use elementium_app::call::owner::CallOwnerPlugin;
 use elementium_app::call::owner::fake::FakeCallHarness;
 use elementium_app::runtime::RuntimePlugin;
-use elementium_matrixrtc::keys::{CallKey, EVENT_TYPE, Recipient, key_content};
-use elementium_matrixrtc::to_device::ReceivedToDevice;
+use elementium_matrixrtc::keys::{
+    CallKey, CallKeyRing, EVENT_TYPE, KeySource, OsKeySource, Recipient, key_content,
+};
+use elementium_matrixrtc::to_device::{
+    ReceivedToDevice, ToDeviceError, ToDeviceMessage, ToDevicePort,
+};
+use elementium_platform::BoxFuture;
 use elementium_platform::call_media::ParticipantId;
 
 const ROOM: &str = "!call:example.test";
@@ -211,4 +219,123 @@ fn a_key_claimed_for_another_device_is_refused() {
     // Let the owner see it; a refused key never reaches the session.
     let _ = run_until(&mut app, || harness.frame_keys().len() > 1);
     assert_eq!(harness.frame_keys().len(), 1);
+}
+
+/// A clock a test moves by hand; its sleeps return at once.
+#[derive(Default)]
+struct ManualClock(AtomicU64);
+
+impl KeyClock for ManualClock {
+    fn now_ms(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn sleep(&self, _ms: u64) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::ready(()))
+    }
+}
+
+/// Records what the exchange sends.
+#[derive(Clone, Default)]
+struct Recorder(Arc<Mutex<Vec<ToDeviceMessage>>>);
+
+impl Recorder {
+    /// The key indices sent to `device`, in order.
+    fn indices_to(&self, device: &str) -> Vec<u64> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|message| message.device_id == device)
+            .map(|message| index_in(&message.content))
+            .collect()
+    }
+}
+
+impl ToDevicePort for Recorder {
+    async fn send(&self, message: ToDeviceMessage) -> Result<(), ToDeviceError> {
+        self.0.lock().unwrap().push(message);
+        Ok(())
+    }
+}
+
+const SWITCH_DELAY_MS: u64 = 5_000;
+
+/// The key exchange alone, on a clock the test moves, sending through `port`.
+fn exchange<T: ToDevicePort>(port: T, clock: &Arc<ManualClock>) -> KeyState<T> {
+    let own = peer("me", "OWNDEVICE");
+    let source: Box<dyn KeySource> = Box::new(OsKeySource);
+    let ring = CallKeyRing::new(ROOM, &own.user_id, &own.device_id, source, SWITCH_DELAY_MS);
+    let (_feed, incoming) = futures_channel::mpsc::unbounded();
+    let clock: Arc<dyn KeyClock> = clock.clone();
+    KeyExchange {
+        port,
+        incoming,
+        ring,
+        own,
+        clock,
+        hold: None,
+    }
+    .split()
+    .1
+}
+
+fn block_on<F: Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime")
+        .block_on(future)
+}
+
+#[test]
+fn a_joiner_before_the_switch_gets_the_rotated_key_as_well_as_the_current_one() {
+    let stays = peer("peer", "PEERDEVICE");
+    let leaves = peer("gone", "GONEDEVICE");
+    let rejoins = peer("gone", "BACKDEVICE");
+    let clock = Arc::new(ManualClock::default());
+    let port = Recorder::default();
+    let mut keys = exchange(port.clone(), &clock);
+    let everyone = [stays.clone(), leaves];
+    let rest = [stays.clone()];
+
+    block_on(async {
+        keys.participants_changed(&[], &everyone).await;
+        // The leave rotates to key 1, used from `SWITCH_DELAY_MS` on.
+        keys.participants_changed(&everyone, &rest).await;
+        clock.0.store(1_000, Ordering::SeqCst);
+        keys.participants_changed(&rest, &[stays.clone(), rejoins.clone()])
+            .await;
+    });
+
+    assert_eq!(
+        port.indices_to(&rejoins.device_id),
+        [0, 1],
+        "the joiner needs the key in use and the one the call switches to"
+    );
+    assert_eq!(
+        port.indices_to(&stays.device_id),
+        [0, 1],
+        "nobody else is sent a key again"
+    );
+}
+
+#[test]
+fn a_leave_and_a_join_seen_together_send_the_joiner_each_key_once() {
+    let stays = peer("peer", "PEERDEVICE");
+    let leaves = peer("gone", "GONEDEVICE");
+    let joins = peer("late", "LATEDEVICE");
+    let clock = Arc::new(ManualClock::default());
+    let port = Recorder::default();
+    let mut keys = exchange(port.clone(), &clock);
+    let before = [stays.clone(), leaves];
+
+    block_on(async {
+        keys.participants_changed(&[], &before).await;
+        keys.participants_changed(&before, &[stays, joins.clone()])
+            .await;
+    });
+
+    let mut to_joiner = port.indices_to(&joins.device_id);
+    to_joiner.sort_unstable();
+    assert_eq!(to_joiner, [0, 1]);
 }

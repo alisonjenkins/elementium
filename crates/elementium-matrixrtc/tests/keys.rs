@@ -204,6 +204,47 @@ async fn a_second_leave_before_the_switch_makes_another_key_and_restarts_the_del
 }
 
 #[tokio::test]
+async fn a_joiner_during_a_pending_rotation_gets_the_pending_key_too() {
+    let mut ring = ring_for_a();
+    let port = FakeToDevice::new(&[]);
+    // `dave` left at t=0: key 1 goes to `b` and is used from t=DELAY on.
+    ring.rotate_and_send(&port, &[b()], 0).await;
+
+    // `carol` joins before the switch. She needs key 0 for now and key 1 for after it.
+    ring.send_current_to_joiner(&port, &carol()).await;
+    let report = ring.send_pending_to_joiner(&port, &carol()).await;
+
+    assert_eq!(
+        report.map(|r| (r.index, r.sent, r.failed)),
+        Some((1, 1, 0))
+    );
+    let sent = port.recorded();
+    let to_carol: Vec<(u64, String)> = sent
+        .iter()
+        .filter(|m| m.device_id == "CAROLDEV")
+        .map(|m| (m.content["media_key"]["index"].as_u64().unwrap(), key_of(m)))
+        .collect();
+    assert_eq!(
+        to_carol,
+        [(0, b64(&key_bytes(0))), (1, b64(&key_bytes(1)))],
+        "the joiner holds the key in use and the one about to be"
+    );
+    assert_eq!(sent.len(), 3, "nobody else is sent anything again");
+    // The switch itself is untouched by the join.
+    assert_eq!(ring.poll_switch(DELAY), Some(1));
+}
+
+#[tokio::test]
+async fn a_joiner_with_no_rotation_pending_gets_no_second_key() {
+    let ring = ring_for_a();
+    let port = FakeToDevice::new(&[]);
+
+    assert_eq!(ring.send_pending_to_joiner(&port, &b()).await, None);
+
+    assert!(port.recorded().is_empty());
+}
+
+#[tokio::test]
 async fn key_index_wraps_after_255() {
     let mut ring = ring_for_a();
     for round in 1..=255_u64 {
