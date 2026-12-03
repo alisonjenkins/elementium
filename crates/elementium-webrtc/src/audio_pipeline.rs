@@ -398,8 +398,8 @@ pub fn start_playback_with_diagnostics(
                     continue;
                 }
 
-                // Decode the Opus packet
-                // 20ms at 48kHz = 960 samples per channel
+                // Decode the Opus packet. 960 samples per channel (20ms at 48kHz) is what
+                // is expected, not a limit: a longer packet comes back at its own length.
                 match decoder.decode(&opus_packet, 960) {
                     Ok(decoded_frame) => {
                         decoded_count = decoded_count.saturating_add(1);
@@ -430,15 +430,18 @@ pub fn start_playback_with_diagnostics(
                         );
                         player.play_counting(track_id, decoded_frame, underruns);
                     }
-                    Err(e) => {
+                    // Throttled: a packet that fails is usually one of a stream of them.
+                    Err(e) if decoder.last_failure_is_reportable() => {
                         tracing::warn!(
                             pc_id,
                             mid,
                             opus_len = opus_packet.len(),
+                            decode_failures = decoder.decode_failures(),
                             error = %e,
                             "Failed to decode inbound Opus frame, dropping"
                         );
                     }
+                    Err(_) => {}
                 }
             }
         }

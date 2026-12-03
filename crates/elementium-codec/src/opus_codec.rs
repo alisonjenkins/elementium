@@ -219,11 +219,26 @@ impl OpusEncoder {
     }
 }
 
+/// How often a decoder that keeps failing says so, after the first time.
+///
+/// A packet the decoder cannot take is usually one of a stream of them, 25 to 50 a second
+/// for as long as the peer sends, and a line for each buries everything else in the log.
+pub const DECODE_FAILURE_REPORT_EVERY: u64 = 500;
+
+/// The longest frame one Opus packet can hold (RFC 6716 section 3.2.5).
+const MAX_PACKET_MS: u64 = 120;
+
 /// Wraps `opus::Decoder` for decoding Opus packets to PCM audio.
 pub struct OpusDecoder {
     inner: opus::Decoder,
     sample_rate: u32,
     channels: u16,
+    /// Where a packet is decoded before its real length is known: room for the longest
+    /// packet Opus allows, kept between calls so that a packet costs no more than a copy
+    /// of the samples it actually held.
+    scratch: Vec<f32>,
+    /// Packets [`Self::decode`] could not decode, since this decoder was made.
+    decode_failures: u64,
 }
 
 impl OpusDecoder {
@@ -262,11 +277,44 @@ impl OpusDecoder {
             inner: decoder,
             sample_rate,
             channels,
+            scratch: Vec::new(),
+            decode_failures: 0,
         })
     }
 
+    /// Samples per channel in the longest packet Opus allows, at this decoder's rate.
+    fn max_packet_samples(&self) -> usize {
+        let samples = u64::from(self.sample_rate)
+            .saturating_mul(MAX_PACKET_MS)
+            .checked_div(1000)
+            .unwrap_or(0);
+        usize::try_from(samples).unwrap_or(usize::MAX)
+    }
+
+    /// Packets [`Self::decode`] has failed on since this decoder was made.
+    #[must_use]
+    pub const fn decode_failures(&self) -> u64 {
+        self.decode_failures
+    }
+
+    /// Whether the most recent decode failure is one to report: the first, and then one
+    /// in every [`DECODE_FAILURE_REPORT_EVERY`]. For a caller that logs the failure with
+    /// context of its own, so that it is throttled the same way as the line written here.
+    #[must_use]
+    pub const fn last_failure_is_reportable(&self) -> bool {
+        self.decode_failures == 1
+            || (self.decode_failures != 0
+                && self
+                    .decode_failures
+                    .is_multiple_of(DECODE_FAILURE_REPORT_EVERY))
+    }
+
     /// Decode an Opus packet to f32 PCM samples. Returns an `AudioFrame`.
-    /// `frame_size` is the number of samples per channel expected.
+    ///
+    /// `frame_size` is the number of samples per channel the caller expects. It is not a
+    /// limit: the sender chooses how long its packets are (2.5 to 120 ms), and the frame
+    /// returned holds however many samples the packet did. Sizing the output from the
+    /// expectation made every packet longer than it fail with `OPUS_BUFFER_TOO_SMALL`.
     ///
     /// # Errors
     ///
@@ -277,29 +325,44 @@ impl OpusDecoder {
         frame_size: usize,
     ) -> Result<AudioFrame, OpusError> {
         let channels = usize::from(self.channels);
-        let total_samples = frame_size.saturating_mul(channels);
-        let mut output = vec![0.0f32; total_samples];
-        let decoded = self
+        let capacity = frame_size
+            .max(self.max_packet_samples())
+            .saturating_mul(channels);
+        if self.scratch.len() < capacity {
+            self.scratch.resize(capacity, 0.0);
+        }
+        let decoded = match self
             .inner
-            .decode_float(packet.as_bytes(), &mut output, false)
-            .map_err(|e| {
-                tracing::error!(
-                    sample_rate = self.sample_rate,
-                    channels = self.channels,
-                    packet_len = packet.len(),
-                    frame_size,
-                    error_kind = "decode",
-                    error = %e,
-                    "Opus decode failed"
-                );
-                OpusError::Decoder(e)
-            })?;
-        output.truncate(decoded.saturating_mul(channels));
+            .decode_float(packet.as_bytes(), &mut self.scratch, false)
+        {
+            Ok(decoded) => decoded,
+            Err(e) => {
+                self.decode_failures = self.decode_failures.saturating_add(1);
+                if self.last_failure_is_reportable() {
+                    tracing::error!(
+                        sample_rate = self.sample_rate,
+                        channels = self.channels,
+                        packet_len = packet.len(),
+                        frame_size,
+                        decode_failures = self.decode_failures,
+                        error_kind = "decode",
+                        error = %e,
+                        "Opus decode failed"
+                    );
+                }
+                return Err(OpusError::Decoder(e));
+            }
+        };
+        let data = self
+            .scratch
+            .get(..decoded.saturating_mul(channels))
+            .map(<[f32]>::to_vec)
+            .unwrap_or_default();
 
         Ok(AudioFrame {
             sample_rate: self.sample_rate,
             channels: self.channels,
-            data: output,
+            data,
             timestamp_us: 0,
         })
     }
@@ -420,6 +483,89 @@ mod tests {
         assert_eq!(pcm_frame.data.len(), frame_size);
         assert_eq!(pcm_frame.sample_rate, sample_rate);
         assert_eq!(pcm_frame.channels, channels);
+    }
+
+    /// A peer chooses its own Opus frame duration: 20 ms is only the WebRTC default, and
+    /// RFC 6716 allows a packet of up to 120 ms. Both receive paths ask for 960 samples
+    /// (20 ms), which is what they expect, not a limit the sender has agreed to. A longer
+    /// packet must come back whole -- it used to fail with `OPUS_BUFFER_TOO_SMALL` on every
+    /// packet, so that participant was silent for the whole call.
+    #[test]
+    #[allow(clippy::expect_used, clippy::arithmetic_side_effects, clippy::integer_division)]
+    fn a_packet_longer_than_the_expected_20ms_decodes_at_its_real_length() {
+        let sample_rate = 48000;
+        let channels = 2u16;
+        let sixty_ms = 2880; // samples per channel
+
+        let mut encoder = OpusEncoder::new(sample_rate, channels).expect("encoder creation");
+        let mut decoder = OpusDecoder::new(sample_rate, channels).expect("decoder creation");
+        let packet = encoder
+            .encode(&AudioFrame {
+                sample_rate,
+                channels,
+                data: vec![0.25; sixty_ms * usize::from(channels)],
+                timestamp_us: 0,
+            })
+            .expect("libopus encodes a 60 ms frame");
+        assert_eq!(
+            decoder.packet_sample_count(&packet).expect("valid Opus"),
+            sixty_ms,
+            "the packet really is 60 ms long"
+        );
+
+        let frame = decoder
+            .decode(&packet, 960)
+            .expect("a 60 ms packet decodes when 20 ms was expected");
+
+        assert_eq!(frame.data.len() / usize::from(channels), sixty_ms);
+    }
+
+    /// The longest packet Opus allows, 120 ms, also fits.
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn the_longest_opus_packet_decodes() {
+        let mut encoder = OpusEncoder::new(48000, 1).expect("encoder creation");
+        let mut decoder = OpusDecoder::new(48000, 1).expect("decoder creation");
+        let packet = encoder
+            .encode(&AudioFrame {
+                sample_rate: 48000,
+                channels: 1,
+                data: vec![0.25; 5760],
+                timestamp_us: 0,
+            })
+            .expect("libopus encodes a 120 ms frame");
+
+        let frame = decoder.decode(&packet, 960).expect("decodes");
+
+        assert_eq!(frame.data.len(), 5760);
+    }
+
+    /// A decoder that fails on every packet fails 25 to 50 times a second for as long as
+    /// the peer keeps sending. The first failure is reported, then one in every
+    /// [`DECODE_FAILURE_REPORT_EVERY`].
+    #[test]
+    #[allow(clippy::expect_used, clippy::arithmetic_side_effects)]
+    fn repeated_decode_failures_are_reported_once_and_then_rarely() {
+        let mut decoder = OpusDecoder::new(48000, 2).expect("decoder creation");
+        // A code-3 packet (TOC low bits 0b11) that claims zero frames: invalid Opus.
+        let garbage = PlaintextMedia::from_encoder(vec![0x03, 0x00]);
+
+        let mut reported = Vec::new();
+        for attempt in 1..=DECODE_FAILURE_REPORT_EVERY * 2 {
+            assert!(decoder.decode(&garbage, 960).is_err());
+            if decoder.last_failure_is_reportable() {
+                reported.push(attempt);
+            }
+        }
+
+        assert_eq!(
+            reported,
+            [
+                1,
+                DECODE_FAILURE_REPORT_EVERY,
+                DECODE_FAILURE_REPORT_EVERY * 2
+            ]
+        );
     }
 
     /// Regression test for a real, confirmed contributor to "digital screeching": a real
