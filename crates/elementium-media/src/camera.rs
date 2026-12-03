@@ -52,49 +52,135 @@ impl elementium_platform::CameraBackend for PipewireCameraBackend {
             let sources = list_video_sources()
                 .map_err(|source| camera_error_from_pipewire(&label, source, &[]))?;
             let node_id = resolve_camera_node(&sources, device_id.as_deref())?;
-            start_camera_thread(node_id, label, sink)
+            start_camera_thread(camera_candidates(&sources, node_id), label, sink)
         })
     }
 }
 
-/// Open `node_id` on its own thread and pump its frames into `sink` until the handle stops.
+/// `chosen` first, then every other source as a fallback.
 ///
-/// The thread owns the capturer, so nothing about it has to be `Send`.
+/// A camera can be listed and still refuse every format we can ask for, which shows only
+/// once the stream negotiates. Falling through to the next source gives a working call
+/// instead of none; the substitution is logged where it happens.
+#[must_use]
+pub fn camera_candidates(sources: &[PipewireVideoSource], chosen: u32) -> Vec<u32> {
+    std::iter::once(chosen)
+        .chain(
+            sources
+                .iter()
+                .map(|source| source.node_id)
+                .filter(|&node_id| node_id != chosen),
+        )
+        .collect()
+}
+
+/// Wait for `capturer`'s first frame, or `None` once it fails, `stop` is set, or `timeout`
+/// passes.
+fn first_frame(
+    capturer: &PipewireCapturer,
+    stop: &AtomicBool,
+    timeout: Duration,
+) -> Option<crate::captured_frame::CapturedFrame> {
+    let deadline = std::time::Instant::now().checked_add(timeout)?;
+    while std::time::Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
+        if let Some(frame) = capturer.try_recv() {
+            return Some(frame);
+        }
+        if capturer.failed() {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
+}
+
+/// Open the first of `candidates` that delivers a frame, on its own thread, and pump its
+/// frames into `sink` until the handle stops.
+///
+/// A frame, not an open stream: a stream opens before it negotiates, and a format the
+/// device rejects fails only after that. The thread owns the capturer, so nothing about it
+/// has to be `Send`.
 fn start_camera_thread(
-    node_id: u32,
+    candidates: Vec<u32>,
     label: String,
     sink: VideoFrameSink,
 ) -> Result<CaptureHandle, elementium_platform::CameraError> {
     let stop = Arc::new(AtomicBool::new(false));
     let (ready_tx, ready_rx) = mpsc::channel::<Result<(), elementium_platform::CameraError>>();
     let thread_stop = Arc::clone(&stop);
+    // Each candidate may take a start timeout to open and another to deliver its first frame.
+    let ready_timeout = START_TIMEOUT
+        .saturating_mul(2)
+        .saturating_mul(u32::try_from(candidates.len()).unwrap_or(u32::MAX))
+        .max(START_TIMEOUT);
+    let chosen = candidates.first().copied();
     let pump = std::thread::Builder::new()
         .name("camera-platform-capture".to_owned())
         .spawn(move || {
-            // MJPEG is handed over undecoded: a GPU that decodes JPEG can take it from
-            // there to the encoder without it ever being pixels in ordinary memory, and the
-            // call decodes it on the CPU only when it cannot (see `CapturedFrame::into_picture`).
-            let capturer = match PipewireCapturer::start_with(
-                node_id,
-                CaptureRequest {
-                    target_fps: DEFAULT_CAPTURE_FPS,
-                    target_size: DEFAULT_CAPTURE_SIZE,
-                    target: elementium_codec::EncodeTarget::software(),
-                    profile: SourceProfile::Camera,
-                    deliver_mjpeg: true,
-                },
-            ) {
-                Ok(capturer) => {
-                    let _ = ready_tx.send(Ok(()));
-                    capturer
-                }
-                Err(error) => {
-                    // Only now is the holder worth looking up: it is read on failure alone.
-                    let holders = holders_of("/dev/video");
-                    let _ = ready_tx.send(Err(camera_error_from_pipewire(&label, error, &holders)));
+            let mut last_error = None;
+            let mut started = None;
+            for node_id in candidates {
+                if thread_stop.load(Ordering::Relaxed) {
                     return;
                 }
+                // MJPEG is handed over undecoded: a GPU that decodes JPEG can take it from
+                // there to the encoder without it ever being pixels in ordinary memory, and
+                // the call decodes it on the CPU only when it cannot (see
+                // `CapturedFrame::into_picture`).
+                let capturer = match PipewireCapturer::start_with(
+                    node_id,
+                    CaptureRequest {
+                        target_fps: DEFAULT_CAPTURE_FPS,
+                        target_size: DEFAULT_CAPTURE_SIZE,
+                        target: elementium_codec::EncodeTarget::software(),
+                        profile: SourceProfile::Camera,
+                        deliver_mjpeg: true,
+                    },
+                ) {
+                    Ok(capturer) => capturer,
+                    Err(error) => {
+                        tracing::warn!(node_id, %error, "camera failed to open; trying the next");
+                        // Only now is the holder worth looking up: it is read on failure alone.
+                        let holders = holders_of("/dev/video");
+                        last_error = Some(camera_error_from_pipewire(&label, error, &holders));
+                        continue;
+                    }
+                };
+                if let Some(frame) = first_frame(&capturer, &thread_stop, START_TIMEOUT) {
+                    if Some(node_id) != chosen {
+                        tracing::warn!(
+                            chosen_node = chosen,
+                            node_id,
+                            "the chosen camera delivered no frames; using another"
+                        );
+                    }
+                    started = Some((node_id, capturer, frame));
+                    break;
+                }
+                let (width, height) = capturer.size();
+                tracing::warn!(
+                    node_id,
+                    width,
+                    height,
+                    "camera stream failed before its first frame; trying the next"
+                );
+                capturer.stop();
+                last_error = Some(elementium_platform::CameraError::Backend {
+                    source: Box::new(std::io::Error::other(format!(
+                        "camera node {node_id} delivered no frames"
+                    ))),
+                });
+            }
+            let Some((node_id, capturer, frame)) = started else {
+                let _ = ready_tx.send(Err(last_error.unwrap_or_else(|| {
+                    elementium_platform::CameraError::NotFound {
+                        device_id: label.clone(),
+                    }
+                })));
+                return;
             };
+            let _ = ready_tx.send(Ok(()));
+            (*sink)(frame.into_picture());
             let end = pump(
                 &thread_stop,
                 || capturer.try_recv(),
@@ -109,7 +195,7 @@ fn start_camera_thread(
             source: Box::new(source),
         })?;
 
-    match ready_rx.recv_timeout(START_TIMEOUT) {
+    match ready_rx.recv_timeout(ready_timeout) {
         Ok(Ok(())) => Ok(CaptureHandle::new(move || stop_thread(&stop, pump))),
         Ok(Err(error)) => {
             let _ = pump.join();
