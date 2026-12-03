@@ -15,10 +15,13 @@ use std::time::Duration;
 
 use elementium_matrixrtc::keys::{CallKey, CallKeyRing, KeySource, Recipient};
 use elementium_matrixrtc::sfu_grant::SfuGrantProvider;
-use elementium_matrixrtc::to_device::{ReceivedToDevice, ToDevicePort};
+use elementium_matrixrtc::to_device::{
+    ReceivedToDevice, ToDeviceError, ToDeviceMessage, ToDevicePort,
+};
 use elementium_platform::BoxFuture;
 use elementium_platform::call_media::{CallMediaBackend, FrameKey, ParticipantId};
 use futures_channel::mpsc::UnboundedReceiver;
+use futures_util::future::{Either, select};
 
 use super::session::{CallSession, MembershipPort};
 
@@ -115,6 +118,32 @@ pub struct KeyState<T> {
     _hold: Option<elementium_platform::BoxAny>,
 }
 
+/// Longest one key send may take before it counts as failed. The sends run on the call's own
+/// loop, one after another, so a request the homeserver never answers would otherwise stop the
+/// call from hearing anything else: no control request, no key, no reconnect.
+///
+/// Decided overnight, review: 10 s. An encrypted send can need a one-time-key claim first, so
+/// it is two requests on a slow homeserver; a send given up here is retried like any other.
+const SEND_TIMEOUT_MS: u64 = 10_000;
+
+/// A [`ToDevicePort`] that gives a send up after [`SEND_TIMEOUT_MS`] on the call's clock.
+struct Timed<'a, T> {
+    port: &'a T,
+    clock: &'a dyn KeyClock,
+}
+
+impl<T: ToDevicePort> ToDevicePort for Timed<'_, T> {
+    async fn send(&self, message: ToDeviceMessage) -> Result<(), ToDeviceError> {
+        let attempt = std::pin::pin!(self.port.send(message));
+        match select(attempt, self.clock.sleep(SEND_TIMEOUT_MS)).await {
+            Either::Left((outcome, _)) => outcome,
+            Either::Right(((), _)) => Err(ToDeviceError {
+                reason: "the send timed out".to_owned(),
+            }),
+        }
+    }
+}
+
 fn recipient(participant: &ParticipantId) -> Recipient {
     Recipient::new(&participant.user_id, &participant.device_id)
 }
@@ -185,26 +214,28 @@ impl<T: ToDevicePort> KeyState<T> {
         for participant in &left {
             self.ring.forget(&recipient(participant));
         }
+        let port = Timed {
+            port: &self.port,
+            clock: &*self.clock,
+        };
         let rotated = !left.is_empty();
         if rotated {
             let remaining: Vec<Recipient> = now_in_call.iter().map(recipient).collect();
             let now_ms = self.clock.now_ms();
             // Leavers first: the new key reaches a joiner too, then the joiner gets the current one.
-            self.ring
-                .rotate_and_send(&self.port, &remaining, now_ms)
-                .await;
+            self.ring.rotate_and_send(&port, &remaining, now_ms).await;
         }
         for joiner in &joined {
             let now_ms = self.clock.now_ms();
             self.ring
-                .send_current_to_joiner(&self.port, joiner, now_ms)
+                .send_current_to_joiner(&port, joiner, now_ms)
                 .await;
             // A joiner inside the switch delay of an earlier leave was not among those the
             // rotated key went to. Without it they lose our media at the switch.
             if !rotated {
                 let now_ms = self.clock.now_ms();
                 self.ring
-                    .send_pending_to_joiner(&self.port, joiner, now_ms)
+                    .send_pending_to_joiner(&port, joiner, now_ms)
                     .await;
             }
         }
@@ -231,7 +262,11 @@ impl<T: ToDevicePort> KeyState<T> {
     pub async fn retry_unsent(&mut self) {
         let now_ms = self.clock.now_ms();
         if self.ring.retry_at_ms().is_some_and(|at_ms| at_ms <= now_ms) {
-            self.ring.retry_unsent(&self.port, now_ms).await;
+            let port = Timed {
+                port: &self.port,
+                clock: &*self.clock,
+            };
+            self.ring.retry_unsent(&port, now_ms).await;
         }
     }
 

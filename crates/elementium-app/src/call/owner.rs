@@ -231,9 +231,12 @@ pub async fn run_call<M, G, S, A, C, P, T>(
                 Heard::Request(request) => request,
                 Heard::Participants(now_in_call) => {
                     session.set_participant_identities(participants.identities().await);
-                    keys.participants_changed(&known, &now_in_call).await;
+                    // Media before keys: the key sends are one homeserver request per device,
+                    // and a slow one must not hold back the newcomers' tiles.
+                    let before = known.clone();
                     subscribe_new(&mut session, &mut known, &mut waiting, now_in_call).await;
                     report(&session, &controls);
+                    keys.participants_changed(&before, &known).await;
                     continue;
                 }
                 Heard::Key(Some(event)) => {
@@ -1044,6 +1047,8 @@ pub mod fake {
         refuse_connects: u32,
         /// The next this-many to-device sends fail.
         refuse_sends: u32,
+        /// To-device sends never return.
+        hang_sends: bool,
         /// Who the media sessions report as speaking.
         speakers: Vec<ParticipantId>,
         /// Who the media sessions report as sharing a screen.
@@ -1089,6 +1094,9 @@ pub mod fake {
 
     impl ToDevicePort for HarnessToDevice {
         async fn send(&self, message: ToDeviceMessage) -> Result<(), ToDeviceError> {
+            if lock(&self.0).hang_sends {
+                return std::future::pending().await;
+            }
             let mut state = lock(&self.0);
             if let Some(left) = state.refuse_sends.checked_sub(1) {
                 state.refuse_sends = left;
@@ -1409,6 +1417,12 @@ pub mod fake {
         /// yet or a transport error does. A failed send is not in [`Self::sent`].
         pub fn refuse_sends(&self, count: u32) {
             lock(&self.state).refuse_sends = count;
+        }
+
+        /// Makes every to-device send from now on never return, as a homeserver that accepts
+        /// the request and does not answer does.
+        pub fn hang_sends(&self) {
+            lock(&self.state).hang_sends = true;
         }
 
         /// Hands the running call a key event as if a peer had sent it. `false` when no call is
