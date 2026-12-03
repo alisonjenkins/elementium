@@ -187,6 +187,11 @@ impl DecodeWatch {
         self.decoding.remove(mid) || keyframe()
     }
 
+    /// `mid` has a new decoder, which has produced nothing yet.
+    pub fn forget(&mut self, mid: &str) {
+        self.decoding.remove(mid);
+    }
+
     /// What the decoder made of one frame on `mid`: a picture (`decoded`), a refusal, or
     /// neither. Reports to `needs` the refusals that are news.
     pub fn outcome(
@@ -461,6 +466,18 @@ mod tests {
         assert!(watch.refused("1", || DELTA), "it was decoding and stopped");
         assert!(!watch.refused("1", || DELTA), "reported once");
         assert!(!watch.refused("2", || DELTA), "another mid's decoder is its own");
+    }
+
+    #[test]
+    fn a_forgotten_mids_decoder_counts_as_never_having_decoded() {
+        let mut watch = DecodeWatch::default();
+        watch.decoded("1");
+        watch.decoded("2");
+
+        watch.forget("1");
+
+        assert!(!watch.refused("1", || DELTA), "the new decoder never decoded");
+        assert!(watch.refused("2", || DELTA), "the other mid's decoder was working");
     }
 
     fn video(mid: &str, first_byte: u8) -> WirePcEvent {
