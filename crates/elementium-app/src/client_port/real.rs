@@ -21,6 +21,7 @@ use elementium_client::{
 };
 use elementium_platform::{BoxFuture, SecretStore, ui_wake};
 
+use super::latest::LatestWins;
 use super::{
     AccountInfo, ClientPort, ClientPortError, OpenedRoom, OutgoingText, PasswordSignIn, SsoSignIn,
     ThreadUpdate, TimelineUpdate, TypingUpdate, VerificationCommand, VerificationUpdate, cause,
@@ -93,6 +94,11 @@ struct Live {
 struct Inner {
     config: RealPortConfig,
     live: Mutex<Option<Live>>,
+    /// Which `open_room` call is the newest: rooms open at very different speeds, and only
+    /// the newest may install its timeline.
+    room_opens: LatestWins,
+    /// The same for `open_thread`; closing the thread, or opening a room, cancels it.
+    thread_opens: LatestWins,
 }
 
 /// The real client behind [`ClientPort`]. Cheap to clone; clones share one session.
@@ -114,6 +120,8 @@ impl RealPort {
             inner: Arc::new(Inner {
                 config,
                 live: Mutex::new(None),
+                room_opens: LatestWins::default(),
+                thread_opens: LatestWins::default(),
             }),
         }
     }
@@ -284,6 +292,9 @@ impl Inner {
         let incoming = verification::incoming_requests(&signed_in.client, &signed_in.session_id);
         let encryption =
             elementium_client::StatusWatch::start(&signed_in.client, &signed_in.session_id);
+        // An open still running for an earlier session must not install into this one.
+        self.room_opens.cancel();
+        self.thread_opens.cancel();
         *self.live() = Some(Live {
             signed_in,
             watch,
@@ -572,6 +583,11 @@ impl ClientPort for RealPort {
         room_id: String,
     ) -> BoxFuture<'static, Result<OpenedRoom, ClientPortError>> {
         let inner = Arc::clone(&self.inner);
+        // Taken when the room is asked for, not when it has opened: the calls come in the
+        // user's order, the openings finish in any order.
+        let ticket = inner.room_opens.begin();
+        // A thread belongs to the room it was opened in.
+        inner.thread_opens.cancel();
         Box::pin(async move {
             let (signed_in, sync) = inner
                 .live()
@@ -601,6 +617,13 @@ impl ClientPort for RealPort {
             let sender = handle.sender();
             let typing = handle.typing();
             if let Some(live) = inner.live().as_mut() {
+                // Checked under the lock the install happens under. A room asked for after
+                // this one owns the slot, even while it is still opening: installing this
+                // handle over it would leave that room without updates and unable to send.
+                if !inner.room_opens.is_latest(ticket) {
+                    tracing::debug!(%room_id, "room opened after a newer one was asked for; dropped");
+                    return Err(ClientPortError::Superseded);
+                }
                 live.timeline = Some(OpenTimeline {
                     room_id: room_id.clone(),
                     handle,
@@ -1005,6 +1028,7 @@ impl ClientPort for RealPort {
         root: String,
     ) -> BoxFuture<'static, Result<(), ClientPortError>> {
         let inner = Arc::clone(&self.inner);
+        let ticket = inner.thread_opens.begin();
         Box::pin(async move {
             let signed_in = inner.signed_in()?;
             let handle = TimelineHandle::open_thread_by_id(
@@ -1017,6 +1041,11 @@ impl ClientPort for RealPort {
             .map_err(|error| map_timeline("Opening the thread", &room_id, &error))?;
             let sender = handle.sender();
             if let Some(live) = inner.live().as_mut() {
+                // As for a room: a thread opened or closed after this one was asked for wins.
+                if !inner.thread_opens.is_latest(ticket) {
+                    tracing::debug!(%room_id, %root, "thread opened after it was closed or replaced; dropped");
+                    return Err(ClientPortError::Superseded);
+                }
                 live.thread = Some(OpenThread {
                     room_id,
                     root,
@@ -1042,6 +1071,7 @@ impl ClientPort for RealPort {
     }
 
     fn close_thread(&self) {
+        self.inner.thread_opens.cancel();
         if let Some(live) = self.inner.live().as_mut() {
             live.thread = None;
         }
