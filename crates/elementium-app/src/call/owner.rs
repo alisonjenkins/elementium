@@ -247,6 +247,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
                 }
                 Heard::Tick => {
                     tick_media(&session, &controls, &mut keys, &mut diagnostics);
+                    keys.retry_unsent().await;
                     let mut changed = speakers_changed(&session, &mut speaking);
                     changed |= microphones_changed(&session, &mut microphones);
                     changed |= drop_left_sfu(&mut session, &known, &mut waiting);
@@ -548,7 +549,7 @@ async fn hear<P: ParticipantsPort, T: ToDevicePort>(
     let changed = participants.changed(known);
     let key = Box::pin(next_key(incoming));
     let wait = keys
-        .switch_wait()
+        .timer_wait()
         .map_or(TRANSPORT_POLL, |wait| wait.min(TRANSPORT_POLL));
     let tick = keys.wait(wait);
     match select(select(next, changed), select(key, tick)).await {
@@ -1041,6 +1042,8 @@ pub mod fake {
         epoch: u64,
         /// The next this-many connects are refused.
         refuse_connects: u32,
+        /// The next this-many to-device sends fail.
+        refuse_sends: u32,
         /// Who the media sessions report as speaking.
         speakers: Vec<ParticipantId>,
         /// Who the media sessions report as sharing a screen.
@@ -1086,7 +1089,16 @@ pub mod fake {
 
     impl ToDevicePort for HarnessToDevice {
         async fn send(&self, message: ToDeviceMessage) -> Result<(), ToDeviceError> {
-            lock(&self.0).sent.push(message);
+            let mut state = lock(&self.0);
+            if let Some(left) = state.refuse_sends.checked_sub(1) {
+                state.refuse_sends = left;
+                drop(state);
+                return Err(ToDeviceError {
+                    reason: "refused by the test".to_owned(),
+                });
+            }
+            state.sent.push(message);
+            drop(state);
             Ok(())
         }
     }
@@ -1391,6 +1403,12 @@ pub mod fake {
         /// Refuses the next `count` connects, to fail reconnect attempts.
         pub fn refuse_connects(&self, count: u32) {
             lock(&self.state).refuse_connects = count;
+        }
+
+        /// Makes the next `count` to-device sends fail, as a device the SDK has not learned
+        /// yet or a transport error does. A failed send is not in [`Self::sent`].
+        pub fn refuse_sends(&self, count: u32) {
+            lock(&self.state).refuse_sends = count;
         }
 
         /// Hands the running call a key event as if a peer had sent it. `false` when no call is

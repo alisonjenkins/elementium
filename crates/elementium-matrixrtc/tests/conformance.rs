@@ -398,7 +398,7 @@ async fn sent_keys() -> Vec<Sent> {
     let port = FakeToDevice::new(&[]);
     let bob = Recipient::new("@bob:hs.test", "BOB1");
     let carol = Recipient::new("@carol:hs.test", "CAR1");
-    ring.send_current_to_joiner(&port, &bob).await;
+    ring.send_current_to_joiner(&port, &bob, 0).await;
     ring.rotate_and_send(&port, &[bob, carol], 0).await;
     port.recorded()
         .into_iter()

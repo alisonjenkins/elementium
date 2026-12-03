@@ -166,7 +166,8 @@ impl<T: ToDevicePort> KeyState<T> {
 
     /// The call's participants changed from `known` to `now_in_call`. Someone who left means a
     /// new key for everyone who remains; someone who joined gets the key we use now, and the
-    /// rotated key too when a switch to it is still pending.
+    /// rotated key too when a switch to it is still pending. A send that fails is kept and tried
+    /// again by [`Self::retry_unsent`] for as long as its recipient stays in the call.
     pub async fn participants_changed(
         &mut self,
         known: &[ParticipantId],
@@ -194,22 +195,44 @@ impl<T: ToDevicePort> KeyState<T> {
                 .await;
         }
         for joiner in &joined {
-            self.ring.send_current_to_joiner(&self.port, joiner).await;
+            let now_ms = self.clock.now_ms();
+            self.ring
+                .send_current_to_joiner(&self.port, joiner, now_ms)
+                .await;
             // A joiner inside the switch delay of an earlier leave was not among those the
             // rotated key went to. Without it they lose our media at the switch.
             if !rotated {
-                self.ring.send_pending_to_joiner(&self.port, joiner).await;
+                let now_ms = self.clock.now_ms();
+                self.ring
+                    .send_pending_to_joiner(&self.port, joiner, now_ms)
+                    .await;
             }
         }
     }
 
-    /// Time left until the scheduled switch to a rotated key; `None` with none scheduled.
+    /// Time left until the exchange next has timed work: the switch to a rotated key or the
+    /// retry of a key send that failed. `None` with neither scheduled, so an idle call sets no
+    /// timer for its keys.
     #[must_use]
-    pub fn switch_wait(&self) -> Option<Duration> {
-        let at_ms = self.ring.pending_switch_at_ms()?;
+    pub fn timer_wait(&self) -> Option<Duration> {
+        let at_ms = [self.ring.pending_switch_at_ms(), self.ring.retry_at_ms()]
+            .into_iter()
+            .flatten()
+            .min()?;
         Some(Duration::from_millis(
             at_ms.saturating_sub(self.clock.now_ms()),
         ))
+    }
+
+    /// Sends again the keys whose send failed and whose back-off has passed. Without it one
+    /// failed send (a device not known yet, a transport error) leaves that peer unable to
+    /// decrypt our media for the rest of the call. Does nothing, and sends nothing, when no
+    /// retry is due.
+    pub async fn retry_unsent(&mut self) {
+        let now_ms = self.clock.now_ms();
+        if self.ring.retry_at_ms().is_some_and(|at_ms| at_ms <= now_ms) {
+            self.ring.retry_unsent(&self.port, now_ms).await;
+        }
     }
 
     /// The call's monotonic time, for the session's reconnect back-off.
