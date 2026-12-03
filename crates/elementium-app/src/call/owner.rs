@@ -106,12 +106,32 @@ impl SharedStatus {
     }
 }
 
+/// Which of a device's joins a membership is. A device that leaves and joins again (a reload,
+/// a crash) is the same device with a different epoch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct JoinEpoch {
+    /// When this join was made, in Unix milliseconds. 0 when the membership does not say.
+    pub created_ts_ms: u64,
+    /// The member id this join was announced under, when sent.
+    pub member_id: Option<String>,
+}
+
+/// One other device in the call, as its membership stands now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Joined {
+    pub participant: ParticipantId,
+    pub epoch: JoinEpoch,
+    /// The SFU identities this join may use. Sorted.
+    pub identities: Vec<String>,
+}
+
 /// Learns who else is in the call. The real source reads the room's call membership; it is not
 /// wired yet (see [`UnwiredCallBuilder`]).
 pub trait ParticipantsPort: MaybeSend + MaybeSync {
-    /// Resolves with the participants once they differ from `known`. Stateless, so dropping the
-    /// future loses nothing.
-    fn changed<'a>(&'a self, known: &'a [ParticipantId]) -> BoxFuture<'a, Vec<ParticipantId>>;
+    /// Resolves with the participants once they differ from `known`: someone joined or left,
+    /// a device joined anew, or its SFU identities changed. Stateless, so dropping the future
+    /// loses nothing.
+    fn changed<'a>(&'a self, known: &'a [Joined]) -> BoxFuture<'a, Vec<Joined>>;
 
     /// The SFU identities the participants may join under, with whose each is. A client that
     /// joins under a hashed identity (MSC4195) is found only through these. Empty when the
@@ -202,6 +222,8 @@ pub async fn run_call<M, G, S, A, C, P, T>(
     let (mut known, mut diagnostics) =
         (Vec::<ParticipantId>::new(), DiagnosticsReporter::default());
     let mut waiting = Vec::<(ParticipantId, TrackKind)>::new();
+    // `known` with each device's join, so a device that left and came back is told apart.
+    let mut joined = Vec::<Joined>::new();
     let mut speaking = Speaking::default();
     let mut microphones = None;
     let mut sharing = Vec::<String>::new();
@@ -226,10 +248,18 @@ pub async fn run_call<M, G, S, A, C, P, T>(
                 continue;
             }
         } else if connected {
-            let heard = hear(&mut requests, &participants, &known, &mut incoming, &keys).await;
+            let heard = hear(&mut requests, &participants, &joined, &mut incoming, &keys).await;
             match heard {
                 Heard::Request(request) => request,
-                Heard::Participants(now_in_call) => {
+                Heard::Participants(now_joined) => {
+                    let now_in_call = forget_rejoined(
+                        &mut session,
+                        &mut known,
+                        &mut waiting,
+                        &joined,
+                        &now_joined,
+                    );
+                    joined = now_joined;
                     session.set_participant_identities(participants.identities().await);
                     // Media before keys: the key sends are one homeserver request per device,
                     // and a slow one must not hold back the newcomers' tiles.
@@ -535,7 +565,7 @@ where
 /// What the connected call heard first.
 enum Heard {
     Request(Option<CallControlRequest>),
-    Participants(Vec<ParticipantId>),
+    Participants(Vec<Joined>),
     Key(Option<ReceivedToDevice>),
     Tick,
 }
@@ -544,7 +574,7 @@ enum Heard {
 async fn hear<P: ParticipantsPort, T: ToDevicePort>(
     requests: &mut UnboundedReceiver<CallControlRequest>,
     participants: &P,
-    known: &[ParticipantId],
+    known: &[Joined],
     incoming: &mut Option<UnboundedReceiver<ReceivedToDevice>>,
     keys: &KeyState<T>,
 ) -> Heard {
@@ -625,6 +655,40 @@ where
         own: Some(own.clone()),
         others,
     }
+}
+
+/// Makes every device whose join differs from the one in `before` a stranger again: a peer
+/// who reloaded or crashed and came back between two reads never showed as gone, but holds
+/// none of our keys and may be on the SFU under a new identity. Their tracks are dropped and
+/// they leave `known`, so the caller sends them our key and subscribes to them as to any
+/// joiner. Returns who is in the call now.
+fn forget_rejoined<M, G, S>(
+    session: &mut CallSession<M, G, S>,
+    known: &mut Vec<ParticipantId>,
+    waiting: &mut Vec<(ParticipantId, TrackKind)>,
+    before: &[Joined],
+    now: &[Joined],
+) -> Vec<ParticipantId>
+where
+    M: CallMediaBackend,
+    G: SfuGrantProvider,
+    S: MembershipPort,
+{
+    for member in now {
+        let rejoined = before
+            .iter()
+            .any(|old| old.participant == member.participant && old.epoch != member.epoch);
+        if !rejoined {
+            continue;
+        }
+        tracing::info!(participant = ?member.participant, "participant joined the call anew");
+        session.forget(&member.participant);
+        known.retain(|participant| *participant != member.participant);
+        waiting.retain(|(participant, _)| *participant != member.participant);
+    }
+    now.iter()
+        .map(|member| member.participant.clone())
+        .collect()
 }
 
 /// Subscribes to every participant in `now_in_call` not yet in `known`. A Matrix membership
@@ -982,8 +1046,8 @@ pub mod fake {
 
     use super::{
         BoxFuture, CallBuilder, CallControlRequest, CallControls, CallParts, CallSession,
-        KeyExchange, MembershipPort, ParticipantId, ParticipantsPort, ReceivedToDevice,
-        SfuGrantProvider, SharedStatus, TrackKind, UnboundedReceiver, run_call,
+        JoinEpoch, Joined, KeyExchange, MembershipPort, ParticipantId, ParticipantsPort,
+        ReceivedToDevice, SfuGrantProvider, SharedStatus, TrackKind, UnboundedReceiver, run_call,
     };
     use crate::call::keys::KeyClock;
     use crate::call::session::CallSessionConfig;
@@ -1034,6 +1098,8 @@ pub mod fake {
     #[derive(Default)]
     struct HarnessState {
         peers: Vec<ParticipantId>,
+        /// How many times each peer has joined anew since it was first listed.
+        rejoins: Vec<(ParticipantId, u64)>,
         sent: Vec<ToDeviceMessage>,
         installed: Vec<InstalledKey>,
         /// Every track kind a media session was asked to publish, across reconnects.
@@ -1076,10 +1142,10 @@ pub mod fake {
     struct HarnessPeers(Arc<Mutex<HarnessState>>);
 
     impl ParticipantsPort for HarnessPeers {
-        fn changed<'a>(&'a self, known: &'a [ParticipantId]) -> BoxFuture<'a, Vec<ParticipantId>> {
+        fn changed<'a>(&'a self, known: &'a [Joined]) -> BoxFuture<'a, Vec<Joined>> {
             Box::pin(async move {
                 loop {
-                    let now = lock(&self.0).peers.clone();
+                    let now = joined_now(&lock(&self.0));
                     if now != known {
                         return now;
                     }
@@ -1087,6 +1153,26 @@ pub mod fake {
                 }
             })
         }
+    }
+
+    /// The harness's participants, each with the join it is on.
+    fn joined_now(state: &HarnessState) -> Vec<Joined> {
+        state
+            .peers
+            .iter()
+            .map(|peer| Joined {
+                participant: peer.clone(),
+                epoch: JoinEpoch {
+                    created_ts_ms: state
+                        .rejoins
+                        .iter()
+                        .find(|(who, _)| who == peer)
+                        .map_or(0, |(_, count)| *count),
+                    member_id: None,
+                },
+                identities: Vec::new(),
+            })
+            .collect()
     }
 
     /// [`ToDevicePort`] that records what the exchange sends.
@@ -1337,6 +1423,17 @@ pub mod fake {
         /// Replaces who else is in the call.
         pub fn set_participants(&self, participants: Vec<ParticipantId>) {
             lock(&self.state).peers = participants;
+        }
+
+        /// Makes `participant` leave and join again between two reads of the membership, as a
+        /// peer who reloads does: still listed, under a new join.
+        pub fn rejoin(&self, participant: &ParticipantId) {
+            let mut state = lock(&self.state);
+            if let Some((_, count)) = state.rejoins.iter_mut().find(|(who, _)| who == participant) {
+                *count = count.wrapping_add(1);
+            } else {
+                state.rejoins.push((participant.clone(), 1));
+            }
         }
 
         /// Replaces who is in the call but not on the SFU yet, as when a Matrix membership
