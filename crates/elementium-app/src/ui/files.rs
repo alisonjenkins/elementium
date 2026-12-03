@@ -240,7 +240,7 @@ fn start_saves(
             .fetch_media(request.media.clone(), MediaSize::Full);
         bridge.spawn(fetch, move |result, world: &mut World| match result {
             Ok(bytes) => {
-                let task = IoTaskPool::get().spawn(async move { write_new(&dir, &name, &bytes) });
+                let task = IoTaskPool::get().spawn(write_off_thread(dir, name, bytes));
                 world.resource_mut::<Writing>().0.push((pending, task));
             }
             Err(error) => {
@@ -253,6 +253,16 @@ fn start_saves(
             }
         });
     }
+}
+
+/// What the write task runs: write, then wake the UI, which may be idle, so that "Saving…"
+/// gives way to the outcome now and not with the next unrelated frame.
+// Async so that the task pool can run it as is.
+#[allow(clippy::unused_async)]
+async fn write_off_thread(dir: PathBuf, name: String, bytes: Vec<u8>) -> io::Result<PathBuf> {
+    let written = write_new(&dir, &name, &bytes);
+    elementium_platform::ui_wake::request();
+    written
 }
 
 // Bevy systems take their parameters by value.
@@ -373,5 +383,26 @@ mod tests {
         assert_eq!(second, dir.path().join("a (1).txt"));
         assert_eq!(std::fs::read(&first).expect("read"), b"one");
         assert_eq!(std::fs::read(&second).expect("read"), b"two");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_finished_write_wakes_the_idle_ui() {
+        use elementium_platform::ui_wake;
+        let dir = tempfile::tempdir().expect("temp dir");
+        // The hook is process-wide; a no-op one makes `wakes` count the requests that reach it.
+        ui_wake::install(|| {});
+        let before = ui_wake::wakes();
+        ui_wake::frame_started();
+
+        let written = bevy::tasks::block_on(write_off_thread(
+            dir.path().to_owned(),
+            "a.txt".to_owned(),
+            b"one".to_vec(),
+        ))
+        .expect("written");
+
+        assert_eq!(written, dir.path().join("a.txt"));
+        assert!(ui_wake::wakes() > before, "\"Saving…\" stays until a frame is drawn");
     }
 }
