@@ -92,7 +92,7 @@ uuid = { version = "1", features = ["v4"] }
 str0m = "0.26"
 httparse = "1.10"
 subtle = "2.6"
-h264-reader = "0.9"
+h264-reader = "0.10"
 
 # Audio
 cpal = "0.18"
