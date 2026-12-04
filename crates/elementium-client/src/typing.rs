@@ -26,9 +26,14 @@ impl TypingWatch {
 
     /// The newest list of names since the last call, or `None` when nothing changed. Never
     /// blocks.
+    ///
+    /// Once nothing is waiting, the next list sent wakes the UI
+    /// ([`elementium_platform::ui_wake`]), so the UI need not poll for it.
     pub fn try_latest(&mut self) -> Option<Vec<String>> {
         let mut latest = None;
-        while let Ok(names) = self.rx.try_recv() {
+        while let Some(Some(names)) =
+            elementium_platform::ui_wake::poll_once(|cx| self.rx.poll_recv(cx))
+        {
             latest = Some(names);
         }
         latest
@@ -62,5 +67,43 @@ async fn forward_typing(room: Room, tx: mpsc::UnboundedSender<Vec<String>>) {
         if tx.send(names).is_err() {
             return;
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use elementium_platform::ui_wake;
+
+    #[tokio::test]
+    async fn a_typing_notice_wakes_the_idle_ui() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut watch = TypingWatch {
+            rx,
+            _task: spawn_guarded(std::future::pending()),
+        };
+        // The hook is process-wide; a no-op one makes `wakes` count the requests that reach it.
+        ui_wake::install(|| {});
+        assert_eq!(watch.try_latest(), None, "the UI drains the watch and goes idle");
+        let before = ui_wake::wakes();
+        ui_wake::frame_started();
+
+        assert!(tx.send(vec!["Alice".to_owned()]).is_ok());
+
+        assert!(ui_wake::wakes() > before, "the notice must ask for a frame");
+        assert_eq!(watch.try_latest(), Some(vec!["Alice".to_owned()]));
+        assert_eq!(watch.try_latest(), None);
+    }
+
+    #[tokio::test]
+    async fn only_the_newest_names_are_kept() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut watch = TypingWatch {
+            rx,
+            _task: spawn_guarded(std::future::pending()),
+        };
+        assert!(tx.send(vec!["Alice".to_owned()]).is_ok());
+        assert!(tx.send(Vec::new()).is_ok());
+        assert_eq!(watch.try_latest(), Some(Vec::new()));
     }
 }

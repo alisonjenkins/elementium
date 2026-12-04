@@ -162,7 +162,7 @@ fn request_shown(
             }
             match result {
                 Ok(bytes) => {
-                    let task = AsyncComputeTaskPool::get().spawn(async move { decode(&bytes) });
+                    let task = AsyncComputeTaskPool::get().spawn(decode_off_thread(bytes));
                     cache.decoding.push((key, task));
                 }
                 Err(error) => {
@@ -172,6 +172,16 @@ fn request_shown(
             }
         });
     }
+}
+
+/// What the decode task runs: decode, then wake the UI, which may be idle, so that the
+/// picture replaces its placeholder now and not with the next unrelated frame.
+// Async so that the task pool can run it as is.
+#[allow(clippy::unused_async)]
+async fn decode_off_thread(bytes: Vec<u8>) -> Result<Image, DecodeError> {
+    let decoded = decode(&bytes);
+    elementium_platform::ui_wake::request();
+    decoded
 }
 
 fn finish_decoding(mut cache: ResMut<MediaCache>, mut images: ResMut<Assets<Image>>) {
@@ -243,5 +253,19 @@ mod tests {
     #[test]
     fn bytes_that_are_not_a_picture_fail() {
         assert!(decode(b"not a picture").is_err());
+    }
+
+    #[test]
+    fn a_finished_decode_wakes_the_idle_ui() {
+        use elementium_platform::ui_wake;
+        // The hook is process-wide; a no-op one makes `wakes` count the requests that reach it.
+        ui_wake::install(|| {});
+        let before = ui_wake::wakes();
+        ui_wake::frame_started();
+
+        let image = bevy::tasks::block_on(decode_off_thread(png(40, 30))).expect("decodes");
+
+        assert_eq!(image.size(), UVec2::new(40, 30));
+        assert!(ui_wake::wakes() > before, "the placeholder stays until a frame is drawn");
     }
 }
