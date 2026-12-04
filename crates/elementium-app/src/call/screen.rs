@@ -50,7 +50,13 @@ fn platform(id: &CorrelationId) -> ScreenBackends {
 
     let capture: Arc<dyn elementium_platform::ScreenCaptureBackend> =
         if crate::platform::wayland_session() {
-            Arc::new(Traced::new(WaylandScreenBackend::default(), id.clone()))
+            // The capture is told what a share is sent at, so a monitor far larger than that
+            // is shrunk as it is read instead of converted whole and scaled afterwards.
+            let (width, height) = super::media_pipeline::SCREEN_MAX_SIZE;
+            Arc::new(Traced::new(
+                WaylandScreenBackend::with_max_useful_size(width, height),
+                id.clone(),
+            ))
         } else {
             Arc::new(Traced::new(X11ScreenBackend, id.clone()))
         };

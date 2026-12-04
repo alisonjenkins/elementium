@@ -116,7 +116,7 @@ impl ScreenCapturer for WaylandCapturer {
 
         tracing::info!(node_id, "Portal granted a screencast stream");
 
-        let capture = start_screencast_capture(node_id)
+        let capture = start_screencast_capture(node_id, None)
             .map_err(|e| CaptureStartError::Backend { source: Box::new(e) })?;
 
         self.running.store(true, Ordering::SeqCst);
@@ -162,6 +162,26 @@ impl ScreenCapturer for WaylandCapturer {
 pub struct WaylandScreenBackend {
     /// Granted sessions waiting for `start`, by `PipeWire` node id.
     pending: std::sync::Mutex<std::collections::HashMap<u32, crate::share::ShareSession>>,
+    /// The largest picture the sink has a use for, when whoever built this said.
+    max_useful_size: Option<(u32, u32)>,
+}
+
+impl WaylandScreenBackend {
+    /// A backend whose sink has no use for a picture larger than `width`x`height`: what a
+    /// share is sent at, at most.
+    ///
+    /// A portal node has one size, the monitor's, so this cannot be negotiated. A monitor
+    /// at least twice this size is instead averaged down by a whole factor as each frame is
+    /// read, never below this size, which is far cheaper than converting 5120x1440 and
+    /// scaling it afterwards. The default backend delivers every picture at the monitor's
+    /// size.
+    #[must_use]
+    pub fn with_max_useful_size(width: u32, height: u32) -> Self {
+        Self {
+            pending: std::sync::Mutex::default(),
+            max_useful_size: Some((width, height)),
+        }
+    }
 }
 
 /// Whether the capture ended by itself, and why.
@@ -207,6 +227,7 @@ const fn asks_for_nothing(request: elementium_platform::PickRequest) -> bool {
 /// compositor's variable `0/1` rate fails with `no more input formats`.
 fn start_screencast_capture(
     node_id: u32,
+    max_useful_size: Option<(u32, u32)>,
 ) -> Result<
     elementium_media::pipewire_capture::PipewireCapturer,
     elementium_media::pipewire_nodes::PipewireError,
@@ -222,6 +243,7 @@ fn start_screencast_capture(
             target: elementium_codec::EncodeTarget::software(),
             profile: SourceProfile::Screencast,
             deliver_mjpeg: false,
+            max_useful_size,
         },
     )
 }
@@ -315,10 +337,11 @@ impl elementium_platform::ScreenCaptureBackend for WaylandScreenBackend {
                 .ok_or_else(gone)?;
 
             // On failure `session` drops here, which closes the portal session.
-            let capture =
-                start_screencast_capture(node_id).map_err(|e| CaptureStartError::Backend {
+            let capture = start_screencast_capture(node_id, self.max_useful_size).map_err(|e| {
+                CaptureStartError::Backend {
                     source: Box::new(e),
-                })?;
+                }
+            })?;
 
             let running = Arc::new(AtomicBool::new(true));
             let pump_running = Arc::clone(&running);

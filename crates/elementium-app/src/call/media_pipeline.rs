@@ -177,10 +177,14 @@ const CAMERA_VIDEO: VideoProfile = VideoProfile {
     repeat_when_still: false,
 };
 
+/// The largest size a shared screen is sent at. The capture is told this too, so a monitor
+/// far larger is shrunk as it is read rather than converted whole and scaled here.
+pub const SCREEN_MAX_SIZE: (u32, u32) = (1920, 1080);
+
 const SCREEN_VIDEO: VideoProfile = VideoProfile {
     label: "screen",
     track: TrackKind::Screen,
-    max_size: (1920, 1080),
+    max_size: SCREEN_MAX_SIZE,
     bitrate_kbps: 2_500,
     // The capture's own rate. Every picture it delivers is encoded; only a full queue drops.
     max_framerate: 30,

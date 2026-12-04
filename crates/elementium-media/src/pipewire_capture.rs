@@ -117,6 +117,16 @@ pub struct CaptureRequest {
     /// RGBA, costs a colour conversion per frame that decoding straight to RGBA doesn't
     /// (see [`CapturedFrame::to_rgba`]).
     pub deliver_mjpeg: bool,
+    /// The largest picture the consumer has a use for, when it knows: a screen share is sent
+    /// at no more than 1920x1080 whatever the monitor is.
+    ///
+    /// Width and height. Not a size to negotiate: a portal node has one size, the monitor's
+    /// (which is why this is not [`Self::target_size`]). A raw 4-byte
+    /// picture at least twice this on the axis that binds is instead averaged down by a
+    /// whole factor while it is read ([`reduction_factor`]), so a 5120x1440 monitor is
+    /// delivered as 2560x720 and the conversion, and the consumer's own scaling, run on a
+    /// quarter of the pixels. Never below this size. `None`: every picture at its own size.
+    pub max_useful_size: Option<(u32, u32)>,
 }
 
 /// The frame size asked for when a caller expresses no preference.
@@ -262,16 +272,106 @@ pub fn raw_to_i420(
     } else {
         stride
     };
-    let packed = match format {
-        SourceFormat::Bgrx => Some(elementium_codec::PackedLayout::Bgrx),
-        SourceFormat::Rgbx => Some(elementium_codec::PackedLayout::Rgbx),
-        SourceFormat::Rgb | SourceFormat::Bgr | SourceFormat::Yuy2 => None,
-    };
-    if let Some(layout) = packed {
+    if let Some(layout) = packed_layout(format) {
         return elementium_codec::packed_to_i420(width, height, src, stride, layout);
     }
     to_rgba(src, w, h, stride, format)
         .map(|rgba| elementium_codec::rgba_to_i420(width, height, rgba.as_slice()))
+}
+
+/// The 4-byte layout of `format`, for the converters that read a capture buffer where it
+/// lies. `None` for the 3-byte and YUY2 layouts, which go through RGBA.
+const fn packed_layout(format: SourceFormat) -> Option<elementium_codec::PackedLayout> {
+    match format {
+        SourceFormat::Bgrx => Some(elementium_codec::PackedLayout::Bgrx),
+        SourceFormat::Rgbx => Some(elementium_codec::PackedLayout::Rgbx),
+        SourceFormat::Rgb | SourceFormat::Bgr | SourceFormat::Yuy2 => None,
+    }
+}
+
+/// The whole factor a `width`x`height` picture is shrunk by on both axes when nothing
+/// larger than `limit` is of use. 1 means it is left alone.
+///
+/// The largest factor that keeps the picture at least `limit` on the axis that binds, so
+/// the consumer still has every pixel it would have scaled to: 5120x1440 within 1920x1080
+/// is 2 (2560x720, which the consumer then fits to 1920x540), 3440x1440 is 1.
+#[must_use]
+pub fn reduction_factor(width: u32, height: u32, limit: Option<(u32, u32)>) -> usize {
+    let Some((max_width, max_height)) = limit else {
+        return 1;
+    };
+    let across = width.checked_div(max_width).unwrap_or(1);
+    let down = height.checked_div(max_height).unwrap_or(1);
+    usize::try_from(across.max(down))
+        .unwrap_or(1)
+        .clamp(1, elementium_codec::MAX_PACKED_REDUCTION)
+}
+
+/// [`raw_to_i420`] for a consumer with no use for a picture larger than `limit`.
+///
+/// A 4-byte picture [`reduction_factor`] says to shrink is averaged down in the same pass
+/// that reads it, and comes out that many times smaller on each axis (rounded up, so an
+/// edge that is not a whole block is kept). Everything else is [`raw_to_i420`] unchanged.
+#[must_use]
+pub fn raw_to_i420_within(
+    src: &[u8],
+    width: u32,
+    height: u32,
+    stride: usize,
+    format: SourceFormat,
+    limit: Option<(u32, u32)>,
+) -> Option<I420Frame> {
+    let factor = reduction_factor(width, height, limit);
+    let (Some(layout), true) = (packed_layout(format), factor >= 2) else {
+        return raw_to_i420(src, width, height, stride, format);
+    };
+    let stride = if stride == 0 {
+        usize::try_from(width).ok()?.checked_mul(4)?
+    } else {
+        stride
+    };
+    elementium_codec::packed_to_i420_reduced(width, height, src, stride, layout, factor)
+}
+
+/// How a negotiated picture is shrunk as it is read, for a consumer with no use for one
+/// larger than `useful`: its 4-byte layout and the factor. `None`: it is not shrunk.
+fn shrink_of(
+    negotiated: Negotiated,
+    useful: Option<(u32, u32)>,
+) -> Option<(elementium_codec::PackedLayout, usize)> {
+    let Encoding::Raw(format) = negotiated.encoding else {
+        return None;
+    };
+    let factor = reduction_factor(negotiated.width, negotiated.height, useful);
+    packed_layout(format)
+        .filter(|_| factor >= 2)
+        .map(|layout| (layout, factor))
+}
+
+/// A picture `reducer` has begun, read out of device memory a group of rows at a time.
+///
+/// The whole-frame [`copy_from_device`] moves a 5120x1440 picture (29 MB) into ordinary
+/// memory and the conversion then reads all of it back. Here each group of rows is copied
+/// out with the same streaming loads into `band`, a few tens of KB that stay in cache, and
+/// averaged at once: the full-size picture is never written to memory at all.
+fn reduce_from_device(
+    src: &[u8],
+    stride: usize,
+    reducer: &mut elementium_codec::PackedReducer,
+    band: &mut Vec<u8>,
+) -> Option<I420Frame> {
+    let mut rest = src;
+    loop {
+        let rows = reducer.rows_wanted();
+        if rows == 0 {
+            break;
+        }
+        let len = stride.checked_mul(rows)?;
+        copy_from_device(rest.get(..len).unwrap_or(rest), band);
+        reducer.push_rows(band, stride)?;
+        rest = rest.get(len..).unwrap_or(&[]);
+    }
+    reducer.finish()
 }
 
 /// Convert one packed YUY2 row (`Y0 U Y1 V`, two pixels per four bytes) to RGBA.
@@ -751,6 +851,7 @@ impl PipewireCapturer {
                 target,
                 profile: SourceProfile::Camera,
                 deliver_mjpeg: false,
+                max_useful_size: None,
             },
         )
     }
@@ -967,6 +1068,11 @@ fn attach_and_connect(
     // Where a DMA-BUF frame is copied into cached memory before anything reads it; reused
     // for the same reason. See `copy_from_device`.
     let mut device_copy: Vec<u8> = Vec::new();
+    // Reused every frame by a screen far larger than it is sent: see `max_useful_size`.
+    let mut reducer = elementium_codec::PackedReducer::default();
+    let useful = request.max_useful_size;
+    // The size last said to be shrunk, so it is logged once per size, not per frame.
+    let mut shrink_logged: Option<(u32, u32)> = None;
     // A dma-buf this process cannot read fails the same way on every frame; the warning is
     // worth exactly once per stream.
     let mut dma_warned = false;
@@ -1200,6 +1306,24 @@ fn attach_and_connect(
                 None => next_due = now.checked_add(nominal_gap),
             }
 
+            // A raw 4-byte picture far larger than the consumer has a use for is averaged
+            // down while it is read. `None`: converted at its own size, as before.
+            let shrink = shrink_of(n, useful);
+            if let Some((_, factor)) = shrink
+                && shrink_logged != Some((n.width, n.height))
+            {
+                shrink_logged = Some((n.width, n.height));
+                tracing::info!(
+                    width = n.width,
+                    height = n.height,
+                    factor,
+                    "the source is far larger than it is sent: averaging it down as it is read"
+                );
+            }
+            // A picture already shrunk out of device memory: the frame, what it cost, and
+            // how many bytes were read.
+            let mut from_device: Option<(Option<I420Frame>, std::time::Duration, usize)> = None;
+
             let datas = buffer.datas_mut();
             let Some(data) = datas.first_mut() else {
                 return;
@@ -1237,8 +1361,26 @@ fn attach_and_connect(
                     // this arm. Every later read is then from cached memory, where the
                     // conversion is a fraction of a millisecond instead of tens.
                     Ok(m) => {
-                        copy_from_device(m.bytes(), &mut device_copy);
-                        &device_copy
+                        // Shrunk a group of rows at a time while the read is still
+                        // bracketed, so the full-size picture is never copied out whole.
+                        if let Some((layout, factor)) = shrink.filter(|_| stride > 0) {
+                            let started = std::time::Instant::now();
+                            let frame = reducer
+                                .begin(n.width, n.height, layout, factor)
+                                .and_then(|()| {
+                                    reduce_from_device(
+                                        m.bytes(),
+                                        stride,
+                                        &mut reducer,
+                                        &mut device_copy,
+                                    )
+                                });
+                            from_device = Some((frame, started.elapsed(), m.bytes().len()));
+                            &[]
+                        } else {
+                            copy_from_device(m.bytes(), &mut device_copy);
+                            &device_copy
+                        }
                     }
                     Err(reason) => {
                         timing.dropped(DropReason::Unusable);
@@ -1332,28 +1474,33 @@ fn attach_and_connect(
                 return;
             }
 
-            let decode_started = std::time::Instant::now();
-            let converted = match n.encoding {
-                Encoding::Mjpeg => decode_mjpeg_to_i420(bytes),
-                Encoding::Planar(format) => {
-                    let stride = if stride == 0 { width } else { stride };
-                    planar_to_i420(bytes, width, height, stride, format)
-                }
-                Encoding::Raw(format) => {
-                    // The 4-byte layouts -- every screencast -- convert straight from the
-                    // mapped buffer to I420 in one pass. The rest (3-byte RGB and packed
-                    // YUY2, from the odd camera) still go through RGBA, which is what their
-                    // converters produce.
-                    raw_to_i420(bytes, n.width, n.height, stride, format)
-                }
-                Encoding::Unsupported => None,
-            };
+            let (converted, cost, read) = from_device.unwrap_or_else(|| {
+                let decode_started = std::time::Instant::now();
+                let converted = match n.encoding {
+                    Encoding::Mjpeg => decode_mjpeg_to_i420(bytes),
+                    Encoding::Planar(format) => {
+                        let stride = if stride == 0 { width } else { stride };
+                        planar_to_i420(bytes, width, height, stride, format)
+                    }
+                    Encoding::Raw(format) => {
+                        // The 4-byte layouts -- every screencast -- convert straight from
+                        // the mapped buffer to I420 in one pass, averaged down in that same
+                        // pass when the picture is far larger than it is sent. The rest
+                        // (3-byte RGB and packed YUY2, from the odd camera) still go through
+                        // RGBA, which is what their converters produce.
+                        raw_to_i420_within(bytes, n.width, n.height, stride, format, useful)
+                    }
+                    Encoding::Unsupported => None,
+                };
+                (converted, decode_started.elapsed(), copy_len)
+            });
 
-            timing.record(decode_started.elapsed(), copy_len);
+            timing.record(cost, read);
 
             if let Some(frame) = converted {
                 let (frame_width, frame_height) = (frame.width(), frame.height());
-                if frame_width != n.width || frame_height != n.height {
+                // A picture shrunk on purpose is smaller than negotiated by design.
+                if shrink.is_none() && (frame_width != n.width || frame_height != n.height) {
                     // Once per occurrence rather than per frame: a camera that does this
                     // does it every frame, and the interesting fact is that it happens at
                     // all, not how often.
@@ -2125,7 +2272,8 @@ fn serialize(obj: libspa::pod::Object) -> Vec<u8> {
 mod tests {
     use super::{
         DmaBufMapError, DmaBufMapping, PlanarFormat, SourceFormat, copy_from_device,
-        dropped_connection, planar_to_i420, raw_to_i420, to_rgba,
+        dropped_connection, planar_to_i420, raw_to_i420, raw_to_i420_within, reduce_from_device,
+        reduction_factor, to_rgba,
     };
 
     /// The device-memory copy takes its bulk in aligned 64-byte blocks, so every way the
@@ -2168,6 +2316,7 @@ mod tests {
             target: elementium_codec::EncodeTarget::software(),
             profile: super::SourceProfile::Camera,
             deliver_mjpeg: true,
+            max_useful_size: None,
         };
         let asked = Rectangle {
             width: 1280,
@@ -2396,6 +2545,139 @@ mod tests {
         assert_eq!(direct.y(), via_rgba.y());
         assert_eq!(direct.u(), via_rgba.u());
         assert_eq!(direct.v(), via_rgba.v());
+    }
+
+    /// A padded 5120x1440 `BGRx` monitor, every 2x2 block of it four different pixels around
+    /// the block's own colour, with the row padding filled with something else.
+    fn ultrawide(stride: usize) -> (Vec<u8>, Vec<u8>) {
+        let (w, h) = (5120_usize, 1440_usize);
+        let mut src = vec![0xEE_u8; stride * h];
+        let mut means = Vec::with_capacity(w / 2 * (h / 2) * 4);
+        for y in 0..h {
+            for x in 0..w {
+                // Even, so the offsets cancel exactly in every channel, halves included.
+                let base = u8::try_from(40 + ((x / 2) % 60) * 2 + ((y / 2) % 20) * 2).expect("fits");
+                let offset = [[-24_i16, 8], [24, -8]][y % 2][x % 2];
+                let value = u8::try_from(i16::from(base) + offset).expect("fits");
+                let at = y * stride + x * 4;
+                src[at..at + 4].copy_from_slice(&[value, value / 2, 255 - value, 0]);
+                if y % 2 == 0 && x % 2 == 0 {
+                    means.extend_from_slice(&[base, base / 2, 255 - base, 0]);
+                }
+            }
+        }
+        (src, means)
+    }
+
+    /// A monitor far larger than it is sent is averaged 2x2 while it is converted: a quarter
+    /// of the pixels come out, each the mean of its block (not one sampled pixel of it), and
+    /// the row padding is never read as a pixel.
+    #[test]
+    fn a_padded_5120x1440_bgrx_frame_sent_at_1080p_is_averaged_down_while_converting() {
+        let stride = 5120 * 4 + 64;
+        let (src, means) = ultrawide(stride);
+        let expected = raw_to_i420(&means, 2560, 720, 0, SourceFormat::Bgrx).expect("converts");
+
+        let reduced =
+            raw_to_i420_within(&src, 5120, 1440, stride, SourceFormat::Bgrx, Some((1920, 1080)))
+                .expect("converts");
+
+        assert_eq!((reduced.width(), reduced.height()), (2560, 720));
+        assert!(reduced.y() == expected.y(), "luma is not the mean of each block");
+        assert!(reduced.u() == expected.u(), "chroma is not the mean of each block");
+        assert!(reduced.v() == expected.v(), "chroma is not the mean of each block");
+    }
+
+    /// Read out of device memory a group of rows at a time, the picture is the same one.
+    #[test]
+    fn a_frame_shrunk_out_of_device_memory_matches_one_shrunk_from_ordinary_memory() {
+        let stride = 5120 * 4 + 64;
+        let (src, _) = ultrawide(stride);
+        // The last row without its padding, as a mapping sized by the format has it.
+        let src = &src[..stride * 1439 + 5120 * 4];
+        let expected =
+            raw_to_i420_within(src, 5120, 1440, stride, SourceFormat::Bgrx, Some((1920, 1080)))
+                .expect("converts");
+
+        let mut reducer = elementium_codec::PackedReducer::default();
+        reducer
+            .begin(5120, 1440, elementium_codec::PackedLayout::Bgrx, 2)
+            .expect("begins");
+        let mut band = Vec::new();
+        let shrunk = reduce_from_device(src, stride, &mut reducer, &mut band).expect("reduces");
+
+        assert_eq!((shrunk.width(), shrunk.height()), (2560, 720));
+        assert!(shrunk.y() == expected.y(), "luma differs");
+        assert!(shrunk.u() == expected.u() && shrunk.v() == expected.v(), "chroma differs");
+        assert!(band.len() <= stride * 2, "more than one group of rows was held");
+    }
+
+    /// Only a picture at least twice the useful size on the axis that binds is shrunk, by the
+    /// largest whole factor that leaves it no smaller than that size; a 3-byte layout, or no
+    /// limit at all, converts at its own size.
+    #[test]
+    fn only_a_picture_at_least_twice_the_useful_size_is_shrunk() {
+        let limit = Some((1920, 1080));
+        assert_eq!(reduction_factor(5120, 1440, limit), 2);
+        assert_eq!(reduction_factor(3840, 2160, limit), 2);
+        assert_eq!(reduction_factor(7680, 4320, limit), 4);
+        assert_eq!(reduction_factor(5760, 1080, limit), 3);
+        assert_eq!(reduction_factor(3440, 1440, limit), 1);
+        assert_eq!(reduction_factor(1920, 1080, limit), 1);
+        assert_eq!(reduction_factor(5120, 1440, None), 1);
+        assert_eq!(reduction_factor(5120, 1440, Some((0, 0))), 1);
+
+        let src = vec![0x40_u8; 8 * 4 * 4];
+        let size = |frame: Option<elementium_types::I420Frame>| {
+            frame.map(|frame| (frame.width(), frame.height()))
+        };
+        let within = |format, limit| raw_to_i420_within(&src, 8, 4, 0, format, limit);
+        assert_eq!(size(within(SourceFormat::Bgrx, Some((4, 4)))), Some((4, 2)));
+        assert_eq!(size(within(SourceFormat::Bgrx, Some((5, 4)))), Some((8, 4)));
+        assert_eq!(size(within(SourceFormat::Bgrx, None)), Some((8, 4)));
+        assert_eq!(size(within(SourceFormat::Bgr, Some((4, 4)))), Some((8, 4)));
+    }
+
+    /// What a 5120x1440 monitor costs per frame before it is encoded, old route and new, on
+    /// whatever machine runs this. Ordinary memory only: the device-memory read a real
+    /// DMA-BUF adds is the same streaming loads either way.
+    ///
+    /// `cargo test -p elementium-media --lib capture_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a timing, not a check: run it by hand and read the output"]
+    #[allow(clippy::print_stderr)]
+    fn capture_cost_of_a_5120x1440_monitor_sent_at_1080p() {
+        let stride = 5120 * 4;
+        let (src, _) = ultrawide(stride);
+        let best = |run: &mut dyn FnMut()| {
+            (0..10)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    run();
+                    started.elapsed()
+                })
+                .min()
+                .expect("ten runs")
+        };
+        let mut copy = Vec::new();
+        let old = best(&mut || {
+            copy_from_device(&src, &mut copy);
+            let full = raw_to_i420(&copy, 5120, 1440, stride, SourceFormat::Bgrx).expect("ok");
+            let sent = elementium_codec::scale_i420(&full, 1920, 540).expect("scales");
+            std::hint::black_box(sent);
+        });
+        let mut reducer = elementium_codec::PackedReducer::default();
+        let mut band = Vec::new();
+        let new = best(&mut || {
+            reducer
+                .begin(5120, 1440, elementium_codec::PackedLayout::Bgrx, 2)
+                .expect("begins");
+            let half = reduce_from_device(&src, stride, &mut reducer, &mut band).expect("ok");
+            let sent = elementium_codec::scale_i420(&half, 1920, 540).expect("scales");
+            std::hint::black_box(sent);
+        });
+        eprintln!("copy + convert at 5120x1440 + scale to 1920x540: {old:?}");
+        eprintln!("average 2x2 while reading + convert at 2560x720 + scale to 1920x540: {new:?}");
     }
 
     /// Layouts without a direct converter still arrive, through RGBA; stride 0 means packed.
