@@ -79,6 +79,7 @@ fn room(id: &str, name: &str, unread: u64) -> RoomSummary {
         display_name: name.to_owned(),
         encrypted: true,
         unread: UnreadCounts {
+            messages: 0,
             notifications: unread,
             highlights: 0,
         },
@@ -156,6 +157,7 @@ fn message(index: u64, from: &str, body: &str) -> TimelineItem {
             in_reply_to: None,
             reactions: Vec::new(),
             edited: false,
+            highlighted: false,
         })),
     }
 }

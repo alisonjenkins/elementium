@@ -36,6 +36,7 @@ fn room(id: &str, name: &str, unread: u64) -> RoomSummary {
         display_name: name.to_owned(),
         encrypted: false,
         unread: UnreadCounts {
+            messages: 0,
             notifications: unread,
             highlights: 0,
         },

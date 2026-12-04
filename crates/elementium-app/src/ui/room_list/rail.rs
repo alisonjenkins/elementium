@@ -125,6 +125,7 @@ pub fn rail_unread(rooms: &[RoomSummary], entry: &RailEntry) -> UnreadCounts {
     visible_rooms(rooms, entry)
         .iter()
         .fold(UnreadCounts::default(), |sum, room| UnreadCounts {
+            messages: sum.messages.saturating_add(room.unread.messages),
             notifications: sum.notifications.saturating_add(room.unread.notifications),
             highlights: sum.highlights.saturating_add(room.unread.highlights),
         })

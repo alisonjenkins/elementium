@@ -1399,3 +1399,157 @@ async fn the_pager_debug_names_its_room() {
     assert!(shown.starts_with("TimelinePager"), "{shown}");
     assert!(shown.contains("!room:example.org"), "{shown}");
 }
+
+/// Mirror `handle`'s updates until `done` holds for the items, or panic with `what`.
+async fn mirror_until(
+    handle: &mut TimelineHandle,
+    what: &str,
+    done: impl Fn(&[TimelineItem]) -> bool,
+) -> Vec<TimelineItem> {
+    let mut mirror = ListMirror::default();
+    for _ in 0..500 {
+        mirror.sync(&mut handle.updates).expect("fits");
+        if done(mirror.items()) {
+            return mirror.items().to_vec();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("{what}");
+}
+
+#[tokio::test]
+async fn a_message_that_mentions_this_account_is_highlighted() {
+    use matrix_sdk::ruma::events::Mentions;
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let me = client.user_id().expect("signed in").to_owned();
+    let room_id = room_id!("!room:example.org");
+    let f = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@alice:example.org"));
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                // Push rules need this account's own membership to judge a mention.
+                .add_state_event(EventFactory::new().room(room_id).member(me.clone()))
+                .add_timeline_event(f.text_msg("lunch?").event_id(event_id!("$plain")))
+                .add_timeline_event(
+                    f.text_msg("over to you")
+                        .mentions(Mentions::with_user_ids([me]))
+                        .event_id(event_id!("$mention")),
+                ),
+        )
+        .await;
+    let mut handle = TimelineHandle::open(&room, &CorrelationId::new())
+        .await
+        .expect("opens");
+    let highlights = |items: &[TimelineItem]| -> Vec<(String, bool)> {
+        items
+            .iter()
+            .filter_map(|i| match &i.body {
+                ItemBody::Event(e) => match &e.event_ref {
+                    EventRef::Remote { event_id } => Some((event_id.clone(), e.highlighted)),
+                    EventRef::LocalEcho { .. } => None,
+                },
+                _ => None,
+            })
+            .collect()
+    };
+    let items = mirror_until(&mut handle, "both messages never showed", |items| {
+        highlights(items).len() == 2
+    })
+    .await;
+    assert_eq!(
+        highlights(&items),
+        vec![("$plain".to_owned(), false), ("$mention".to_owned(), true)]
+    );
+}
+
+#[tokio::test]
+async fn the_read_marker_sits_where_the_user_stopped_reading() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!room:example.org");
+    let f = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@alice:example.org"));
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(f.text_msg("read").event_id(event_id!("$1")))
+                .add_timeline_event(f.text_msg("new").event_id(event_id!("$2")))
+                .add_account_data(f.fully_read(event_id!("$1"))),
+        )
+        .await;
+    let mut handle = TimelineHandle::open(&room, &CorrelationId::new())
+        .await
+        .expect("opens");
+    let shape = |items: &[TimelineItem]| -> Vec<String> {
+        items
+            .iter()
+            .filter_map(|i| match &i.body {
+                ItemBody::Event(e) => match &e.event_ref {
+                    EventRef::Remote { event_id } => Some(event_id.clone()),
+                    EventRef::LocalEcho { .. } => None,
+                },
+                ItemBody::ReadMarker => Some("marker".to_owned()),
+                _ => None,
+            })
+            .collect()
+    };
+    let items = mirror_until(&mut handle, "the read marker never showed", |items| {
+        shape(items).len() == 3
+    })
+    .await;
+    assert_eq!(shape(&items), vec!["$1", "marker", "$2"]);
+}
+
+#[tokio::test]
+async fn marking_read_moves_the_receipt_and_the_fully_read_marker_in_one_request() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!room:example.org");
+    let f = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@alice:example.org"));
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(f.text_msg("one").event_id(event_id!("$1")))
+                .add_timeline_event(f.text_msg("two").event_id(event_id!("$2"))),
+        )
+        .await;
+    server.mock_send_read_markers().ok().mock_once().mount().await;
+    let mut handle = TimelineHandle::open(&room, &CorrelationId::new())
+        .await
+        .expect("opens");
+    mirror_until(&mut handle, "the messages never showed", |items| {
+        items
+            .iter()
+            .filter(|i| matches!(i.body, ItemBody::Event(_)))
+            .count()
+            == 2
+    })
+    .await;
+
+    assert!(
+        handle.sender().mark_read().await.expect("sent"),
+        "a receipt went out"
+    );
+
+    let requests = server
+        .server()
+        .received_requests()
+        .await
+        .expect("requests are recorded");
+    let markers = requests
+        .iter()
+        .find(|request| request.url.path().ends_with("/read_markers"))
+        .expect("one read_markers request");
+    let body: serde_json::Value = serde_json::from_slice(&markers.body).expect("json");
+    assert_eq!(body["m.fully_read"], "$2", "{body}");
+    assert_eq!(body["m.read"], "$2", "{body}");
+}

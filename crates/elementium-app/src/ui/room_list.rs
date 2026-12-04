@@ -51,12 +51,17 @@ pub struct RoomSelection {
     pub room_id: Option<String>,
 }
 
-/// The text of one row: the name, then the unread count when there is one.
+/// The text of one row: the name, then the unread count when there is one, or "unread" for
+/// messages that do not notify.
 #[must_use]
 pub fn row_label(room: &RoomSummary) -> String {
-    let unread = room.unread.notifications;
+    let unread = room.unread.notifications.max(room.unread.highlights);
     if unread == 0 {
-        room.display_name.clone()
+        if room.unread.is_unread() {
+            format!("{}  (unread)", room.display_name)
+        } else {
+            room.display_name.clone()
+        }
     } else if room.unread.highlights > 0 {
         format!("{}  ({unread} unread, mentioned)", room.display_name)
     } else {
@@ -138,7 +143,7 @@ pub fn step_room<'a, R: std::borrow::Borrow<RoomSummary>>(
     step: RoomStep,
 ) -> Option<&'a RoomSummary> {
     let current = open.and_then(|id| rooms.iter().position(|room| room.borrow().room_id == id));
-    let unread = |room: &&R| room.borrow().unread.notifications > 0;
+    let unread = |room: &&R| room.borrow().unread.is_unread();
     let found = match (step, current) {
         (RoomStep::Next, None) => rooms.first(),
         (RoomStep::Previous, None) => rooms.last(),
@@ -340,7 +345,7 @@ fn keep_in_view(
 mod tests {
     use elementium_client::{Membership, RoomKind, UnreadCounts};
 
-    use super::{RoomStep, RoomSummary, room_list_shown, step_room};
+    use super::{RoomStep, RoomSummary, room_list_shown, row_label, step_room};
 
     fn room(id: &str, unread: u64) -> RoomSummary {
         RoomSummary {
@@ -350,6 +355,7 @@ mod tests {
             display_name: id.to_owned(),
             encrypted: false,
             unread: UnreadCounts {
+                messages: 0,
                 notifications: unread,
                 highlights: 0,
             },
@@ -423,6 +429,26 @@ mod tests {
             id(step_room(&rooms, None, RoomStep::PreviousUnread)),
             Some("d".to_owned())
         );
+    }
+
+    #[test]
+    fn a_room_with_messages_that_do_not_notify_still_reads_as_unread() {
+        let mut quiet = room("quiet", 0);
+        quiet.unread.messages = 3;
+        assert_eq!(row_label(&quiet), "quiet  (unread)");
+        assert_eq!(row_label(&room("read", 0)), "read");
+        let rooms = [room("a", 0), quiet, room("c", 0)];
+        assert_eq!(
+            id(step_room(&rooms, Some("a"), RoomStep::NextUnread)),
+            Some("quiet".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_mention_the_server_could_not_count_still_shows_a_count() {
+        let mut encrypted = room("e2ee", 0);
+        encrypted.unread.highlights = 1;
+        assert_eq!(row_label(&encrypted), "e2ee  (1 unread, mentioned)");
     }
 
     #[test]

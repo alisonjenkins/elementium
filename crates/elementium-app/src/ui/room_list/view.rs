@@ -240,7 +240,9 @@ fn badge(count: String, mentioned: bool) -> impl Bundle {
 }
 
 fn spawn_room_row(rows: &mut ChildSpawnerCommands, room: &RoomSummary, selected: bool) {
-    let unread = room.unread.notifications > 0;
+    // Bold for anything unread, Slack style, even in a room that only notifies on mentions;
+    // the badge counts only what notifies.
+    let unread = room.unread.is_unread();
     let mut row = rows.spawn((
         Node {
             height: px(ROW_HEIGHT),
@@ -290,7 +292,7 @@ fn spawn_room_row(rows: &mut ChildSpawnerCommands, room: &RoomSummary, selected:
                 BoxShadow::new(LIVE.with_alpha(0.25), px(0), px(0), px(3), px(0)),
             ));
         }
-        if let Some(count) = badge_text(room.unread.notifications) {
+        if let Some(count) = badge_text(room.unread.notifications.max(room.unread.highlights)) {
             row.spawn(badge(count, room.unread.highlights > 0));
         }
     });
@@ -370,6 +372,10 @@ fn rail_glyph(rooms: &[RoomSummary], entry: &RailEntry) -> (String, Color) {
     }
 }
 
+/// The dot on a rail icon whose rooms have unread messages but nothing that notifies.
+#[derive(Component, Debug)]
+struct RailUnreadDot;
+
 /// One rail icon: a rounded square, lit with the accent and marked with a bar when chosen,
 /// with the entry's unread total in its corner.
 fn spawn_rail_icon(
@@ -431,7 +437,26 @@ fn spawn_rail_icon(
                 BackgroundColor(Color::WHITE),
             ));
         }
-        if let Some(count) = badge_text(unread.notifications) {
+        let count = badge_text(unread.notifications.max(unread.highlights));
+        if count.is_none() && unread.is_unread() {
+            // Unread, but nothing that notifies: a quiet dot, as Slack marks a workspace.
+            icon.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: px(-3),
+                    top: px(-3),
+                    width: px(9),
+                    height: px(9),
+                    border_radius: BorderRadius::all(percent(50)),
+                    border: px(2).all(),
+                    ..default()
+                },
+                BackgroundColor(Color::WHITE),
+                BorderColor::all(Color::srgb(0.02, 0.03, 0.05)),
+                RailUnreadDot,
+            ));
+        }
+        if let Some(count) = count {
             icon.spawn((
                 Node {
                     position_type: PositionType::Absolute,

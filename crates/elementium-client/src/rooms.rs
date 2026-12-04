@@ -64,8 +64,50 @@ pub const fn map_membership(state: RoomState) -> Membership {
 /// Unread counts of one room.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UnreadCounts {
+    /// Messages since the user's read receipt, whether or not they notify: a room set to
+    /// mentions only still has something new to read.
+    pub messages: u64,
+    /// Messages the user's push rules notify for.
+    pub notifications: u64,
+    /// Messages that mention the user (or match a highlight keyword).
+    pub highlights: u64,
+}
+
+/// The counts the homeserver sends with each sync. It cannot read encrypted messages, so in
+/// an encrypted room it never sees a mention.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ServerCounts {
     pub notifications: u64,
     pub highlights: u64,
+}
+
+/// The counts the SDK works out from the decrypted events and the user's read receipt and
+/// push rules. Zero until it has seen the room's events.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClientCounts {
+    pub messages: u64,
+    pub notifications: u64,
+    pub mentions: u64,
+}
+
+impl UnreadCounts {
+    /// One room's counts from both sources: each is the larger, since the server misses the
+    /// mentions in encrypted rooms and the client misses what it has not loaded yet.
+    #[must_use]
+    pub fn merged(server: ServerCounts, client: ClientCounts) -> Self {
+        let notifications = server.notifications.max(client.notifications);
+        Self {
+            messages: client.messages.max(notifications),
+            notifications,
+            highlights: server.highlights.max(client.mentions),
+        }
+    }
+
+    /// There is something the user has not read.
+    #[must_use]
+    pub const fn is_unread(&self) -> bool {
+        self.messages > 0 || self.notifications > 0 || self.highlights > 0
+    }
 }
 
 /// What a room is for: a conversation, a one-to-one chat, or a space grouping other rooms.
@@ -143,10 +185,17 @@ impl RoomSummary {
             room.room_id().as_str(),
             room.cached_display_name().map(|name| name.to_string()),
             room.encryption_state().is_encrypted(),
-            UnreadCounts {
-                notifications: counts.notification_count,
-                highlights: counts.highlight_count,
-            },
+            UnreadCounts::merged(
+                ServerCounts {
+                    notifications: counts.notification_count,
+                    highlights: counts.highlight_count,
+                },
+                ClientCounts {
+                    messages: room.num_unread_messages(),
+                    notifications: room.num_unread_notifications(),
+                    mentions: room.num_unread_mentions(),
+                },
+            ),
             room.state(),
         );
         let avatar = match room.avatar_url() {

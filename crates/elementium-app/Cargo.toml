@@ -192,6 +192,10 @@ name = "ui_links"
 required-features = ["fake"]
 
 [[test]]
+name = "ui_unread"
+required-features = ["fake"]
+
+[[test]]
 name = "ui_typing"
 required-features = ["fake"]
 

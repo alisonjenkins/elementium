@@ -36,6 +36,7 @@ pub fn event_item(id: &str, content: ItemContent, decryption: Decryption) -> Tim
             in_reply_to: None,
             reactions: Vec::new(),
             edited: false,
+            highlighted: false,
         })),
     }
 }

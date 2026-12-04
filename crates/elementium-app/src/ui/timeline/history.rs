@@ -51,6 +51,8 @@ mod tests {
             deletable: false,
             attachment: None,
             kind: super::super::RowKind::Message,
+            mentions_me: false,
+            first_unread: false,
         }
     }
 

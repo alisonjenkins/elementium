@@ -63,8 +63,8 @@ pub use recovery::{
     BackupStatus, EncryptionStatus, OlderHistory, RecoveryKey, RecoveryStatus, StatusWatch,
 };
 pub use rooms::{
-    CallMember, Membership, RoomKind, RoomListUpdates, RoomSummary, SyncHandle, SyncStatus,
-    SyncStatusReceiver, UnreadCounts, map_membership, map_sync_state,
+    CallMember, ClientCounts, Membership, RoomKind, RoomListUpdates, RoomSummary, ServerCounts,
+    SyncHandle, SyncStatus, SyncStatusReceiver, UnreadCounts, map_membership, map_sync_state,
 };
 pub use send_queue::SendQueueWatch;
 pub use session::{AccountSession, AuthKind, SessionMeta, SessionSecrets, SignedIn};

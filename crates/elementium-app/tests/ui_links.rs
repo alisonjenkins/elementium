@@ -70,6 +70,7 @@ fn message(id: &str, body: &str) -> TimelineItem {
             in_reply_to: None,
             reactions: Vec::new(),
             edited: false,
+            highlighted: false,
         })),
     }
 }
@@ -207,7 +208,10 @@ fn a_link_to_a_message_opens_its_room_and_finds_it() {
         "https://matrix.to/#/!a:example.org/$2?via=example.org",
     );
 
-    assert!(run_until(&mut app, |w| w.resource::<JumpTarget>().found));
+    // The timeline can arrive a frame before the room is recorded as open.
+    assert!(run_until(&mut app, |w| {
+        w.resource::<JumpTarget>().found && open_room(w).is_some()
+    }));
     assert_eq!(open_room(app.world()).as_deref(), Some("!a:example.org"));
     assert_eq!(
         app.world().resource::<JumpTarget>().sought,
@@ -222,7 +226,10 @@ fn a_matrix_uri_to_a_message_opens_in_photon_too() {
 
     press(&mut app, "matrix:roomid/a:example.org/e/1");
 
-    assert!(run_until(&mut app, |w| w.resource::<JumpTarget>().found));
+    // The timeline can arrive a frame before the room is recorded as open.
+    assert!(run_until(&mut app, |w| {
+        w.resource::<JumpTarget>().found && open_room(w).is_some()
+    }));
     assert_eq!(open_room(app.world()).as_deref(), Some("!a:example.org"));
     assert!(recorded.opened.lock().unwrap().is_empty());
 }
@@ -326,7 +333,10 @@ fn a_copied_link_opens_back_to_the_same_message() {
 
     press(&mut app, &link);
 
-    assert!(run_until(&mut app, |w| w.resource::<JumpTarget>().found));
+    // The timeline can arrive a frame before the room is recorded as open.
+    assert!(run_until(&mut app, |w| {
+        w.resource::<JumpTarget>().found && open_room(w).is_some()
+    }));
     assert_eq!(open_room(app.world()).as_deref(), Some("!a:example.org"));
 }
 

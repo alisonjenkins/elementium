@@ -200,6 +200,7 @@ mod tests {
             display_name: "General".to_owned(),
             encrypted: true,
             unread: UnreadCounts {
+                messages: 0,
                 notifications,
                 highlights,
             },
