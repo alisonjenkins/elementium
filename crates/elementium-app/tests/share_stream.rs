@@ -87,6 +87,16 @@ impl Pumps {
         self.0.lock().unwrap().len()
     }
 
+    /// Poll every spawned pump once, as an executor does when it is spawned or woken, and
+    /// keep the ones still waiting.
+    fn poll(&self) {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        self.0
+            .lock()
+            .unwrap()
+            .retain_mut(|pump| pump.as_mut().poll(&mut cx).is_pending());
+    }
+
     /// Run every spawned pump to its end.
     fn run(&self) {
         let pumps: Vec<_> = self.0.lock().unwrap().drain(..).collect();
@@ -343,6 +353,54 @@ async fn the_call_listens_for_obs_before_anyone_asks() {
     assert_eq!(status.screen_indicator, None);
     assert!(!h.published(TrackKind::Screen));
     assert_eq!(h.pumps.count(), 1, "a drain keeps OBS's queue empty");
+}
+
+/// The order the UI tells the user to use: Share OBS, then Start Streaming. The standby drain
+/// is waiting inside the source when the ask comes, and must not be what takes OBS's first
+/// frame: that frame is the keyframe, and OBS may not send another for seconds.
+#[tokio::test]
+async fn the_first_frame_after_the_ask_reaches_the_call() {
+    let mut h = joined().await;
+    assert!(!h.tick().await, "standby");
+    h.pumps.poll();
+    assert_eq!(h.pumps.count(), 1, "the drain waits for OBS");
+
+    h.ask(CallControlRequest::StartStreamShare).await.unwrap();
+    h.source.push(frame(TrackKind::Screen, true, 900));
+    h.source.set_size((1920, 1080));
+    // OBS's frame wakes whoever waits on the source; the executor polls it.
+    h.pumps.poll();
+    assert!(h.tick().await, "the share goes live");
+
+    h.source.push(frame(TrackKind::Screen, false, 30));
+    h.source.finish(EncodedShareEnd::SourceStopped);
+    h.pumps.run();
+    assert_eq!(
+        h.fake.written(),
+        vec![(TrackKind::Screen, 900), (TrackKind::Screen, 30)],
+        "the keyframe OBS sent first is the first frame the call gets"
+    );
+}
+
+/// Taking the ask back puts the drain back: what OBS sends is thrown away again, and a later
+/// ask still gets every frame sent after it.
+#[tokio::test]
+async fn a_withdrawn_ask_drains_again_until_the_next_ask() {
+    let mut h = joined().await;
+    assert!(!h.tick().await, "standby");
+    h.ask(CallControlRequest::StartStreamShare).await.unwrap();
+    h.ask(CallControlRequest::StopScreenShare).await.unwrap();
+    h.source.push(frame(TrackKind::Screen, true, 700));
+    h.pumps.poll();
+
+    h.ask(CallControlRequest::StartStreamShare).await.unwrap();
+    h.source.push(frame(TrackKind::Screen, true, 900));
+    h.source.set_size((1920, 1080));
+    h.pumps.poll();
+    assert!(h.tick().await, "the share goes live");
+    h.source.finish(EncodedShareEnd::SourceStopped);
+    h.pumps.run();
+    assert_eq!(h.fake.written(), vec![(TrackKind::Screen, 900)]);
 }
 
 /// OBS streaming before the ask: the ask shares it at once, without waiting for a tick.

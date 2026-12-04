@@ -20,7 +20,6 @@
 //! own tile ([`crate::share::preview`]), which a transcoded share gets from its encoder anyway.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use elementium_platform::BoxFuture;
 use elementium_platform::VideoDecoderFactory;
@@ -30,6 +29,8 @@ use elementium_platform::codec::{DecoderConfig, DecoderError, VideoCodec};
 use elementium_platform::encoded_share::{
     EncodedShareEnd, EncodedShareOpenError, EncodedShareProvider, EncodedShareSource,
 };
+
+use futures_util::future::{AbortHandle, Abortable};
 
 use crate::call::session::CallSessionError;
 use crate::share::preview::SelfPreview;
@@ -83,8 +84,9 @@ pub struct StreamShares {
     pending: Option<Arc<dyn EncodedShareSource>>,
     /// The user asked for the open source to be shared.
     asked: bool,
-    /// Bumped on every ask, withdrawal and new source; a drain stops once it changes.
-    epoch: Arc<AtomicU64>,
+    /// Stops the running drain, which every ask, withdrawal and cancel does: a drain waits
+    /// inside the source for its next frame, and must not be the one to take it afterwards.
+    draining: Option<AbortHandle>,
     /// Why standby could not open last time, so it is logged once, not every tick.
     standby_error: Option<String>,
     transcoder: Option<Transcoder>,
@@ -114,7 +116,7 @@ impl StreamShares {
             }),
             pending: None,
             asked: false,
-            epoch: Arc::new(AtomicU64::new(0)),
+            draining: None,
             standby_error: None,
             transcoder: None,
             self_view: None,
@@ -192,7 +194,7 @@ impl StreamShares {
         }
         self.asked = true;
         // The drain stops, so the share's pump gets the frames from here on.
-        self.epoch.fetch_add(1, Ordering::Relaxed);
+        self.stop_drain();
         Ok(())
     }
 
@@ -230,8 +232,7 @@ impl StreamShares {
             return;
         }
         self.asked = false;
-        if let Some(source) = self.pending.as_ref() {
-            let source = Arc::clone(source);
+        if let Some(source) = self.pending.clone() {
             self.drain(source);
         }
     }
@@ -239,7 +240,7 @@ impl StreamShares {
     /// Stop the open source, if any, so nothing is left listening.
     pub async fn cancel(&mut self) {
         self.asked = false;
-        self.epoch.fetch_add(1, Ordering::Relaxed);
+        self.stop_drain();
         if let Some(source) = self.pending.take() {
             source.stop().await;
         }
@@ -247,16 +248,29 @@ impl StreamShares {
 
     /// Throw away what `source` sends until the next ask, withdrawal or new source, so the
     /// stream's queue never backs up (which would ask it for keyframes) while nobody shares it.
-    fn drain(&self, source: Arc<dyn EncodedShareSource>) {
-        let epoch = Arc::clone(&self.epoch);
-        let mine = epoch.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    ///
+    /// The drain is aborted rather than told to stop after its next frame: it is parked
+    /// inside `source.next()`, and when the user asks before the stream starts, the next
+    /// frame is the stream's first keyframe, which the share cannot start without.
+    fn drain(&mut self, source: Arc<dyn EncodedShareSource>) {
+        self.stop_drain();
+        let (abort, registration) = AbortHandle::new_pair();
+        self.draining = Some(abort);
+        let drain = Abortable::new(
+            async move { while source.next().await.is_some() {} },
+            registration,
+        );
         (self.spawn)(Box::pin(async move {
-            while epoch.load(Ordering::Relaxed) == mine {
-                if source.next().await.is_none() {
-                    break;
-                }
-            }
+            // Aborted is the normal end of a drain: the source was asked for or closed.
+            let _ = drain.await;
         }));
+    }
+
+    /// Stop the running drain, if any, before it takes another frame.
+    fn stop_drain(&mut self) {
+        if let Some(drain) = self.draining.take() {
+            drain.abort();
+        }
     }
 
     /// Publish the waiting source once it knows its picture size and the call has a writer.
