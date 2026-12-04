@@ -220,3 +220,38 @@ fn a_call_that_gave_up_reconnects_when_the_network_comes_back() {
         "the network coming back should bring the call back"
     );
 }
+
+/// An SFU that restarts, or a network blip, can bring Photon back before a peer is on the SFU
+/// again. Their resubscribe is refused then; once they are back they must get their tiles
+/// again, not stay heard (their membership and keys are unchanged) but unseen.
+#[test]
+fn a_peer_not_back_on_the_sfu_when_the_call_reconnects_is_subscribed_once_they_are() {
+    let harness = FakeCallHarness::new(vec![peer()]);
+    let mut app = connected_call(&harness);
+    let attempts = || {
+        harness
+            .subscribed()
+            .iter()
+            .filter(|(who, _)| *who == peer())
+            .count()
+    };
+    let before = attempts();
+
+    harness.restart_sfu_without(vec![peer()]);
+    assert!(
+        run_until(&mut app, |w| harness.connects() == 2
+            && state(w) == CallState::Connected
+            && attempts() > before),
+        "the call reconnects and tries the peer's tracks again"
+    );
+    assert!(run_until(&mut app, |w| {
+        w.resource::<CallStatus>().participants == 0
+    }));
+
+    harness.set_off_sfu(Vec::new());
+    assert!(
+        run_until(&mut app, |w| w.resource::<CallStatus>().participants == 1),
+        "the peer back on the SFU has no tracks; subscribe attempts: {:?}",
+        harness.subscribed()
+    );
+}
