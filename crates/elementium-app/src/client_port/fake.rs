@@ -453,13 +453,32 @@ impl ClientPort for FakePort {
     fn send_file(
         &self,
         room_id: String,
+        thread_root: Option<String>,
         filename: String,
         bytes: Vec<u8>,
     ) -> BoxFuture<'static, Result<(), ClientPortError>> {
         const OPERATION: &str = "Sending a file";
         let client = self.client.clone();
         let timeline = Arc::clone(&self.timeline);
+        let port = self.clone();
         Box::pin(async move {
+            if let Some(root) = thread_root {
+                client
+                    .send_thread_file(&room_id, &root, &filename, &bytes)
+                    .await
+                    .map_err(|error| map_error(OPERATION, error))?;
+                let replies = client
+                    .open_thread(&room_id, &root)
+                    .await
+                    .map_err(|error| map_error(OPERATION, error))?;
+                let items = client
+                    .open_timeline(&room_id)
+                    .await
+                    .map_err(|error| map_error(OPERATION, error))?;
+                port.push_thread_reply(&room_id, &root, replies.last().cloned());
+                port.push_root_change(&room_id, &root, &items);
+                return Ok(());
+            }
             client
                 .send_file(&room_id, &filename, &bytes)
                 .await

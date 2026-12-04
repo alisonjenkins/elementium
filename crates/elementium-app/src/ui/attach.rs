@@ -7,7 +7,7 @@
 
 use bevy::prelude::*;
 
-use crate::client_bridge::{OutgoingState, RoomOpenState, SendFileRequested};
+use crate::client_bridge::{OutgoingState, RoomOpenState, SendFileRequested, ThreadState};
 use crate::client_port::ClientPortError;
 use crate::runtime::AsyncBridge;
 use crate::ui::keymap::{Keymap, Shortcut};
@@ -67,6 +67,7 @@ fn shortcut(
 fn open_chooser(
     mut requests: MessageReader<OpenAttachRequested>,
     room: Res<RoomOpenState>,
+    thread: Res<ThreadState>,
     mut state: ResMut<AttachState>,
     mut outgoing: ResMut<OutgoingState>,
     bridge: Res<AsyncBridge>,
@@ -78,6 +79,8 @@ fn open_chooser(
         return;
     };
     let room_id = room.room_id.clone();
+    // Chosen while a thread is open, the file is a reply in it, as typed text would be.
+    let thread_root = thread.root_in(&room_id);
     state.choosing = true;
     outgoing.error = None;
     bridge.spawn(choose_file(), move |result, world: &mut World| {
@@ -86,6 +89,7 @@ fn open_chooser(
             Ok(Some(file)) => {
                 world.write_message(SendFileRequested {
                     room_id,
+                    thread_root,
                     filename: file.filename,
                     bytes: file.bytes,
                 });

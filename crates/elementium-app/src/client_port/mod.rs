@@ -397,15 +397,18 @@ pub trait ClientPort: MaybeSend + MaybeSync {
         })
     }
 
-    /// Send `bytes` as the file `filename` to the open room `room_id`: a picture when the name
-    /// says it is one, a file card otherwise. Its echo arrives through [`Self::poll_timeline`].
+    /// Send `bytes` as the file `filename` to the open room `room_id`, or to the thread at
+    /// `thread_root`, which must be the open thread: a picture when the name says it is one,
+    /// a file card otherwise. Its echo arrives through [`Self::poll_timeline`], or
+    /// [`Self::poll_thread`] in a thread.
     fn send_file(
         &self,
         room_id: String,
+        thread_root: Option<String>,
         filename: String,
         bytes: Vec<u8>,
     ) -> BoxFuture<'static, Result<(), ClientPortError>> {
-        let _ = (room_id, filename, bytes);
+        let _ = (room_id, thread_root, filename, bytes);
         Box::pin(async {
             Err(ClientPortError::Unsupported {
                 operation: "Sending a file",

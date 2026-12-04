@@ -857,22 +857,14 @@ impl ClientPort for RealPort {
     fn send_file(
         &self,
         room_id: String,
+        thread_root: Option<String>,
         filename: String,
         bytes: Vec<u8>,
     ) -> BoxFuture<'static, Result<(), ClientPortError>> {
         let inner = Arc::clone(&self.inner);
         Box::pin(async move {
-            let sender = inner
-                .live()
-                .as_ref()
-                .ok_or(ClientPortError::NotSignedIn)?
-                .timeline
-                .as_ref()
-                .filter(|open| open.room_id == room_id)
-                .map(|open| open.sender.clone());
-            let sender = sender.ok_or_else(|| ClientPortError::UnknownRoom {
-                room_id: room_id.clone(),
-            })?;
+            // The thread's own timeline marks what it sends as in the thread.
+            let sender = live_sender(inner.live().as_ref(), &room_id, thread_root.as_deref())?;
             sender
                 .send_file(&filename, bytes)
                 .await

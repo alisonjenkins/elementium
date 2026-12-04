@@ -796,6 +796,7 @@ fn attach_a_picture(
     }
     requests.write(SendFileRequested {
         room_id: room.room_id.clone(),
+        thread_root: None,
         filename: "gradient.png".to_owned(),
         bytes: picture_bytes(),
     });

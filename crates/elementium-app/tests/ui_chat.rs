@@ -567,6 +567,7 @@ fn a_sent_file_joins_the_timeline_without_counting_as_a_message() {
 
     app.world_mut().write_message(SendFileRequested {
         room_id: "!a:example.org".to_owned(),
+        thread_root: None,
         filename: "plan.pdf".to_owned(),
         bytes: b"%PDF".to_vec(),
     });
@@ -1140,6 +1141,44 @@ fn enter_in_the_composer_replies_in_the_open_thread() {
         bodies(&app),
         ["plans?", "lunch"],
         "the reply stays out of the room"
+    );
+}
+
+fn has_picture(items: &[TimelineItem], name: &str) -> bool {
+    items.iter().any(|item| {
+        matches!(&item.body, ItemBody::Event(event)
+            if matches!(&event.content, ItemContent::Image { body, .. } if body == name))
+    })
+}
+
+#[test]
+fn a_picture_sent_from_the_composer_in_a_thread_goes_to_the_thread() {
+    let client = threaded();
+    let mut app = signed_in_app(&client);
+    open(&mut app, "!a:example.org");
+    open_thread(&mut app, "!a:example.org", "$1");
+    spawn_composer(&mut app, "");
+    let image = elementium_app::ui::paste::from_file("shot.png", vec![1, 2, 3], 1024)
+        .expect("small enough");
+    app.insert_resource(elementium_app::ui::paste::PendingAttachment(Some(
+        elementium_app::ui::paste::Attachment {
+            room_id: "!a:example.org".to_owned(),
+            image,
+            sending: false,
+        },
+    )));
+
+    app.world_mut()
+        .write_message(elementium_app::ui::composer::SubmitComposer);
+
+    assert!(run_until(&mut app, |w| w.resource::<OutgoingState>().files_sent == 1));
+    assert!(run_until(&mut app, |w| has_picture(
+        &w.resource::<ThreadState>().items,
+        "shot.png"
+    )));
+    assert!(
+        !has_picture(&app.world().resource::<TimelineState>().items, "shot.png"),
+        "the picture stays out of the room"
     );
 }
 

@@ -720,8 +720,32 @@ impl FakeClient {
         filename: &str,
         bytes: &[u8],
     ) -> Result<(), FakeError> {
+        let content = Self::file_content(filename, bytes);
+        self.append_own(room_id, Operation::SendFile, content, None, None)
+    }
+
+    /// Append the file `filename` from the signed-in user to the thread at `root`, already
+    /// `Sent`, and count it on the root; like [`Self::send_file`] otherwise.
+    ///
+    /// # Errors
+    /// [`FakeError::UnknownRoom`] for a room that was not added.
+    #[allow(clippy::unused_async, reason = "same shape as the real async API")]
+    pub async fn send_thread_file(
+        &self,
+        room_id: &str,
+        root: &str,
+        filename: &str,
+        bytes: &[u8],
+    ) -> Result<(), FakeError> {
+        let content = Self::file_content(filename, bytes);
+        self.append_own(room_id, Operation::SendFile, content, Some(root), None)
+    }
+
+    /// What a sent file shows as: a picture when the name says it is one, a file card
+    /// otherwise. Its media is a made-up `mxc://` URI.
+    fn file_content(filename: &str, bytes: &[u8]) -> ItemContent {
         let media = Media::plain(&format!("mxc://fake.local/sent-{filename}"));
-        let content = if crate::is_image(filename) {
+        if crate::is_image(filename) {
             ItemContent::Image {
                 body: filename.to_owned(),
                 media,
@@ -734,8 +758,7 @@ impl FakeClient {
                 size: u64::try_from(bytes.len()).ok(),
                 media,
             }
-        };
-        self.append_own(room_id, Operation::SendFile, content, None, None)
+        }
     }
 
     fn append_own_text(
