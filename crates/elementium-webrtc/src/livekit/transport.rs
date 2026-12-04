@@ -370,6 +370,74 @@ fn note_keyframe_request(
     }
 }
 
+/// Asks a video track's producer for a keyframe once frames flow again after one was lost.
+///
+/// The writer takes a frame without waiting, so a frame lost further on (no room in a queue,
+/// no frame key yet, a section the far end has not answered) is lost with the producer none
+/// the wiser: it goes on sending frames that build on one no receiver has. The ask is latched
+/// when the first frame after the loss gets through and is not itself a keyframe, which is
+/// when a keyframe can be sent; asking at each loss would have an encoder make keyframes for
+/// as long as none can leave.
+#[derive(Debug, Default)]
+pub(crate) struct KeyframeRecovery {
+    keyframes: Option<Arc<KeyframeRequests>>,
+    camera_broken: bool,
+    screen_broken: bool,
+}
+
+impl KeyframeRecovery {
+    /// Latches into `keyframes`; with `None` (a connection that sends nothing) it only counts.
+    pub(crate) const fn new(keyframes: Option<Arc<KeyframeRequests>>) -> Self {
+        Self {
+            keyframes,
+            camera_broken: false,
+            screen_broken: false,
+        }
+    }
+
+    const fn broken(&mut self, key: MediaTrackKey) -> Option<(&mut bool, PlatformTrack)> {
+        match key.source() {
+            TrackSource::Camera => Some((&mut self.camera_broken, PlatformTrack::Camera)),
+            TrackSource::ScreenShare => Some((&mut self.screen_broken, PlatformTrack::Screen)),
+            TrackSource::Microphone | TrackSource::ScreenShareAudio => None,
+        }
+    }
+
+    /// Whether `key` has lost a frame and not yet sent one since.
+    pub(crate) const fn is_broken(&self, key: MediaTrackKey) -> bool {
+        match key.source() {
+            TrackSource::Camera => self.camera_broken,
+            TrackSource::ScreenShare => self.screen_broken,
+            TrackSource::Microphone | TrackSource::ScreenShareAudio => false,
+        }
+    }
+
+    /// A video frame of `key` was lost after the writer took it.
+    pub(crate) const fn lost(&mut self, key: MediaTrackKey) {
+        if let Some((broken, _)) = self.broken(key) {
+            *broken = true;
+        }
+    }
+
+    /// A video frame of `key` went on. After a loss, one that is not a keyframe latches an
+    /// ask for one; `keyframe` is only read then.
+    pub(crate) fn sent(&mut self, key: MediaTrackKey, keyframe: bool) {
+        let Some((broken, track)) = self.broken(key) else {
+            return;
+        };
+        if !std::mem::take(broken) || keyframe {
+            return;
+        }
+        tracing::info!(
+            ?track,
+            "video frames were lost before they were sent; asking the producer for a keyframe"
+        );
+        if let Some(keyframes) = &self.keyframes {
+            keyframes.request(track);
+        }
+    }
+}
+
 /// Blocking I/O loop for a single `PeerConnection`.
 // `handle`/`socket`/`event_tx`/`e2ee` must be owned: this function runs for the
 // lifetime of a dedicated `spawn_blocking` thread (see call sites in `new_with_e2ee`),
@@ -395,6 +463,7 @@ fn pc_io_loop(
     let mut inbound_audio_count: u64 = 0;
     let mut audio_publish = PublishCounters::default();
     let mut video_publish = PublishCounters::default();
+    let mut recovery = KeyframeRecovery::new(keyframes.clone());
     // See `engine::io_loop`'s `dropped_events` -- same invisible-loss blind spot on the
     // LiveKit subscriber path's own event channel to `room.rs`.
     let mut dropped_events: u64 = 0;
@@ -423,6 +492,7 @@ fn pc_io_loop(
                             data,
                             WriteKind::Audio,
                             &mut audio_publish,
+                            &mut recovery,
                         );
                     }
                     Ok(PcCommand::WriteVideo(key, data, codec)) => {
@@ -433,6 +503,7 @@ fn pc_io_loop(
                             data,
                             WriteKind::Video(codec),
                             &mut video_publish,
+                            &mut recovery,
                         );
                     }
                     Ok(PcCommand::Shutdown) => {
@@ -563,7 +634,8 @@ impl PublishCounters {
 }
 
 /// Encrypt an outbound audio/video frame (if E2EE is active, via the shared
-/// [`crate::e2ee_io::encrypt_or_drop`]) and write it to the peer connection.
+/// [`crate::e2ee_io::encrypt_or_drop`]) and write it to the peer connection. A video frame
+/// that does not get there is told to `recovery`, so its producer is asked for a keyframe.
 fn write_encrypted_or_drop(
     handle: &PeerConnectionHandle,
     e2ee: Option<&E2eeContext>,
@@ -571,6 +643,7 @@ fn write_encrypted_or_drop(
     data: elementium_types::PlaintextMedia,
     what: WriteKind,
     counters: &mut PublishCounters,
+    recovery: &mut KeyframeRecovery,
 ) {
     let label = match what {
         WriteKind::Audio => "audio",
@@ -587,6 +660,7 @@ fn write_encrypted_or_drop(
                     "{} has no E2EE framing a peer could undo",
                     codec.sdp_name()
                 ));
+                recovery.lost(key);
                 return;
             };
             kind
@@ -604,6 +678,7 @@ fn write_encrypted_or_drop(
     let Some(data) = crate::e2ee_io::encrypt_or_drop(e2ee, data, kind, label) else {
         if let Some((track, _, _)) = &video_track {
             track.record_encrypt_failure();
+            recovery.lost(key);
         }
         counters.encrypt_dropped = counters.encrypt_dropped.saturating_add(1);
         counters.last_failure = Some("e2ee encryption failed".to_owned());
@@ -624,9 +699,12 @@ fn write_encrypted_or_drop(
         }
     };
     if let Some((track, keyframe, bytes)) = &video_track {
-        match &result {
-            Ok(()) => track.record_frame_written(std::time::Instant::now(), *keyframe, *bytes),
-            Err(_) => track.record_write_failure(),
+        if result.is_ok() {
+            track.record_frame_written(std::time::Instant::now(), *keyframe, *bytes);
+            recovery.sent(key, *keyframe);
+        } else {
+            track.record_write_failure();
+            recovery.lost(key);
         }
     }
     match result {
@@ -795,8 +873,8 @@ mod subscriber_offer_error_tests {
 #[allow(clippy::expect_used)]
 mod publish_loop_tests {
     use super::{
-        PcCommand, PublishCounters, WriteKind, log_and_decrypt_event, pc_io_loop,
-        write_encrypted_or_drop,
+        KeyframeRecovery, KeyframeRequests, PcCommand, PlatformTrack, PublishCounters, WriteKind,
+        log_and_decrypt_event, pc_io_loop, write_encrypted_or_drop,
     };
     use crate::e2ee_io::EncryptionPolicy;
     use crate::peer_connection::{PcEvent, PeerConnectionHandle, create_peer_connection};
@@ -834,6 +912,7 @@ mod publish_loop_tests {
             PlaintextMedia::from_encoder(vec![0x10; 32]),
             WriteKind::Video(VideoCodec::Vp8),
             &mut counters,
+            &mut KeyframeRecovery::default(),
         );
 
         assert_eq!(counters.offered, 1);
@@ -856,6 +935,7 @@ mod publish_loop_tests {
             PlaintextMedia::from_encoder(vec![0x10; 8]),
             WriteKind::Audio,
             &mut counters,
+            &mut KeyframeRecovery::default(),
         );
 
         assert_eq!((counters.offered, counters.write_failed), (1, 1));
@@ -992,6 +1072,74 @@ mod publish_loop_tests {
             0,
             "the wake was not fed to the connection"
         );
+    }
+
+    /// A frame lost after the writer took it leaves the frames behind it undecodable. The
+    /// producer is asked for a keyframe when the next frame gets through, once, and for the
+    /// track that lost it.
+    #[test]
+    fn a_keyframe_is_asked_for_when_video_flows_again_after_a_loss() {
+        let requests = Arc::new(KeyframeRequests::default());
+        let mut recovery = KeyframeRecovery::new(Some(Arc::clone(&requests)));
+        let screen = MediaTrackKey::screen_share();
+
+        recovery.sent(screen, false);
+        assert!(!requests.take(PlatformTrack::Screen), "nothing was lost");
+
+        recovery.lost(screen);
+        recovery.lost(screen);
+        assert!(
+            !requests.take(PlatformTrack::Screen),
+            "no ask while nothing can be sent"
+        );
+        recovery.sent(screen, false);
+        assert!(requests.take(PlatformTrack::Screen));
+        assert!(
+            !requests.take(PlatformTrack::Camera),
+            "the camera lost nothing"
+        );
+        recovery.sent(screen, false);
+        assert!(!requests.take(PlatformTrack::Screen), "asked once per loss");
+    }
+
+    /// When the first frame through after a loss is a keyframe, receivers can start on it.
+    #[test]
+    fn a_keyframe_after_a_loss_needs_no_ask() {
+        let requests = Arc::new(KeyframeRequests::default());
+        let mut recovery = KeyframeRecovery::new(Some(Arc::clone(&requests)));
+        recovery.lost(MediaTrackKey::camera());
+        recovery.sent(MediaTrackKey::camera(), true);
+        recovery.sent(MediaTrackKey::camera(), false);
+        assert!(!requests.take(PlatformTrack::Camera));
+
+        recovery.lost(MediaTrackKey::microphone());
+        recovery.sent(MediaTrackKey::microphone(), false);
+        assert!(
+            !recovery.is_broken(MediaTrackKey::microphone()),
+            "audio has no keyframes"
+        );
+    }
+
+    /// The share's first keyframe is written before the far end has answered its section,
+    /// and the write fails. That loss is recorded, so the frame that does get through asks.
+    #[test]
+    fn a_video_frame_the_connection_refuses_is_recorded_as_lost() {
+        let handle = handle();
+        let mut counters = PublishCounters::default();
+        let mut recovery = KeyframeRecovery::default();
+        let screen = MediaTrackKey::screen_share();
+        write_encrypted_or_drop(
+            &handle,
+            None,
+            screen,
+            PlaintextMedia::from_encoder(vec![0, 0, 0, 1, 0x65, 0x88]),
+            WriteKind::Video(VideoCodec::H264),
+            &mut counters,
+            &mut recovery,
+        );
+        assert_eq!(counters.write_failed, 1, "the track has no section yet");
+        assert!(recovery.is_broken(screen));
+        assert!(!recovery.is_broken(MediaTrackKey::camera()));
     }
 
     #[test]

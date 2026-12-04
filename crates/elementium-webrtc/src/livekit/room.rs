@@ -652,7 +652,8 @@ impl LiveKitRoom {
             },
         );
 
-        let media_tx = spawn_media_forwarder(transport.cmd_tx.clone());
+        let media_tx =
+            spawn_media_forwarder(transport.cmd_tx.clone(), Arc::clone(&transport.keyframes));
 
         let room = Self {
             room_id: room_id.clone(),
@@ -1106,7 +1107,13 @@ impl LiveKitRoom {
 /// The counters are what makes the absence of this bridge visible next time: a publish
 /// that never sends logs nothing at all, whereas a stalled forwarder logs a rising
 /// `dropped` count.
-fn spawn_media_forwarder(cmd_tx: mpsc::Sender<TransportCommand>) -> mpsc::Sender<IoCommand> {
+///
+/// A dropped video frame also breaks the frames behind it, so the track's producer is asked
+/// through `keyframes` for a keyframe once frames get through again.
+fn spawn_media_forwarder(
+    cmd_tx: mpsc::Sender<TransportCommand>,
+    keyframes: Arc<elementium_platform::call_media::KeyframeRequests>,
+) -> mpsc::Sender<IoCommand> {
     // Deep enough to absorb a scheduling hiccup in the transport loop (~5s of audio or
     // ~4s of video), shallow enough that a genuinely stuck transport drops fresh media
     // rather than playing out minutes of stale frames once it recovers.
@@ -1117,8 +1124,19 @@ fn spawn_media_forwarder(cmd_tx: mpsc::Sender<TransportCommand>) -> mpsc::Sender
         async move {
             let mut forwarded: u64 = 0;
             let mut dropped: u64 = 0;
+            let mut recovery = super::transport::KeyframeRecovery::new(Some(keyframes));
 
             while let Some(cmd) = media_rx.recv().await {
+                // Read here: the frame is gone once it is sent on. The bitstream is only
+                // looked at for the one frame that follows a loss.
+                let video = match &cmd {
+                    IoCommand::WriteVideo(key, data, codec) => Some((
+                        *key,
+                        recovery.is_broken(*key)
+                            && crate::video_pipeline::is_keyframe(*codec, data.as_bytes()),
+                    )),
+                    IoCommand::WriteAudio(..) | IoCommand::Shutdown => None,
+                };
                 let transport_cmd = match cmd {
                     IoCommand::WriteAudio(key, data) => TransportCommand::WriteAudio(key, data),
                     IoCommand::WriteVideo(key, data, codec) => {
@@ -1137,9 +1155,15 @@ fn spawn_media_forwarder(cmd_tx: mpsc::Sender<TransportCommand>) -> mpsc::Sender
                         if forwarded == 1 || forwarded.is_multiple_of(500) {
                             tracing::info!(forwarded, dropped, "capture media forwarded to SFU");
                         }
+                        if let Some((key, keyframe)) = video {
+                            recovery.sent(key, keyframe);
+                        }
                     }
                     Err(mpsc::error::TrySendError::Full(_)) => {
                         dropped = dropped.saturating_add(1);
+                        if let Some((key, _)) = video {
+                            recovery.lost(key);
+                        }
                         if dropped.is_multiple_of(50) {
                             tracing::warn!(
                                 forwarded,
@@ -2046,7 +2070,9 @@ mod media_forwarder_tests {
         spawn_media_forwarder,
     };
     use elementium_e2ee::{E2eeContext, E2eeOptions};
+    use elementium_platform::call_media::{KeyframeRequests, TrackKind};
     use elementium_types::{MediaTrackKey, PlaintextMedia};
+    use std::sync::Arc;
     use tokio::sync::mpsc;
 
     /// Encoded media handed to the room must reach the transport unchanged, and as the
@@ -2058,7 +2084,7 @@ mod media_forwarder_tests {
     #[tokio::test]
     async fn audio_and_video_reach_the_transport_as_matching_commands() {
         let (cmd_tx, mut cmd_rx) = mpsc::channel::<TransportCommand>(8);
-        let media_tx = spawn_media_forwarder(cmd_tx);
+        let media_tx = spawn_media_forwarder(cmd_tx, Arc::default());
 
         media_tx
             .send(IoCommand::WriteAudio(
@@ -2091,7 +2117,7 @@ mod media_forwarder_tests {
     #[tokio::test]
     async fn a_full_transport_channel_drops_frames_rather_than_stalling() {
         let (cmd_tx, mut cmd_rx) = mpsc::channel::<TransportCommand>(1);
-        let media_tx = spawn_media_forwarder(cmd_tx);
+        let media_tx = spawn_media_forwarder(cmd_tx, Arc::default());
 
         for _ in 0..8_u8 {
             media_tx
@@ -2107,6 +2133,48 @@ mod media_forwarder_tests {
             matches!(cmd_rx.recv().await, Some(TransportCommand::WriteAudio(..))),
             "the frames that did fit must still arrive"
         );
+    }
+
+    /// A video frame dropped for a full transport channel leaves the frames behind it
+    /// undecodable, and the writer had already taken it. The track's producer is asked for a
+    /// keyframe when the next frame gets through.
+    #[tokio::test]
+    async fn a_dropped_video_frame_asks_for_a_keyframe_once_frames_fit_again() {
+        let video = |tag: u8| {
+            IoCommand::WriteVideo(
+                MediaTrackKey::screen_share(),
+                // Bit 0 of a VP8 frame tag is set on a delta frame.
+                PlaintextMedia::from_encoder(vec![tag]),
+                elementium_codec::VideoCodec::Vp8,
+            )
+        };
+        let (cmd_tx, mut cmd_rx) = mpsc::channel::<TransportCommand>(1);
+        let keyframes = Arc::new(KeyframeRequests::default());
+        let media_tx = spawn_media_forwarder(cmd_tx, Arc::clone(&keyframes));
+
+        // The first fills the transport's channel; the second finds it full and is dropped.
+        media_tx.send(video(0)).await.expect("forwarder");
+        media_tx.send(video(1)).await.expect("forwarder");
+        while media_tx.capacity() < media_tx.max_capacity() {
+            tokio::task::yield_now().await;
+        }
+        tokio::task::yield_now().await;
+        assert!(
+            !keyframes.take(TrackKind::Screen),
+            "no ask while nothing gets through"
+        );
+
+        assert!(matches!(
+            cmd_rx.recv().await,
+            Some(TransportCommand::WriteVideo(..))
+        ));
+        media_tx.send(video(3)).await.expect("forwarder");
+        match cmd_rx.recv().await {
+            Some(TransportCommand::WriteVideo(_, data, _)) => assert_eq!(data.as_bytes(), &[3]),
+            other => panic!("expected WriteVideo, got {}", describe(other.as_ref())),
+        }
+        assert!(keyframes.take(TrackKind::Screen));
+        assert!(!keyframes.take(TrackKind::Camera));
     }
 
     /// The declaration must follow the policy, not a constant.
