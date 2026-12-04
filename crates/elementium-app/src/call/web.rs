@@ -186,6 +186,7 @@ type Parts = CallParts<
 
 /// Everything one call runs on, sending the tracks of `capture`. Opens no device and no
 /// socket: the session and controls do that when the call starts.
+#[allow(clippy::too_many_lines)]
 fn assemble(
     account: CallAccount,
     room_id: &str,
