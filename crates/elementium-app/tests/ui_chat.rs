@@ -1470,6 +1470,75 @@ fn composer_text(app: &mut App) -> String {
         .expect("a composer")
 }
 
+fn set_composer_text(app: &mut App, text: &str) {
+    let mut query = app
+        .world_mut()
+        .query_filtered::<&mut EditableText, With<ComposerInput>>();
+    let mut input = query.single_mut(app.world_mut()).expect("a composer");
+    input.clear();
+    input.editor_mut().set_text(text);
+    app.update();
+}
+
+#[test]
+fn an_unsent_draft_stays_with_its_room() {
+    let mut app = signed_in_app(&chatty());
+    open(&mut app, "!a:example.org");
+    spawn_composer(&mut app, "half a thought");
+    app.update();
+
+    open(&mut app, "!b:example.org");
+    assert_eq!(
+        composer_text(&mut app),
+        "",
+        "the draft for General must not follow into Releases"
+    );
+    set_composer_text(&mut app, "release notes");
+
+    open(&mut app, "!a:example.org");
+    assert_eq!(composer_text(&mut app), "half a thought");
+
+    open(&mut app, "!b:example.org");
+    assert_eq!(composer_text(&mut app), "release notes");
+}
+
+#[test]
+fn enter_in_another_room_does_not_send_the_draft_written_for_the_first() {
+    let mut app = signed_in_app(&chatty());
+    open(&mut app, "!a:example.org");
+    spawn_composer(&mut app, "meant for General");
+    app.update();
+    open(&mut app, "!b:example.org");
+
+    app.world_mut()
+        .write_message(elementium_app::ui::composer::SubmitComposer);
+    for _ in 0..10 {
+        app.update();
+    }
+
+    assert_eq!(app.world().resource::<OutgoingState>().sent, 0);
+    assert_eq!(bodies(&app), ["shipped"]);
+}
+
+#[test]
+fn a_thread_keeps_its_own_draft_apart_from_its_room() {
+    let mut app = signed_in_app(&threaded());
+    open(&mut app, "!a:example.org");
+    spawn_composer(&mut app, "for the room");
+    app.update();
+
+    open_thread(&mut app, "!a:example.org", "$1");
+    assert_eq!(composer_text(&mut app), "", "the room's draft must not enter the thread");
+    set_composer_text(&mut app, "for the thread");
+
+    app.world_mut().write_message(CloseThreadRequested);
+    app.update();
+    assert_eq!(composer_text(&mut app), "for the room");
+
+    open_thread(&mut app, "!a:example.org", "$1");
+    assert_eq!(composer_text(&mut app), "for the thread");
+}
+
 /// Sign in, open the first room, add a composer and move the focus to it.
 fn app_with_composer_focused(client: &FakeClient, text: &str) -> (App, Entity) {
     let mut app = signed_in_app(client);
