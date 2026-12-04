@@ -177,6 +177,217 @@ pub fn packed_to_i420(
     Some(convert(&packed, row_bytes))
 }
 
+/// The largest whole factor [`PackedReducer`] shrinks by. Past any monitor-to-1080p ratio,
+/// and small enough that a group's column sums fit their `u16`.
+pub const MAX_PACKED_REDUCTION: usize = 16;
+
+/// Shrinks a 4-byte-per-pixel picture by a whole factor as its rows are read, then converts
+/// the small picture to I420.
+///
+/// For a screen far larger than it is sent. Converting a 5120x1440 monitor at its own size
+/// and scaling the I420 afterwards touches every pixel three times; this averages each
+/// `factor`x`factor` block of the packed source once, so the conversion and anything after
+/// it run on `1/factor^2` of the pixels. Averaged, never point-sampled: text keeps its
+/// edges. A right or bottom edge that is not a whole block is the average of what is there,
+/// so no row or column is dropped.
+///
+/// Fed a group of rows at a time ([`Self::rows_wanted`], [`Self::push_rows`]) so a caller
+/// reading slow device memory can copy out one small group, average it while it is still in
+/// cache, and never hold the whole source. Reusable: [`Self::begin`] keeps the buffers.
+#[derive(Debug, Default)]
+pub struct PackedReducer {
+    layout: Option<PackedLayout>,
+    width: usize,
+    height: usize,
+    factor: usize,
+    out_width: usize,
+    rows_taken: usize,
+    /// Per source column and channel, the sum over the rows of the current group.
+    sums: Vec<u16>,
+    /// The averaged picture so far, tightly packed.
+    reduced: Vec<u8>,
+}
+
+impl PackedReducer {
+    /// Start a `width`x`height` picture, to be shrunk by `factor` on both axes.
+    ///
+    /// `None` for an empty side or a factor below 2 or above [`MAX_PACKED_REDUCTION`].
+    #[must_use]
+    pub fn begin(
+        &mut self,
+        width: u32,
+        height: u32,
+        layout: PackedLayout,
+        factor: usize,
+    ) -> Option<()> {
+        self.layout = None;
+        let (width, height) = (usize::try_from(width).ok()?, usize::try_from(height).ok()?);
+        if width == 0 || height == 0 || !(2..=MAX_PACKED_REDUCTION).contains(&factor) {
+            return None;
+        }
+        self.width = width;
+        self.height = height;
+        self.factor = factor;
+        self.out_width = width.div_ceil(factor);
+        self.rows_taken = 0;
+        self.reduced.clear();
+        self.reduced.reserve(
+            self.out_width
+                .checked_mul(height.div_ceil(factor))?
+                .checked_mul(4)?,
+        );
+        self.layout = Some(layout);
+        Some(())
+    }
+
+    /// How many source rows the next [`Self::push_rows`] takes: the factor, or what is left
+    /// of the picture. 0 once every row has been given.
+    #[must_use]
+    pub fn rows_wanted(&self) -> usize {
+        if self.layout.is_none() {
+            return 0;
+        }
+        self.factor.min(self.height.saturating_sub(self.rows_taken))
+    }
+
+    /// Average the next [`Self::rows_wanted`] source rows, `row_stride` bytes apart, into one
+    /// output row. The last row need not carry its padding.
+    ///
+    /// `None`, leaving the picture unfinishable, when no row is wanted, the stride is
+    /// narrower than a row, or `rows` is too short.
+    #[must_use]
+    pub fn push_rows(&mut self, rows: &[u8], row_stride: usize) -> Option<()> {
+        let count = self.rows_wanted();
+        let row_bytes = self.width.checked_mul(4)?;
+        if count == 0 || row_stride < row_bytes {
+            return None;
+        }
+        let needed = row_stride
+            .checked_mul(count.checked_sub(1)?)?
+            .checked_add(row_bytes)?;
+        let rows = rows.get(..needed)?;
+
+        self.sums.clear();
+        let mut source = rows.chunks(row_stride).map(|row| row.get(..row_bytes));
+        let first = source.next()??;
+        if count == 2 {
+            // The usual case, in one pass: both rows are summed as they are first read.
+            let second = source.next()??;
+            self.sums
+                .extend(first.iter().zip(second).map(|(a, b)| pair_sum(*a, *b)));
+        } else {
+            self.sums.extend(first.iter().map(|sample| u16::from(*sample)));
+            for row in source {
+                for (sum, sample) in self.sums.iter_mut().zip(row?) {
+                    *sum = sum.saturating_add(u16::from(*sample));
+                }
+            }
+        }
+
+        let start = self.reduced.len();
+        let end = start.checked_add(self.out_width.checked_mul(4)?)?;
+        self.reduced.resize(end, 0);
+        let out = self.reduced.get_mut(start..end)?;
+        let group = self.factor.checked_mul(4)?;
+        // Whole 2x2 blocks divide by a constant, which is what lets this loop vectorise;
+        // everything else (other factors, and a short last block) divides by its own count.
+        let done = if self.factor == 2 && count == 2 {
+            for (block, pixel) in self.sums.chunks_exact(8).zip(out.chunks_exact_mut(4)) {
+                let [a0, a1, a2, a3, b0, b1, b2, b3]: [u16; 8] = block.try_into().ok()?;
+                pixel.copy_from_slice(&[
+                    quarter(a0, b0),
+                    quarter(a1, b1),
+                    quarter(a2, b2),
+                    quarter(a3, b3),
+                ]);
+            }
+            self.width.checked_div(2)?
+        } else {
+            0
+        };
+        let rows_in_group = u32::try_from(count).ok()?;
+        for (block, pixel) in self
+            .sums
+            .chunks(group)
+            .zip(out.chunks_exact_mut(4))
+            .skip(done)
+        {
+            let mut totals = [0_u32; 4];
+            for source_pixel in block.chunks_exact(4) {
+                for (total, sum) in totals.iter_mut().zip(source_pixel) {
+                    *total = total.saturating_add(u32::from(*sum));
+                }
+            }
+            let columns = u32::try_from(block.len().checked_div(4)?).ok()?;
+            let samples = rows_in_group.saturating_mul(columns);
+            pixel.copy_from_slice(&totals.map(|total| mean_of(total, samples)));
+        }
+        self.rows_taken = self.rows_taken.saturating_add(count);
+        Some(())
+    }
+
+    /// The shrunk picture as I420. `None` unless every row of the picture was given.
+    #[must_use]
+    pub fn finish(&mut self) -> Option<I420Frame> {
+        let layout = self.layout.take()?;
+        if self.rows_taken != self.height {
+            return None;
+        }
+        let out_height = self.height.div_ceil(self.factor);
+        packed_to_i420(
+            u32::try_from(self.out_width).ok()?,
+            u32::try_from(out_height).ok()?,
+            &self.reduced,
+            self.out_width.checked_mul(4)?,
+            layout,
+        )
+    }
+}
+
+/// The sum of two samples. Cannot overflow: two `u8`s sum to at most 510.
+#[allow(clippy::arithmetic_side_effects)]
+fn pair_sum(a: u8, b: u8) -> u16 {
+    u16::from(a) + u16::from(b)
+}
+
+/// The mean of four samples given as two pair sums, rounded to nearest as [`mean4`] is.
+/// Cannot overflow or truncate: each sum is at most 510, so the result is at most 255.
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    clippy::as_conversions
+)]
+const fn quarter(a: u16, b: u16) -> u8 {
+    ((a + b + 2) / 4) as u8
+}
+
+/// [`packed_to_i420`] for a picture `factor` times larger on each axis than it is wanted:
+/// each `factor`x`factor` block is averaged before the conversion. See [`PackedReducer`].
+///
+/// `None` as [`packed_to_i420`] is, and for a factor [`PackedReducer::begin`] refuses.
+#[must_use]
+pub fn packed_to_i420_reduced(
+    width: u32,
+    height: u32,
+    src: &[u8],
+    row_stride: usize,
+    layout: PackedLayout,
+    factor: usize,
+) -> Option<I420Frame> {
+    let mut reducer = PackedReducer::default();
+    reducer.begin(width, height, layout, factor)?;
+    let mut rest = src;
+    loop {
+        let rows = reducer.rows_wanted();
+        if rows == 0 {
+            break;
+        }
+        reducer.push_rows(rest, row_stride)?;
+        rest = rest.get(row_stride.checked_mul(rows)?..).unwrap_or(&[]);
+    }
+    reducer.finish()
+}
+
 /// Convert BGRA pixel data to I420 (YUV 4:2:0 planar).
 #[must_use]
 pub fn bgra_to_i420(width: u32, height: u32, bgra: &[u8]) -> I420Frame {
@@ -959,7 +1170,10 @@ mod scale_tests {
 )]
 #[cfg(test)]
 mod strided_tests {
-    use super::{PackedLayout, bgra_to_i420, packed_to_i420, rgba_to_i420};
+    use super::{
+        PackedLayout, PackedReducer, bgra_to_i420, packed_to_i420, packed_to_i420_reduced,
+        rgba_to_i420,
+    };
 
     /// A `BGRx` picture whose rows are padded to `stride` bytes, the way `PipeWire` hands over
     /// a screencast buffer.
@@ -1023,6 +1237,106 @@ mod strided_tests {
         assert!(packed_to_i420(4, 4, &src[..63], 16, PackedLayout::Bgrx).is_none());
         assert!(packed_to_i420(4, 4, &src, 12, PackedLayout::Bgrx).is_none());
         assert!(packed_to_i420(0, 4, &src, 16, PackedLayout::Bgrx).is_none());
+    }
+
+    /// A picture whose 2x2 blocks each hold four different pixels shrinks to the mean of each
+    /// block, not to one of its pixels, and the row padding is never read as a pixel.
+    #[test]
+    fn halving_while_converting_averages_each_block() {
+        let (w, h, stride) = (8_usize, 4_usize, 40_usize);
+        let mut src = vec![0xEE_u8; stride * h];
+        let mut means = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                // The block's own colour, plus an offset per corner that sums to nothing.
+                let base = u8::try_from(40 + (x / 2) * 30 + (y / 2) * 20).expect("fits");
+                let offset = [[-24_i16, 8], [24, -8]][y % 2][x % 2];
+                let value = u8::try_from(i16::from(base) + offset).expect("fits");
+                let at = y * stride + x * 4;
+                src[at..at + 4].copy_from_slice(&[value, value / 2, 255 - value, 0]);
+                if y % 2 == 0 && x % 2 == 0 {
+                    // Each channel's mean is exact: the offsets cancel, halves and all.
+                    means.extend_from_slice(&[base, base / 2, 255 - base, 0]);
+                }
+            }
+        }
+
+        let reduced =
+            packed_to_i420_reduced(8, 4, &src, stride, PackedLayout::Bgrx, 2).expect("reduces");
+        let reference = bgra_to_i420(4, 2, &means);
+
+        assert_eq!((reduced.width(), reduced.height()), (4, 2));
+        assert_eq!(reduced.y(), reference.y());
+        assert_eq!(reduced.u(), reference.u());
+        assert_eq!(reduced.v(), reference.v());
+    }
+
+    /// A right and bottom edge that is not a whole block is the mean of what is there: no
+    /// row or column is dropped, at any factor.
+    #[test]
+    fn a_ragged_edge_is_averaged_from_what_is_there() {
+        for factor in [2_usize, 3] {
+            let (w, h, stride) = (7_usize, 5_usize, 36_usize);
+            let mut src = vec![0xEE_u8; stride * h];
+            for y in 0..h {
+                for x in 0..w {
+                    let value = u8::try_from(x * 30 + y * 10).expect("fits");
+                    let at = y * stride + x * 4;
+                    src[at..at + 4].copy_from_slice(&[value, 200, 60, 0]);
+                }
+            }
+            let (out_w, out_h) = (w.div_ceil(factor), h.div_ceil(factor));
+            let mut means = Vec::new();
+            for oy in 0..out_h {
+                for ox in 0..out_w {
+                    let (mut total, mut count) = (0_usize, 0_usize);
+                    for y in (oy * factor)..((oy + 1) * factor).min(h) {
+                        for x in (ox * factor)..((ox + 1) * factor).min(w) {
+                            total += x * 30 + y * 10;
+                            count += 1;
+                        }
+                    }
+                    let mean = u8::try_from((total + count / 2) / count).expect("fits");
+                    means.extend_from_slice(&[mean, 200, 60, 0]);
+                }
+            }
+
+            let reduced = packed_to_i420_reduced(7, 5, &src, stride, PackedLayout::Bgrx, factor)
+                .expect("reduces");
+            let reference = bgra_to_i420(
+                u32::try_from(out_w).expect("fits"),
+                u32::try_from(out_h).expect("fits"),
+                &means,
+            );
+
+            assert_eq!(reduced.y(), reference.y(), "factor {factor}");
+            assert_eq!(reduced.u(), reference.u(), "factor {factor}");
+            assert_eq!(reduced.v(), reference.v(), "factor {factor}");
+        }
+    }
+
+    /// A picture that is not all there is refused rather than finished with missing rows, and
+    /// a reducer is ready for the next picture afterwards.
+    #[test]
+    fn a_reduction_refuses_a_short_buffer_a_narrow_stride_and_a_factor_of_one() {
+        let src = padded(4, 4, 16, [10, 20, 30, 0]);
+        assert!(packed_to_i420_reduced(4, 4, &src[..47], 16, PackedLayout::Bgrx, 2).is_none());
+        assert!(packed_to_i420_reduced(4, 4, &src, 12, PackedLayout::Bgrx, 2).is_none());
+        assert!(packed_to_i420_reduced(4, 4, &src, 16, PackedLayout::Bgrx, 1).is_none());
+        assert!(packed_to_i420_reduced(0, 4, &src, 16, PackedLayout::Bgrx, 2).is_none());
+
+        let mut reducer = PackedReducer::default();
+        assert_eq!(reducer.rows_wanted(), 0, "nothing begun");
+        reducer.begin(4, 4, PackedLayout::Bgrx, 2).expect("begins");
+        assert_eq!(reducer.rows_wanted(), 2);
+        reducer.push_rows(&src, 16).expect("first pair");
+        assert!(reducer.finish().is_none(), "half a picture is not a picture");
+        reducer.begin(4, 4, PackedLayout::Bgrx, 2).expect("begins again");
+        reducer.push_rows(&src, 16).expect("first pair");
+        reducer.push_rows(&src[32..], 16).expect("second pair");
+        assert_eq!(reducer.rows_wanted(), 0);
+        let frame = reducer.finish().expect("finishes");
+        assert_eq!((frame.width(), frame.height()), (2, 2));
     }
 
     /// An odd width still gets whole chroma columns, as `bgra_to_i420` does.

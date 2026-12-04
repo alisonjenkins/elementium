@@ -125,7 +125,13 @@ fn build_backends(id: &CorrelationId, secret_passphrase: Option<String>) -> Plat
     use elementium_webrtc::LiveKitCallMedia;
 
     let screen: Box<dyn ScreenCaptureBackend> = if wayland_session() {
-        Box::new(Traced::new(WaylandScreenBackend::default(), id.clone()))
+        // The capture is told what a share is sent at, so a monitor far larger than that is
+        // shrunk as it is read instead of converted whole and scaled afterwards.
+        let (width, height) = crate::call::media_pipeline::SCREEN_MAX_SIZE;
+        Box::new(Traced::new(
+            WaylandScreenBackend::with_max_useful_size(width, height),
+            id.clone(),
+        ))
     } else {
         Box::new(Traced::new(X11ScreenBackend, id.clone()))
     };

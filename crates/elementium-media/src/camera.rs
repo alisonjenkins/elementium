@@ -135,6 +135,7 @@ fn start_camera_thread(
                         target: elementium_codec::EncodeTarget::software(),
                         profile: SourceProfile::Camera,
                         deliver_mjpeg: true,
+                        max_useful_size: None,
                     },
                 ) {
                     Ok(capturer) => capturer,
