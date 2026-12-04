@@ -317,6 +317,7 @@ fn submit_composer(
             outgoing.error = None;
             files.write(SendFileRequested {
                 room_id: pending.room_id.clone(),
+                thread_root: thread.root_in(&pending.room_id),
                 filename: pending.image.filename.clone(),
                 bytes: pending.image.bytes.clone(),
             });

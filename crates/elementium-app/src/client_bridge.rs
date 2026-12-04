@@ -111,11 +111,14 @@ pub struct EditMessageRequested {
     pub body: String,
 }
 
-/// Ask to send a file the user picked to the open room. It goes through [`OutgoingState`]
-/// like a message, but a sent file leaves the composer's text alone.
+/// Ask to send a file the user picked to the open room.
+///
+/// It goes to the thread at `thread_root` when one is open there. It goes through
+/// [`OutgoingState`] like a message, but a sent file leaves the composer's text alone.
 #[derive(Message, Clone, PartialEq, Eq)]
 pub struct SendFileRequested {
     pub room_id: String,
+    pub thread_root: Option<String>,
     pub filename: String,
     pub bytes: Vec<u8>,
 }
@@ -124,6 +127,7 @@ impl std::fmt::Debug for SendFileRequested {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SendFileRequested")
             .field("room_id", &self.room_id)
+            .field("thread_root", &self.thread_root)
             .field("filename", &self.filename)
             .field("bytes", &self.bytes.len())
             .finish()
@@ -246,6 +250,18 @@ pub struct ThreadState {
     pub open: Option<ThreadRef>,
     pub items: Vec<TimelineItem>,
     pub error: Option<ClientPortError>,
+}
+
+impl ThreadState {
+    /// The root of the thread open in `room_id`, which is where the composer sends; `None`
+    /// when no thread is open there.
+    #[must_use]
+    pub fn root_in(&self, room_id: &str) -> Option<String> {
+        self.open
+            .as_ref()
+            .filter(|open| open.room_id == room_id)
+            .map(|open| open.root.clone())
+    }
 }
 
 /// Where sending a message stands. The composer clears its input when `sent` goes up and
@@ -813,6 +829,7 @@ fn handle_send_file(
         tracing::debug!(bytes = request.bytes.len(), "sending a file");
         let send = client.0.send_file(
             request.room_id.clone(),
+            request.thread_root.clone(),
             request.filename.clone(),
             request.bytes.clone(),
         );

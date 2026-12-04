@@ -240,11 +240,12 @@ impl ClientPort for WebClientPort {
     fn send_file(
         &self,
         room_id: String,
+        thread_root: Option<String>,
         filename: String,
         bytes: Vec<u8>,
     ) -> BoxFuture<'static, Result<(), ClientPortError>> {
         self.forward("Sending a file", move |port| {
-            port.send_file(room_id, filename, bytes)
+            port.send_file(room_id, thread_root, filename, bytes)
         })
     }
 
