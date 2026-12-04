@@ -49,6 +49,7 @@ fn client() -> FakeClient {
         display_name: "General".to_owned(),
         encrypted: true,
         unread: UnreadCounts {
+            messages: 0,
             notifications: 0,
             highlights: 0,
         },
@@ -77,6 +78,7 @@ fn client() -> FakeClient {
             in_reply_to: None,
             reactions: Vec::new(),
             edited: false,
+            highlighted: false,
         })),
     };
     FakeClient::new()

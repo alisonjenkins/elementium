@@ -7,6 +7,7 @@
 
 mod arrive;
 mod history;
+mod unread;
 mod view;
 
 use std::collections::HashSet;
@@ -21,9 +22,17 @@ use elementium_client::{
 
 use crate::client_bridge::{BridgeSet, RoomOpenState, RoomsState, ThreadState, TimelineState};
 
-pub use view::{LINK_TEXT, MessageLink, MessageRow, OpenFolds, ReplyQuoteText, TimelineViewPlugin};
+pub use unread::{Anchor, UnreadDivider, anchor_at_open, mark_unread};
+pub use view::{
+    LINK_TEXT, MENTION_ROW, MentionTint, MessageLink, MessageRow, OpenFolds, ReplyQuoteText,
+    TimelineViewPlugin, UnreadLine, UnreadPill, UnreadPillText,
+};
 
 /// One line of the conversation.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about one row, each read on its own by the view"
+)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TimelineRow {
     /// The client's item id; stable while the item goes from local echo to sent.
@@ -59,6 +68,10 @@ pub struct TimelineRow {
     pub attachment: Option<Attachment>,
     /// A message, or a one-line notice about the room.
     pub kind: RowKind,
+    /// Someone else's message that mentions the user: drawn lit, Slack style.
+    pub mentions_me: bool,
+    /// The first message the user has not read: the "New messages" line goes above it.
+    pub first_unread: bool,
 }
 
 /// What a row is, which decides how it is drawn.
@@ -225,6 +238,9 @@ pub struct TimelineView {
     pub in_thread: bool,
     /// The room is an invite: the panel offers to accept or decline it instead of rows.
     pub invite: bool,
+    /// How many messages came in since the user last read the room, from the row marked
+    /// [`TimelineRow::first_unread`] on; 0 when there is no "New messages" line.
+    pub new_messages: usize,
 }
 
 /// The panel's heading: the room's name, or "Thread" while a thread is open.
@@ -667,6 +683,8 @@ pub fn rows(items: &[TimelineItem]) -> Vec<TimelineRow> {
                     sender,
                     day: day.take(),
                     kind,
+                    mentions_me: event.highlighted && event.send_state.is_none(),
+                    first_unread: false,
                 });
             }
             ItemBody::DateDivider { timestamp_ms } => {
@@ -845,6 +863,7 @@ pub fn view_model(
         notice,
         in_thread: false,
         invite: false,
+        new_messages: 0,
     }
 }
 
@@ -865,6 +884,7 @@ fn thread_view(title: String, thread: &ThreadState) -> TimelineView {
         notice,
         in_thread: true,
         invite: false,
+        new_messages: 0,
     }
 }
 
@@ -875,7 +895,13 @@ pub struct TimelineLogicPlugin;
 impl Plugin for TimelineLogicPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<TimelineView>()
-            .add_systems(Update, update_view.after(BridgeSet));
+            .init_resource::<UnreadDivider>()
+            .add_systems(
+                Update,
+                (unread::track_divider, update_view)
+                    .chain()
+                    .after(BridgeSet),
+            );
     }
 }
 
@@ -886,12 +912,21 @@ fn update_view(
     timeline: Res<TimelineState>,
     rooms: Res<RoomsState>,
     thread: Res<ThreadState>,
+    divider: Res<UnreadDivider>,
     mut view: ResMut<TimelineView>,
 ) {
-    if !(open.is_changed() || timeline.is_changed() || rooms.is_changed() || thread.is_changed()) {
+    if !(open.is_changed()
+        || timeline.is_changed()
+        || rooms.is_changed()
+        || thread.is_changed()
+        || divider.is_changed())
+    {
         return;
     }
-    let wanted = view_model(&open, &timeline, &rooms, &thread);
+    let mut wanted = view_model(&open, &timeline, &rooms, &thread);
+    if !wanted.in_thread && divider.room_id == timeline.room_id {
+        wanted.new_messages = mark_unread(&mut wanted.rows, &timeline.items, &divider.anchor);
+    }
     if *view != wanted {
         *view = wanted;
     }

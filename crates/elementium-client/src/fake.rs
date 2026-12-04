@@ -830,6 +830,7 @@ impl FakeClient {
                 in_reply_to,
                 reactions: Vec::new(),
                 edited: false,
+                highlighted: false,
             })),
         };
         let items = state

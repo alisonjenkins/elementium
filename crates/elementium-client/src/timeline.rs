@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use matrix_sdk::Room;
 use matrix_sdk::room::edit::EditedContent;
+use matrix_sdk::room::Receipts;
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::events::room::member::Change;
@@ -64,6 +65,9 @@ pub struct EventItem {
     pub reactions: Vec<Reaction>,
     /// The sender changed the message after sending it; `content` is the latest version.
     pub edited: bool,
+    /// The user's push rules highlight it: it mentions them, by `m.mentions`, their name or a
+    /// keyword. Worked out on the decrypted event, so it holds in encrypted rooms too.
+    pub highlighted: bool,
 }
 
 /// Everyone who reacted to an event with one key, such as "👍".
@@ -705,6 +709,7 @@ fn map_event_item(item: &EventTimelineItem, own_user_id: &UserId) -> EventItem {
         in_reply_to,
         reactions,
         edited,
+        highlighted: item.is_highlighted(),
     }
 }
 
@@ -1194,23 +1199,40 @@ impl TimelineSender {
         Ok(())
     }
 
-    /// Sends a read receipt for the latest event in the room, which clears its unread counts
-    /// once the homeserver has it. Resolves `false` when there was nothing new to mark.
+    /// Marks the latest event in the room read: a public read receipt, which clears its
+    /// unread counts once the homeserver has it, and the `m.fully_read` marker, which is where
+    /// the "new messages" line goes next time the room is opened, here and in other clients.
+    /// Both go in one request. Resolves `false` when there was no event to mark.
     ///
     /// # Errors
-    /// [`TimelineError::MarkRead`] when the receipt fails to send.
+    /// [`TimelineError::MarkRead`] when the request fails.
     #[tracing::instrument(name = "timeline.mark_read", skip_all, fields(room_id = %self.room_id, session_id = %self.session_id))]
     pub async fn mark_read(&self) -> Result<bool, TimelineError> {
-        let sent = self
-            .timeline
-            .mark_as_read(ReceiptType::Read)
+        let Some(latest) = self.timeline.latest_event_id().await else {
+            // Nothing to point a receipt at; clears a "marked unread" flag, as the SDK does.
+            return self
+                .timeline
+                .mark_as_read(ReceiptType::Read)
+                .await
+                .map_err(|source| TimelineError::MarkRead {
+                    room_id: self.room_id.clone(),
+                    source,
+                });
+        };
+        // The timeline drops either part that would not move its marker forward.
+        self.timeline
+            .send_multiple_receipts(
+                Receipts::new()
+                    .fully_read_marker(latest.clone())
+                    .public_read_receipt(latest),
+            )
             .await
             .map_err(|source| TimelineError::MarkRead {
                 room_id: self.room_id.clone(),
                 source,
             })?;
-        tracing::debug!(sent, "room marked read");
-        Ok(sent)
+        tracing::debug!("room marked read and fully read");
+        Ok(true)
     }
 }
 

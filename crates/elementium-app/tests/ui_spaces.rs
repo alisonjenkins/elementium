@@ -36,6 +36,7 @@ fn summary(id: &str, name: &str, kind: RoomKind, unread: u64, highlights: u64) -
         display_name: name.to_owned(),
         encrypted: true,
         unread: UnreadCounts {
+            messages: 0,
             notifications: unread,
             highlights,
         },

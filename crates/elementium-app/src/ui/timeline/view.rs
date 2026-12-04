@@ -58,8 +58,10 @@ use crate::ui::wheel_scroll::{max_scroll, scroll_with_wheel};
 use bevy::text::FontWeight;
 
 mod links;
+mod unread;
 
 pub use links::{LINK_TEXT, MessageLink, MessageRow};
+pub use unread::{MENTION_ROW, MentionTint, UnreadLine, UnreadPill, UnreadPillText};
 
 const PANEL: PanelSpec = layout::TIMELINE;
 
@@ -163,7 +165,7 @@ pub struct TimelineViewPlugin;
 
 impl Plugin for TimelineViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((ArrivePlugin, links::LinkViewPlugin))
+        app.add_plugins((ArrivePlugin, links::LinkViewPlugin, unread::UnreadViewPlugin))
             .add_message::<ToggleRoomsRequested>()
             .init_resource::<OpenFolds>()
             .add_systems(Startup, (ensure_scene_camera, spawn_view).chain())
@@ -274,6 +276,7 @@ fn spawn_view(
                         ScrollPosition::default(),
                         TimelineRows,
                     ),
+                    unread::unread_pill(),
                     (
                         Text::new(""),
                         font(NOTE_FONT),
@@ -783,6 +786,7 @@ fn spawn_message(
         });
         offer_actions(&mut line, row, can_reply);
         mark_row(&mut line, row);
+        unread::tint_mention(&mut line, row);
         return line.id();
     }
     let colour = avatar_color(&row.sender);
@@ -845,6 +849,7 @@ fn spawn_message(
     });
     offer_actions(&mut message, row, can_reply);
     mark_row(&mut message, row);
+    unread::tint_mention(&mut message, row);
     message.id()
 }
 
@@ -1836,6 +1841,9 @@ fn rebuild_rows(
                     if let Some(day) = &row.day {
                         drawn.push((format!("day:{day}"), spawn_day_divider(rows, day)));
                     }
+                    if row.first_unread {
+                        drawn.push(("unread".to_owned(), unread::spawn_unread_line(rows)));
+                    }
                     let entity = match row.kind {
                         RowKind::Message => {
                             spawn_message(rows, row, starts_group(previous, row), !view.in_thread)
@@ -1850,13 +1858,12 @@ fn rebuild_rows(
                     previous = Some(row);
                 }
                 Folded::Fold { key, summary, open } => {
-                    if let Some(day) = view
-                        .rows
-                        .iter()
-                        .find(|row| row.id == key)
-                        .and_then(|row| row.day.as_ref())
-                    {
+                    let first = view.rows.iter().find(|row| row.id == key);
+                    if let Some(day) = first.and_then(|row| row.day.as_ref()) {
                         drawn.push((format!("day:{day}"), spawn_day_divider(rows, day)));
+                    }
+                    if first.is_some_and(|row| row.first_unread) {
+                        drawn.push(("unread".to_owned(), unread::spawn_unread_line(rows)));
                     }
                     drawn.push((
                         format!("fold:{key}"),

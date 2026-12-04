@@ -35,6 +35,7 @@ fn room(id: &str, name: &str, unread: u64) -> RoomSummary {
         display_name: name.to_owned(),
         encrypted: true,
         unread: UnreadCounts {
+            messages: 0,
             notifications: unread,
             highlights: 0,
         },
@@ -99,6 +100,7 @@ fn set_unread(app: &mut App, room_id: &str, notifications: u64, highlights: u64)
         .find(|room| room.room_id == room_id)
         .expect("the room is listed");
     room.unread = UnreadCounts {
+        messages: 0,
         notifications,
         highlights,
     };

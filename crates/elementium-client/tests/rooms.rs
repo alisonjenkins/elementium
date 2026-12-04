@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use elementium_client::{
-    CorrelationId, ListMirror, Membership, RoomKind, RoomSummary, SyncHandle, SyncStatus,
-    UnreadCounts, map_membership, map_sync_state,
+    ClientCounts, CorrelationId, ListMirror, Membership, RoomKind, RoomSummary, ServerCounts,
+    SyncHandle, SyncStatus, UnreadCounts, map_membership, map_sync_state,
 };
 use matrix_sdk::RoomState;
 use matrix_sdk::ruma::room_id;
@@ -33,6 +33,7 @@ fn summary_carries_every_field() {
         Some("Team".into()),
         true,
         UnreadCounts {
+            messages: 6,
             notifications: 4,
             highlights: 2,
         },
@@ -47,6 +48,7 @@ fn summary_carries_every_field() {
             display_name: "Team".into(),
             encrypted: true,
             unread: UnreadCounts {
+                messages: 6,
                 notifications: 4,
                 highlights: 2
             },
@@ -505,4 +507,65 @@ async fn a_room_lists_the_people_in_its_call_once_each() {
             },
         ]
     );
+}
+
+#[test]
+fn a_mention_the_server_cannot_see_still_counts() {
+    // An encrypted room: the server counts the message but cannot read the mention in it.
+    let counts = UnreadCounts::merged(
+        ServerCounts {
+            notifications: 1,
+            highlights: 0,
+        },
+        ClientCounts {
+            messages: 1,
+            notifications: 1,
+            mentions: 1,
+        },
+    );
+    assert_eq!(
+        counts,
+        UnreadCounts {
+            messages: 1,
+            notifications: 1,
+            highlights: 1,
+        }
+    );
+}
+
+#[test]
+fn the_server_counts_stand_when_the_client_has_not_counted() {
+    // Before the client has seen the room's events, only the server's counts are known.
+    let counts = UnreadCounts::merged(
+        ServerCounts {
+            notifications: 3,
+            highlights: 1,
+        },
+        ClientCounts::default(),
+    );
+    assert_eq!(
+        counts,
+        UnreadCounts {
+            messages: 3,
+            notifications: 3,
+            highlights: 1,
+        }
+    );
+}
+
+#[test]
+fn messages_that_do_not_notify_are_still_unread() {
+    // A room set to mentions only: nothing notifies, but there is something new to read.
+    let counts = UnreadCounts::merged(
+        ServerCounts::default(),
+        ClientCounts {
+            messages: 5,
+            notifications: 0,
+            mentions: 0,
+        },
+    );
+    assert_eq!(counts.messages, 5);
+    assert_eq!(counts.notifications, 0);
+    assert!(counts.is_unread());
+    assert!(!UnreadCounts::default().is_unread());
 }

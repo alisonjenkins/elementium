@@ -196,15 +196,26 @@ fn scroll_to_linked_message(
 fn fade_highlight(
     mut commands: Commands,
     time: Res<Time>,
-    mut lit: Query<(Entity, &mut JumpHighlight, &mut BackgroundColor)>,
+    mut lit: Query<(
+        Entity,
+        &mut JumpHighlight,
+        &mut BackgroundColor,
+        Has<super::MentionTint>,
+    )>,
 ) {
-    for (row, mut highlight, mut fill) in &mut lit {
+    for (row, mut highlight, mut fill, mention) in &mut lit {
         highlight.left -= time.delta_secs();
         if highlight.left <= 0.0 {
+            // A message that mentions the user goes back to its own fill.
+            let rest = if mention {
+                super::MENTION_ROW
+            } else {
+                Color::NONE
+            };
             commands
                 .entity(row)
                 .remove::<JumpHighlight>()
-                .insert(BackgroundColor(Color::NONE));
+                .insert(BackgroundColor(rest));
             continue;
         }
         let alpha = HIGHLIGHT.alpha() * (highlight.left / HIGHLIGHT_SECONDS).min(1.0);

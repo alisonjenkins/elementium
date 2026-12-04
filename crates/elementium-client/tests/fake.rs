@@ -188,6 +188,7 @@ fn text(body: &str) -> TimelineItem {
             in_reply_to: None,
             reactions: Vec::new(),
             edited: false,
+            highlighted: false,
         })),
     }
 }
