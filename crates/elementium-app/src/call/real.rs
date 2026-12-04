@@ -56,7 +56,7 @@ use super::media_pipeline::MediaPipeline;
 use super::owner::{CallBuilder, CallParts, SharedStatus, fail_until_left, run_call};
 use super::participants::SyncParticipants;
 use super::screen;
-use super::session::{CallSession, CallSessionConfig, HttpMembership};
+use super::session::{CallSession, CallSessionConfig, HttpMembership, SentJoin};
 use super::state::{CallError, ReconnectPolicy};
 use super::stream_share::{SpawnPump, StreamShares};
 use crate::client_port::ClientPort;
@@ -237,6 +237,7 @@ fn assemble(
         livekit_alias: room_id.to_owned(),
         intent: INTENT.to_owned(),
         expires_ms: MEMBERSHIP_EXPIRES_MS,
+        sent: SentJoin::default(),
     };
     let participants = SyncParticipants {
         source: members,

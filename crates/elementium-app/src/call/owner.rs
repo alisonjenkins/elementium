@@ -282,6 +282,7 @@ pub async fn run_call<M, G, S, A, C, P, T>(
                 Heard::Tick => {
                     tick_media(&session, &controls, &mut keys, &mut diagnostics);
                     keys.retry_unsent().await;
+                    session.renew_membership(keys.now()).await;
                     let mut changed = speakers_changed(&session, &mut speaking);
                     changed |= microphones_changed(&session, &mut microphones);
                     changed |= drop_left_sfu(&mut session, &known, &mut waiting);
@@ -1085,7 +1086,11 @@ pub mod fake {
         }
     }
 
-    struct FakeMembership;
+    /// How long a fake call's membership stays live, as the real builders send it.
+    const FAKE_MEMBERSHIP_LIFETIME_MS: u64 = 14_400_000;
+
+    /// [`MembershipPort`] that counts the renewals it is asked for.
+    struct FakeMembership(Arc<Mutex<HarnessState>>);
 
     impl MembershipPort for FakeMembership {
         async fn send_join(&self) -> Result<(), SendError> {
@@ -1093,6 +1098,18 @@ pub mod fake {
         }
 
         async fn send_leave(&self) -> Result<(), SendError> {
+            Ok(())
+        }
+
+        fn lifetime(&self) -> Option<std::time::Duration> {
+            Some(std::time::Duration::from_millis(
+                FAKE_MEMBERSHIP_LIFETIME_MS,
+            ))
+        }
+
+        async fn send_renewal(&self) -> Result<(), SendError> {
+            let renewals = &mut lock(&self.0).renewals;
+            *renewals = renewals.saturating_add(1);
             Ok(())
         }
     }
@@ -1118,6 +1135,10 @@ pub mod fake {
 
     #[derive(Default)]
     struct HarnessState {
+        /// How many times the membership was renewed.
+        renewals: u32,
+        /// How far a test moved the call's clock past real time, in milliseconds.
+        clock_skip_ms: u64,
         peers: Vec<ParticipantId>,
         /// How many times each peer has joined anew since it was first listed.
         rejoins: Vec<(ParticipantId, u64)>,
@@ -1395,6 +1416,24 @@ pub mod fake {
         crate::platform::call_clock()
     }
 
+    /// The call's clock: [`fake_clock`] moved on by what a test skipped with
+    /// [`FakeCallHarness::advance_clock`]. A sleep still takes real time.
+    struct HarnessClock {
+        inner: Arc<dyn KeyClock>,
+        state: Arc<Mutex<HarnessState>>,
+    }
+
+    impl KeyClock for HarnessClock {
+        fn now_ms(&self) -> u64 {
+            let skipped = lock(&self.state).clock_skip_ms;
+            self.inner.now_ms().saturating_add(skipped)
+        }
+
+        fn sleep(&self, ms: u64) -> BoxFuture<'static, ()> {
+            self.inner.sleep(ms)
+        }
+    }
+
     const OWN_USER: &str = "@me:example.test";
     const OWN_DEVICE: &str = "FAKEDEVICE";
 
@@ -1518,6 +1557,19 @@ pub mod fake {
             lock(&self.state).published.clone()
         }
 
+        /// How many times the call renewed its membership.
+        #[must_use]
+        pub fn renewals(&self) -> u32 {
+            lock(&self.state).renewals
+        }
+
+        /// Moves the call's clock on by `skip` at once, as hours of a call would.
+        pub fn advance_clock(&self, skip: std::time::Duration) {
+            let skip_ms = u64::try_from(skip.as_millis()).unwrap_or(u64::MAX);
+            let mut state = lock(&self.state);
+            state.clock_skip_ms = state.clock_skip_ms.saturating_add(skip_ms);
+        }
+
         /// How many media sessions the call connected, the first join included.
         #[must_use]
         pub fn connects(&self) -> u32 {
@@ -1595,7 +1647,7 @@ pub mod fake {
                         state: Arc::clone(&self.state),
                     },
                     FakeGrants,
-                    FakeMembership,
+                    FakeMembership(Arc::clone(&self.state)),
                     CallSessionConfig {
                         grant_request: GrantRequest {
                             room_id: room_id.clone(),
@@ -1617,7 +1669,10 @@ pub mod fake {
                     incoming,
                     ring,
                     own,
-                    clock: fake_clock(),
+                    clock: Arc::new(HarnessClock {
+                        inner: fake_clock(),
+                        state: Arc::clone(&self.state),
+                    }),
                     hold: None,
                 },
             };

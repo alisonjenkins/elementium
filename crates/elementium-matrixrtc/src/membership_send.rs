@@ -183,6 +183,89 @@ pub async fn send_join<P: HttpPort>(
     .await
 }
 
+/// A renewal of our join: the join content with `created_ts` and a later `expires`.
+///
+/// `created_ts` is when the join was made, and `p.expires_ms` counts from it. The same content
+/// again would be deduplicated by the homeserver, and a new `created_ts` would read as a new
+/// join.
+#[must_use]
+pub fn renewal_content(p: &JoinParams<'_>, created_ts_ms: u64) -> Value {
+    let mut content = join_content(p);
+    if let Some(fields) = content.as_object_mut() {
+        fields.insert("created_ts".to_owned(), json!(created_ts_ms));
+    }
+    content
+}
+
+/// The authenticated `GET /_matrix/client/v3/rooms/{room}/event/{event id}` request.
+#[must_use]
+pub fn event_request(homeserver: &str, room_id: &str, event_id: &str) -> HttpRequest {
+    HttpRequest {
+        method: Method::Get,
+        url: format!(
+            "{}/_matrix/client/v3/rooms/{}/event/{}",
+            homeserver.trim_end_matches('/'),
+            encode_segment(room_id),
+            encode_segment(event_id),
+        ),
+        authenticated: true,
+        body: None,
+    }
+}
+
+/// When the join `event_id` was made, as peers count it: its `created_ts`, else the time the
+/// homeserver stamped on it.
+///
+/// # Errors
+/// [`SendError`] when the read fails or is refused, or the event has neither time.
+pub async fn join_created_ts<P: HttpPort>(
+    port: &P,
+    homeserver: &str,
+    room_id: &str,
+    event_id: &str,
+) -> Result<u64, SendError> {
+    let request = event_request(homeserver, room_id, event_id);
+    let host = host_of(&request.url);
+    let response = port.send(request).await?;
+    if !(200..300).contains(&response.status) {
+        tracing::warn!(%host, status = response.status, "reading our own join was refused");
+        return Err(SendError::Status {
+            host,
+            status: response.status,
+        });
+    }
+    let event = serde_json::from_slice::<Value>(&response.body).ok();
+    let created = event.as_ref().and_then(|event| {
+        event
+            .pointer("/content/created_ts")
+            .and_then(Value::as_u64)
+            .or_else(|| event.get("origin_server_ts").and_then(Value::as_u64))
+    });
+    created.ok_or(SendError::InvalidResponse { host })
+}
+
+/// Sends a renewal of our join (see [`renewal_content`]) and returns the event id.
+///
+/// # Errors
+/// [`SendError`] as for [`send_join`].
+pub async fn send_renewal<P: HttpPort>(
+    port: &P,
+    homeserver: &str,
+    room_id: &str,
+    params: &JoinParams<'_>,
+    created_ts_ms: u64,
+) -> Result<String, SendError> {
+    put_state(
+        port,
+        homeserver,
+        room_id,
+        &state_key(params.user_id, params.device_id),
+        renewal_content(params, created_ts_ms),
+        "renewal",
+    )
+    .await
+}
+
 /// Sends our leave and returns the event id.
 ///
 /// # Errors
