@@ -113,7 +113,7 @@ opentelemetry-appender-tracing = { version = "0.33", optional = true }
 tracing-opentelemetry = { version = "0.34", optional = true, default-features = false }
 # Probes for a GPU adapter before Bevy starts (ui/startup_error.rs). Same version as Bevy's
 # wgpu so no second copy is built; features come from Bevy's own selection.
-wgpu = { version = "=30.0.2", default-features = false }
+wgpu = { version = "=31.0.0", default-features = false }
 # Named fonts such as "sans-serif" resolve through the system. Chat needs the system's CJK
 # and emoji fallbacks, which Bevy's one bundled font lacks. `system_clipboard` lets the text
 # fields paste from, and copy to, other apps; without it they only see an in-app buffer.
