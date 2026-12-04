@@ -45,7 +45,7 @@ use super::controls::{CallControlRequest, CallControls, ScreenBackends};
 use super::keys::KeyExchange;
 use super::owner::{CallBuilder, CallParts, SharedStatus, fail_until_left, run_call};
 use super::participants::SyncParticipants;
-use super::session::{CallSession, CallSessionConfig, HttpMembership};
+use super::session::{CallSession, CallSessionConfig, HttpMembership, SentJoin};
 use super::state::{CallError, ReconnectPolicy};
 use crate::client_port::{ClientPort, RealPort};
 
@@ -186,6 +186,7 @@ type Parts = CallParts<
 
 /// Everything one call runs on, sending the tracks of `capture`. Opens no device and no
 /// socket: the session and controls do that when the call starts.
+#[allow(clippy::too_many_lines)]
 fn assemble(
     account: CallAccount,
     room_id: &str,
@@ -241,6 +242,7 @@ fn assemble(
         livekit_alias: room_id.to_owned(),
         intent: INTENT.to_owned(),
         expires_ms: MEMBERSHIP_EXPIRES_MS,
+        sent: SentJoin::default(),
     };
     let participants = SyncParticipants {
         source: members,

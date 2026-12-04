@@ -36,6 +36,56 @@ pub trait MembershipPort: MaybeSync {
     /// # Errors
     /// [`SendError`] when the leave event did not reach the room.
     fn send_leave(&self) -> impl Future<Output = Result<(), SendError>> + MaybeSend;
+
+    /// How long a sent join stays live before the others count this device gone. `None` for
+    /// a membership that does not lapse: nothing renews it.
+    fn lifetime(&self) -> Option<Duration> {
+        None
+    }
+
+    /// Sends the join again as the same join, live for one more [`Self::lifetime`]. Only
+    /// called after a join was sent and while it is live.
+    ///
+    /// # Errors
+    /// [`SendError`] when the renewal did not reach the room.
+    fn send_renewal(&self) -> impl Future<Output = Result<(), SendError>> + MaybeSend {
+        std::future::ready(Ok(()))
+    }
+}
+
+/// How long before our membership lapses the call renews it.
+///
+/// Decided: ten minutes, as a margin for a slow homeserver, a failed attempt and clock skew
+/// between the others and the homeserver that stamped our join.
+const RENEW_AHEAD: Duration = Duration::from_mins(10);
+
+/// How long the call waits to renew again after a renewal failed.
+const RENEW_RETRY: Duration = Duration::from_secs(30);
+
+/// Our join as last sent, which a renewal builds on. Clones share it.
+#[derive(Debug, Clone, Default)]
+pub struct SentJoin(Arc<Mutex<Option<SentRecord>>>);
+
+#[derive(Debug, Clone)]
+struct SentRecord {
+    event_id: String,
+    /// When the join was made, as the others count it. Read once, at the first renewal.
+    created_ts_ms: Option<u64>,
+    /// The `expires` last sent, counted from `created_ts_ms`.
+    expires_ms: u64,
+}
+
+impl SentJoin {
+    fn get(&self) -> Option<SentRecord> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set(&self, record: SentRecord) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(record);
+    }
 }
 
 /// [`MembershipPort`] over the homeserver HTTP port, using `elementium-matrixrtc`'s senders.
@@ -50,6 +100,21 @@ pub struct HttpMembership<P> {
     pub livekit_alias: String,
     pub intent: String,
     pub expires_ms: u64,
+    /// The join this sent last; start with the default.
+    pub sent: SentJoin,
+}
+
+impl<P> HttpMembership<P> {
+    fn params(&self, expires_ms: u64) -> JoinParams<'_> {
+        JoinParams {
+            user_id: &self.user_id,
+            device_id: &self.device_id,
+            livekit_service_url: &self.livekit_service_url,
+            livekit_alias: &self.livekit_alias,
+            intent: &self.intent,
+            expires_ms,
+        }
+    }
 }
 
 impl<P: HttpPort> MembershipPort for HttpMembership<P> {
@@ -66,17 +131,59 @@ impl<P: HttpPort> MembershipPort for HttpMembership<P> {
             // Joining still works; only peers' keys may not come until we rejoin.
             tracing::warn!(%error, "could not clear a membership an earlier run left live");
         }
-        let params = JoinParams {
-            user_id: &self.user_id,
-            device_id: &self.device_id,
-            livekit_service_url: &self.livekit_service_url,
-            livekit_alias: &self.livekit_alias,
-            intent: &self.intent,
+        let params = self.params(self.expires_ms);
+        let event_id =
+            membership_send::send_join(&self.port, &self.homeserver, &self.room_id, &params)
+                .await?;
+        self.sent.set(SentRecord {
+            event_id,
+            created_ts_ms: None,
             expires_ms: self.expires_ms,
+        });
+        Ok(())
+    }
+
+    fn lifetime(&self) -> Option<Duration> {
+        Some(Duration::from_millis(self.expires_ms))
+    }
+
+    /// Sends the join again with its `created_ts` and `expires` one lifetime later.
+    ///
+    /// `created_ts` is the time the homeserver stamped on the join, read once. The same content
+    /// again would be deduplicated by the homeserver, and a new `created_ts` would read as a
+    /// new join.
+    async fn send_renewal(&self) -> Result<(), SendError> {
+        let Some(sent) = self.sent.get() else {
+            tracing::warn!("no join was sent; nothing to renew");
+            return Ok(());
         };
-        membership_send::send_join(&self.port, &self.homeserver, &self.room_id, &params)
-            .await
-            .map(|_event_id| ())
+        let created_ts_ms = match sent.created_ts_ms {
+            Some(created_ts_ms) => created_ts_ms,
+            None => {
+                membership_send::join_created_ts(
+                    &self.port,
+                    &self.homeserver,
+                    &self.room_id,
+                    &sent.event_id,
+                )
+                .await?
+            }
+        };
+        let expires_ms = sent.expires_ms.saturating_add(self.expires_ms);
+        let event_id = membership_send::send_renewal(
+            &self.port,
+            &self.homeserver,
+            &self.room_id,
+            &self.params(expires_ms),
+            created_ts_ms,
+        )
+        .await?;
+        self.sent.set(SentRecord {
+            event_id,
+            created_ts_ms: Some(created_ts_ms),
+            expires_ms,
+        });
+        Ok(())
     }
 
     async fn send_leave(&self) -> Result<(), SendError> {
@@ -220,6 +327,16 @@ pub struct CallSession<M, G, S> {
     /// The SFU identities the members may join under, kept so a later media session can be
     /// given them.
     identities: Vec<(String, ParticipantId)>,
+    /// Our membership's renewal while it is live: when it lapses and when to try next.
+    renewal: Option<Renewal>,
+}
+
+/// When our live membership lapses and when the call next tries to renew it, on the call's
+/// clock.
+#[derive(Debug, Clone, Copy)]
+struct Renewal {
+    lapses_at: Duration,
+    next_try: Duration,
 }
 
 impl<M, G, S> CallSession<M, G, S>
@@ -252,6 +369,7 @@ where
             local_previews: Vec::new(),
             playback: RemotePlayback::default(),
             identities: Vec::new(),
+            renewal: None,
         }
     }
 
@@ -795,6 +913,60 @@ where
         Ok(())
     }
 
+    /// Renews our membership once it is due, [`RENEW_AHEAD`] before it lapses, so the others
+    /// do not count this device gone in a long call.
+    ///
+    /// Does nothing before then, without a live join, or for a membership that does not
+    /// lapse. A failed renewal is tried again after [`RENEW_RETRY`].
+    pub async fn renew_membership(&mut self, now: Duration) {
+        let (Some(renewal), Some(lifetime)) = (self.renewal, self.membership.lifetime()) else {
+            return;
+        };
+        let live = matches!(
+            self.machine.state(),
+            CallState::Connected | CallState::Reconnecting { .. }
+        );
+        if now < renewal.next_try || !live {
+            return;
+        }
+        let span = tracing::info_span!("call.membership.renew", call_id = %self.call_id);
+        match self.membership.send_renewal().instrument(span).await {
+            Ok(()) => {
+                let lapses_at = renewal.lapses_at.saturating_add(lifetime);
+                self.renewal = Some(Renewal {
+                    lapses_at,
+                    next_try: lapses_at.saturating_sub(RENEW_AHEAD),
+                });
+                tracing::info!(call_id = %self.call_id, "renewed the call membership");
+            }
+            Err(error) => {
+                tracing::warn!(call_id = %self.call_id, %error, "renewing the call membership failed; will retry");
+                self.renewal = Some(Renewal {
+                    next_try: now.saturating_add(RENEW_RETRY),
+                    ..renewal
+                });
+            }
+        }
+    }
+
+    /// Starts the renewal clock when a join is sent and stops it when the membership is
+    /// removed.
+    fn track_membership(&mut self, now: Duration, outcome: &CallEvent) {
+        match outcome {
+            CallEvent::StepDone(JoinStep::Membership) => {
+                self.renewal = self.membership.lifetime().map(|lifetime| {
+                    let lapses_at = now.saturating_add(lifetime);
+                    Renewal {
+                        lapses_at,
+                        next_try: lapses_at.saturating_sub(RENEW_AHEAD),
+                    }
+                });
+            }
+            CallEvent::MembershipRemoved => self.renewal = None,
+            _ => {}
+        }
+    }
+
     /// Leaves: removes membership, unpublishes every track and drops the media session, which
     /// releases camera and microphone. A failed cleanup is reported, not retried.
     ///
@@ -823,6 +995,7 @@ where
         pending.reverse();
         while let Some(action) = pending.pop() {
             let outcome = self.run(action).await?;
+            self.track_membership(now, &outcome);
             let mut next = self.machine.handle(now, outcome).map_err(|source| {
                 CallSessionError::InvalidState {
                     operation: "report an action outcome",

@@ -16,8 +16,8 @@ use elementium_matrixrtc::membership::{
     ActiveMembers, Parsed, StateEvent, active_members, parse_member_event,
 };
 use elementium_matrixrtc::membership_send::{
-    JoinParams, SENT_EVENT_TYPE, SendError, join_content, leave_content, leave_leftover, send_join,
-    send_leave, state_key,
+    JoinParams, SENT_EVENT_TYPE, SendError, join_content, join_created_ts, leave_content,
+    leave_leftover, renewal_content, send_join, send_leave, state_key,
 };
 use serde_json::{Value, json};
 
@@ -521,5 +521,51 @@ fn an_rtc_member_is_reached_by_its_hashed_member_id() {
             "@t:x.test",
             "m-9"
         )]
+    );
+}
+
+/// A renewal is the join with the join's time kept and the expiry moved on: never the same
+/// content (the homeserver would drop it), and read back it is the same join.
+#[test]
+fn a_renewal_keeps_the_join_and_its_time_and_moves_the_expiry() {
+    let cap = entry("a", 48);
+    let (_room, owned) = join_for(&cap, "@tester1:localhost");
+    let join = owned.borrow();
+    let renewal = JoinParams {
+        expires_ms: join.expires_ms * 2,
+        ..join
+    };
+
+    let content = renewal_content(&renewal, 1_700_000_000_000);
+
+    let mut expected = join_content(&join);
+    expected["created_ts"] = json!(1_700_000_000_000_u64);
+    expected["expires"] = json!(join.expires_ms * 2);
+    assert_eq!(content, expected);
+    assert_ne!(content, join_content(&join));
+}
+
+#[tokio::test]
+async fn the_join_time_is_its_created_ts_else_the_homeservers_stamp() {
+    let stamped = json!({ "origin_server_ts": 1_000_u64, "content": { "expires": 5 } });
+    let renewed = json!({ "origin_server_ts": 9_000_u64, "content": { "created_ts": 1_000_u64 } });
+    let port = FakePort::new(vec![
+        Ok(state_answer(200, &stamped)),
+        Ok(state_answer(200, &renewed)),
+        Ok(state_answer(404, &json!({}))),
+    ]);
+
+    assert_eq!(join_created_ts(&port, HS, "!r:x", "$a").await, Ok(1_000));
+    assert_eq!(join_created_ts(&port, HS, "!r:x", "$b").await, Ok(1_000));
+    assert!(matches!(
+        join_created_ts(&port, HS, "!r:x", "$c").await,
+        Err(SendError::Status { status: 404, .. })
+    ));
+    let reqs = port.recorded();
+    assert_eq!(reqs[0].method, Method::Get);
+    assert!(reqs[0].authenticated);
+    assert_eq!(
+        reqs[0].url,
+        "http://localhost:8008/_matrix/client/v3/rooms/%21r%3Ax/event/%24a"
     );
 }

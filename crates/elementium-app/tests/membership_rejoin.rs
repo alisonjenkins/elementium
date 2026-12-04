@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use elementium_app::call::session::{HttpMembership, MembershipPort};
+use elementium_app::call::session::{HttpMembership, MembershipPort, SentJoin};
 use elementium_matrixrtc::http::{HttpError, HttpPort, HttpRequest, HttpResponse, Method};
 use serde_json::{Value, json};
 
@@ -60,6 +60,7 @@ fn membership(port: Scripted) -> HttpMembership<Scripted> {
         livekit_alias: "!call:example.org".to_owned(),
         intent: "video".to_owned(),
         expires_ms: 14_400_000,
+        sent: SentJoin::default(),
     }
 }
 
@@ -130,4 +131,51 @@ async fn a_failed_read_does_not_stop_the_join() {
         kinds(&membership.port.sent()),
         vec![(Method::Get, false), (Method::Put, false)]
     );
+}
+
+fn put_body(request: &HttpRequest) -> &Value {
+    assert_eq!(request.method, Method::Put);
+    request.body.as_ref().expect("a PUT has a body")
+}
+
+/// A renewal keeps the join's time, so the others see the same join, and moves `expires` on
+/// by one lifetime, so the homeserver does not drop it as a repeat of the join.
+#[tokio::test]
+async fn a_renewal_keeps_the_join_time_and_moves_the_expiry_on() {
+    let membership = membership(Scripted::new(vec![
+        Ok(answer(404, &json!({ "errcode": "M_NOT_FOUND" }))),
+        Ok(event("$JOIN")),
+        Ok(answer(
+            200,
+            &json!({ "event_id": "$JOIN", "origin_server_ts": 1_700_000_000_000_u64, "content": {} }),
+        )),
+        Ok(event("$RENEW1")),
+        Ok(event("$RENEW2")),
+    ]));
+    assert_eq!(
+        membership.lifetime(),
+        Some(std::time::Duration::from_hours(4))
+    );
+
+    membership.send_join().await.unwrap();
+    membership.send_renewal().await.unwrap();
+    membership.send_renewal().await.unwrap();
+
+    let sent = membership.port.sent();
+    assert_eq!(
+        sent.len(),
+        5,
+        "read, join, read the join once, two renewals"
+    );
+    let join = put_body(&sent[1]);
+    assert!(join.get("created_ts").is_none());
+    assert_eq!(sent[2].method, Method::Get);
+    assert!(sent[2].url.ends_with("/event/%24JOIN"), "{}", sent[2].url);
+    for (renewal, expires) in [(&sent[3], 28_800_000_u64), (&sent[4], 43_200_000)] {
+        assert_eq!(renewal.url, sent[1].url, "the same state key");
+        let body = put_body(renewal);
+        assert_eq!(body["created_ts"], json!(1_700_000_000_000_u64));
+        assert_eq!(body["expires"], json!(expires));
+        assert_eq!(body["membershipID"], join["membershipID"]);
+    }
 }
