@@ -340,6 +340,17 @@ pub trait MediaWriter: MaybeSend + MaybeSync {
         false
     }
 
+    /// Whether a video frame written to `track` now would be sent. Publishing returns once
+    /// the track is offered; until the far end answers there is nowhere to send it, and a
+    /// frame written in between is accepted by [`Self::write`] and lost. A source that
+    /// cannot make a keyframe on demand (OBS) asks, and holds its frames until this is
+    /// `true`. Never blocks for longer than a lock.
+    ///
+    /// Transports that can send as soon as they publish keep the default.
+    fn video_ready(&self, _track: TrackKind) -> bool {
+        true
+    }
+
     /// Tell the transport the size `track`'s encoder now produces, so what it announces to
     /// the far end matches what it sends. Called from the encoder's thread before frames of
     /// that size are written, repeatedly and with the same value: implementations must

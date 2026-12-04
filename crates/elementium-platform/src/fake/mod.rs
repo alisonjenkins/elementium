@@ -508,6 +508,9 @@ pub struct FakeCallMedia {
     keyframes: Arc<KeyframeRequests>,
     /// The last size announced for each video track, shared with every session.
     sizes: Arc<Mutex<HashMap<TrackKind, (u32, u32)>>>,
+    /// How many more screen frames come by before the screen track can be sent, from
+    /// [`FakeCallMedia::screen_not_ready_for`], shared with every session.
+    screen_not_ready: Arc<AtomicU64>,
     /// Who every session says is speaking, from [`FakeCallMedia::set_speakers`].
     speakers: Arc<Mutex<Vec<ParticipantId>>>,
     /// Who every session says is sharing, from [`FakeCallMedia::set_sharers`].
@@ -540,6 +543,18 @@ struct FakeWriter {
     written: Arc<Mutex<Vec<(TrackKind, usize)>>>,
     keyframes: Arc<KeyframeRequests>,
     sizes: Arc<Mutex<HashMap<TrackKind, (u32, u32)>>>,
+    screen_not_ready: Arc<AtomicU64>,
+}
+
+impl FakeWriter {
+    /// Count one screen frame coming by; `true` while the screen track cannot be sent yet.
+    fn screen_frame_finds_it_not_ready(&self) -> bool {
+        self.screen_not_ready
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok()
+    }
 }
 
 impl MediaWriter for FakeWriter {
@@ -548,8 +563,16 @@ impl MediaWriter for FakeWriter {
         track: TrackKind,
         media: elementium_types::PlaintextMedia,
     ) -> Result<(), WriteError> {
+        if track == TrackKind::Screen && self.screen_frame_finds_it_not_ready() {
+            // As the real transport: taken, then lost where the caller cannot see.
+            return Ok(());
+        }
         lock(&self.written).push((track, media.len()));
         Ok(())
+    }
+
+    fn video_ready(&self, track: TrackKind) -> bool {
+        track != TrackKind::Screen || !self.screen_frame_finds_it_not_ready()
     }
 
     fn take_keyframe_request(&self, track: TrackKind) -> bool {
@@ -566,6 +589,13 @@ impl FakeCallMedia {
     #[must_use]
     pub fn announced_size(&self, track: TrackKind) -> Option<(u32, u32)> {
         lock(&self.sizes).get(&track).copied()
+    }
+
+    /// Leave the screen track unable to send until `frames` screen frames have come by, as
+    /// a real one is between its offer and the answer: a frame written meanwhile is taken
+    /// and lost, and [`MediaWriter::video_ready`] says `false`.
+    pub fn screen_not_ready_for(&self, frames: u64) {
+        self.screen_not_ready.store(frames, Ordering::Release);
     }
 
     /// Play a receiver asking for a keyframe of `track`, as the SFU's PLI would.
@@ -643,6 +673,7 @@ impl CallMediaBackend for FakeCallMedia {
         let written = Arc::clone(&self.written);
         let keyframes = Arc::clone(&self.keyframes);
         let sizes = Arc::clone(&self.sizes);
+        let screen_not_ready = Arc::clone(&self.screen_not_ready);
         let speakers = Arc::clone(&self.speakers);
         let sharers = Arc::clone(&self.sharers);
         let playback = Arc::clone(&self.playback);
@@ -660,6 +691,7 @@ impl CallMediaBackend for FakeCallMedia {
                     written,
                     keyframes,
                     sizes,
+                    screen_not_ready,
                 }),
                 published: Mutex::new(Vec::new()),
                 keys: Mutex::new(Vec::new()),

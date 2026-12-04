@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use elementium_platform::BoxFuture;
 use elementium_platform::call_media::{MediaWriter, TrackKind, WriteError};
 use elementium_platform::encoded_share::{EncodedShareEnd, EncodedShareSource};
+use elementium_types::PlaintextMedia;
 use futures_util::future::{AbortHandle, Abortable};
 
 use super::feed::ShareFeed;
@@ -72,6 +73,49 @@ impl PassthroughFeed {
     }
 }
 
+/// How many video frames the pump holds for a track that cannot send yet. A track is ready
+/// well inside a second of being published; this is two seconds at 60 frames a second, and
+/// fewer than the transport's write queue takes at once.
+const HELD_FRAMES_MAX: usize = 120;
+
+/// Video held for a track that cannot send yet: the newest keyframe and what follows it.
+#[derive(Default)]
+struct Held(Vec<PlaintextMedia>);
+
+impl Held {
+    /// Hold `frame`; a keyframe replaces what was held, which no receiver needs any more.
+    /// `false` when there are already too many to catch up from: they are all dropped, and
+    /// the stream has to start again on a new keyframe.
+    fn keep(&mut self, frame: PlaintextMedia, keyframe: bool) -> bool {
+        if keyframe {
+            self.0.clear();
+        }
+        if self.0.len() >= HELD_FRAMES_MAX {
+            self.0.clear();
+            return false;
+        }
+        self.0.push(frame);
+        true
+    }
+
+    /// Write what was held, oldest first, counting each into `written`. Nothing is left
+    /// held afterwards, whatever happened.
+    fn send(&mut self, writer: &dyn MediaWriter, written: &mut u64) -> Result<(), WriteError> {
+        if !self.0.is_empty() {
+            tracing::info!(
+                frames = self.0.len(),
+                "the screen track is ready; sending the frames held for it"
+            );
+        }
+        let mut frames = self.0.drain(..);
+        frames.try_for_each(|frame| {
+            writer.write(TrackKind::Screen, frame)?;
+            *written = written.saturating_add(1);
+            Ok(())
+        })
+    }
+}
+
 async fn pump(
     source: Arc<dyn EncodedShareSource>,
     writer: Arc<dyn MediaWriter>,
@@ -82,6 +126,11 @@ async fn pump(
     // The track was published after frames began to queue; a receiver can start only on a
     // keyframe, so video waits for one and asks for it at once rather than at OBS's interval.
     let mut awaiting_keyframe = true;
+    // Publishing returns before the far end has answered the track's section, and a frame
+    // written in between is lost with nothing said. OBS may not make another keyframe for
+    // seconds, so the newest one and what follows it are held until the track can send.
+    let mut ready = false;
+    let mut held = Held::default();
     source.request_keyframe();
     while let Some(media) = source.next().await {
         let video = media.track == TrackKind::Screen;
@@ -95,6 +144,31 @@ async fn pump(
             }
             if let Some(preview) = preview.as_mut() {
                 preview.offer(media.data.as_bytes(), media.keyframe);
+            }
+            if !ready {
+                ready = writer.video_ready(TrackKind::Screen);
+            }
+            if !ready {
+                if !held.keep(media.data, media.keyframe) {
+                    tracing::warn!(
+                        "the screen track is still not ready; the frames held for it are given up"
+                    );
+                    awaiting_keyframe = true;
+                    source.request_keyframe();
+                }
+                continue;
+            }
+            match held.send(writer.as_ref(), &mut written) {
+                Ok(()) => {}
+                Err(WriteError::Closed) => break,
+                Err(WriteError::Full | WriteError::Unsupported { .. }) => {
+                    // A held frame was lost: what follows is broken until the next keyframe.
+                    source.request_keyframe();
+                    awaiting_keyframe = !media.keyframe;
+                    if awaiting_keyframe {
+                        continue;
+                    }
+                }
             }
         }
         match writer.write(media.track, media.data) {
@@ -147,7 +221,7 @@ mod tests {
     use std::sync::Arc;
 
     use elementium_platform::call_media::{
-        CallMediaBackend as _, MediaSession as _, SfuGrant, TrackKind,
+        CallMediaBackend as _, MediaSession as _, MediaWriter, SfuGrant, TrackKind,
     };
     use elementium_platform::encoded_share::{EncodedMedia, EncodedShareEnd};
     use elementium_platform::fake::{FakeCallMedia, FakeEncodedShareSource};
@@ -227,6 +301,132 @@ mod tests {
                 (TrackKind::ScreenAudio, 2),
                 (TrackKind::Screen, 3),
                 (TrackKind::Screen, 4)
+            ]
+        );
+    }
+
+    /// The writer of a session on `media`.
+    fn writer_of(media: &FakeCallMedia) -> Option<Arc<dyn MediaWriter>> {
+        bevy::tasks::block_on(media.connect(grant()))
+            .ok()
+            .and_then(|session| session.media_writer())
+    }
+
+    /// Publishing returns before the far end has answered the track's section, and a frame
+    /// written in between is lost. The share's first keyframe must not be that frame: a
+    /// receiver handed the frames after it and no keyframe shows grey until OBS's next one.
+    #[test]
+    fn the_first_keyframe_waits_for_the_track_to_be_ready() {
+        let media = FakeCallMedia::default();
+        media.screen_not_ready_for(2);
+        let writer = writer_of(&media);
+        assert!(writer.is_some(), "the fake session has a writer");
+        let Some(writer) = writer else { return };
+        let source = Arc::new(FakeEncodedShareSource::new(
+            vec![
+                frame(TrackKind::Screen, true, 1000),
+                frame(TrackKind::Screen, false, 11),
+                frame(TrackKind::Screen, false, 12),
+                frame(TrackKind::Screen, false, 13),
+            ],
+            EncodedShareEnd::SourceStopped,
+        ));
+        let (_feed, pump) = PassthroughFeed::start(source, writer, None);
+        bevy::tasks::block_on(pump);
+        assert_eq!(
+            media.written(),
+            vec![
+                (TrackKind::Screen, 1000),
+                (TrackKind::Screen, 11),
+                (TrackKind::Screen, 12),
+                (TrackKind::Screen, 13)
+            ],
+            "the keyframe first, then every frame that builds on it"
+        );
+    }
+
+    /// A newer keyframe replaces what was held: nothing before it is of use to a receiver.
+    #[test]
+    fn a_newer_keyframe_replaces_the_held_frames() {
+        let media = FakeCallMedia::default();
+        media.screen_not_ready_for(3);
+        let writer = writer_of(&media);
+        assert!(writer.is_some(), "the fake session has a writer");
+        let Some(writer) = writer else { return };
+        let source = Arc::new(FakeEncodedShareSource::new(
+            vec![
+                frame(TrackKind::Screen, true, 1000),
+                frame(TrackKind::Screen, false, 11),
+                frame(TrackKind::Screen, true, 2000),
+                frame(TrackKind::Screen, false, 21),
+            ],
+            EncodedShareEnd::SourceStopped,
+        ));
+        let (_feed, pump) = PassthroughFeed::start(source, writer, None);
+        bevy::tasks::block_on(pump);
+        assert_eq!(
+            media.written(),
+            vec![(TrackKind::Screen, 2000), (TrackKind::Screen, 21)]
+        );
+    }
+
+    /// A track that stays unready for longer than the pump will hold frames for: the held
+    /// frames go, the source is asked for a new keyframe, and nothing is sent before one.
+    #[test]
+    fn a_track_unready_for_too_long_starts_again_on_a_new_keyframe() {
+        let media = FakeCallMedia::default();
+        // The keyframe and one delta more than fit beside it.
+        let unready = super::HELD_FRAMES_MAX.saturating_add(1);
+        media.screen_not_ready_for(u64::try_from(unready).unwrap_or(u64::MAX));
+        let writer = writer_of(&media);
+        assert!(writer.is_some(), "the fake session has a writer");
+        let Some(writer) = writer else { return };
+        let mut frames = vec![frame(TrackKind::Screen, true, 1000)];
+        frames.extend((0..unready).map(|_| frame(TrackKind::Screen, false, 10)));
+        frames.push(frame(TrackKind::Screen, true, 2000));
+        frames.push(frame(TrackKind::Screen, false, 21));
+        let source = Arc::new(FakeEncodedShareSource::new(
+            frames,
+            EncodedShareEnd::SourceStopped,
+        ));
+        let (_feed, pump) =
+            PassthroughFeed::start(Arc::<FakeEncodedShareSource>::clone(&source), writer, None);
+        bevy::tasks::block_on(pump);
+        assert_eq!(
+            media.written(),
+            vec![(TrackKind::Screen, 2000), (TrackKind::Screen, 21)]
+        );
+        assert_eq!(
+            source.keyframe_requests(),
+            2,
+            "one at the start, one when the held frames were given up"
+        );
+    }
+
+    /// Audio does not wait for the screen track.
+    #[test]
+    fn audio_is_not_held_with_the_video() {
+        let media = FakeCallMedia::default();
+        media.screen_not_ready_for(1);
+        let writer = writer_of(&media);
+        assert!(writer.is_some(), "the fake session has a writer");
+        let Some(writer) = writer else { return };
+        let source = Arc::new(FakeEncodedShareSource::new(
+            vec![
+                frame(TrackKind::Screen, true, 1000),
+                frame(TrackKind::ScreenAudio, false, 80),
+                frame(TrackKind::Screen, false, 11),
+            ],
+            EncodedShareEnd::SourceStopped,
+        ));
+        let (_feed, pump) = PassthroughFeed::start(source, writer, None);
+        bevy::tasks::block_on(pump);
+        assert_eq!(
+            media.written(),
+            vec![
+                (TrackKind::ScreenAudio, 80),
+                (TrackKind::Screen, 1000),
+                (TrackKind::Screen, 11)
             ]
         );
     }
