@@ -41,6 +41,13 @@ pub struct ShowNotification {
     pub body: String,
 }
 
+/// Someone mentioned the user in `room_id`, a room they are not reading. Written whether or not
+/// desktop notifications are on, for anything else that reacts to a mention (the mention sound).
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct Mentioned {
+    pub room_id: String,
+}
+
 /// What a room looked like the last time the list changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Seen {
@@ -110,6 +117,7 @@ pub struct NotificationPlugin;
 impl Plugin for NotificationPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<ShowNotification>()
+            .add_message::<Mentioned>()
             .init_resource::<NotificationWatch>()
             .add_systems(Update, watch_rooms.after(BridgeSet));
     }
@@ -137,7 +145,7 @@ fn watch_rooms(
     windows: Query<&Window>,
     prefs: Option<Res<NotificationPrefs>>,
     mut watch: ResMut<NotificationWatch>,
-    mut shows: MessageWriter<ShowNotification>,
+    (mut shows, mut mentions): (MessageWriter<ShowNotification>, MessageWriter<Mentioned>),
 ) {
     // Turned off in settings: the rooms are still watched, so turning it back on does not
     // replay what came in meanwhile.
@@ -157,16 +165,22 @@ fn watch_rooms(
     for room in &rooms.rooms {
         let before = watch.seen.get(&room.room_id).copied();
         if primed
-            && enabled
             && reading != Some(room.room_id.as_str())
             && let Some(body) = notice(before, room)
         {
-            tracing::debug!(room_id = %room.room_id, %body, "notifying");
-            shows.write(ShowNotification {
-                room_id: room.room_id.clone(),
-                title: room.display_name.clone(),
-                body,
-            });
+            if body == MENTIONED {
+                mentions.write(Mentioned {
+                    room_id: room.room_id.clone(),
+                });
+            }
+            if enabled {
+                tracing::debug!(room_id = %room.room_id, %body, "notifying");
+                shows.write(ShowNotification {
+                    room_id: room.room_id.clone(),
+                    title: room.display_name.clone(),
+                    body,
+                });
+            }
         }
         seen.insert(room.room_id.clone(), Seen::of(room));
     }

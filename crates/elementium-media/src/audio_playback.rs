@@ -11,7 +11,7 @@ use crate::audio_events::EventCounter;
 
 /// What the producer side hands the output callback: the track, one decoded frame, and the
 /// counter that track's underruns are reported to, if anyone is watching.
-type PlayoutMessage = (String, AudioFrame, Option<EventCounter>);
+pub(crate) type PlayoutMessage = (String, AudioFrame, Option<EventCounter>);
 
 #[derive(Error, Debug)]
 pub enum PlaybackError {
@@ -225,6 +225,25 @@ impl StreamSink {
             }
         }
     }
+}
+
+/// A sink over a plain channel, for tests of code that plays into one.
+#[cfg(test)]
+pub(crate) fn test_sink(
+    sample_rate: u32,
+    channels: u16,
+) -> (AudioSink, mpsc::Receiver<PlayoutMessage>) {
+    let (sender, receiver) = mpsc::sync_channel(1024);
+    let sink = AudioSink {
+        route: Route::Stream(StreamSink {
+            sender,
+            sample_rate,
+            channels,
+            player_id: 0,
+            dropped_frames: Arc::new(AtomicU64::new(0)),
+        }),
+    };
+    (sink, receiver)
 }
 
 /// Get the single, process-wide shared audio output stream, starting it on first call.

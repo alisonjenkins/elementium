@@ -37,6 +37,7 @@ use crate::secret::{
 use crate::share_audio::{
     AudioScope, ShareAudioBackend, ShareAudioCaps, ShareAudioError, StreamActivity,
 };
+use crate::sound::{SoundClip, SoundError, SoundOutput};
 use crate::xr::{XrCaps, XrError, XrEventSink, XrRuntime};
 
 /// A backend wrapped so each call is traced.
@@ -409,6 +410,13 @@ impl<B: SecretStore> SecretStore for Traced<B> {
 
     fn delete<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<(), SecretDeleteError>> {
         traced_future(op_span!(self, "secret.delete"), self.inner.delete(key))
+    }
+}
+
+impl<B: SoundOutput> SoundOutput for Traced<B> {
+    fn play(&self, clip: SoundClip, volume: f32) -> Result<(), SoundError> {
+        let span = op_span!(self, "sound.play");
+        traced_call(&span, || self.inner.play(clip, volume))
     }
 }
 

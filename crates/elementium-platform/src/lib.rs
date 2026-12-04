@@ -21,6 +21,7 @@ pub mod network;
 pub mod screen;
 pub mod secret;
 pub mod share_audio;
+pub mod sound;
 pub mod traced;
 pub mod ui_wake;
 pub mod window_owner;
@@ -53,6 +54,7 @@ pub use secret::{
 pub use share_audio::{
     AudioScope, ShareAudioBackend, ShareAudioCaps, ShareAudioError, StreamActivity,
 };
+pub use sound::{SoundClip, SoundError, SoundOutput};
 pub use traced::Traced;
 pub use window_owner::{NoWindowOwner, WindowOwner, WindowOwnerResolver};
 pub use xr::{XrCaps, XrError, XrEvent, XrEventSink, XrRuntime};
