@@ -192,6 +192,20 @@ async fn pump(
         .get_or_insert(reason);
 }
 
+/// What the user is told about an encoded source's end, when it is something to act on: the
+/// stream became one a call cannot carry, or stopped arriving. Stopping, on either side,
+/// needs no telling.
+pub(super) fn encoded_end_notice(end: &EncodedShareEnd) -> Option<String> {
+    match end {
+        EncodedShareEnd::Unsupported { .. } | EncodedShareEnd::NoMedia { .. } => {
+            Some(end.to_string())
+        }
+        EncodedShareEnd::Stopped
+        | EncodedShareEnd::SourceStopped
+        | EncodedShareEnd::ConnectionLost => None,
+    }
+}
+
 impl ShareFeed for PassthroughFeed {
     fn label(&self) -> &'static str {
         "passthrough"
@@ -205,6 +219,10 @@ impl ShareFeed for PassthroughFeed {
             | EncodedShareEnd::NoMedia { .. }
             | EncodedShareEnd::Unsupported { .. } => ShareEnd::SourceGone,
         })
+    }
+
+    fn end_notice(&self) -> Option<String> {
+        encoded_end_notice(&self.end_reason()?)
     }
 
     fn stop(self: Box<Self>) -> BoxFuture<'static, Result<(), ShareStopError>> {
@@ -454,6 +472,34 @@ mod tests {
             source.keyframe_requests(),
             2,
             "one at the start, one for the receiver"
+        );
+    }
+
+    /// A source that ends because its stream became unshareable says why, in the source's
+    /// words; one that just stopped has nothing to say.
+    #[test]
+    fn an_unshareable_stream_ends_with_a_notice() {
+        let media = FakeCallMedia::default();
+        let session = bevy::tasks::block_on(media.connect(grant()));
+        let writer = session.ok().and_then(|s| s.media_writer());
+        assert!(writer.is_some(), "the fake session has a writer");
+        let Some(writer) = writer else { return };
+        let source = Arc::new(FakeEncodedShareSource::new(
+            vec![frame(TrackKind::Screen, true, 10)],
+            EncodedShareEnd::Unsupported {
+                reason: "B-frames are on".to_owned(),
+            },
+        ));
+        let (feed, pump) = PassthroughFeed::start(source, writer, None);
+        bevy::tasks::block_on(pump);
+        assert_eq!(feed.ended(), Some(ShareEnd::SourceGone));
+        assert_eq!(
+            feed.end_notice().as_deref(),
+            Some("the source's stream cannot be shared: B-frames are on")
+        );
+        assert_eq!(
+            super::encoded_end_notice(&EncodedShareEnd::SourceStopped),
+            None
         );
     }
 

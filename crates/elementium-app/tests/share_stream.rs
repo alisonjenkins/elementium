@@ -301,9 +301,33 @@ async fn obs_stopping_ends_the_share() {
     assert!(h.controls.end_share_if_gone(&mut h.session).await);
     let status = h.controls.status();
     assert!(!status.screen_live);
+    assert_eq!(status.screen_error, None, "OBS stopping needs no explaining");
     assert_eq!(status.screen_indicator, None);
     assert!(!h.published(TrackKind::Screen));
     assert!(!h.published(TrackKind::ScreenAudio));
+}
+
+/// A live share that ends because OBS began sending something a call cannot carry tells the
+/// user why, in words they can act on. OBS simply stopping says nothing.
+#[tokio::test]
+async fn a_share_that_becomes_unshareable_says_why() {
+    let mut h = joined().await;
+    h.live().await;
+    h.source.end(EncodedShareEnd::Unsupported {
+        reason: "B-frames are on in OBS; set B-frames to 0 in its output settings".to_owned(),
+    });
+    h.pumps.run();
+
+    assert!(h.controls.end_share_if_gone(&mut h.session).await);
+    let status = h.controls.status();
+    assert!(!status.screen_live);
+    assert_eq!(
+        status.screen_error.as_deref(),
+        Some(
+            "the share ended: the source's stream cannot be shared: B-frames are on in OBS; \
+             set B-frames to 0 in its output settings"
+        )
+    );
 }
 
 /// The user stopping a live stream share unpublishes both tracks and stops the source, so
