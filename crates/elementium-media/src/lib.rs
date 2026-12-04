@@ -13,5 +13,6 @@ pub mod mjpeg;
 pub mod pipewire_audio;
 pub mod pipewire_capture;
 pub mod pipewire_nodes;
+pub mod sound_effects;
 pub mod stream_config;
 pub mod video_source;

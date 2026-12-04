@@ -80,9 +80,14 @@ pub fn add_call_plugins(app: &mut App) {
 
 /// Everything that needs no window or GPU.
 pub fn build_logic(app: &mut App, handle: ClientHandle) {
-    app.add_plugins((RuntimePlugin, ChatLogicPlugin, NotificationPlugin))
-        .insert_resource(handle)
-        .add_systems(Startup, restore_saved_session);
+    app.add_plugins((
+        RuntimePlugin,
+        ChatLogicPlugin,
+        NotificationPlugin,
+        crate::sounds::SoundsPlugin,
+    ))
+    .insert_resource(handle)
+    .add_systems(Startup, restore_saved_session);
 }
 
 /// Try the saved session once, as the app starts. With none, the sign-in panel stays.

@@ -19,6 +19,7 @@ pub mod runtime;
 pub mod session_meta;
 pub mod settings;
 pub mod share;
+pub mod sounds;
 #[cfg(feature = "test-control")]
 pub mod test_control;
 pub mod ui;

@@ -58,6 +58,8 @@ pub struct PlatformBackends {
     pub decoders: Option<Box<dyn VideoDecoderFactory>>,
     pub secrets: Option<Box<dyn SecretStore>>,
     pub call_media: Option<Box<dyn CallMediaBackend>>,
+    /// Where sound effects play.
+    pub sounds: Option<crate::sounds::SoundBackend>,
     /// The prompt's way to create, unlock or forget `secrets`. `None` where the store needs no
     /// prompt, or where the builder supplied the passphrase.
     pub vault: Option<Arc<dyn VaultPort>>,
@@ -150,6 +152,10 @@ fn build_backends(id: &CorrelationId, secret_passphrase: Option<String>) -> Plat
             LiveKitCallMedia::default(),
             id.clone(),
         ))),
+        sounds: Some(crate::sounds::SoundBackend(Arc::new(Traced::new(
+            elementium_media::sound_effects::CpalSoundOutput::new(),
+            id.clone(),
+        )))),
         vault: None,
     }
 }
@@ -180,6 +186,7 @@ fn build_backends(id: &CorrelationId, secret_passphrase: Option<String>) -> Plat
         decoders: None,
         secrets: Some(Box::new(Traced::new(secrets, id.clone()))),
         call_media: None,
+        sounds: None,
         vault,
     }
 }
@@ -195,6 +202,7 @@ fn build_backends(_id: &CorrelationId, _secret_passphrase: Option<String>) -> Pl
         decoders: None,
         secrets: None,
         call_media: None,
+        sounds: None,
         vault: None,
     }
 }

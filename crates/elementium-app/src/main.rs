@@ -40,6 +40,7 @@ fn main() -> AppExit {
     };
     let backends = builder.build();
     let vault = backends.vault;
+    let sounds = backends.sounds;
     #[cfg(target_os = "linux")]
     let (client_secrets, obs_secrets) = elementium_app::obs::share_secrets(backends.secrets);
     #[cfg(not(target_os = "linux"))]
@@ -105,6 +106,10 @@ fn main() -> AppExit {
             elementium_app::call::presence_feed::ClientPresence::new(handle.port()),
         ),
     );
+    // Sound effects, where the platform can play them.
+    if let Some(sounds) = sounds {
+        app.insert_resource(sounds);
+    }
     // Where the secret store needs a passphrase, the app asks for it before anything else.
     if let Some(vault) = vault {
         app.insert_resource(VaultHandle(vault));

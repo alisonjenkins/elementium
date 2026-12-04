@@ -16,8 +16,11 @@ use bevy::prelude::*;
 use bevy::window::Window;
 use elementium_app::client_bridge::{ClientHandle, RoomOpenState, RoomsState, SignInRequested};
 use elementium_app::client_port::{FakePort, Password, PasswordSignIn};
-use elementium_app::notifications::{MENTIONED, NotificationPlugin, ShowNotification, unread_line};
+use elementium_app::notifications::{
+    MENTIONED, Mentioned, NotificationPlugin, ShowNotification, unread_line,
+};
 use elementium_app::runtime::RuntimePlugin;
+use elementium_app::settings::sections::notifications::NotificationPrefs;
 use elementium_app::ui::ChatLogicPlugin;
 use elementium_client::fake::FakeClient;
 use elementium_client::{Membership, RoomKind, RoomSummary, UnreadCounts};
@@ -53,6 +56,16 @@ fn collect(mut reader: MessageReader<ShowNotification>, mut shown: ResMut<Shown>
     shown.0.extend(reader.read().cloned());
 }
 
+/// Every mention written, in order.
+#[derive(Resource, Default)]
+struct Mentions(Vec<Mentioned>);
+
+// Bevy systems take their parameters by value.
+#[allow(clippy::needless_pass_by_value)]
+fn collect_mentions(mut reader: MessageReader<Mentioned>, mut seen: ResMut<Mentions>) {
+    seen.0.extend(reader.read().cloned());
+}
+
 fn run_until(app: &mut App, done: impl Fn(&World) -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !done(app.world()) {
@@ -79,7 +92,8 @@ fn signed_in_app() -> App {
     ))
     .insert_resource(ClientHandle::new(Arc::new(FakePort::new(client))))
     .init_resource::<Shown>()
-    .add_systems(PostUpdate, collect);
+    .init_resource::<Mentions>()
+    .add_systems(PostUpdate, (collect, collect_mentions));
     app.world_mut()
         .write_message(SignInRequested(PasswordSignIn {
             homeserver: "https://example.org".to_owned(),
@@ -161,4 +175,27 @@ fn the_room_being_read_in_a_focused_window_does_not_notify() {
     app.update();
     assert_eq!(shown(&app).len(), 1);
     assert_eq!(shown(&app)[0].room_id, GENERAL);
+}
+
+#[test]
+fn a_mention_is_announced_for_the_mention_sound_even_with_notifications_off() {
+    let mut app = signed_in_app();
+    app.world_mut().resource_mut::<NotificationPrefs>().desktop = false;
+    set_unread(&mut app, GENERAL, 1, 1);
+    app.update();
+    assert!(shown(&app).is_empty(), "{:?}", shown(&app));
+    assert_eq!(
+        app.world().resource::<Mentions>().0,
+        [Mentioned {
+            room_id: GENERAL.to_owned()
+        }]
+    );
+
+    set_unread(&mut app, RELEASES, 5, 0);
+    app.update();
+    assert_eq!(
+        app.world().resource::<Mentions>().0.len(),
+        1,
+        "a plain message is not a mention"
+    );
 }
