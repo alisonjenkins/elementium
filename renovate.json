@@ -55,9 +55,10 @@
       "groupName": "ashpd and xcap"
     },
     {
-      "description": "parley must be the same version bevy_text uses, or Bevy's text types do not match ours. It moves when Bevy moves; bump it by hand with Bevy.",
+      "description": "parley and wgpu must be the same versions Bevy uses (bevy_text's parley, bevy_render's wgpu), or Bevy's types do not match ours and a second wgpu is built. They move when Bevy moves; bump them by hand with Bevy.",
       "matchPackageNames": [
-        "parley"
+        "parley",
+        "wgpu"
       ],
       "enabled": false
     }
